@@ -16,8 +16,17 @@ namespace BeagleTerm.Pty.Transport;
 /// a fresh one, and Dispose detaches WITHOUT killing it. Falls back gracefully if the server binary
 /// cannot be found or started.
 /// </summary>
-internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
+internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeDownloader
 {
+    /// <summary>
+    /// The local host is this machine: a folder download is a recursive copy that keeps symbolic
+    /// links as links (<see cref="LocalTreeDownload"/>). Off the dispatch thread: the walk is synchronous I/O.
+    /// </summary>
+    public Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+        => Task.Run(() => LocalTreeDownload.CopyAsync(remotePath, target, progress, ct), ct);
+
     /// <summary>
     /// The local host is this machine: a dropped tree is copied, no transport involved. The
     /// same contract the remote transports implement, so the handler asking is transport-blind.
@@ -27,7 +36,12 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
         => LocalTreeCopy.CopyAsync(localPaths, remoteDir, progress, ct);
 
-    private const int StartTimeoutMs = 10_000;
+    // How long one attempt listens for a new server's first word. Not a limit on the server: LocalServerStart leaves it
+    // starting and the next attempt goes on listening to the same one.
+    private static readonly TimeSpan StartSilence = TimeSpan.FromSeconds(45);
+    internal static readonly LocalServerStart Starts = new(() => StartServerProcess(
+        FindServerBinary() ?? throw LocalServerUnavailableException.BinaryMissing()));
+
     // 15s (not 5s) to survive a cold PowerShell runspace open on a freshly-spawned or just-woken
     // daemon — the same cold-runspace slowness that forced the WSL bridge verify timeout to 15s.
     // A too-tight budget here reads a merely-slow daemon as dead.
@@ -69,6 +83,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     /// not report one (a pre-migration daemon), which means "cannot prove a restart".
     /// </summary>
     public string? DaemonInstanceId { get; private set; }
+
+    /// <summary>The daemon's process id, from the same probe.</summary>
+    internal int? DaemonPid { get; private set; }
 
     /// <summary>
     /// The daemon this bridge attached to when it runs in ANOTHER Windows session (usable, but worth saying once:
@@ -145,6 +162,11 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
 
     private static async Task<LocalSessionBridge?> TryCreateCoreAsync(CancellationToken ct)
     {
+        // One this window started and has not heard from yet: it is the one to wait for. Asked before discovery, which
+        // can see its socket before it serves and would call it somebody else's.
+        if (Starts.Pending is { } starting)
+            return await ConnectToStartedAsync(starting, ct);
+
         // tmux-like reconnect: if a local daemon from a previous GUI run is still alive,
         // attach to it (preserving its session state) instead of spawning a fresh server.
         var probeStart = PerfTrace.Now();
@@ -297,14 +319,23 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             return null;
         }
 
+        return await ConnectToStartedAsync(Starts.GetOrStart(), ct);
+    }
+
+    /// <summary>Waits for a server this window started, as long as it takes over as many attempts as it takes, and connects to it.</summary>
+    private static async Task<LocalSessionBridge?> ConnectToStartedAsync(LocalServerStart.Starting starting, CancellationToken ct)
+    {
         DetachedProcess? process = null;
         Socket? socket = null;
 
         try
         {
             var spawnStart = PerfTrace.Now();
-            process = StartServerProcess(serverPath);
-            var socketPath = await ReadSocketPathFromStdoutAsync(process, ct);
+            var (line, mine) = await Starts.WaitAsync(starting, StartSilence, ct);
+            // Another caller was waiting for it too and has it: it serves by now, so it is found as any running one is.
+            if (!mine) return await ConnectToIncumbentAsync(ct);
+            process = starting.Process;
+            var socketPath = SocketPathOf(process, line);
             // Cold .NET start of the daemon lives here. Measured at ~150ms on Windows, which is
             // NOT the dominant local stage — this comment used to claim it was, and optimising
             // here would have bought nothing. The real cost is the PowerShell SDK coming up
@@ -332,6 +363,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             bridge.StartReading();
 
             var localBridge = new LocalSessionBridge(process, socket, bridge);
+            process = null; // the bridge releases the handle from here on
             // First RPC against a cold runspace — the known slow spot on un-pre-warmed hosts.
             var verifyStart = PerfTrace.Now();
             await localBridge.VerifyHealthAsync(ct);
@@ -361,11 +393,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         {
             DiagnosticLog.Log($"[LocalSessionBridge] Failed to create: {ex.Message}");
             socket?.Dispose();
-            if (process is not null)
-            {
-                try { if (!process.HasExited) process.Kill(); } catch { }
-                process.Dispose();
-            }
+            // The handle only, never the process: it said where it serves, so the next attempt finds it there, and it may
+            // hold terminals it took over from a crashed server. One that is still starting stays with Starts.
+            process?.Dispose();
             throw;
         }
     }
@@ -377,6 +407,25 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
     public Task SendNotificationAsync(string method, object? @params = null,
         CancellationToken ct = default)
         => _bridge.SendNotificationAsync(method, @params, ct);
+
+    /// <summary>How long a window waits for a running, recorded daemon to bind its socket again before starting one.</summary>
+    internal static TimeSpan RecordedRestoreWait { get; set; } = TimeSpan.FromSeconds(12);
+
+    /// <summary>True once <paramref name="endpoint"/>'s socket file is back; false when the wait ends or its daemon is gone.</summary>
+    internal static async Task<bool> WaitForSocketAsync(BeagleTerm.Utilities.LocalServerDiscovery.Endpoint endpoint, TimeSpan wait, CancellationToken ct)
+    {
+        if (!BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(endpoint)) return false;
+        DiagnosticLog.Log($"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) runs but has no socket at {endpoint.SocketPath}; " +
+            $"waiting up to {wait.TotalSeconds:0}s for it to bind the path again");
+        var until = Environment.TickCount64 + (long)wait.TotalMilliseconds;
+        while (Environment.TickCount64 < until)
+        {
+            if (File.Exists(endpoint.SocketPath)) return true;
+            if (!BeagleTerm.Utilities.LocalServerDiscovery.IsAlive(endpoint)) return false;
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        return File.Exists(endpoint.SocketPath);
+    }
 
     /// <summary>
     /// Attempts to reconnect to a local daemon recorded by a previous run. Returns the bridge
@@ -407,10 +456,17 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
                 $"[LocalSessionBridge] Discovery names no live daemon, but pid {endpoint.Pid} answers on {endpoint.SocketPath}; connecting to it");
         }
 
-        // A socket that is not there, or that nothing is listening on, is conclusive: whatever
-        // the recorded PID is doing, it is not serving this endpoint, and no amount of waiting
-        // changes that. Clear the entry so the caller spawns fresh instead of failing every
-        // launch until someone deletes the file by hand.
+        // A socket file that is not there while the recorded daemon runs is not conclusive any more: its directory can be
+        // cleaned under it (%TEMP% on Windows), and the daemon binds the path again within seconds
+        // (SessionServer.CheckEndpointAsync). Spawning at once is what put a second daemon beside the first on a tablet,
+        // the first unreachable with a terminal in it. So the first probe waits for it, briefly.
+        if (!File.Exists(endpoint.SocketPath) && !mayClearStaleEntry
+            && await WaitForSocketAsync(endpoint, RecordedRestoreWait, ct).ConfigureAwait(false))
+            DiagnosticLog.Log($"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) bound {endpoint.SocketPath} again");
+
+        // A socket that is still not there, or that nothing is listening on, is conclusive: whatever
+        // the recorded PID is doing, it is not serving this endpoint. Clear the entry so the caller
+        // spawns fresh instead of failing every launch until someone deletes the file by hand.
         if (!File.Exists(endpoint.SocketPath))
         {
             DiagnosticLog.Log(
@@ -499,8 +555,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             DiagnosticLog.Log(
                 $"[LocalSessionBridge] Local daemon (pid {endpoint.Pid}) is alive but unreachable: {ex.Message}; " +
                 "leaving discovery intact to avoid orphaning its sessions");
-            throw new InvalidOperationException(
-                $"Local session daemon (pid {endpoint.Pid}) is alive but did not respond in time.", ex);
+            throw new LocalDaemonNotAnsweringException(endpoint.Pid, ex);
         }
     }
 
@@ -571,11 +626,17 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         // (ServerImage): a daemon run from the install directory pins it, and an install could then never swap
         // it with the daemon running, which is what a live upgrade needs.
         var dll = Path.Combine(baseDir, "BeagleTerm.SessionServer.dll");
+        var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
+
+        // A self-contained Linux/macOS package (the release archives) carries the runtime and the machine may
+        // have no `dotnet` at all: start the server through its apphost, which runs on the runtime beside it.
+        if (!OperatingSystem.IsWindows() && File.Exists(apphost) && IsSelfContained(baseDir))
+            return apphost;
+
         if (File.Exists(dll))
             return ServerImage.DaemonPathFor(baseDir, m => DiagnosticLog.Log($"[LocalSessionBridge] {m}"));
 
         // Self-contained apphost (Linux)
-        var apphost = Path.Combine(baseDir, "BeagleTerm.SessionServer");
         if (File.Exists(apphost))
             return apphost;
 
@@ -585,6 +646,20 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
             return exePath;
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether this app runs on a runtime that ships inside <paramref name="baseDir"/> (a self-contained publish)
+    /// rather than an installed shared framework: the core library was loaded from the app's own directory.
+    /// </summary>
+    internal static bool IsSelfContained(string baseDir)
+    {
+        var coreLib = typeof(object).Assembly.Location;
+        if (string.IsNullOrEmpty(coreLib)) return false;
+        var coreDir = Path.GetDirectoryName(Path.GetFullPath(coreLib));
+        return coreDir is not null && string.Equals(
+            coreDir.TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(baseDir).TrimEnd(Path.DirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -720,14 +795,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         return process;
     }
 
-    private static async Task<string> ReadSocketPathFromStdoutAsync(
-        DetachedProcess process, CancellationToken ct)
+    /// <summary>The socket path a started server printed, or why there is none.</summary>
+    private static string SocketPathOf(DetachedProcess process, string? line)
     {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(StartTimeoutMs);
-
-        var line = await process.StandardOutput.ReadLineAsync(timeoutCts.Token);
-
         if (string.IsNullOrWhiteSpace(line))
         {
             // Give the exit a bounded moment to land before deciding WHY there was no socket
@@ -874,6 +944,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
         ThrowUnlessReady(health);
         if (health.InstanceId is not null)
             DaemonInstanceId = health.InstanceId;
+        if (response.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var id))
+            DaemonPid = id;
 
         DiagnosticLog.Log(
             $"[LocalSessionBridge] Health check passed (status: ok, instance: {DaemonInstanceId ?? "unknown"})");

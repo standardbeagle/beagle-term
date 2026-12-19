@@ -26,11 +26,19 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
+import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { keysToBase64, refusalText } from './screen-model';
+import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
+import { hostLabelOf } from '$lib/utils/host-name';
+import { chosenName } from '$lib/utils/card-identity';
+import { cardLooks, type CardLook } from './card-facts';
+import { hostWorthShowing } from '$lib/utils/card-identity';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
   buildMobileInbox,
+  projectMessageRows,
   consentKey,
   clearAnswersAgent,
   dismissible,
@@ -39,6 +47,7 @@ import {
   type ConsentCard,
   LOCAL_HOST,
   parseActivity,
+  hasPlaceFacts,
   THIS_COMPUTER,
   type InboxHost,
   type MobileInbox,
@@ -65,6 +74,8 @@ export interface PendingClear {
 export interface RowStatus {
   busy: boolean;
   error: string | null;
+  /** Someone answered it first, on another client: where, in words (no error). */
+  settled?: string | null;
 }
 
 interface HostRecord {
@@ -81,6 +92,8 @@ export interface RemoteHost {
   computerName: string | null;
   state: 'connecting' | 'online' | 'offline';
   why: string | null;
+  /** With `needs-setup`: what the host lacks and the command that fixes it, composed by the web host. */
+  setup?: string | null;
 }
 
 /** What the phone says about a host it cannot show, by the web host's word for why. */
@@ -88,6 +101,7 @@ export const OFFLINE_WORDS: Record<string, string> = {
   'not-running': 'is not running BeagleTerm right now. Open BeagleTerm on your computer to connect.',
   'sign-in': 'needs you to sign in. Open BeagleTerm on your computer to connect.',
   'too-old': 'runs an older BeagleTerm. Open BeagleTerm on your computer to update it.',
+  'needs-setup': 'needs setup before BeagleTerm can run there.',
   unreachable: 'cannot be reached right now. Open BeagleTerm on your computer to connect.'
 };
 
@@ -103,7 +117,7 @@ function parseRemoteHosts(raw: unknown): RemoteHost[] {
     const key = str(r.connectionKey);
     if (!id || !key || key === LOCAL_HOST) continue;
     const state = r.state === 'online' || r.state === 'offline' ? r.state : 'connecting';
-    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why) });
+    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why), ...(str(r.setup) ? { setup: str(r.setup) } : {}) });
   }
   return out;
 }
@@ -111,7 +125,18 @@ function parseRemoteHosts(raw: unknown): RemoteHost[] {
 interface PostListReply {
   sessionManagerId?: string | null;
   posts?: unknown[];
+  daemonInstanceId?: unknown;
+  rev?: unknown;
 }
+
+/** The daemon's post feed stamps (`PostFeed`): a revision gap means a lost frame, and the host is listed again. */
+interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
+
+/**
+ * Refusals that say a post was settled before this answer reached its host (another window, the desktop, another
+ * phone, a double tap): the row is re-read and shows how it ended, with no error on it.
+ */
+const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
 
 interface ActivityListReply {
   processes?: unknown[];
@@ -125,6 +150,8 @@ interface PreviewReply {
 /** Where a terminal is shown: the name its desktop gives it, and that desktop's name. */
 export interface TerminalPlace {
   name: string | null;
+  /** The name the user gave it (Rename), when they did: a name that is only its command is not one. */
+  given?: string | null;
   desktop: string;
 }
 
@@ -133,7 +160,7 @@ interface ListedDesktops {
   desktops?: Array<{
     name?: unknown;
     detachedAt?: unknown;
-    processes?: Array<{ id?: unknown; name?: unknown; daemonProcessId?: unknown }>;
+    processes?: Array<{ id?: unknown; name?: unknown; nameSource?: unknown; command?: unknown; daemonProcessId?: unknown }>;
     attachments?: Array<{ id?: unknown; kind?: unknown; command?: unknown }>;
   }>;
 }
@@ -155,7 +182,7 @@ export interface MobileInboxOptions {
   /** Whether anyone can see the page: previews are not polled for nobody. */
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
-  approvals?: Pick<Approvals, 'answer'> | null;
+  approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
 }
 
 export function createMobileInbox(transport: MobileTransport, options: MobileInboxOptions = {}) {
@@ -179,6 +206,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let places = $state<Record<string, TerminalPlace>>({});
   /** The terminal open in the terminal view (W5), by process id; null = the inbox. */
   let opened = $state<string | null>(null);
+  /** The terminal whose unread messages are on screen. */
+  let messagesFor = $state<string | null>(null);
   /** The opened terminal as it was when opened: a terminal that leaves the listing (it ended) keeps its view. */
   let openedAs: TerminalActivity | null = null;
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -194,6 +223,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const listVia = new Map<string, string | null>([[LOCAL, null]]);
   /** Every remote host the web host watches, as it last said. */
   let remote = $state<RemoteHost[]>([]);
+
+  /** Every terminal's card identity, disambiguated across all of them (one rule, `card-identity.ts`). */
+  const looks = $derived(cardLooks(Object.values(activity), (id) => places[id], (key) => hostLabelOf(key)));
+  /** Whether a card names its host: the one rule (`hostWorthShowing`) over every terminal the phone holds. */
+  const showsHost = $derived(hostWorthShowing(Object.values(activity).map((a) => a.hostKey)));
 
   let unsubs: Array<() => void> = [];
   let timers: Array<ReturnType<typeof setInterval>> = [];
@@ -235,6 +269,28 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     posts = { ...posts, [p.id]: p };
   }
 
+  /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
+  const feed = new Map<string, { instance: string; rev: number }>();
+  const relisting = new Set<string>();
+
+  /** Whether to apply a post frame; on a gap (or a new daemon) the host is listed again and the frame skipped. */
+  function inOrder(p: Stamped & Revisioned): boolean {
+    if (typeof p.rev !== 'number' || typeof p.daemonInstanceId !== 'string') return true;
+    const routing = stampOf(p);
+    const host = hostKeyOf(routing);
+    const at = feed.get(host);
+    if (!at || at.instance !== p.daemonInstanceId || p.rev > at.rev + 1) {
+      if (!relisting.has(host)) {
+        relisting.add(host);
+        void listHost(routing && hosts.has(routing) ? routing : null).finally(() => relisting.delete(host));
+      }
+      return false;
+    }
+    if (p.rev <= at.rev) return false;
+    feed.set(host, { instance: at.instance, rev: p.rev });
+    return true;
+  }
+
   async function listHost(routing: string | null): Promise<boolean> {
     const outcome = await transport.request<PostListReply>('post:list', routing ? { sessionManagerId: routing } : {});
     if (stoppedStore) return false;
@@ -246,6 +302,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A remote host is addressed by its route id, whatever its daemon calls itself in the reply.
     const via = routing && hosts.has(routing) ? routing : (outcome.value.sessionManagerId ?? routing);
     const host = hostKeyOf(via);
+    if (typeof outcome.value.rev === 'number' && typeof outcome.value.daemonInstanceId === 'string')
+      feed.set(host, { instance: outcome.value.daemonInstanceId, rev: outcome.value.rev });
+    else feed.delete(host);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
     for (const [id, p] of Object.entries(posts)) if (p.hostKey !== host) kept[id] = p;
@@ -268,7 +327,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const d of outcome.value.desktops ?? []) {
       const desktop = str(d.name) ?? 'Desktop';
       for (const p of d.processes ?? []) {
-        const place = { name: str(p.name), desktop };
+        // With no command to compare against, only a name the layout says the user chose counts as one.
+        const place = { name: str(p.name), given: chosenName(str(p.name), str(p.command) ?? str(p.name), str(p.nameSource)), desktop };
         for (const id of [str(p.daemonProcessId), str(p.id)]) if (id) next[id] = place;
       }
       // Terminals and chats a tab shows inline: named by what they run.
@@ -282,6 +342,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
     places = next;
     flushSync();
+  }
+
+  /** Terminals a re-listing has been asked for, so one in no folder at all does not ask again and again. */
+  const describedAsked: Record<string, true> = {};
+  const describeTimers = new Map<string | null, ReturnType<typeof setTimeout>>();
+
+  /** A terminal a push introduced: list its host again (debounced per host) so its row carries its project. */
+  function describeSoon(id: string, routing: string | null): void {
+    describedAsked[id] = true;
+    if (describeTimers.has(routing) || stoppedStore) return;
+    describeTimers.set(routing, setTimeout(() => {
+      describeTimers.delete(routing);
+      if (!stoppedStore) void listActivity(routing);
+    }, PLACES_DEBOUNCE_MS));
   }
 
   /** Terminals a listing has been asked for: one no desktop shows (unplaced) does not ask again and again. */
@@ -476,13 +550,17 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (typeof id !== 'string') return;
     if (fromHiddenHost(raw as Stamped)) return;
     const host = rowHostOf(raw as Stamped);
-    const next = parseActivity(raw, clock(), activity[id], host);
+    const prev = activity[id];
+    const next = parseActivity(raw, clock(), prev, host);
     if (!next) {
       forgetProcess(id);
       return;
     }
     activity = { ...activity, [id]: next };
     flushSync();
+    // A push names the project but not its branch or folder (the listing does): a terminal no listing has described yet
+    // — one started since — has its host listed again, once a burst is over, so its card leads with where it works.
+    if (!(prev && hasPlaceFacts(prev)) && !(id in describedAsked)) describeSoon(id, host.via);
     // Desktops are this computer's (a remote host's places are not listed yet), so only a local terminal asks.
     if (host.via === null && !(id in places)) placeSoon(id);
     if (next.state === 'needs-input') void pollPreviews();
@@ -581,6 +659,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     });
     if (stoppedStore) return null;
     if (!outcome.ok) {
+      const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
+      if (typeof p2?.code === 'string' && SETTLED_ELSEWHERE.has(p2.code)) {
+        // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
+        const now = await transport.request<{ post?: unknown }>('post:get', {
+          ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+          id: p.id
+        });
+        if (stoppedStore) return null;
+        if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
+        setRow(key, null);
+        flushSync();
+        return null;
+      }
       setRow(key, { busy: false, error: outcome.error.message });
       flushSync();
       return outcome.error.message;
@@ -652,6 +743,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const route = terminalRoute(r.activity);
         const outcome = await transport.request('process:settle-outcome', {
           processId: r.activity.processId,
+          // The outcome this phone showed: a turn that ended since is news, and is not settled with it.
+          ...(r.activity.outcome ? { at: r.activity.outcome.at } : {}),
           ...(route ? { sessionManagerId: route } : {})
         });
         if (stoppedStore) return;
@@ -674,7 +767,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         hostKey: h.connectionKey,
         label: h.hostLabel,
         reachable: false,
-        reason: OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
+        reason: h.why === 'needs-setup' && h.setup ? `needs setup: ${h.setup}` : OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
       });
     }
     for (const [routing, reason] of Object.entries(stopped)) {
@@ -761,6 +854,17 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     place(processId: string): TerminalPlace | undefined {
       return places[processId];
     },
+    /**
+     * Who a terminal's card is (`card-identity.ts`): its project and branch, its agent, its host / desktop / name, and
+     * what tells it apart from a card that would read the same. Undefined for a terminal the phone does not hold.
+     */
+    look(processId: string): CardLook | undefined {
+      return looks.get(processId);
+    },
+    /** Whether a card on this host names it (only when the cards span hosts, and never for this computer). */
+    showsHost(hostKey: string | null | undefined): boolean {
+      return showsHost(hostKey);
+    },
     preview(processId: string): string[] | undefined {
       return previews[processId];
     },
@@ -773,7 +877,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
-        ...(input.actionId ? { actionId: input.actionId } : {})
+        ...(input.actionId ? { actionId: input.actionId } : {}),
+        // The version the user read: a question re-posted since is refused as superseded, never answered blind.
+        ...(p.updatedAt && !p.round ? { seen: p.updatedAt } : {})
       });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
@@ -803,6 +909,81 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const { [key]: _gone, ...rest } = consents;
         consents = rest;
       }
+      flushSync();
+      return error;
+    },
+    /**
+     * The console prompts waiting on the user, from every host: each is the host notice its daemon posted (the shared
+     * record), drawn as a form (`ConsolePromptCard`) in the inbox and above the terminals.
+     */
+    get consolePrompts(): Post[] {
+      return Object.values(posts)
+        .filter((p) => p.state === 'open' && !p.dismissedAt && promptIdOf(p) !== null)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+    /** The device's scopes (Full terminal answers a shell's prompt). */
+    deviceScopes(): Promise<readonly string[]> {
+      return transport.scopes();
+    },
+    /** What a prompt notice's prompt asks, or how it ended. */
+    async promptGet(p: Post): Promise<{ prompt: ConsolePromptWire | null; ended: ConsolePromptEnded | null; error: string | null }> {
+      const promptId = promptIdOf(p);
+      if (!promptId) return { prompt: null, ended: null, error: 'Not a prompt.' };
+      const r = await transport.request<{ prompt?: unknown; ended?: unknown }>('prompt:get', {
+        ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+        promptId
+      });
+      if (!r.ok) return { prompt: null, ended: null, error: r.error.message };
+      const e = r.value.ended && typeof r.value.ended === 'object' ? (r.value.ended as Record<string, unknown>) : null;
+      return {
+        prompt: parsePrompt(r.value.prompt),
+        ended: e ? { outcome: String(e.outcome ?? ''), on: e.on === 'desktop' || e.on === 'web' ? e.on : null } : null,
+        error: null
+      };
+    },
+    /**
+     * Answers a console prompt (or cancels it). A secret goes through Face ID / a fingerprint (`approvals.answerPrompt`),
+     * anything else over the socket. Must be called straight from the tap. Resolves to a refusal in words, or null when
+     * the computer took it; a prompt someone else answered first resolves to `{ settled }` with where.
+     */
+    async answerPrompt(p: Post, prompt: ConsolePromptWire, answer: PromptAnswer | 'cancel'): Promise<string | null> {
+      const key = `post:${p.id}`;
+      if (rowStatus[key]?.busy) return null;
+      setRow(key, { busy: true, error: null });
+      flushSync();
+      const via = p.sessionManagerId?.startsWith(ROUTE_PREFIX) ? p.sessionManagerId : null;
+      let error: string | null = null;
+      let code: string | null = null;
+      if (answer !== 'cancel' && prompt.sensitive) {
+        if (!options.approvals?.answerPrompt) error = 'Type this secret on your computer: this page cannot verify you.';
+        else {
+          try {
+            error = await options.approvals.answerPrompt({ promptId: prompt.promptId, via }, answer);
+          } catch {
+            error = 'Your computer did not take the answer. Try again.';
+          }
+          if (error === 'Already answered elsewhere.') code = 'answered';
+        }
+      } else {
+        const r = await transport.request('prompt:answer', {
+          ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
+          promptId: prompt.promptId,
+          ...(answer === 'cancel' ? { cancel: true } : answer)
+        });
+        if (!r.ok) {
+          const payload = r.error.payload && typeof r.error.payload === 'object' ? (r.error.payload as Record<string, unknown>) : null;
+          code = typeof payload?.code === 'string' ? payload.code : null;
+          error = code === 'answered' ? r.error.message : promptRefusalWords(code, r.error.message);
+        }
+      }
+      if (stoppedStore) return error;
+      if (code === 'answered' || code === 'prompt-gone' || code === 'gone') {
+        // First answer wins: it was settled elsewhere. Its notice leaves with the daemon's post:removed; say where.
+        setRow(key, { busy: false, error: null, settled: error ?? 'This prompt is no longer waiting.' });
+        flushSync();
+        return null;
+      }
+      setRow(key, error ? { busy: false, error } : null);
       flushSync();
       return error;
     },
@@ -840,17 +1021,27 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return pending;
     },
     /**
-     * The inbox rows about one project on one host (the project screen's Messages): its posts, and its terminals'
-     * waiting questions and ended turns, needs first.
+     * The rows about one project on one host (the project screen's Messages): what needs the user, the project's
+     * notices read or not (as the desktop's project queue lists them), and what is done.
      */
     rowsForProject(projectKey: string, hostKey: string): InboxRow[] {
-      const box = this.inbox;
-      const mine = (r: InboxRow): boolean => {
-        if (r.kind === 'post') return r.post.projectKey === projectKey && r.post.hostKey === hostKey;
-        if (r.kind === 'consent') return false;
-        return r.activity.project?.key === projectKey && r.activity.hostKey === hostKey;
-      };
-      return [...box.needs, ...box.done].filter(mine);
+      const hidden = new Set(pending.map((p) => p.key));
+      return projectMessageRows(this.inbox, Object.values(posts), projectKey, hostKey).filter((r) => !hidden.has(r.key));
+    },
+    /**
+     * The user looked at a project's Messages: its unread notices are read, on their host (`post:read`), so the
+     * desktop's project count and every other window drop with the daemon's post:changed. Nothing is marked here:
+     * the rows turn read when that frame arrives. Resolves to the first refusal, or null.
+     */
+    async readNotices(list: readonly Post[]): Promise<string | null> {
+      const byRoute = new Map<string, string[]>();
+      for (const p of list.filter((x) => x.readAt === null)) byRoute.set(p.sessionManagerId, [...(byRoute.get(p.sessionManagerId) ?? []), p.id]);
+      let refused: string | null = null;
+      for (const [sessionManagerId, ids] of byRoute) {
+        const outcome = await transport.request('post:read', { ...(sessionManagerId ? { sessionManagerId } : {}), ids });
+        if (!outcome.ok) refused ??= outcome.error.message;
+      }
+      return refused;
     },
     /** Every terminal on every host, grouped by host and project (the Terminals view). */
     get terminals(): HostGroup[] {
@@ -872,13 +1063,32 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (!outcome.ok) return { view: null, error: outcome.error.message };
       return summaryOf(outcome.value, project.hostKey, project.key);
     },
+    /** What waits unread for one terminal's agent, to show (`process:messages`, the observe scope). Takes nothing. */
+    async loadMessages(a: Pick<TerminalActivity, 'processId' | 'via'>): Promise<{ ok: true; messages: WaitingMessage[] } | { ok: false; error: string }> {
+      const outcome = await transport.request<{ messages?: unknown }>('process:messages', { processId: a.processId, ...(a.via ? { sessionManagerId: a.via } : {}) });
+      return outcome.ok ? { ok: true, messages: readMessages(outcome.value.messages) } : { ok: false, error: outcome.error.message };
+    },
+    /** The terminal whose unread messages the sheet shows, as it is now; null when it is closed (or the terminal ended). */
+    get messagesFor(): TerminalActivity | null {
+      return messagesFor ? activity[messagesFor] ?? null : null;
+    },
+    showMessages(processId: string | null): void {
+      messagesFor = processId;
+    },
+    /** The Windows shells a project's host can open now (`shell:list`); none on a host that is not WSL, or that cannot say. */
+    async windowsShells(project: Pick<HostProject, 'via'>): Promise<WindowsShell[]> {
+      const outcome = await transport.request<ShellListing>('shell:list', project.via ? { sessionManagerId: project.via } : {});
+      return outcome.ok ? (outcome.value.windows?.shells ?? []).filter((s) => s.available) : [];
+    },
     /**
      * "New terminal here": the user's shell in the project's folder on its host, started by that host's daemon
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
+     * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>): Promise<string | null> {
+    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
       const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
         project: project.key,
+        ...(shell ? { shell } : {}),
         ...(project.via ? { sessionManagerId: project.via } : {})
       });
       if (stoppedStore) return null;
@@ -918,7 +1128,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
-     * prompt: `msg:send`, held until the agent is ready, exactly as the terminal view's compose box sends it.
+     * prompt: `msg:send`, typed now (a busy agent's TUI queues it itself), exactly as the terminal view's compose box sends it.
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
@@ -931,7 +1141,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       );
       if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
       const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' || r.status === 'queued' ? null : refusalText(r.reason, undefined));
+      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
@@ -948,13 +1158,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       stoppedStore = false;
       link = transport.linkStatus();
       unsubs = [
-        transport.on<Stamped & { post?: unknown; notice?: unknown }>('post:changed', (p) => {
-          if (fromHiddenHost(p)) return;
+        transport.on<Stamped & Revisioned & { post?: unknown; notice?: unknown }>('post:changed', (p) => {
+          if (fromHiddenHost(p) || !inOrder(p)) return;
           put(p.post ?? p.notice, stampOf(p));
           flushSync();
         }),
         // `{ ids, reason }` (W3-contract.md §3.5); a single `id` is read too.
-        transport.on<Stamped & { id?: unknown; ids?: unknown }>('post:removed', (p) => {
+        transport.on<Stamped & Revisioned & { id?: unknown; ids?: unknown }>('post:removed', (p) => {
+          if (!fromHiddenHost(p) && !inOrder(p)) return;
           const ids = [...(Array.isArray(p.ids) ? p.ids : []), p.id].filter((id): id is string => typeof id === 'string' && id in posts);
           if (!ids.length) return;
           const rest = { ...posts };
@@ -1018,6 +1229,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (retry) clearTimeout(retry);
       retry = null;
       if (placesTimer) clearTimeout(placesTimer);
+      for (const t of describeTimers.values()) clearTimeout(t);
+      describeTimers.clear();
       placesTimer = null;
     }
   };

@@ -17,6 +17,8 @@
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
       case 'open-notices': return 'Read';
+      case 'take-over': return 'Take over here';
+      case 'dismiss': return 'Dismiss';
     }
   }
 
@@ -37,15 +39,31 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { tick } from 'svelte';
+  import { slide } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
+  import { SETTLE_DELAY_MS, SETTLE_DURATION_MS } from '$lib/actions/settle-height';
+
+  // A card that comes or goes while the list is open ("held in another window" raised, then cleared when the
+  // holder lets go) opens or closes its space after the settle delay, in one ease-out move, instead of
+  // stepping every card below it. Not on the list's first paint (a local transition), none under reduced motion.
+  function cardMotion() {
+    const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return reduce ? { duration: 0 } : { delay: SETTLE_DELAY_MS, duration: SETTLE_DURATION_MS, easing: cubicOut };
+  }
   import { inboxStore } from '$lib/stores/inbox.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
-  import { isStalled, LEAF_TONE, shortAge, STALLED_WORD, type LeafStatus } from '$lib/utils/rail-nodes';
-  import { lastOutputOf } from '$lib/stores/rail.svelte';
+  import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
+  import { quietOf } from '$lib/stores/rail.svelte';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
+  import CountMark from '../marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
@@ -162,8 +180,17 @@
    * threshold. Computed here rather than in `buildInbox` so output does not rebuild the lists; the
    * entry stays in Working, as the leaf stays working.
    */
-  function stalledOf(entry: InboxEntry): boolean {
-    return entry.item.kind === 'thread' && isStalled(entry.item.node.status, lastOutputOf(entry.item.node), now);
+  /** The daemon's quiet for a working thread row (ActivityQuiet), or null: never decided here from a timestamp. */
+  function stalledOf(entry: InboxEntry): Quiet | null {
+    if (entry.item.kind !== 'thread') return null;
+    const quiet = quietOf(entry.item.node, now);
+    return isStalled(entry.item.node.status, quiet) ? quiet : null;
+  }
+
+  /** "no output for 12m", with what the daemon checked before it said so ("no tool or subagent is running"). */
+  function stalledPhrase(quiet: Quiet): MetaPhrase {
+    const text = stalledWord(quiet, now);
+    return { key: 'p0', text, ...(quiet.why ? { title: `${text}, and ${quiet.why}` } : {}) };
   }
 
   function orbOf(entry: InboxEntry): OrbState {
@@ -202,11 +229,60 @@
     }
   }
 
+  /**
+   * A terminal card's context line: where it works and what it is (project · agent), then its host by its one label
+   * (the other names in the tooltip), then its desktop when that says something more.
+   */
+  function contextOf(entry: InboxEntry): MetaPhrase[] {
+    const card = entry.card;
+    if (!card) return [];
+    const out: MetaPhrase[] = [];
+    // Not the card's own title a second time: a program named after its terminal is its own "agent"
+    // ("shop-api · claude-auth-tokens" under "claude-auth-tokens").
+    const suffix = ` · ${entry.title}`;
+    const context = card.context === entry.title ? '' : card.context?.endsWith(suffix) ? card.context.slice(0, -suffix.length) : card.context;
+    if (context) out.push({ key: 'ctx', text: context, title: card.context ?? context, elide: true });
+    entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: entry.whereTitle ?? text }));
+    return out;
+  }
+
+  /**
+   * A terminal card's activity line: the state word, the agent's own words for what it is doing, how long it has been
+   * on its task, and the work it holds behind it. The row's other phrases follow unless the card already said them.
+   */
+  function activityOf(entry: InboxEntry): MetaPhrase[] {
+    const card = entry.card!;
+    const out: MetaPhrase[] = [];
+    const stalled = stalledOf(entry);
+    const [state, ...rest] = entry.phrases;
+    if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
+    if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
+    if (card.onTask) out.push({ key: 'task', text: card.onTask });
+    rest.forEach((text, i) => {
+      if (text !== card.said) out.push({ key: `p${i + 1}`, text });
+    });
+    // The work it holds, unless a phrase already said it ("waiting on 1 subagent").
+    if (card.work && !rest.some((t) => t.includes(card.work!))) out.push({ key: 'work', text: card.work });
+    return out;
+  }
+
+  /**
+   * What a terminal waiting on you is asking, in its own words: the daemon's evidence for the wait (an agent's hook,
+   * `beaglectl activity report --evidence`). "terminal waits for input" said that something waited, not what.
+   */
+  function askOf(entry: InboxEntry): string | null {
+    if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
+    const id = (entry.item.node as { activityId?: string | null }).activityId;
+    const a = id ? processActivity.get(id) : undefined;
+    return a?.state === 'needs-input' && a.evidence ? a.evidence : null;
+  }
+
   function metaOf(entry: InboxEntry): MetaPhrase[] {
+    if (entry.card) return activityOf(entry);
     const out: MetaPhrase[] = [];
     const stalled = stalledOf(entry);
     entry.phrases.forEach((text, i) => {
-      if (i === 0 && stalled) out.push({ key: 'p0', text: STALLED_WORD });
+      if (i === 0 && stalled) out.push(stalledPhrase(stalled));
       else out.push({ key: `p${i}`, text, tone: i === 0 ? toneOf(entry) : undefined });
     });
     entry.where.forEach((text, i) => out.push({ key: `w${i}`, text, title: text, elide: i === 0 }));
@@ -228,17 +304,42 @@
     return entry.since !== undefined ? shortAge(entry.since, now) : null;
   }
 
+  /** The terminal a row is about, when it is about one. */
+  function terminalOf(entry: InboxEntry): string | null {
+    const it = entry.item;
+    return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
+  }
+  /** Messages that terminal's agent has not read (the daemon's count). */
+  const unreadOf = (entry: InboxEntry): number => processMessages.unread(terminalOf(entry));
+
   function secondsLeft(entry: InboxEntry): number | null {
     return entry.deadline !== undefined ? Math.max(0, Math.ceil((entry.deadline - now) / 1000)) : null;
   }
 
+  /** The headline's tooltip: the name, and the command line it runs when the name is not that. */
+  function titleOf(entry: InboxEntry): string {
+    return entry.card?.detail ? `${entry.title}\n${entry.card.detail}` : entry.title;
+  }
+
   function nameOf(entry: InboxEntry): string {
     const age = ageOf(entry);
-    return [entry.title, ...entry.phrases, ...entry.where, entry.status, age ? `${age} ago` : null]
+    const card = entry.card;
+    const lead = card ? [entry.title, card.context, card.host, ...entry.where].filter(Boolean) as string[] : [entry.title];
+    const meta = card ? activityOf(entry).map((p) => p.text) : [...entry.phrases, ...entry.where];
+    const unread = unreadOf(entry);
+    return [...lead, ...meta, entry.status, unread ? unreadWords(unread) : null, age ? `${age} ago` : null]
       .filter(Boolean)
       .join(', ');
   }
 </script>
+
+{#snippet mailMark(entry: InboxEntry)}
+  {@const id = terminalOf(entry)}
+  {#if id}
+    <CountMark kind="message" size="small" count={unreadOf(entry)} label={unreadWords(unreadOf(entry))}
+      tabindex={entry.key === stop ? 0 : -1} onopen={(el) => openMessages([id], entry.title, el)} />
+  {/if}
+{/snippet}
 
 <div class="inbox" bind:this={listEl} data-testid="inbox-lens">
   {#if empty}
@@ -263,6 +364,7 @@
                §5.3: the Inbox is a list of focusable items (one roving stop), not a tree or a grid. -->
           <li
             class="card"
+            transition:slide={cardMotion()}
             tabindex={entry.key === stop ? 0 : -1}
             aria-label={nameOf(entry)}
             data-inbox-key={entry.key}
@@ -275,10 +377,12 @@
               {@render lead(entry, entry.orb === 'needs')}
               <span class="tx">
                 <span class="l1">
-                  <span class="t" title={entry.title}>{entry.title}</span>
-                  {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+                  <span class="t" title={titleOf(entry)}>{entry.title}</span>
+                  {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
                 </span>
+                {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
                 <MetaLine phrases={metaOf(entry)} />
+                {#if askOf(entry)}<span class="ask" data-testid="inbox-ask" title={askOf(entry)}>{askOf(entry)}</span>{/if}
                 {#if entry.hostLine && entry.hostLine.length > 0}
                   <span class="host-line">{entry.hostLine.join(' · ')}</span>
                 {/if}
@@ -287,9 +391,27 @@
                 {/if}
               </span>
             </div>
-            {#if entry.status || entry.act}
+            {#if entry.status || entry.act || entry.dismiss}
               <div class="foot">
                 {#if entry.status}<span class="status">{entry.status}{left !== null ? ` · ${left}s` : ''}</span>{/if}
+                {#if entry.dismiss}
+                  <button
+                    type="button"
+                    class="act quiet"
+                    tabindex={entry.key === stop ? 0 : -1}
+                    onclick={() => run(entry.dismiss ?? null, true)}
+                    data-testid="inbox-dismiss"
+                  >{actLabel(entry.dismiss)}</button>
+                {/if}
+                {#if entry.act && entry.open && entry.act.act !== entry.open.act}
+                  <button
+                    type="button"
+                    class="act quiet"
+                    tabindex={entry.key === stop ? 0 : -1}
+                    onclick={() => run(entry.open)}
+                    data-testid="inbox-open"
+                  >{actLabel(entry.open)}</button>
+                {/if}
                 {#if entry.act}
                   <button
                     type="button"
@@ -369,9 +491,10 @@
     {@render lead(entry, false)}
     <span class="tx">
       <span class="l1">
-        <span class="t" title={entry.title}>{entry.title}</span>
-        {#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
+        <span class="t" title={titleOf(entry)}>{entry.title}</span>
+        {@render mailMark(entry)}{#if ageOf(entry)}<span class="age">{ageOf(entry)}</span>{/if}
       </span>
+      {#if entry.card}<span class="ctx" data-testid="inbox-card-context"><MetaLine phrases={contextOf(entry)} />{#if entry.card.host}<span class="host-chip" title={entry.card.hostTitle} data-testid="inbox-card-host">{entry.card.host}</span>{/if}</span>{/if}
       <MetaLine phrases={metaOf(entry)} />
       {#if entry.subagents?.length}
         <ul class="subs" data-testid="inbox-subagents">
@@ -547,6 +670,16 @@
     outline-offset: 1px;
   }
 
+  /* A card with several buttons keeps them together at the right: only the first is pushed. */
+  .act ~ .act {
+    margin-left: 0;
+  }
+
+  .act.quiet {
+    background: transparent;
+    color: var(--text-muted);
+  }
+
   .act.small {
     align-self: center;
     padding: 1px 8px;
@@ -630,12 +763,35 @@
     text-overflow: ellipsis;
   }
 
+  /* A terminal card's context line (project · agent · host): under the name, quieter than the activity line. */
+  .ctx {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    opacity: 0.85;
+  }
+
+  /* The host, said only when it tells the user something: once, compact, by its alias. */
+  .host-chip {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    font-size: 0.92em;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
   .age {
     flex: none;
     margin-left: auto;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+
+  .l1 :global(.count-mark) { margin: -1px 0 -1px auto; }
+  .l1 :global(.count-mark + .age) { margin-left: 0; }
 
   .host-line {
     color: var(--text-muted);
@@ -667,5 +823,18 @@
 
   .zero-sub {
     max-width: 24ch;
+  }
+
+  /* The question itself, under the card's state line: two lines at most, in the body text colour. */
+  .ask {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin-top: 2px;
+    font-size: var(--fs-meta);
+    line-height: 1.4;
+    color: var(--text-primary);
   }
 </style>

@@ -1,14 +1,27 @@
 ---
 name: beagleterm-notices
-description: Post status updates, finished reports, direct answers, "your action needed" and questions with options to the project's notice queue in the BeagleTerm window, where the user sees them per project instead of losing them in a terminal's scrollback, and answers a question in place with the answer coming straight back to you - with the notice_post, notice_wait and notice_list MCP tools or beaglectl notice post|list|withdraw|wait. Use when you finish or make progress on long work, answer something the user asked, produce a report, need the user to do something (approve, sign in, look at a failure), or need them to decide anything - a decision is posted as a question with options, never as a report, and several go to interview_ask.
+description: Tell the user things that must not scroll away - "done", "blocked", "needs you", progress, a finished report or test summary, a direct answer - and ask one decision as a question with options they answer in place, all posted to the project's notice queue in the BeagleTerm window, which shows in the Inbox, on the phone and as attention, with the answer coming straight back to you - notice_post, notice_wait and notice_list MCP tools or beaglectl notice post|list|withdraw|wait and beaglectl ask. Use when you are about to report back, summarize results, say you finished or are waiting for the user, ask whether to proceed or which option to take, or need them to sign in, approve or look at a failure - instead of writing it only in your terminal. Several decisions go to interview_ask.
 ---
 
 # Notices
 
-Your terminal's output scrolls away, and the user is often looking at another terminal or another
-desktop. A notice is posted to the project's notice queue in the BeagleTerm window, listed per
-project with who posted it and whether the user has read it. Post there whatever the user must not
-miss; keep writing your normal output too.
+Your terminal's output scrolls away, and the user is often looking at another terminal, another
+desktop or their phone. A notice is posted to the project's notice queue in the BeagleTerm window,
+listed per project with who posted it and whether the user has read it, and raised in the Inbox and
+as attention. Post there whatever the user must not miss; keep writing your normal output too.
+
+## Instead of printing
+
+| Instead of ending your turn with... | Post |
+|---|---|
+| "Done - all 412 tests pass." | `notice_post {key: "gate", title: "Gate green", summary: "412 passed in 3m."}` |
+| "Should I also update the docs? (y/n)" | `notice_post {title: "Update the docs too?", question: {options: [{id: "yes", label: "Yes"}, {id: "no", label: "No"}], recommended: "yes"}, wait_seconds: 600}` |
+| "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
+| a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` (or `html`) |
+| "Decide: 1. ... 2. ... 3. ..." | `interview_ask`, one card per decision (beagleterm-interview) |
+
+Tables, charts and progress you keep updating go to a surface (beagleterm-surfaces); a file to
+look at goes to the editor (beagleterm-window).
 
 You are the terminal you run in (the daemon knows it from `BEAGLE_PROCESS_TOKEN`; outside a
 BeagleTerm terminal you cannot post). The project is the one your working directory is in, unless
@@ -81,29 +94,18 @@ One decision with options, previews when it is visual:
         {id: "inbox", label: "Inbox only", detail: "Quieter; easy to miss while in a terminal"}],
       recommended: "bar"}, wait_seconds: 600}
 
-## What to post
+## Kinds, severity, the queue row
 
-- **update** (the default): progress and results of long work, a build or test verdict - news that
-  needs nothing from the user.
-- **answer**: a direct reply to a question the user asked you.
-- **action**: the user must do something - approve, sign in, choose, fix a credential. Add buttons,
-  or a `question` with options; never only words.
-
-Severity is `info` (default), `warning` or `error`. A category names the source, `<tool>.<kind>`
-lowercase (`ci.build`, `kw.verify`).
+Kind `update` (the default) is news, `answer` a direct reply to something the user asked, `action`
+something the user must do (add buttons or a `question`, never only words). Severity is `info`
+(default), `warning` or `error`; a category names the source, `<tool>.<kind>` lowercase (`ci.e2e`).
+The queue and the Inbox show only a row - kind, `title`, who, when - and the `summary` under it (one
+line, up to 200 characters); the user clicks it to read the body in a column beside the terminals.
+A notice the user has read leaves the list (it is kept, under "Earlier"); a question, or an `action`
+not yet acted on, stays there until it is answered, dismissed or withdrawn.
 
     notice_post {kind: "answer", title: "Why the deploy failed", body: "The lock on the host was ..."}
-    notice_post {kind: "update", key: "e2e", title: "E2E 3/8 batches green", category: "ci.e2e"}
-
-## Title and summary: what the queue shows
-
-The queue in the window's narrow rail and the Inbox never show the body - only a TL;DR row: the
-kind, the `title`, who and when. The user clicks it to read the whole notice in a column beside the
-terminals. So make the title say what happened, and when one line is not enough give a `summary`
-(`--summary`): one line, up to 200 characters, shown under the title in the row. Without a summary
-the row shows the title alone.
-
-    notice_post {title: "Gate green", summary: "4012 passed; two known build3 network flakes skipped.", body: "..."}
+    notice_post {title: "Gate green", summary: "4012 passed; two known network flakes skipped.", category: "ci.e2e"}
 
 ## A status that updates in place
 
@@ -112,6 +114,23 @@ so a running status stays one line in the queue:
 
     beaglectl notice post --key build --title "Build: compiling (2/5)"
     beaglectl notice post --key build --title "Build: green" --body "All 4012 tests passed."
+
+## A glanceable value on the status bar
+
+A number or state the user glances at, not reads - spend, quota, a watched build, a queue depth - goes on
+the window's status bar instead of the queue. One short line (cut at 80 characters), replaced in place
+by setting the same key again, as often as every few seconds; no Inbox entry, no attention:
+
+    beaglectl status set usage '$3.20 today' --title 'Claude $2.10, Codex $1.10' --tone ok
+    beaglectl status set build 'web: 2 failing' --tone bad --click 'tman gate'
+    beaglectl status clear usage
+    beaglectl status list --json
+
+MCP: `status_set`, `status_clear`, `status_list`. The item is your terminal's and goes when your
+terminal ends. `--click` is a command run in a new terminal on your host when the user clicks the item;
+without it a click brings your terminal forward. A watch loop is fine:
+`while :; do beaglectl status set usage "$(ai-usage)"; sleep 10; done`. Anything the user must act on is
+still a notice or a question.
 
 ## A full report
 
@@ -181,8 +200,7 @@ option ids one per line, then an empty line and the user's own words. Exit 0 ans
     beaglectl ask --title "Release notes?" --text           # prints only their words
     beaglectl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
 
-Nothing is preselected: the user always makes the choice, and `--default` is only shown ("if you do
-not answer within 10 minutes, deploy will use: No") and printed back to you on expiry. For several
+Nothing is preselected; `--default` is only shown and printed back to you on expiry. For several
 questions in one round, pipe the round's JSON to `beaglectl ask --json`.
 
 `beaglectl notice post` with a question below does the same through the protocol when it uses no
@@ -206,35 +224,42 @@ With MCP, pass `question` and wait in the same call, or later with `notice_wait`
 
 An option can carry a preview drawn inside its card, side by side with the others - `preview`
 (static HTML: a mockup, a diagram) or `previewMarkdown` (code, a sample), up to 16384 characters each.
-Use it whenever the choice is between things the user would rather see than read about:
-
-    notice_post {title: "Where should questions show?", question: {options: [
-                   {id: "bar", label: "Top bar", preview: "<div style='...'>? 3 questions</div>"},
-                   {id: "inbox", label: "Inbox only", preview: "<div style='...'>Inbox (3)</div>"}],
-                 recommended: "bar"}, wait_seconds: 600}
+Use it whenever the choice is between things the user would rather see than read about (the
+example under "Formatting" above).
 
 A question with previews is always posted as a notice (the protocol round has no previews).
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
 the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
-`notice_post` asks a plain question (a title, an optional body and key, and `question`, with no
-project, severity, category, summary, html or actions) through the Program Question Protocol, exactly
-as `beaglectl notice post` does: the reply's `notice.id` is then the round's `q_…` (the round itself
-is under `round`), `notice_wait` waits on it the same way, and the answer has the same shape with
-`via: "question"`. Anything else, or a terminal without the protocol, posts a notice as before.
+A plain question (no project, severity, category, summary, html or actions) goes through the
+Program Question Protocol where the terminal offers it: its id is then the round's `q_…`, and
+`notice_wait` takes it the same way (`via: "question"`).
 
-A kind-`action` notice with no question and no buttons still counts as a question: it gets a reply
-box, only the reply resolves it (typing into your terminal does not), and the reply comes back to
-`notice_wait` and to your mailbox (`message_read`, from "user (notice reply)"). It is the fallback,
-not a shape to choose - the `notice_post` reply carries a `hint` saying so. One decision: give
-`question.options`. A list of decisions: `interview_ask` (beagleterm-interview); its rounds are posts
-in one thread, answered the same way.
+A kind-`action` notice with no question and no buttons can only be answered in free text (to
+`notice_wait` and your mailbox); an `update` whose title or summary ends in a question asks
+something the user cannot answer in place. The reply's `hint` says so for both: repost with
+`question.options`, or several decisions as `interview_ask`.
+
+## Keep the queue true
+
+A notice is a promise like a status record: the user acts on what it says. Keep it current.
+
+- A running status gets a `key`, and you post the same key again when it changes: "Build:
+  compiling", then "Build: green" or "Build: 2 failures". Never leave "compiling" up after the
+  build ended.
+- Take back what no longer holds: `beaglectl notice withdraw --key <key>` for a status or a question that
+  events overtook (the work was cancelled, you found the answer, the user answered in the terminal).
+- A question you need answered before you can go on: post it with `wait_seconds` (or wait with
+  `notice_wait`). While you wait, your terminal shows needs-input. A question left only in your
+  reply text, with background work still running, reads as "working in background", and the user
+  cannot tell you are waiting for them.
 
 ## Read and take back
 
     beaglectl notice list                      # this project: when, kind, title, from, read/unread
     beaglectl notice list --all --unread --json
     beaglectl notice withdraw --key build      # or --id; only your own notices
+                                               # --key finds it in this project or the host's queue
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a

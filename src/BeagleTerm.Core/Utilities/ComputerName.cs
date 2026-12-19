@@ -7,8 +7,8 @@ namespace BeagleTerm.Utilities;
 /// What a computer is called — the one rule for the name a person sees for a host.
 ///
 /// <para>
-/// The same machine used to be printed as <c>100.69.135.95</c> in a command block, as
-/// <c>beagle@100.69.135.95</c> in the status bar and as <c>beagle-inspiron</c> in the fleet panel,
+/// The same machine used to be printed as <c>100.64.0.12</c> in a command block, as
+/// <c>beagle@100.64.0.12</c> in the status bar and as <c>basehub</c> in the fleet panel,
 /// because each surface showed whatever address the connection was made with. A computer's name is
 /// the one it reports for itself: every daemon answers <c>health</c> and <c>sm.connect</c> with
 /// <see cref="Current"/> (<c>hostName</c>), and the GUI turns that, with the connection's config,
@@ -22,7 +22,7 @@ public static class ComputerName
     private static readonly Lazy<string> CurrentName = new(Resolve);
 
     /// <summary>
-    /// This computer's name: the DNS host name's first label (<c>beagle-ab</c>, in the case it was
+    /// This computer's name: the DNS host name's first label (<c>basebox</c>, in the case it was
     /// given — <see cref="Environment.MachineName"/> is the upper-cased NetBIOS name on Windows),
     /// else the machine name. Never empty.
     /// </summary>
@@ -30,7 +30,7 @@ public static class ComputerName
 
     /// <summary>
     /// A reported host name as a person reads it: trimmed, its domain dropped
-    /// (<c>build3.tailnet.ts.net</c> → <c>build3</c>). An address is kept whole — it is not a name
+    /// (<c>buildhost3.tailnet.ts.net</c> → <c>buildhost3</c>). An address is kept whole — it is not a name
     /// with a domain — and blank, <c>localhost</c> and over-long input are no name at all (null).
     /// </summary>
     public static string? Normalize(string? reported)

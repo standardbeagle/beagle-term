@@ -9,6 +9,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import { askingPostsOf, markerText } from '$lib/utils/post-placement';
   import { openPostInColumn } from '$lib/utils/post-open';
+  import MarkIcon from '../marks/MarkIcon.svelte';
 
   interface Props {
     /** The daemon process ids this terminal is (its posts' owners). */
@@ -43,7 +44,7 @@
       if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
     }}
   >
-    <span class="dot" aria-hidden="true"></span>{markerText(asking.length)}
+    <span class="icon"><MarkIcon kind="question" size={11} /></span>{markerText(asking.length)}
   </button>
 {/if}
 
@@ -68,11 +69,9 @@
   .post-marker.compact {
     padding: 0 6px;
   }
-  .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent-yellow);
+  .icon {
+    --mark-cut: var(--bg-primary);
     flex: none;
+    color: var(--st-needs);
   }
 </style>

@@ -1,6 +1,6 @@
 ---
 name: beagleterm-surfaces
-description: Show the user something richer than terminal text beside your BeagleTerm terminal - a pinned progress note, a plan to approve, a table, a chart, a form, or a full HTML page - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools or beaglectl surface; publish a live table, list or chart a tool keeps up to date (widget_publish, widget_remove, beaglectl widget publish); and the ready-made apps beaglectl docs (review a plan, verdict written back) and beaglectl top (terminals' CPU, memory, project, branch, ports). Use when asking for approval or a choice, showing results as a table or chart, keeping a status note visible, getting a plan reviewed, or checking what dev processes and servers are running.
+description: Show the user something richer than terminal text beside your BeagleTerm terminal - test results or a report as a table, a chart, progress over time, a pinned status note, a plan or diff summary to approve, a form, or a full HTML page or dashboard - and get their answer back, with the note_pin, surface_post, surface_update, surface_close, surface_ask and surface_wait_event MCP tools or beaglectl surface; a live table, list or chart a tool keeps up to date (widget_publish, beaglectl widget publish); and the ready-made apps beaglectl docs (review a plan) and beaglectl top (terminals' CPU, memory, ports). Use when you are about to print a markdown table, summarize results, show the user a plan, report progress on long work, render a dashboard, or ask for approval of a document - instead of a wall of markdown in the terminal - or to see what dev processes and servers are running.
 ---
 
 # Surfaces
@@ -15,6 +15,20 @@ ages out (BeagleTerm keeps at most 64 of them, for a day). Nothing you post runs
 every action needs the user to press it, and only the window can press it — another terminal
 cannot answer your question for the user, or post, update or close your surfaces.
 
+## Instead of printing
+
+| Instead of printing... | Post |
+|---|---|
+| a markdown table of test results | `surface_post {id: "tests", kind: "table", data: {columns: [...], rows: [...]}}`, then `surface_update` as runs finish |
+| "Step 3/5 done..." every few minutes | `note_pin {markdown: "**3/5** suites green"}`, called again to update |
+| timings or sizes over several runs | `surface_post {id: "timings", kind: "chart", data: {type: "line", series: [...]}}` |
+| "Here's the plan - OK to go ahead?" | `surface_ask {title: "Ship the migration?", markdown: plan}` (Approve / Request changes) |
+| a long HTML-worthy report or dashboard | `surface_post {id: "report", kind: "frame", data: {html}}`, or `notice_post` with `html` (beagleterm-notices) |
+| a written report or findings (sections, tables, lists) | `surface_post {id: "report", kind: "markdown", data: {markdown}}`; see "Write a report" below |
+
+A one-off "done" or a single decision is a notice (beagleterm-notices); several decisions are an
+interview (beagleterm-interview).
+
 ## Keep a status visible
 
 `note_pin` pins a short markdown note above your output, collapsed to one line:
@@ -25,12 +39,8 @@ Call it again to update it. Use a different `id` for a second note.
 
 ## Ask and wait for the answer
 
-Pick the shape by what you ask. A document to review or approve (a plan, a diff summary) or a form
-to fill: `surface_ask`. One decision between options: `notice_post` with `question.options`
-(beagleterm-notices), whose cards carry a recommendation, a consequence and a preview each. Several
-decisions: `interview_ask` (beagleterm-interview), one card per decision. Whatever the shape, the
-title is the question itself (under ~80 characters), the recommended choice comes first, and a
-"Decide" list in a markdown body is never the question - the user cannot answer it in place.
+`surface_ask` is for a document to review or approve (a plan, a diff summary) or a form to fill.
+The title is the question itself (under ~80 characters), the recommended choice first.
 
 `surface_ask` posts the question, waits up to `wait_seconds` (default and max 600), and returns
 `{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`.
@@ -78,6 +88,24 @@ the answer reaches you the same way. The `data` shape depends on the kind:
 
 `surface_update {id, data?, title?, state?: fresh or stale, actions?}` changes only what you pass. Mark
 results `stale` while you recompute rather than deleting them.
+
+## Write a report
+
+A `markdown` surface is set as a document: a proportional font at a readable line length, real
+tables with borders and wrapping cells, lists as lists, code in mono. It only looks that way if the
+markdown says what it is. Write it for that:
+
+- **Tables are markdown tables** (`| a | b |` with a `|---|---|` row), one fact per cell. Never
+  space-align columns, and never put a table in a fenced code block: both render as monospace text
+  that runs off the side of the pane.
+- **Short sections under `##` headings**, two to four sentences a paragraph.
+- **A list is a bulleted list.** "Merged: #251 (x), #252 (y), #253 (z)" is a list of three; write it
+  as three bullets.
+- **Keep table cells short.** A cell that needs a paragraph belongs in a bullet under the table.
+- Code spans and fenced blocks are for commands, paths and output only.
+
+Update a report in place with `surface_update {id, data: {markdown}}`; posting a new id makes a
+second copy.
 
 ## Publish a live widget (a tool's table, kept up to date)
 

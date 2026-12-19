@@ -140,6 +140,22 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
       .toBe('e2e-hub 1/1 agents · buildhost3 unreachable · basebox-win 1 running · 2 waiting');
   });
 
+  it("draws each machine's free disk and the daemon's disk alert, and nothing where the disk is unknown", async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: daemonSnapshot() });
+    render();
+    await settle();
+    const disk = q('[data-host="desk"] [data-row="e2e-hub"] [data-testid="host-row-disk"]');
+    expect(disk.textContent?.trim()).toBe('C:\\ 2.9 GB free');
+    expect(disk.dataset.level).toBe('error');
+    const icon = q('[data-host="desk"] [data-row="e2e-hub"] [data-testid="host-indicator"][data-kind="disk"]');
+    expect(icon.dataset.level).toBe('error');
+    expect(icon.getAttribute('aria-label')).toBe('Low drive space: C:\\ 2.9 GB free (0.6%)');
+    // Unknown is not drawn as fine: no figure, no icon.
+    expect(host!.querySelector('[data-row="desk-wsl"] [data-testid="host-row-disk"]')).toBeNull();
+    expect(host!.querySelector('[data-host="buildhost3"] [data-testid="host-row-disk"]')).toBeNull();
+    expect(host!.querySelector('[data-host="buildhost3"] [data-testid="host-indicator"][data-kind="disk"]')).toBeNull();
+  });
+
   it('draws the cores bar from capacity, booked, the user reserve and unattributed load, and a slots bar', async () => {
     answers['fleet:allocation'] = async () => ({ ok: true, value: daemonSnapshot() });
     render();

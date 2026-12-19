@@ -173,12 +173,13 @@ test.describe('two /acp chats on one desktop', () => {
       await expect(shownChats(page)).toHaveCount(0, { timeout: 5_000 });
       await expect(agentCards(page), 'a docked chat has no dock card').toHaveCount(1, { timeout: 5_000 });
       await expect(agentTabs(page), 'docking removed the taskbar tab').toHaveCount(1);
+      // A click on the card undocks it: in front, with the keyboard, and off the dock — so only B
+      // is docked for the reload. (There is no "look without undocking"; double-click is gone.)
       await agentCards(page).click();
       await expect(shownMessages(page)).toContainText(markerA, { timeout: 5_000 });
       await expect(shownInput(page)).toBeFocused({ timeout: 5_000 });
-      // Restore it from the dock (double-click undocks), so only B is docked for the reload.
-      await agentCards(page).dblclick();
       await expect(agentCards(page)).toHaveCount(0, { timeout: 5_000 });
+      await expect(agentTabs(page), 'undocking removed the taskbar tab').toHaveCount(1);
 
       // ── Chat B, opened beside A — never replacing it ──────────────────────────────────
       await shownInput(page).press('Escape');

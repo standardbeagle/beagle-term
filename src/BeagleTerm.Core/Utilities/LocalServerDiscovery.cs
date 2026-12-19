@@ -149,6 +149,29 @@ public static class LocalServerDiscovery
         return named ?? -1;
     }
 
+    /// <summary>
+    /// The pid the discovery entry names for <paramref name="socketPath"/>, or null when there is no readable entry or it
+    /// names another path. No liveness check: the daemon serving the socket asks this to learn whether someone else
+    /// claims its path (and then asks the socket itself who answers).
+    /// </summary>
+    public static int? NamedPid(string socketPath)
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return null;
+            var parts = File.ReadAllText(FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length >= 2
+                   && string.Equals(parts[0].Trim(), socketPath, StringComparison.OrdinalIgnoreCase)
+                   && int.TryParse(parts[1].Trim(), out var pid)
+                ? pid
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Removes the discovery file (called on the server's clean shutdown). Best-effort.</summary>
     public static void Clear()
     {
@@ -189,8 +212,14 @@ public static class LocalServerDiscovery
 
     /// <summary>A live local daemon found in some runtime namespace.</summary>
     /// <param name="Namespace">Runtime directory it was discovered in.</param>
+    /// <param name="Endpoint">The daemon that SERVES the namespace's socket: the one a connect, a stop or an upgrade reaches.</param>
     /// <param name="InfoPath">The discovery file it was read from (its NAME is derived, not fixed).</param>
-    public sealed record Discovered(string Namespace, Endpoint Endpoint, string InfoPath);
+    /// <param name="Unreachable">
+    /// A live daemon the entry named that does NOT serve the socket (another one answers on it): two daemons for one
+    /// instance. Nothing sent to the socket reaches it, so it can be neither upgraded nor asked to stop; it is reported,
+    /// never acted on in the serving daemon's name.
+    /// </param>
+    public sealed record Discovered(string Namespace, Endpoint Endpoint, string InfoPath, Endpoint? Unreachable = null);
 
     /// <summary>
     /// Finds every live local daemon reachable from this machine's runtime directories.
@@ -220,7 +249,13 @@ public static class LocalServerDiscovery
                     if (!File.Exists(info)) continue;
                     if (ReadLiveFrom(info) is { } endpoint)
                     {
-                        hit = new Discovered(dir, endpoint, info);
+                        // The socket is the authority on who serves it. The entry can name a daemon that no longer does:
+                        // its socket file was removed under it, a second daemon bound the path, and the two rewrite the
+                        // entry over each other. Acting on the entry then sends the request to whoever answers (an
+                        // upgrade of the wrong daemon, reported as the right one) and kills the one it named.
+                        hit = AskSocket(endpoint.SocketPath) is { } answered && answered.Pid != endpoint.Pid
+                            ? new Discovered(dir, answered, info, Unreachable: endpoint)
+                            : new Discovered(dir, endpoint, info);
                         break;
                     }
                 }
@@ -297,8 +332,11 @@ public static class LocalServerDiscovery
     {
         var stopped = new List<Stopped>();
 
-        foreach (var (ns, endpoint, infoPath) in FindAll(allInstances))
+        foreach (var (ns, endpoint, infoPath, unreachable) in FindAll(allInstances))
         {
+            if (unreachable is not null && (onlyPids is null || onlyPids.Contains(unreachable.Pid)))
+                log?.Invoke($"pid {unreachable.Pid} is a session daemon of {ns} that no longer serves its socket " +
+                    $"(pid {endpoint.Pid} does): nothing sent to the socket reaches it, so it is not stopped from here");
             if (onlyPids is not null && !onlyPids.Contains(endpoint.Pid)) continue;
 
             var (didStop, graceful) = Stop(endpoint, reason, log, immediately, grace);

@@ -191,7 +191,7 @@ public sealed class WorktrackSourceTests
     public async Task Claim_HeldBySomeoneElse_IsTaken()
     {
         _wt.Add("T1", "Fix login");
-        _wt.Tasks["T1"].Holder = "drain@build3#s:ffff";
+        _wt.Tasks["T1"].Holder = "drain@buildhost3#s:ffff";
 
         var taken = Assert.IsType<SourceClaim.Taken>(await _source.ClaimAsync(Config(), "T1", Holder, CancellationToken.None));
         Assert.Equal("someone else holds it", taken.Why);

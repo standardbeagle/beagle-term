@@ -21,19 +21,6 @@ on:
       - ".tman.kdl"
       - ".github/workflows/fast-checks.yml"
   pull_request:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "third_party/XTerm.NET/**"
-      - "scripts/**"
-      - "tools/lint/**"
-      - "Directory.Build.props"
-      - "Directory.Build.targets"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "nuget.config"
-      - ".tman.kdl"
-      - ".github/workflows/fast-checks.yml"
   workflow_dispatch:
 
 permissions:
@@ -47,11 +34,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
+  # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
+  # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
+  # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  changes:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/fast-checks.yml'; do
+                case "$f" in $p) relevant=true ;; esac
+              done
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "checks needed: $relevant"
+
   frontend:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
     # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
     # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
-    # So this job has no runner at all while build3-1/build3-2 are offline: it queues, never fails,
+    # So this job has no runner at all while buildhost3-1/buildhost3-2 are offline: it queues, never fails,
     # and a pull request merges without it (both were OOM-killed on 2026-12-06 and systemd did not
     # restart them). Nothing that must block a merge may live only here.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
@@ -83,7 +105,7 @@ jobs:
 
       # `vite build` is the only thing that runs vite.config.ts's bundle checks (one self-contained
       # service worker, among others). e2e.yml's smoke job runs it too, on the Windows runners, so a
-      # broken build still fails a pull request when build3's runners are down.
+      # broken build still fails a pull request when buildhost3's runners are down.
       - name: Production build
         run: pnpm --dir src/BeagleTerm.Frontend build
 
@@ -92,3 +114,27 @@ jobs:
         run: |
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
+
+  # The one-line installers (scripts/install.sh, install-beaglectl.sh) against a fake curl, the install
+  # links in the docs, and the E2E spec platform manifest, offline. Seconds; no network, no build.
+  installers:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: POSIX sh syntax
+        run: for s in scripts/install.sh scripts/install-beaglectl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
+      - name: install.sh
+        run: bash scripts/tests/install.test.sh
+      - name: install-beaglectl.sh
+        run: bash scripts/tests/install-beaglectl.test.sh
+      - name: push-windows.sh target lock
+        run: bash scripts/tests/push-windows-lock.test.sh
+      - name: Install links in the docs
+        run: bash scripts/check-install-links.sh
+      # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:
+      # bt-e2e sends each tier to its machines by this file. Node only, no install.
+      - name: E2E spec platforms
+        run: node tests/playwright/scripts/check-e2e-platforms.mjs

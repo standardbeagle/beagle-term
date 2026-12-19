@@ -23,7 +23,9 @@ const h = vi.hoisted(() => ({
 vi.mock('$lib/stores/process-activity.svelte', () => ({
   processActivity: {
     get: (id: string) => h.activity.get(id),
-    notification: (id: string) => h.notices.get(id)
+    notification: (id: string) => h.notices.get(id),
+    nameOf: () => undefined,
+    placeOf: () => undefined
   }
 }));
 vi.mock('$lib/stores/process-preview.svelte', () => ({

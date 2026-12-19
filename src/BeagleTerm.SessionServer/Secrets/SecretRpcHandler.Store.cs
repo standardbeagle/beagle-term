@@ -90,7 +90,7 @@ internal sealed partial class SecretRpcHandler
                 await BadAsync(client, request, ex.Message, ct);
                 return;
             }
-            LendToSelf();
+            VaultChanged();
             await client.ReplyAsync(request, new { stored = items.Select(i => i.Name), replaced = existing, via = "vault" }, ct);
             return;
         }

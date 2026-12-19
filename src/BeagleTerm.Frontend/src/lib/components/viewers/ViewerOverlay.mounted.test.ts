@@ -37,6 +37,12 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { activeSessionId: 'ACTIVE-TAB-SESSION' }
 }));
 
+// Where a viewer looked, as a person names the host: the session it read through, else its recorded host.
+vi.mock('$lib/stores/viewer-host-lookup', () => ({
+  viewerHostLabel: (sessionId: string | null, host?: { uri: string } | null) =>
+    sessionId === 'owner-sm' ? 'buildhub' : host?.uri === 'workspace://me@buildhub' ? 'buildhub (recorded)' : 'tablet'
+}));
+
 import ViewerOverlay from './ViewerOverlay.svelte';
 import TreeViewer from './TreeViewer.svelte';
 import { HANG_MS } from '../../../test-setup/test-timeouts';
@@ -345,7 +351,7 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: 'nope.md', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
     expect(onResolvedPath).not.toHaveBeenCalled();
   });
 
@@ -357,7 +363,31 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: '/srv/gone.txt', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
+  });
+
+  it('a not-found names the host it looked on: this machine for no session, else the recorded host', async () => {
+    // The bug this pins: a file opened from a remote folder was read on the window's own machine
+    // and said only "File not found", which a missing file says too.
+    let el = mountIn(ViewerOverlay as never, {
+      filePath: '/home/u/shot.png', sessionId: null, cache: null, onCacheChange, onClose
+    });
+    await settle();
+    let { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/home/u/shot.png', exists: false, error: 'File not found', correlationId });
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Not found on tablet');
+    destroy(); host.remove(); mockSend.mockReset();
+
+    el = mountIn(ViewerOverlay as never, {
+      filePath: '/home/u/shot.png', sessionId: 'not-live', host: { kind: 'workspace', uri: 'workspace://me@buildhub' },
+      cache: null, onCacheChange, onClose
+    });
+    await settle();
+    ({ correlationId } = sentRequest('view:open'));
+    deliver('view:info', { path: '/home/u/shot.png', exists: false, error: 'Permission denied', correlationId });
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Permission denied (on buildhub (recorded))');
   });
 });
 
@@ -484,5 +514,117 @@ describe('TreeViewer (mounted)', () => {
     deliver('view:fileContent', { path: '/srv/data.json', content: '{"a":1}', correlationId: req.correlationId });
     await settle();
     expect(el.textContent).toContain('a');
+  });
+});
+
+/**
+ * A viewer shown as a pane beside the terminal (a `viewer` desktop process): the user keeps typing
+ * to the terminal while a video plays, so Escape is not the panel's, a click beside it closes
+ * nothing, and Close ends the panel.
+ */
+describe('ViewerOverlay as a panel', () => {
+  const onClose = vi.fn();
+  const onCacheChange = vi.fn();
+  beforeEach(() => { onClose.mockReset(); onCacheChange.mockReset(); });
+
+  async function openVideo(props: Record<string, unknown>) {
+    const el = mountIn(ViewerOverlay as never, {
+      filePath: 'clips/take1.mp4', sessionId: 'owner-sm', cache: null, onCacheChange, onClose, ...props
+    });
+    await settle();
+    const { correlationId } = sentRequest('view:open');
+    deliver('view:info', {
+      path: '/srv/clips/take1.mp4', exists: true, viewerType: 'media', mimeType: 'video/mp4', correlationId,
+      fileUrl: 'http://127.0.0.1:5555/m/tok/session-file?path=%2Fsrv%2Fclips%2Ftake1.mp4&session=owner-sm'
+    });
+    await settle();
+    return el;
+  }
+
+  it('plays the video with no scrim, and leaves Escape and a click beside it to the terminal', async () => {
+    const el = await openVideo({ panel: true });
+    const root = el.querySelector('[data-testid="viewer-panel"]') as HTMLElement;
+    expect(root).not.toBeNull();
+    expect(root.querySelector('video')).not.toBeNull();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    root.click();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('pins its row to the path the host resolved, and offers no "Open in panel" of itself', async () => {
+    const onResolvedPath = vi.fn();
+    const onPanel = vi.fn();
+    const el = await openVideo({ panel: true, onResolvedPath, onPanel });
+    expect(onResolvedPath).toHaveBeenCalledWith('/srv/clips/take1.mp4');
+    expect(el.querySelector('[data-testid="viewer-to-panel"]')).toBeNull();
+  });
+
+  it('the overlay offers "Open in panel", handing over the resolved path', async () => {
+    const onPanel = vi.fn();
+    const el = await openVideo({ onPanel });
+    (el.querySelector('[data-testid="viewer-to-panel"]') as HTMLButtonElement).click();
+    expect(onPanel).toHaveBeenCalledWith('/srv/clips/take1.mp4');
+  });
+
+  it('"Open in panel" carries on from the moment the overlay was playing, instead of starting over', async () => {
+    const onPanel = vi.fn();
+    let el = await openVideo({ onPanel });
+    const overlayVideo = el.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(overlayVideo, 'currentTime', { value: 83.7, configurable: true, writable: true });
+    Object.defineProperty(overlayVideo, 'paused', { value: false, configurable: true });
+    (el.querySelector('[data-testid="viewer-to-panel"]') as HTMLButtonElement).click();
+    expect(onPanel).toHaveBeenCalledWith('/srv/clips/take1.mp4');
+    // The overlay goes; the panel loads the file afresh in its own player.
+    destroy();
+    host.remove();
+    mockSend.mockReset();
+    el = await openVideo({ panel: true });
+    const panelVideo = el.querySelector('video') as HTMLVideoElement;
+    let seekedTo: number | undefined;
+    Object.defineProperty(panelVideo, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    const play = vi.fn().mockResolvedValue(undefined);
+    panelVideo.play = play;
+    panelVideo.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBe(83.7);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('a paused video handed to a panel lands on the same moment, still paused; the next viewer of it starts over', async () => {
+    let el = await openVideo({ onPanel: vi.fn() });
+    const overlayVideo = el.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(overlayVideo, 'currentTime', { value: 12, configurable: true, writable: true });
+    Object.defineProperty(overlayVideo, 'paused', { value: true, configurable: true });
+    (el.querySelector('[data-testid="viewer-to-panel"]') as HTMLButtonElement).click();
+    destroy(); host.remove(); mockSend.mockReset();
+
+    el = await openVideo({ panel: true });
+    let video = el.querySelector('video') as HTMLVideoElement;
+    let seekedTo: number | undefined;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    const play = vi.fn().mockResolvedValue(undefined);
+    video.play = play;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBe(12);
+    expect(play).not.toHaveBeenCalled();
+
+    // Taken once: another viewer of the same file is not resumed from it.
+    destroy(); host.remove(); mockSend.mockReset();
+    el = await openVideo({ panel: true });
+    video = el.querySelector('video') as HTMLVideoElement;
+    seekedTo = undefined;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => seekedTo ?? 0, set: (v: number) => { seekedTo = v; } });
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(seekedTo).toBeUndefined();
+  });
+
+  it('"Copy time" copies the file name and the moment playing, never typing it anywhere', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const el = await openVideo({ panel: true });
+    const video = el.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'currentTime', { value: 83.7, configurable: true });
+    (el.querySelector('[data-testid="media-copy-time"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('take1.mp4 @ 1:23'), { timeout: HANG_MS });
+    expect(mockSend.mock.calls.some((c) => String(c[0]).startsWith('pty:') || String(c[0]).startsWith('process:'))).toBe(false);
   });
 });

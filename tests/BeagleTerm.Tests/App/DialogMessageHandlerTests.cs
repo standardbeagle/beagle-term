@@ -17,7 +17,7 @@ public sealed class DialogMessageHandlerTests
         internal void SuppressWarnings() => MessageReceived?.Invoke("");
     }
 
-    private static (Func<JsonElement, Task> handle, RecordingTransport transport) Build(Func<bool, Task<string[]>>? pick)
+    private static (Func<JsonElement, Task> handle, RecordingTransport transport) Build(Func<bool, string?, Task<string[]>>? pick)
     {
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -41,7 +41,7 @@ public sealed class DialogMessageHandlerTests
     public async Task Pick_AsksForTheRightKind_AndEchoesTheRequestId(string kind, bool folders)
     {
         bool? asked = null;
-        var (handle, t) = Build(f => { asked = f; return Task.FromResult(new[] { "C:\\a.txt", "C:\\b" }); });
+        var (handle, t) = Build((f, _) => { asked = f; return Task.FromResult(new[] { "C:\\a.txt", "C:\\b" }); });
 
         await handle(Payload(new { kind, correlationId = "c1" }));
 
@@ -55,7 +55,7 @@ public sealed class DialogMessageHandlerTests
     [Fact]
     public async Task Cancel_IsAnEmptyList_NotAnError()
     {
-        var (handle, t) = Build(_ => Task.FromResult(Array.Empty<string>()));
+        var (handle, t) = Build((_, _) => Task.FromResult(Array.Empty<string>()));
         await handle(Payload(new { kind = "files", correlationId = "c2" }));
         var p = Last(t, out var type);
         Assert.Equal("dialog:pick:result", type);
@@ -76,7 +76,7 @@ public sealed class DialogMessageHandlerTests
     [Fact]
     public async Task APickerThatThrows_RepliesAFixedMessage()
     {
-        var (handle, t) = Build(_ => throw new InvalidOperationException("secret internals"));
+        var (handle, t) = Build((_, _) => throw new InvalidOperationException("secret internals"));
         await handle(Payload(new { kind = "files", correlationId = "c4" }));
         var p = Last(t, out _);
         Assert.Equal(DialogMessageHandler.FailedMessage, p.GetProperty("error").GetString());

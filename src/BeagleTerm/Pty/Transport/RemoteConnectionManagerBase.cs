@@ -156,9 +156,54 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>A new connection for <paramref name="key"/>, carrying this manager's <see cref="ConnectPolicy"/>.</summary>
     private TConn NewConnection(string key, TConfig config)
     {
+        SetupWatch.Stop(key); // this connect asks the same question, and answers it
+        _configs[key] = config;
         var connection = CreateConnection(key, config);
         connection.ConnectPolicy = ConnectPolicy;
         return connection;
+    }
+
+    // ---- hosts waiting for something to be installed ------------------------------------------------
+
+    private readonly ConcurrentDictionary<string, TConfig> _configs = new(StringComparer.Ordinal);
+    private HostSetupWatch? _setupWatch;
+
+    private HostSetupWatch SetupWatch => LazyInitializer.EnsureInitialized(ref _setupWatch, () => new HostSetupWatch(
+        AskHostSetupAsync, key => HostSetupResolved?.Invoke(this, key), () => BackoffTime,
+        m => App.DiagnosticLog.Log($"[{LogPrefix}] {m}")));
+
+    /// <inheritdoc cref="ISessionBridgeManager.HostSetupResolved"/>
+    public event EventHandler<string>? HostSetupResolved;
+
+    /// <summary>Test seam: whether <paramref name="key"/> is being asked about.</summary>
+    internal bool IsWatchingSetup(string key) => _setupWatch?.IsWatching(key) == true;
+
+    /// <summary>Starts the watch when <paramref name="ex"/> says the host lacks something. An attach-only manager has its own caller's retries.</summary>
+    private void WatchSetup(string key, Exception? ex)
+    {
+        if (ex is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded } failure
+            // No install turns a Windows computer into a Linux one: nothing to wait for.
+            && failure.Setup?.Kind != HostSetupKind.WindowsHost
+            && ConnectPolicy == RemoteConnectPolicy.Full && !IsDisposed && !IsDetachedByUser(key))
+            SetupWatch.Start(key);
+    }
+
+    private async Task<Exception?> AskHostSetupAsync(string key, CancellationToken ct)
+    {
+        if (IsDetachedByUser(key) || IsDisposed) { _setupWatch?.Stop(key); throw new OperationCanceledException(); }
+        if (!_configs.TryGetValue(key, out var config)) throw new OperationCanceledException();
+        var connection = CreateConnection(key, config);
+        connection.ConnectPolicy = RemoteConnectPolicy.AttachOnly;
+        connection.Disconnected -= OnConnectionDisconnected; // never published: its end is nobody's reconnect
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(ConnectTimeout);
+        try
+        {
+            await BootstrapAsync(connection, budget.Token, null).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { return ex; }
+        finally { connection.Dispose(); }
     }
 
     /// <summary>The confirmer a new connection is given: the assigned one, else refuse.</summary>
@@ -254,7 +299,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             },
             Confirmer: EffectiveReplacementConfirmer,
             Status: (phase, detail) => RaiseLiveUpgradeStatus(key, phase, notice, detail),
-            Log: Log);
+            Log: Log)
+        {
+            WaitForChats = (askAfter, ct) => WaitForChatsAsync(key, askAfter, ct),
+            CancelPlan = async ct =>
+            {
+                if (Connections.TryGetValue(key, out var current))
+                    await current.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, ct).ConfigureAwait(false);
+            },
+        };
         _ = Task.Run(async () =>
         {
             try { await AutoLiveUpgrade.RunAsync(steps, _disposeCts.Token).ConfigureAwait(false); }
@@ -262,6 +315,33 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             catch (Exception ex) { Log($"{key}: the automatic upgrade failed: {ex.Message}"); }
             finally { _autoUpgrades.TryRemove(key, out _); }
         });
+    }
+
+    /// <summary>
+    /// An automatic upgrade waiting for working chats (<see cref="AutoLiveUpgradeSteps.WaitForChats"/>): the daemon's
+    /// until-idle live plan, registered as this key's idle wait so "Upgrade now" (<see cref="ReplaceOlderServer"/>) tells
+    /// the daemon to proceed and the window's Cancel ends it — the same controls as a when-idle replace the user chose.
+    /// It replaces nothing itself: the automatic upgrade does, after checking again what it would cut.
+    /// </summary>
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, TimeSpan askAfter, CancellationToken ct)
+    {
+        if (!Connections.TryGetValue(key, out var attached)) return ShutdownNegotiation.IdleWaitOutcome.Abandoned;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        // A replace the user already chose is waiting on this host: it decides, not this.
+        if (!_idleWaits.TryAdd(key, cts)) { cts.Dispose(); return ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
+        try
+        {
+            return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
+                "upgrading to a newer build when its agent chats finish their turns", null,
+                m => Console.Error.WriteLine($"[{LogPrefix}] {key}: {m}"), cts.Token,
+                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter).ConfigureAwait(false);
+        }
+        finally
+        {
+            _idleWaits.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+            // A Cancel that took it out of the map first cancels a disposed source, which it tolerates.
+            cts.Dispose();
+        }
     }
 
     private sealed class ApprovedVersionReplacement(Utilities.IServerReplacementConfirmer inner)
@@ -278,6 +358,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             => context.Question == Utilities.ServerReplacementQuestion.VersionMismatch
                 ? Task.FromResult(Utilities.ServerReplacementAnswer.Approved)
                 : inner.AskReplaceAsync(connectionKey, context, ct);
+
+        public void ReplacementPerformed(string connectionKey, Utilities.ServerReplacementQuestion question)
+            => inner.ReplacementPerformed(connectionKey, question);
     }
 
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerReplacing"/>
@@ -628,8 +711,40 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// </summary>
     public virtual bool TriggerReconnect(string connectionKey)
     {
+        ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
         return false;
+    }
+
+    /// <summary>
+    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not reconnected. A connect to
+    /// one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>) until
+    /// <see cref="TriggerReconnect"/> lifts it.
+    ///
+    /// <para>
+    /// Disconnect used to cancel the connect and the reconnect loop and stop there, so the very next
+    /// <c>GetOrCreateAsync</c> for the key connected again. Something always made one: a tab's
+    /// rebind after its daemon went away, a command's session-manager-gone retry, an
+    /// <c>sm:connect</c> already in flight when the user clicked. With another window replacing the
+    /// host's daemon every few seconds, the "disconnected" host was back, redeploying, within
+    /// milliseconds of the click, and kept at it until the app was quit.
+    /// </para>
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _userDetached = new();
+
+    /// <summary>Whether the user disconnected <paramref name="connectionKey"/> and has not reconnected it.</summary>
+    public bool IsDetachedByUser(string connectionKey) => _userDetached.ContainsKey(connectionKey);
+
+    /// <summary>Lifts a user's disconnect: the key may be connected again. For the reconnect controls.</summary>
+    protected void ReleaseUserDetach(string connectionKey) => _userDetached.TryRemove(connectionKey, out _);
+
+    private void ThrowIfDetachedByUser(string key)
+    {
+        if (_userDetached.ContainsKey(key))
+            throw new ConnectionFailedException(
+                ConnectionFailureReason.DetachedByUser,
+                detail: $"Refused a connect to {key}: the user disconnected it and has not reconnected",
+                host: key);
     }
 
     /// <summary>
@@ -658,10 +773,19 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
 
+        // Held BEFORE anything is cancelled: a connect queued behind the lock, or one that wins its
+        // race with the cancel, must already find the key held (ConnectUnderLockAsync re-checks).
+        // Taken back when this manager turns out to own nothing — the resolver hands every key to
+        // every manager, and a key this manager never served is not its to hold.
+        var heldHere = _userDetached.TryAdd(connectionKey, 0);
         var owned = CancelConnect(connectionKey);
         owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
         owned |= RemoveConnection(connectionKey);
-        if (!owned) return;
+        if (!owned)
+        {
+            if (heldHere) ReleaseUserDetach(connectionKey);
+            return;
+        }
 
         // The loop it abandoned raises no state of its own, so without this the host would read
         // "reconnecting" forever with nothing reconnecting it.
@@ -1018,6 +1142,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (IsDisposed) throw new ObjectDisposedException(GetType().Name);
 
         var key = BuildKey(config);
+        ThrowIfDetachedByUser(key);
 
         // Fast path: already connected.
         if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
@@ -1075,6 +1200,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             ThrowIfReuseConflicts(connection, config);
             return connection;
         }
+        // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
+        // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
+        // "The request failed on the backend (IOException)".
+        if (failure is ConnectionFailedException classified)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
         if (failure is not null)
             throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
         return null;
@@ -1088,6 +1218,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         try
         {
+            // Queued behind the lock while the user disconnected: the hold applies to it too.
+            ThrowIfDetachedByUser(key);
+
             TConn? existing;
             // Double-check after acquiring the lock.
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
@@ -1175,6 +1308,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             catch (Exception ex) when (!ct.IsCancellationRequested && !inProgressCts.IsCancellationRequested)
             {
                 // Skip when the caller cancelled — no point diagnosing an intentional abort.
+                WatchSetup(key, ex);
                 OnBootstrapFailed(key, config, ex);
                 throw;
             }
@@ -1671,6 +1805,12 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     SettleAttempt(recorded ?? ex);
                     if (recorded is null) break;
                     lastException = recorded;
+                    // The host answered and cannot run the server: trying again in seconds changes nothing.
+                    if (recorded is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded })
+                    {
+                        WatchSetup(key, recorded);
+                        break;
+                    }
                     continue;
                 }
 
@@ -1761,7 +1901,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             // Forwarded to the frontend by EventBridge: same allowlist as a reply, so the raw
             // transport text (attach command lines, paths) stays in the log.
             RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException)));
+                key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException),
+                failureReason: (lastException as ConnectionFailedException)?.Reason,
+                setup: (lastException as ConnectionFailedException)?.Setup));
             OnReconnectFailed(key, lastException);
             if (Flows.PhaseOf(key) == ReplaceFlowPhase.Replace) Flows.Fail(key, "The host could not be reconnected after the update.");
             BridgeReconnectFailed?.Invoke(this,
@@ -1792,6 +1934,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _disposeCts.Cancel();
+        _setupWatch?.Dispose();
         OnDisposing();
 
         // Linked to the dispose token, so every loop has already been cancelled; each disposes its

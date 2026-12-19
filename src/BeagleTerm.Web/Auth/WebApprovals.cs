@@ -14,6 +14,15 @@ internal interface IConsentRelay
     /// user on the paired device <paramref name="deviceId"/>, whose authenticator just verified them.
     /// </summary>
     Task<ConsentRelayResult> AnswerAsync(string ownerProcessId, string consentId, bool allow, string deviceId, CancellationToken ct);
+
+    /// <summary>
+    /// Answers the console prompt <paramref name="promptId"/> with a secret, as the user on the paired device
+    /// <paramref name="deviceId"/>, whose authenticator just verified them for this prompt. The values are handed on and
+    /// never kept or logged.
+    /// </summary>
+    Task<ConsentRelayResult> AnswerPromptAsync(string promptId, IReadOnlyDictionary<string, string>? values,
+        IReadOnlyList<int>? choices, string deviceId, CancellationToken ct) =>
+        Task.FromResult(new ConsentRelayResult(false, "unavailable"));
 }
 
 /// <summary>What the session server said: delivered, or why not (its <c>reason</c>, a fixed word).</summary>
@@ -62,6 +71,11 @@ internal readonly record struct ApprovalResult(int Status, string? Error, object
 internal sealed class WebApprovals
 {
     public const string ConsentDomain = "beagleterm-consent-v1";
+    /// <summary>The domain a console prompt's challenge is bound under (<see cref="PromptChallengeBytes"/>).</summary>
+    public const string PromptDomain = "beagleterm-prompt-v1";
+    /// <summary>The fields one secret prompt answer carries at most, and the characters one value may hold.</summary>
+    public const int MaxPromptFields = 32;
+    public const int MaxPromptValueChars = 64 * 1024;
     /// <summary>The session server's <c>UserConsent.IdPrefix</c>: the only questions answered here.</summary>
     public const string ConsentPrefix = "beagle-consent-";
     public const string RpName = "BeagleTerm";
@@ -250,6 +264,147 @@ internal sealed class WebApprovals
         }
     }
 
+    /// <summary>
+    /// <c>POST /api/prompt/challenge</c>: a fresh challenge for answering ONE console prompt whose answer is a secret
+    /// (<c>Read-Host -AsSecureString</c>, <c>Get-Credential</c>). Needs the Full terminal scope — answering a shell's
+    /// prompt is typing into it — and this device's registered authenticator: the scope says the phone may type into
+    /// shells, the assertion says the person holding it is the user, now, for this prompt.
+    /// </summary>
+    public ApprovalResult PromptChallenge(DeviceSession session, string origin, string? promptId, string? sessionManagerId)
+    {
+        if (PromptRefusal(session, promptId, sessionManagerId) is { } refused) return refused;
+        if (RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
+        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } credential || credential.RpId != rpId)
+            return ApprovalResult.Fail(409, "not-registered");
+        if (!_rate.TryTake(session.DeviceId, out var wait)) return ApprovalResult.Fail(429, "rate-limited", wait);
+
+        var nonce = RandomNumberGenerator.GetBytes(NonceBytes);
+        var challenge = PromptChallengeBytes(nonce, session.DeviceId, promptId!);
+        if (!TryOpen(nonce, new Open("prompt", session.DeviceId, rpId, _time.GetUtcNow() + ChallengeLifetime, ConsentId: promptId)))
+            return ApprovalResult.Fail(429, "rate-limited", ChallengeLifetime);
+        return ApprovalResult.Ok(new
+        {
+            challenge = Base64Url.Encode(challenge),
+            rpId,
+            allowCredentials = new[] { new { type = "public-key", id = credential.CredentialId } },
+            userVerification = "required",
+            timeout = (int)ChallengeLifetime.TotalMilliseconds,
+        });
+    }
+
+    /// <summary>
+    /// <c>POST /api/prompt/answer</c>: verifies the assertion against the challenge the request's own prompt implies,
+    /// then relays the answer — the secret — to the session server, naming the verified device. The values are read
+    /// from the body, handed to the relay and dropped: never logged, never kept, never in a reply. Every refusal
+    /// consumes the challenge.
+    /// </summary>
+    public async Task<ApprovalResult> PromptAnswerAsync(DeviceSession session, string origin, string? promptId, string? sessionManagerId,
+        JsonElement body, string? credentialId, string? clientDataJson, string? authenticatorData, string? signature, CancellationToken ct)
+    {
+        if (PromptRefusal(session, promptId, sessionManagerId) is { } refused) return refused;
+        if (PromptAnswerOf(body) is not { } answer) return ApprovalResult.Fail(400, "bad-request");
+        var clientData = Base64Url.Decode(clientDataJson, 4096);
+        var authData = Base64Url.Decode(authenticatorData, 4096);
+        var sig = Base64Url.Decode(signature, 2048);
+        if (clientData is null || authData is null || sig is null || RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
+
+        var open = Take(clientData, "prompt", session.DeviceId);
+        if (open is null) return Refused("bad-challenge");
+        if (open.ExpiresAt <= _time.GetUtcNow()) return Refused("expired");
+        if (open.ConsentId != promptId || open.RpId != rpId) return Refused("bad-challenge");
+        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } stored || stored.CredentialId != credentialId
+            || Base64Url.Decode(stored.PublicKeyCose, 8192) is not { } cose || CoseKey.FromCose(cose) is not { } key)
+            return Refused("bad-credential");
+
+        var nonce = open.Challenge!.AsSpan(0, NonceBytes).ToArray();
+        var expected = PromptChallengeBytes(nonce, session.DeviceId, promptId!);
+        var credential = new WebAuthnCredential(Base64Url.Decode(stored.CredentialId, 4096)!, key, (uint)Math.Clamp(stored.SignCount, 0, uint.MaxValue), stored.RpId);
+        var verdict = WebAuthnVerifier.VerifyAssertion(credential, clientData, authData, sig, expected, origin, rpId);
+        if (verdict.Error is not null) return Refused(verdict.Error);
+        if (!_store.AdvanceWebDeviceCredential(session.DeviceId, stored.CredentialId, stored.SignCount, verdict.SignCount, _time.GetUtcNow().UtcDateTime))
+            return Refused("sign-count");
+
+        if (Relay is not { } relay) return Refused("unavailable", 503);
+        ConsentRelayResult relayed;
+        try { relayed = await relay.AnswerPromptAsync(promptId!, answer.Values, answer.Choices, session.DeviceId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebApprovals] prompt relay failed: {ex.GetType().Name}");
+            relayed = new ConsentRelayResult(false, "unavailable");
+        }
+        if (!relayed.Delivered)
+        {
+            var (word, status) = relayed.Reason switch
+            {
+                "answered" => ("answered", 409),
+                "prompt-gone" => ("gone", 410),
+                "invalid" => ("invalid", 400),
+                _ => ("unavailable", 503),
+            };
+            return Refused(word, status);
+        }
+        DiagnosticLog.Log($"[WebApprovals] {session.DeviceId} answered console prompt {promptId} (user verified)");
+        return ApprovalResult.Ok(new { delivered = true });
+
+        ApprovalResult Refused(string word, int status = 401)
+        {
+            DiagnosticLog.Log($"[WebApprovals] {session.DeviceId} answer to console prompt {promptId} refused ({word})");
+            return ApprovalResult.Fail(status, word);
+        }
+    }
+
+    /// <summary>The bytes the authenticator signs over (as its challenge) for one console prompt answer.</summary>
+    internal static byte[] PromptChallengeBytes(byte[] nonce, string deviceId, string promptId)
+    {
+        var binding = SHA256.HashData(Encoding.UTF8.GetBytes($"{PromptDomain}\n{deviceId}\n{promptId}"));
+        var challenge = new byte[nonce.Length + binding.Length];
+        nonce.CopyTo(challenge, 0);
+        binding.CopyTo(challenge, nonce.Length);
+        return challenge;
+    }
+
+    /// <summary>
+    /// The checks every console prompt request makes first: the Full terminal scope, this computer's session server
+    /// (a remote host's secret prompt is answered at that computer, as a remote host's consent is), a prompt id's shape.
+    /// </summary>
+    private static ApprovalResult? PromptRefusal(DeviceSession session, string? promptId, string? sessionManagerId)
+    {
+        if (!session.Scopes.Contains(DeviceGate.Terminal)) return ApprovalResult.Fail(403, "forbidden");
+        if (!string.IsNullOrEmpty(sessionManagerId)) return ApprovalResult.Fail(403, "remote-host");
+        if (promptId is not { Length: 32 } || !promptId.All(char.IsAsciiHexDigitLower)) return ApprovalResult.Fail(400, "bad-request");
+        return null;
+    }
+
+    /// <summary>A prompt answer's values (strings by field name) or choices (indexes), bounded; null when malformed.</summary>
+    internal static (Dictionary<string, string>? Values, List<int>? Choices)? PromptAnswerOf(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return null;
+        Dictionary<string, string>? values = null;
+        List<int>? choices = null;
+        if (body.TryGetProperty("values", out var v) && v.ValueKind != JsonValueKind.Null)
+        {
+            if (v.ValueKind != JsonValueKind.Object) return null;
+            values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var p in v.EnumerateObject())
+            {
+                if (values.Count >= MaxPromptFields || p.Name.Length is 0 or > 128 || p.Value.ValueKind != JsonValueKind.String
+                    || p.Value.GetString()!.Length > MaxPromptValueChars) return null;
+                values[p.Name] = p.Value.GetString()!;
+            }
+        }
+        if (body.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
+        {
+            if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > 64) return null;
+            choices = [];
+            foreach (var e in c.EnumerateArray())
+            {
+                if (!e.TryGetInt32(out var i)) return null;
+                choices.Add(i);
+            }
+        }
+        return values is null && choices is null ? null : (values, choices);
+    }
+
     /// <summary>The bytes the authenticator signs over (as its challenge) for one answer.</summary>
     internal static byte[] ConsentChallengeBytes(byte[] nonce, string deviceId, string owner, string consentId, string decision)
     {
@@ -310,13 +465,14 @@ internal sealed class WebApprovals
             return null;
         }
         if (challenge is null) return null;
-        var keyMaterial = kind == "consent" ? (challenge.Length == NonceBytes + 32 ? challenge[..NonceBytes] : null) : challenge;
+        var bound = kind is "consent" or "prompt";
+        var keyMaterial = bound ? (challenge.Length == NonceBytes + 32 ? challenge[..NonceBytes] : null) : challenge;
         if (keyMaterial is null) return null;
         lock (_lock)
         {
             if (!_open.Remove(Key(keyMaterial), out var open)) return null;
             if (open.Kind != kind || open.DeviceId != deviceId) return null;
-            return kind == "consent" ? open with { Challenge = challenge } : open;
+            return bound ? open with { Challenge = challenge } : open;
         }
     }
 
@@ -357,6 +513,28 @@ internal sealed class DaemonConsentRelay(Func<CancellationToken, Task<BeagleTerm
             ["actionId"] = allow ? "allow" : "deny",
             ["approvedBy"] = new Dictionary<string, object?> { ["deviceId"] = deviceId, ["method"] = "webauthn" },
         }), ct).ConfigureAwait(false);
+        if (response.Error is { } error)
+        {
+            var reason = error.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)
+                && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+            return new ConsentRelayResult(false, reason ?? "unavailable");
+        }
+        return new ConsentRelayResult(true);
+    }
+
+    public async Task<ConsentRelayResult> AnswerPromptAsync(string promptId, IReadOnlyDictionary<string, string>? values,
+        IReadOnlyList<int>? choices, string deviceId, CancellationToken ct)
+    {
+        var b = await bridge(ct).ConfigureAwait(false);
+        var args = WindowDeclaration.Remote.Into(new Dictionary<string, object?>
+        {
+            ["promptId"] = promptId,
+            ["device"] = true,
+            ["approvedBy"] = new Dictionary<string, object?> { ["deviceId"] = deviceId, ["method"] = "webauthn" },
+        });
+        if (values is not null) args["values"] = values;
+        if (choices is not null) args["choices"] = choices;
+        var response = await b.SendRequestAsync("sm.promptAnswer", args, ct).ConfigureAwait(false);
         if (response.Error is { } error)
         {
             var reason = error.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)

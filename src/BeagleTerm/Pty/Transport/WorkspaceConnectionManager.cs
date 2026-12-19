@@ -71,7 +71,38 @@ public enum ConnectionFailureReason
     /// An attach-only connect (<see cref="RemoteConnectPolicy.AttachOnly"/>) found no session server
     /// running for this instance, and is not allowed to start one.
     /// </summary>
-    DaemonNotRunning
+    DaemonNotRunning,
+    /// <summary>
+    /// The host's session database was written by a newer BeagleTerm than this one, so this build's
+    /// session server cannot start there. Retrying or replacing the server will not help; updating
+    /// this app will.
+    /// </summary>
+    ServerDataNewer,
+    /// <summary>
+    /// The user disconnected this host and has not reconnected it. A connect nobody asked for —
+    /// a tab's rebind after its daemon went away, a retry — is refused rather than quietly
+    /// bringing the connection back; Reconnect lifts it.
+    /// </summary>
+    DetachedByUser,
+    /// <summary>WSL is not installed or not enabled on this computer.</summary>
+    WslNotInstalled,
+    /// <summary><c>wsl.exe</c> did not answer: the WSL service is hung (see <see cref="BeagleTerm.Utilities.WslHealth"/>).</summary>
+    WslNotResponding,
+    /// <summary><c>wsl.exe</c> answered with a WSL error code.</summary>
+    WslServiceError,
+    /// <summary>The WSL distribution the tab names is not installed.</summary>
+    WslDistroMissing,
+    /// <summary>The host answered the TCP connect with a refusal: nothing listens on that port.</summary>
+    ConnectionRefused,
+    /// <summary>The host name did not resolve.</summary>
+    HostNotFound,
+    /// <summary>The host's key is not one this computer trusts — it changed, or was never accepted.</summary>
+    HostKeyNotTrusted,
+    /// <summary>
+    /// The host answers, and lacks something the session server needs to run
+    /// (<see cref="ConnectionFailedException.Setup"/> says what, and the command that fixes it).
+    /// </summary>
+    HostSetupNeeded,
 }
 
 /// <summary>
@@ -144,6 +175,15 @@ public sealed class ConnectionFailedException : Exception
     {
     }
 
+    /// <summary>What the host needs, for <see cref="ConnectionFailureReason.HostSetupNeeded"/>; null otherwise.</summary>
+    public HostSetupProblem? Setup { get; private init; }
+
+    /// <summary>The host answers and cannot run the session server: says what is missing and the exact way out.</summary>
+    public static ConnectionFailedException HostSetupNeeded(
+        HostSetupProblem setup, string? detail, string? stage = null, string? host = null) =>
+        new(setup.Sentence(string.IsNullOrEmpty(host) ? "The host" : host), ConnectionFailureReason.HostSetupNeeded,
+            detail, inner: null, stage) { Setup = setup };
+
     private ConnectionFailedException(string message, ConnectionFailureReason reason, string? detail,
         Exception? inner, string? stage)
         : base(message, inner)
@@ -181,6 +221,65 @@ public sealed class ConnectionFailedException : Exception
     }
 
     /// <summary>
+    /// Recognises a session server that would not start because the host's session database is
+    /// from a newer BeagleTerm (<see cref="BeagleTerm.Store.SessionStoreSchemaTooNewException"/>
+    /// in its startup output, anywhere in <paramref name="ex"/>'s chain), and says so: which
+    /// versions, and that updating this app is the fix. Null for any other failure.
+    /// </summary>
+    /// <remarks>
+    /// Without this the failure read "the session server did not start on the host", which sent
+    /// the user to Replace — the one action that cannot work, since it starts this same build.
+    /// Only the two parsed integers reach the message; the startup output stays in the detail.
+    /// </remarks>
+    public static ConnectionFailedException? ServerDataNewer(
+        Exception ex, string? stage = null, string? host = null)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is BeagleTerm.Store.SessionStoreSchemaTooNewException typed)
+                return ServerDataNewer(typed.StoredVersion, typed.SupportedVersion, ex, stage, host);
+            if (BeagleTerm.Store.SessionStoreSchemaTooNewException.TryParse(e.Message, out var stored, out var supported))
+                return ServerDataNewer(stored, supported, ex, stage, host);
+        }
+        return null;
+    }
+
+    private static ConnectionFailedException ServerDataNewer(
+        int stored, int supported, Exception inner, string? stage, string? host)
+    {
+        var on = string.IsNullOrEmpty(host) ? "the host" : host;
+        var message =
+            $"{on} has session data from a newer BeagleTerm (database version {stored}; this app " +
+            $"supports {supported}), so this app's session server cannot run there. Update BeagleTerm " +
+            "on this computer to connect.";
+        return new ConnectionFailedException(message, ConnectionFailureReason.ServerDataNewer,
+            detail: $"Session server refused the host's database (schema {stored} > {supported}): {inner.Message}",
+            inner, stage);
+    }
+
+    /// <summary>
+    /// A connect that ran into an unusable WSL: the message is <see cref="BeagleTerm.Utilities.WslHealthReport.UserMessage"/>
+    /// — composed from the state, a validated code and the distro the client named — so it is as safe to forward as
+    /// every other message of this type. Null for a usable report.
+    /// </summary>
+    public static ConnectionFailedException? ForWsl(BeagleTerm.Utilities.WslHealthReport report, string? stage = null,
+        string? host = null, Exception? inner = null)
+    {
+        if (report.IsUsable || report.UserMessage is not { } sentence) return null;
+        var reason = report.State switch
+        {
+            BeagleTerm.Utilities.WslHealthState.NotInstalled => ConnectionFailureReason.WslNotInstalled,
+            BeagleTerm.Utilities.WslHealthState.NotResponding => ConnectionFailureReason.WslNotResponding,
+            BeagleTerm.Utilities.WslHealthState.DistroMissing => ConnectionFailureReason.WslDistroMissing,
+            BeagleTerm.Utilities.WslHealthState.NoDistros => ConnectionFailureReason.WslDistroMissing,
+            _ => ConnectionFailureReason.WslServiceError,
+        };
+        // The host is not repeated: every surface already shows which host the message is about.
+        return new ConnectionFailedException(sentence, reason,
+            detail: $"WSL {report.Wire} ({host ?? "default"}) after {report.Elapsed.TotalSeconds:0.0}s: {report.Detail}", inner, stage);
+    }
+
+    /// <summary>
     /// The user-facing message for a reason. Fixed phrases only: the stage and host are the two
     /// pieces of context the client itself supplied (it asked to connect to that host), nothing
     /// from the transport's internals is interpolated.
@@ -192,7 +291,7 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.Timeout => "the connection timed out",
             ConnectionFailureReason.Cancelled => "the connection was cancelled",
             ConnectionFailureReason.AuthFailed => "authentication failed",
-            ConnectionFailureReason.HostUnreachable => "the host could not be reached",
+            ConnectionFailureReason.HostUnreachable => "the host could not be reached (no answer: it is down, or the network or VPN that reaches it is)",
             ConnectionFailureReason.BootstrapFailed => "the session server could not be set up on the host",
             ConnectionFailureReason.ProbeFailed => "the host could not be inspected",
             ConnectionFailureReason.UploadFailed => "the session server could not be uploaded to the host",
@@ -202,6 +301,16 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.Disconnected => "the connection was lost",
             ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
             ConnectionFailureReason.DaemonNotRunning => "no session server is running on the host",
+            ConnectionFailureReason.ServerDataNewer => "the host has session data from a newer BeagleTerm; update this app",
+            ConnectionFailureReason.DetachedByUser => "you disconnected this host; reconnect it to use it again",
+            ConnectionFailureReason.WslNotInstalled => "WSL is not installed on this computer",
+            ConnectionFailureReason.WslNotResponding => "WSL isn't responding (wsl.exe did not answer); restart the WSL service or reboot",
+            ConnectionFailureReason.WslServiceError => "WSL reported a service error; run 'wsl --status' to see it",
+            ConnectionFailureReason.WslDistroMissing => "that WSL distribution is not installed",
+            ConnectionFailureReason.ConnectionRefused => "the host refused the connection (nothing is listening on that port — check the port, or that sshd is running)",
+            ConnectionFailureReason.HostNotFound => "the host name could not be resolved (check the name, DNS, or the VPN that reaches it)",
+            ConnectionFailureReason.HostKeyNotTrusted => "the host's key is not trusted — it changed or was never accepted; verify it, then update known_hosts",
+            ConnectionFailureReason.HostSetupNeeded => "the host lacks something the session server needs",
             _ => "the connection failed",
         };
 
@@ -387,7 +496,8 @@ public static class ConnectionTimeout
         onState(new ConnectionStateChangedEventArgs(
             connectionKey, ConnectionStateKind.Failed,
             error: App.ErrorSanitizer.ForClient(ex),
-            failureReason: reason));
+            failureReason: reason,
+            setup: (ex as ConnectionFailedException)?.Setup));
     }
 
     internal static ConnectionFailureReason ClassifyException(
@@ -435,6 +545,9 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
     /// </summary>
     public string? StageMessage { get; }
 
+    /// <summary>What the host needs, when <see cref="FailureReason"/> is <see cref="ConnectionFailureReason.HostSetupNeeded"/>.</summary>
+    public HostSetupProblem? Setup { get; }
+
     public ConnectionStateChangedEventArgs(
         string connectionKey,
         ConnectionStateKind state,
@@ -443,8 +556,10 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
         string? error = null,
         ConnectionFailureReason? failureReason = null,
         string? stage = null,
-        string? stageMessage = null)
+        string? stageMessage = null,
+        HostSetupProblem? setup = null)
     {
+        Setup = setup;
         ConnectionKey = connectionKey;
         State = state;
         Attempt = attempt;
@@ -534,6 +649,12 @@ public sealed class WorkspaceConnectionManager
     public Func<CredentialHost, Func<string, CancellationToken, Task<string>>>? PasswordProviderFor { get; set; }
 
     /// <summary>
+    /// The per-host prompt that can offer "Remember this password" (<see cref="SshLoginPasswords"/>).
+    /// Set beside <see cref="PasswordProviderFor"/> by the window; null offers nothing to remember.
+    /// </summary>
+    internal Func<CredentialHost, Func<CredentialQuestion, CancellationToken, Task<CredentialAnswer>>>? QuestionProviderFor { get; set; }
+
+    /// <summary>
     /// Fired when a connection is re-established after a transient drop.
     /// </summary>
     public event EventHandler<WorkspaceReconnectedEventArgs>? Reconnected;
@@ -572,6 +693,7 @@ public sealed class WorkspaceConnectionManager
                 }
                 return await provider(host, ct).ConfigureAwait(false);
             };
+        connection.QuestionProvider = QuestionProviderFor?.Invoke(new CredentialHost(key, config.HostLabel));
         connection.Disconnected += OnConnectionDisconnected;
 
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
@@ -779,6 +901,9 @@ public sealed class WorkspaceConnectionManager
     public override bool TriggerReconnect(string connectionKey)
     {
         if (IsDisposed) return false;
+
+        // The user's Reconnect is what lifts their Disconnect (see IsDetachedByUser).
+        ReleaseUserDetach(connectionKey);
 
         if (!_lastConfigs.TryGetValue(connectionKey, out var config) || config is null)
         {

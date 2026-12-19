@@ -693,11 +693,11 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [Fact]
     public async Task ListActive_NamesEachManagersComputer()
     {
-        var hub = new WorkspaceTransportConfig { Hostname = "100.69.135.95", Username = "beagle", Port = 22 };
-        var aliased = new WorkspaceTransportConfig { Hostname = "100.87.26.14", HostAlias = "build3", Username = "beagle", Port = 22 };
+        var hub = new WorkspaceTransportConfig { Hostname = "100.64.0.12", Username = "beagle", Port = 22 };
+        var aliased = new WorkspaceTransportConfig { Hostname = "100.64.0.20", HostAlias = "buildhost3", Username = "beagle", Port = 22 };
         _registry.Register("sm-hub", hub);
         _registry.Register("sm-b3", aliased);
-        _registry.ComputerNames.Note(hub.ConnectionKey, "beagle-inspiron");
+        _registry.ComputerNames.Note(hub.ConnectionKey, "basehub");
 
         await Dispatch("sm:list-active", """{ "correlationId": "c1" }""");
 
@@ -705,8 +705,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("sm:active-list", type);
         var byId = payload.GetProperty("sessionManagers").EnumerateArray()
             .ToDictionary(e => e.GetProperty("sessionManagerId").GetString()!, e => e.GetProperty("computerName").GetString());
-        Assert.Equal("beagle-inspiron", byId["sm-hub"]);
-        Assert.Equal("build3", byId["sm-b3"]);
+        Assert.Equal("basehub", byId["sm-hub"]);
+        Assert.Equal("buildhost3", byId["sm-b3"]);
     }
 
     // -- Stubs ----------------------------------------------------------------

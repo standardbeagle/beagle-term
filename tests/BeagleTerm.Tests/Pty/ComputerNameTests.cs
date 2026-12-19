@@ -9,8 +9,8 @@ namespace BeagleTerm.Tests.Pty;
 /// <summary>
 /// The one rule for what a computer is called (<see cref="ComputerName"/>,
 /// <see cref="TransportConfig.ComputerNameFor"/>): the name the host reports for itself, else the
-/// alias it was reached by, else the address — so the same machine is never <c>100.69.135.95</c> in
-/// one place and <c>beagle-inspiron</c> in another.
+/// alias it was reached by, else the address — so the same machine is never <c>100.64.0.12</c> in
+/// one place and <c>basehub</c> in another.
 /// </summary>
 public sealed class ComputerNameTests
 {
@@ -24,10 +24,10 @@ public sealed class ComputerNameTests
     }
 
     [Theory]
-    [InlineData("beagle-inspiron", "beagle-inspiron")]
-    [InlineData("  build3.tailnet.ts.net ", "build3")]
-    [InlineData("BEAGLE-AB", "BEAGLE-AB")]
-    [InlineData("100.69.135.95", "100.69.135.95")]
+    [InlineData("basehub", "basehub")]
+    [InlineData("  buildhost3.tailnet.ts.net ", "buildhost3")]
+    [InlineData("BASEBOX", "BASEBOX")]
+    [InlineData("100.64.0.12", "100.64.0.12")]
     [InlineData("fe80::1", "fe80::1")]
     [InlineData("localhost", null)]
     [InlineData("localhost.localdomain", null)]
@@ -40,11 +40,11 @@ public sealed class ComputerNameTests
         => Assert.Equal(expected, ComputerName.Normalize(reported));
 
     [Theory]
-    [InlineData("100.69.135.95", true)]
+    [InlineData("100.64.0.12", true)]
     [InlineData("[::1]", true)]
     [InlineData("fe80::1", true)]
     [InlineData("1234", false)]
-    [InlineData("build3", false)]
+    [InlineData("buildhost3", false)]
     [InlineData(null, false)]
     public void IsAddress_IsAnIpLiteral(string? host, bool expected) => Assert.Equal(expected, ComputerName.IsAddress(host));
 
@@ -53,21 +53,21 @@ public sealed class ComputerNameTests
     [Fact]
     public void Ssh_NamesTheComputerByWhatItsDaemonReported_NotTheAddress()
     {
-        var hub = new WorkspaceTransportConfig { Hostname = "100.69.135.95", Username = "beagle", Port = 22 };
-        Assert.Equal("beagle-inspiron", hub.ComputerNameFor("beagle-inspiron"));
-        Assert.Equal("beagle-inspiron", hub.ComputerNameFor("beagle-inspiron.tailnet.ts.net"));
+        var hub = new WorkspaceTransportConfig { Hostname = "100.64.0.12", Username = "beagle", Port = 22 };
+        Assert.Equal("basehub", hub.ComputerNameFor("basehub"));
+        Assert.Equal("basehub", hub.ComputerNameFor("basehub.tailnet.ts.net"));
     }
 
     [Fact]
     public void Ssh_WithNoReportedName_FallsBackToTheAlias_ThenTheAddress()
     {
-        var aliased = new WorkspaceTransportConfig { Hostname = "100.87.26.14", HostAlias = "build3", Username = "b", Port = 22 };
-        var bare = new WorkspaceTransportConfig { Hostname = "100.87.26.14", Username = "b", Port = 22 };
-        Assert.Equal("build3", aliased.ComputerNameFor(null));
-        Assert.Equal("build3", aliased.ComputerNameFor("localhost"));
-        Assert.Equal("100.87.26.14", bare.ComputerNameFor(null));
+        var aliased = new WorkspaceTransportConfig { Hostname = "100.64.0.20", HostAlias = "buildhost3", Username = "b", Port = 22 };
+        var bare = new WorkspaceTransportConfig { Hostname = "100.64.0.20", Username = "b", Port = 22 };
+        Assert.Equal("buildhost3", aliased.ComputerNameFor(null));
+        Assert.Equal("buildhost3", aliased.ComputerNameFor("localhost"));
+        Assert.Equal("100.64.0.20", bare.ComputerNameFor(null));
         // A daemon that "reports" an address names nothing better than the alias.
-        Assert.Equal("build3", aliased.ComputerNameFor("10.0.0.4"));
+        Assert.Equal("buildhost3", aliased.ComputerNameFor("10.0.0.4"));
     }
 
     [Fact]
@@ -95,8 +95,8 @@ public sealed class ComputerNameTests
     // --- What the daemon said -------------------------------------------------------------------
 
     [Theory]
-    [InlineData("""{ "hostName": "beagle-inspiron", "env": { "hostname": "OLD" } }""", "beagle-inspiron")]
-    [InlineData("""{ "env": { "hostname": "BEAGLE-INSPIRON" } }""", "BEAGLE-INSPIRON")]
+    [InlineData("""{ "hostName": "basehub", "env": { "hostname": "OLD" } }""", "basehub")]
+    [InlineData("""{ "env": { "hostname": "BASEHUB" } }""", "BASEHUB")]
     [InlineData("""{ "sessionManagerId": "sm-1" }""", null)]
     [InlineData("""{ "hostName": 7 }""", null)]
     [InlineData("""null""", null)]

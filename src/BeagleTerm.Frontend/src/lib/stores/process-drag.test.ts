@@ -284,3 +284,58 @@ describe('dragging a process onto a dock column', () => {
     expect(moveToColumn).toHaveBeenCalledWith('d1', 'p', 'icons', 'c1');
   });
 });
+
+describe('extra drop zones (the console drop bar, the console list)', () => {
+  function zone(id: string, priority: number, xs: [number, number], opts: { refuse?: string; applies?: boolean; ok?: boolean } = {}) {
+    return {
+      id, priority, result: 'pane' as const,
+      contains: (x: number) => x >= xs[0] && x < xs[1],
+      applies: () => opts.applies ?? true,
+      refusal: () => opts.refuse ?? null,
+      drop: vi.fn(() => opts.ok ?? true)
+    };
+  }
+
+  it('a zone is checked before the dock, and only it is lit; a release drops through it', () => {
+    const { deps, drag } = setup();
+    const bar = zone('bar:pane-right', 2, [850, 900]);
+    drag.registerZone(bar);
+    drag.begin('d1', 'p', 860, 10); // over the bar AND inside the dock's rect
+    expect(drag.current).toMatchObject({ zone: { id: 'bar:pane-right', refused: null }, overDock: false, pane: null });
+    expect(drag.end(true)).toBe('pane');
+    expect(bar.drop).toHaveBeenCalledWith('d1', 'p');
+    expect(deps.dockProcess).not.toHaveBeenCalled();
+  });
+
+  it('the higher priority wins where zones overlap; a zone that does not apply is not a target', () => {
+    const { drag } = setup();
+    const list = zone('console-list', 1, [0, 700]);
+    const bar = zone('bar:dock', 2, [100, 200]);
+    const off = zone('bar:off', 3, [100, 200], { applies: false });
+    drag.registerZone(list);
+    drag.registerZone(bar);
+    drag.registerZone(off);
+    drag.begin('d1', 'p', 150, 10);
+    expect(drag.current?.zone?.id).toBe('bar:dock');
+    drag.move(400, 10);
+    expect(drag.current?.zone?.id).toBe('console-list');
+  });
+
+  it('a refusing zone is lit with its reason and a release there moves nothing', () => {
+    const { drag } = setup();
+    const list = zone('console-list', 1, [0, 700], { refuse: 'Started by another shell' });
+    drag.registerZone(list);
+    drag.begin('d1', 'p', 100, 10);
+    expect(drag.current?.zone).toEqual({ id: 'console-list', refused: 'Started by another shell' });
+    expect(drag.end(true)).toBeNull();
+    expect(list.drop).not.toHaveBeenCalled();
+  });
+
+  it('unregistered, a zone is no target', () => {
+    const { drag } = setup();
+    const unregister = drag.registerZone(zone('bar:dock', 2, [0, 700]));
+    unregister();
+    drag.begin('d1', 'p', 100, 10);
+    expect(drag.current?.zone).toBeNull();
+  });
+});

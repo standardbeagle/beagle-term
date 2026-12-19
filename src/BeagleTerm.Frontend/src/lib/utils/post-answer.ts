@@ -4,6 +4,7 @@
  * these only phrase it.
  */
 import type { Post, PostQuestion } from '$lib/stores/posts.svelte';
+import { whereSettled } from '$lib/stores/post-model';
 import type { Draft, InterviewQuestion } from '$lib/components/surfaces/interview/interview-model';
 
 /** The choices an answer starts from: the poster's recommendation, so Answer alone accepts it. */
@@ -31,14 +32,19 @@ export function answerSummary(p: Post): string | null {
     ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
   ].join(' — ');
   const how = a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
-  return `You answered${what ? `: ${what}` : ''} (${how}).`;
+  // Where, when the daemon knows: the same post is shown in every window and on the phone.
+  const where = whereSettled(p.resolved?.on);
+  return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
 }
 
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
   if (p.round) return null;
   if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
-  if (p.state === 'dismissed') return 'Dismissed without an answer.';
+  if (p.state === 'dismissed') {
+    const where = whereSettled(p.resolved?.on);
+    return where ? `Dismissed ${where} without an answer.` : 'Dismissed without an answer.';
+  }
   if (p.state === 'withdrawn') return 'Withdrawn by the agent that asked.';
   if (p.resolved?.reason === 'poster-gone') return 'Its terminal ended, so nobody is left to hear an answer.';
   return null;

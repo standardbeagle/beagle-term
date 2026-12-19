@@ -42,6 +42,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     public bool Has(string feature) => Features.Contains(feature);
 
+    /// <summary>Whether this client holds <paramref name="session"/>, as far as it knows.</summary>
+    public bool Holds(uint session) => _holders.ContainsKey(session);
+
     /// <summary>
     /// Connects and says hello. Null when no host answers within <paramref name="timeout"/>. Throws
     /// <see cref="PtyHostIncompatibleException"/> when one answers that speaks a protocol this build
@@ -204,7 +207,30 @@ internal sealed class PtyHostClient : IAsyncDisposable
             s!["session"]!.GetValue<uint>(),
             s["pid"]?.GetValue<int>() ?? 0,
             s["attached"]?.GetValue<bool>() ?? false,
-            s["exited"]?.GetValue<bool>() ?? false)).ToList() ?? [];
+            s["exited"]?.GetValue<bool>() ?? false,
+            s["noted"]?.GetValue<bool>() ?? false)).ToList() ?? [];
+    }
+
+    /// <summary>
+    /// What the last holder wrote beside <paramref name="session"/> (<see cref="NoteAsync"/>), and the offset its output was
+    /// sent up to. Null when the session is gone, carries none, or the host does not keep notes.
+    /// </summary>
+    public async Task<HostSessionNote?> ReadNoteAsync(uint session, CancellationToken ct)
+    {
+        if (!Has(PtyHostProtocol.Features.Note)) return null;
+        var reply = await RequestAsync(new JsonObject { ["op"] = "list", ["notes"] = true, ["session"] = session },
+            TimeSpan.FromSeconds(10), ct, expectOp: "listed").ConfigureAwait(false);
+        if (reply["sessions"]?.AsArray().FirstOrDefault() is not { } s || s["note"]?.GetValue<string>() is not { Length: > 0 } note) return null;
+        return new HostSessionNote(note, s["sent"]?.GetValue<long>() ?? 0);
+    }
+
+    /// <summary>Leaves <paramref name="note"/> beside a session this client holds. False when the host did not keep it.</summary>
+    public async Task<bool> NoteAsync(uint session, string note, CancellationToken ct)
+    {
+        if (!Has(PtyHostProtocol.Features.Note) || note.Length > PtyHostProtocol.MaxNoteChars) return false;
+        var reply = await RequestAsync(new JsonObject { ["op"] = "note", ["session"] = session, ["note"] = note },
+            TimeSpan.FromSeconds(10), ct, expectOp: "noted").ConfigureAwait(false);
+        return reply["kept"]?.GetValue<bool>() == true;
     }
 
     internal void SendInput(uint session, ReadOnlySpan<byte> data)
@@ -227,6 +253,14 @@ internal sealed class PtyHostClient : IAsyncDisposable
     {
         if (!_holders.TryRemove(new KeyValuePair<uint, HostPtyConnection>(session, connection))) return;
         if (detach && Has(PtyHostProtocol.Features.Detach)) SendControl(new JsonObject { ["op"] = "detach", ["session"] = session });
+    }
+
+    /// <summary>Undoes an attach this client stopped waiting for. The host ignores it when another client holds the session.</summary>
+    internal void LetGo(uint session)
+    {
+        if (!Has(PtyHostProtocol.Features.Detach)) return;
+        try { SendControl(new JsonObject { ["op"] = "detach", ["session"] = session }); }
+        catch (IOException) { /* the connection is gone, and what it held with it */ }
     }
 
     private void Enqueue(byte[] frame)
@@ -381,7 +415,10 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 }
 
-internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited);
+internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited, bool Noted = false);
+
+/// <summary>A session's note, and the offset its output was sent up to to the client that wrote it.</summary>
+internal sealed record HostSessionNote(string Note, long SentTo);
 
 /// <summary>The host answered with a protocol this build cannot drive.</summary>
 internal sealed class PtyHostIncompatibleException(int protocol)

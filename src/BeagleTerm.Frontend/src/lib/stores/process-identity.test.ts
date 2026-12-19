@@ -79,11 +79,11 @@ describe('an alias-launched agent (`cdsp -c`, which runs claude) is named by its
   });
 
   it('with no directory recorded (docked from an older block), the daemon\'s project names it', () => {
-    processActivity.apply({ processId: 'p-old', state: 'working', agent: 'claude', project: { key: 'k', name: 'tdo-2020' } });
+    processActivity.apply({ processId: 'p-old', state: 'working', agent: 'claude', project: { key: 'k', name: 'acme-2020' } });
     const old = tile({ name: 'cdsp -c', command: 'claude', daemonProcessId: 'p-old' });
-    expect(processRowName(old)).toBe('tdo-2020');
+    expect(processRowName(old)).toBe('acme-2020');
     // A push says nothing about the project and does not take it away.
     processActivity.apply({ processId: 'p-old', state: 'idle', agent: 'claude' });
-    expect(processRowName(old)).toBe('tdo-2020');
+    expect(processRowName(old)).toBe('acme-2020');
   });
 });

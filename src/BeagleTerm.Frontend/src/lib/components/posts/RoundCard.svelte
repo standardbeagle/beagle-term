@@ -216,7 +216,8 @@
   .q { border: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.35rem; }
   .prompt { font-weight: 600; padding: 0; }
   .options { display: flex; flex-direction: column; gap: 0.25rem; }
-  .option { text-align: left; display: flex; flex-direction: column; padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+  .option { text-align: left; display: flex; flex-direction: column; padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+  .option:hover:not(:disabled) { border-color: var(--accent); }
   .option.picked { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 15%, transparent); }
   .detail, .muted, .rec { opacity: 0.75; font-size: 0.9em; }
   textarea, input[type='text'] { width: 100%; box-sizing: border-box; font: inherit; }

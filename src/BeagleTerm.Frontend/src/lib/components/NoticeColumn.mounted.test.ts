@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 /**
@@ -49,6 +49,10 @@ const mermaidRender = vi.hoisted(() => vi.fn(async () => ({ svg: '<svg id="m"><r
 vi.mock('mermaid', () => ({ default: { initialize: () => {}, render: mermaidRender } }));
 
 import { mount, unmount, tick, flushSync } from 'svelte';
+
+// jsdom (this file's environment: DOMPurify needs a DOM happy-dom does not get right, see markdown.ts)
+// has no layout, so no scrollIntoView; ProjectNotices scrolls the notice it opens into view.
+Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
@@ -343,7 +347,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
     const row = rail().querySelector<HTMLElement>('[data-notice="n1"]')!;
     expect(row.classList.contains('action')).toBe(true);
-    expect(row.textContent).toContain('Action needed');
+    expect(row.textContent).toContain('Needs you');
     const open = row.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!;
     expect(open.textContent).toContain('Act');
     open.click();
@@ -392,7 +396,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
     await settle();
 
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set', seen: expect.any(String) });
     expect(col.querySelector('[data-testid="post-answered"]')?.textContent).toContain('SQLite');
     expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
     // The answered post still shows the cards, locked, with what was chosen.
@@ -424,7 +428,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(send.disabled).toBe(false);
     send.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate', seen: expect.any(String) });
 
     // A report the daemon does not call replyable has no box.
     noticeColumn.open('dA', notices.find('local', 'r1')!);

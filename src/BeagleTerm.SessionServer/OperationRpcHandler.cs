@@ -55,6 +55,8 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         state = op.State,
         done = op.IsDone,
         exitCode = op.ExitCode,
+        // { outcome, cause, cancelledBy, alerts } once done: what a client renders, never re-decided from exitCode.
+        outcome = op.Outcome?.Wire(),
         startedAt = op.StartedAt,
         finishedAt = op.FinishedAt,
         tail = op.Tail,
@@ -163,7 +165,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
     {
         Bus?.Emit(Events.EventTypes.OperationFinished,
             new Events.EventSubject(ProcessId: op.ResourceId, SessionManagerId: op.SessionManagerId),
-            new { operationId = op.Id, state = op.State, exitCode = op.ExitCode });
+            new { operationId = op.Id, state = op.State, exitCode = op.ExitCode, outcome = op.Outcome?.Wire() });
         string? notification = null;
         foreach (var (clientId, wanted) in _subscriptions)
         {

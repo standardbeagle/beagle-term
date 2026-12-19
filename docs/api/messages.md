@@ -58,6 +58,8 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:connect` | `{ connectionKind: "local"\|"wsl"\|"ssh", connectionUri?: string, requestedCwd?: string, sessionKey?: string, correlationId?: string }` | Create or attach a session manager |
 | `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, routePty?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object`. With `routePty: true` the backend first decides whether it needs a terminal (daemon `sm.execRouted`): if so it is not run and the answer is `sm:exec:routed` instead of `sm:exec:started` |
 | `sm:cancel` | `{ sessionManagerId: string, executionId?: string, force?: boolean, correlationId?: string }` | Cancel the running (or queued) command. Always answered: `sm:cancel:result` / `sm:cancel:error` |
+| `sm:prompt-answer` | `{ sessionManagerId: string, promptId: string, values?: { [field: string]: string }, choices?: number[], cancel?: true, correlationId?: string }` | Answer a running command's prompt (`sm:prompt-opened`); `cancel` stops the command ("Cancelled by user at the prompt."). Daemon `sm.promptAnswer`, unordered (the command holds its manager's chain while it waits). Answered `sm:prompt-answer:result { answered, promptId }` or `sm:prompt-answer:error { code: "prompt-gone"\|"not-owner"\|"invalid" }`. Masked values are never logged and never echoed |
+| `sm:list-prompts` | `{ sessionManagerId: string, correlationId?: string }` | The prompts still open on that manager's commands (daemon `sm.prompts`), for a page that reloaded while one waited. Answered `sm:prompts { sessionManagerId, prompts }` |
 | `sm:completions` | `{ input: string, cursorPosition: number, requestId?: string, sessionManagerId: string }` | Tab completions |
 | `sm:command-help` | `{ input: string, cursorPosition: number, sessionManagerId: string, correlationId?: string }` | Schema and help of the command under the caret, read on the session's own runspace (daemon `sm.commandHelp`; cancellable). The command bar's help popup |
 | `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
@@ -79,6 +81,8 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:exec:started` | `{ sessionId: string, executionId: string, clientExecutionId?: string }` | Daemon accepted the command |
 | `sm:exec:routed` | `{ route: "pty", resolvedCommand: string \| null, sessionId?: string, clientExecutionId?: string, correlationId?: string }` | Answer to an `sm:exec` sent with `routePty: true` whose command needs a terminal: it was NOT run. The frontend replaces the pending block with an inline PTY spawning `resolvedCommand` (an alias's expansion; null = the command as typed) |
 | `sm:output` | `{ sessionId: string, executionId: string, ... }` | Text output block |
+| `sm:prompt-opened` | `{ sessionId: string, executionId: string, prompt: { promptId, kind: "fields"\|"credential"\|"choice", caption?, message?, fields: { name, label, secure, helpMessage?, defaultValue?, isList? }[], choices?: { label, helpMessage? }[], defaultChoices?: number[], multipleChoice?: boolean, openedAt, expiresAt } }` | The running command asked the user something (`Read-Host`, `Get-Credential`, `-Confirm`, `PromptForChoice`, a missing mandatory parameter). Drawn inline in the block. Sent only for an `sm:exec` from this window (`prompts: true`); every other caller's prompt fails at once. A masked field's default is never sent |
+| `sm:prompt-closed` | `{ sessionId: string, executionId: string, promptId: string, outcome: "answered"\|"cancelled"\|"timed-out"\|"stopped", display: string }` | The prompt ended. `display` is what the block (and the transcript a reload rebuilds) shows: a masked field reads `[hidden input]` |
 | `sm:object` | `{ sessionId: string, executionId: string, ... }` | Rich object output |
 | `sm:complete` | `{ sessionId: string, executionId: string, exitCode: number, ... }` | Execution finished (daemon `sm.complete`) |
 | `sm:exec:complete` | `{ sessionId: string, executionId: string, exitCode: number }` | Completion synthesised by the GUI (e.g. `cls`, handled as a view action) |
@@ -92,7 +96,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:state-changed` | `{ sessionManagerId: string, state: string, failureReason?: string }` | Bridge state (reconnecting / failed / …) |
 | `sm:daemon-stopped` | `{ sessionId: string, reason: string, instanceId: string, pid: number }` | The daemon on that host answered `server.shutdown` and broadcast `server.shuttingDown` before tearing down — a `tman stop-daemon`, an install, an explicit replace. Relayed verbatim through `SmHandler`'s notification map, so `sessionId` is the bridge's **session manager id** injected by `CorrelationTuple` (read `sessionManagerId` first, then `sessionId`; the two names are interchanged on this path, see `RequestIds.RoutingSessionId`). Distinct from a crash or a dropped link on purpose: the sessions are gone and a retry cannot bring them back, so `lib/stores/interruptions.svelte.ts` records it as a daemon-wide `daemon-stopped` notice — attributed, deduplicated on `instanceId`, and never deleting layout state |
 | `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
-| `terminal:clear` | `{ sessionId: string }` | Terminal should clear its display |
+| `terminal:clear` | `{ sessionId: string, executionId?: string }` | Terminal should clear its display. `sessionId` is the session-manager id; `executionId` is the clear block's id and names the process to clear (several processes can ride one manager) |
 | `terminal:backgrounded` | `{ executionId: string, processId: string }` | Execution moved to background |
 | `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`) |
 | `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
@@ -159,7 +163,8 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | `desktop:create` | `{ name?: string, id?: string }` | Create and activate a desktop. An existing id is a no-op that activates it only if it is attached; a **detached** id is left detached and not activated (reattaching is `desktop:reattach`, a separate explicit act) |
 | `desktop:close` | `{ id: string }` | **Detach** — the desktop stops being a tab but keeps its processes, attachments and sessions |
 | `desktop:reattach` | `{ id: string, correlationId?: string }` | Bring a detached desktop back as a tab |
-| `desktop:shutdown` | `{ id: string, bindings?: [{ id, sessionId?, sessionManagerId? }], force?: boolean }` | Stop the desktop's recorded work through its owning hosts, then forget it. A failed or unverifiable stop is answered on `desktop:shutdown:error` and the desktop is kept. `force: true` is the user-confirmed escape: forget the rows without re-attempting the stop, for an unreachable host or a legacy record whose daemon is gone |
+| `desktop:shutdownPreview` | `{ id: string, host?: string, correlationId }` | What a shutdown would end, read fresh from the desktop's owner; answered by `desktop:shutdownPreview:result` `{ known, detached, work: [{ id, kind: "terminal" \| "chat", host: { key, label } \| null }], editors }`. Changes nothing and connects to no other host. `host` is the URI the window listed it from, used when this backend has not met the desktop |
+| `desktop:shutdown` | `{ id: string, host?: string, bindings?: [{ id, sessionId?, sessionManagerId? }], seen?: string[], forget?: string[], force?: boolean }` | Stop the desktop's recorded work through its owning hosts, then forget it. `seen`: the record ids the user was shown; a desktop holding more is kept. `forget`: records the user agreed to leave on a host that cannot be reached; everything else is still ended. `force: true` forgets the rows and stops nothing (test reset). A desktop that is kept is answered on `desktop:shutdown:error` `{ error, code: "work-running" \| "owner-unreachable" \| "changed" \| "in-progress" \| "failed", failures: [{ id, kind, host, unreachable }] }` |
 | `desktop:rename` | `{ id: string, name: string }` | Rename |
 | `desktop:reorder` | `{ fromIndex: number, toIndex: number }` | Reorder among the attached tabs |
 | `desktop:setActive` | `{ id: string }` | Make a desktop the active tab (per GUI process) |
@@ -167,7 +172,7 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | `desktop:removeProcess` | `{ processId: string }` | Remove a process |
 | `desktop:setForeground` | `{ desktopId: string, processId: string }` | Set the foreground process |
 | `desktop:updateProcess` | `{ processId: string, state?: string, pid?: number, cwd?: string }` | Update mutable process fields |
-| `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: "pty"\|"acp"\|"copilot"\|"claude"\|"widget"\|"editor"\|"viewer", command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process |
+| `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: "pty"\|"acp"\|"claude"\|"widget"\|"editor"\|"viewer", command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process |
 | `desktop:forgetAttachment` | `{ id: string }` | Drop an attachment's desktop linkage |
 
 ### Backend to Frontend
@@ -319,59 +324,44 @@ the UI. `WorkspaceMessageHandler` reads `remoteSessionId` first and falls back t
 (`process:spawn` with `usePty: false`) in the session manager of the desktop it was opened on —
 on a WSL workspace that is the WSL host — and `ClaudeChat.svelte` speaks `process:spawned` /
 `process:input` / `process:kill`. The desktop records it as an attachment of `kind: "claude"` and
-restore reattaches it with `process:attach` (see AGENTS.md, "restore covers all three agent chats").
+restore reattaches it with `process:attach` (see AGENTS.md, "restore covers both agent chats").
 
 ## ACP Agents
 
 `/acp` speaks the Agent Client Protocol through `IAcpChannel` — `LocalAcpChannel` in the GUI when
-there is no bridge, `RemoteAcpChannel` over the session server otherwise. Its request family
-mirrors Copilot's (`acp:list` → `acp:sessions`, `acp:attach`, `acp:error`), documented row by row
-under [GitHub Copilot](#github-copilot). One notification has no Copilot counterpart:
-
-### Backend to Frontend
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `acp:attached` | `{ sessionId: string, correlationId?: string, exited: boolean, busy: boolean, pendingPermissionIds: string[] }` | Sent once after an `acp:attach` replay finishes, and the only trustworthy statement of what is live: every event before it is history the host is restating, so the chat holds replayed exits and permission prompts as transcript and acts only on what this row reports. It arrives behind the synthesized `acp:created` that carries the attach's `correlationId` — order is load bearing, the frontend binds on created and drops events for unknown sessions |
-
-## GitHub Copilot
-
-Copilot SDK integration (StreamJsonRpc over stdio).
+there is no bridge, `RemoteAcpChannel` over the session server otherwise. `/acp <agent>` passes the
+agent as the create's `command`; the daemon (`AcpAgentRegistry`) adds the ACP flags of a built-in
+agent (`copilot` → `copilot --acp --stdio`, `agy` → `agy acp`, `opencode` → `opencode acp`, the
+default; `codex` → `codex-acp`, `cursor` → `agent acp`) and runs anything else verbatim. A built-in agent missing from the host fails the create
+on `acp:error` with how to install it.
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `copilot:create` | `{ initialPrompt?: string, model?: string }` | Create a Copilot session |
-| `copilot:input` | `{ sessionId: string, content: string }` | Send a message to Copilot |
-| `copilot:close` | `{ sessionId: string }` | Close a Copilot session |
-| `copilot:abort` | `{ sessionId: string }` | Abort current Copilot request |
-| `copilot:listModels` | *(none)* | List available Copilot models |
-| `copilot:authStatus` | *(none)* | Check Copilot authentication status |
-| `copilot:list` | `{ sessionManagerId?: string, correlationId?: string }` | What that host is still holding, for restore. `acp:list` → `acp:sessions` is the identical pair for ACP |
-| `copilot:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string, takeover?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `copilot:created`. A session another live window holds is REFUSED (`copilot:error` with `code: "held-elsewhere"` and `holderClientId`) unless `takeover` names that holder; the displaced window then receives `copilot:displaced { sessionId, byClientId }`. `acp:attach` / `acp:error` / `acp:displaced` are the same |
+| `acp:list` | `{ sessionManagerId?: string, correlationId?: string }` | What that host is still holding, for restore. Answered by `acp:sessions` |
+| `acp:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string, takeover?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `acp:created`. A session another live window holds is REFUSED (`acp:error` with `code: "held-elsewhere"` and `holderClientId`) unless `takeover` names that holder; the displaced window then receives `acp:displaced { sessionId, byClientId }` |
+| *(request field)* `acp:create.resumeAgentSessionId` | `string` | A restart of a recovered chat: sent as `session/load` when the agent advertised `loadSession`, else a fresh session; falls through to a new session if the agent refuses. Claude has no message field: the chat re-spawns with `--resume <session_id>` from the CLI's init message |
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `copilot:created` | `{ sessionId: string }` | Copilot session created |
-| `copilot:delta` | `{ sessionId: string, content: string }` | Streaming text delta from Copilot |
-| `copilot:reasoning` | `{ sessionId: string, content: string }` | Reasoning/thinking delta |
-| `copilot:idle` | `{ sessionId: string }` | Copilot finished processing (idle) |
-| `copilot:exited` | `{ sessionId: string }` | Copilot session exited |
-| `copilot:attached` | `{ sessionId: string, correlationId?: string, exited: boolean, recovered: boolean, recoveredFromDaemonInstanceId?: string }` | The daemon's closing statement after a `copilot:attach` replay — what is live NOW. `recovered: true` means the transcript was read back from a previous daemon's store and no agent is behind it; the chat renders read-only with a standing notice and a Resume. `acp:attached` carries the same two fields alongside its `busy` / `pendingPermissionIds`, plus `command`, `cwd` and `agentSessionId` (the agent's own `session/new` id) so a restart can resume it |
-| *(request fields)* `acp:create.resumeAgentSessionId`, `copilot:create.resumeSessionId` | `string` | A restart of a recovered chat. ACP: sent as `session/load` when the agent advertised `loadSession`, else a fresh session. Copilot: `ResumeSessionAsync` on the SDK's persisted session (the daemon creates sessions under the GUI's id, so the recovered id is the SDK's). Both fall through to a new session if the provider refuses. Claude has no message field: the chat re-spawns with `--resume <session_id>` from the CLI's init message |
-| `copilot:closed` | `{ sessionId: string }` | Copilot session closed |
-| `copilot:error` | `{ sessionId: string, error: string }` | Error in Copilot session. Also how a failed `copilot:list` is answered (`"Could not list the Copilot sessions on that host"`, ids echoed) — **never** an empty `copilot:sessions`, which restore would read as "these chats are gone" and delete still-live layout rows. `acp:error` is the same for `acp:list` |
-| `copilot:sessions` | `{ sessionManagerId?: string, sessions: [...], daemonInstanceId?: string }` | Reply to `copilot:list`. `daemonInstanceId` is forwarded verbatim and absent when the host reported none — same forget-only-if-it-matches rule as `sm:processes`. `acp:sessions` is identical. Each session may carry `recovered: true` (with `exited: true` and `recoveredFromDaemonInstanceId`): the daemon read its transcript back from the store at start, and restore reopens it read-only instead of reporting it lost |
-| `copilot:toolStart` | `{ sessionId: string, toolCallId: string, toolName: string, args: string }` | Tool execution started |
-| `copilot:toolComplete` | `{ sessionId: string, toolCallId: string, toolName: string, result: string }` | Tool execution completed |
-| `copilot:compactionStart` | `{ sessionId: string }` | Context compaction started |
-| `copilot:compactionComplete` | `{ sessionId: string }` | Context compaction completed |
-| `copilot:inputRequest` | `{ sessionId: string, question: string }` | Copilot is requesting user input |
-| `copilot:models` | `{ models: { id: string, name: string }[] }` | Available models list |
-| `copilot:authStatus` | `{ status: string, isAuthenticated: boolean }` | Authentication status |
+| `acp:attached` | `{ sessionId: string, correlationId?: string, exited: boolean, recovered: boolean, recoveredFromDaemonInstanceId?: string, busy: boolean, pendingPermissionIds: string[], command?, cwd?, agentSessionId? }` | Sent once after an `acp:attach` replay finishes, and the only trustworthy statement of what is live: every event before it is history the host is restating, so the chat holds replayed exits and permission prompts as transcript and acts only on what this row reports. It arrives behind the synthesized `acp:created` that carries the attach's `correlationId` — order is load bearing, the frontend binds on created and drops events for unknown sessions. `recovered: true` means the transcript was read back from a previous daemon's store and no agent is behind it; the chat renders read-only with a standing notice and a Resume (`agentSessionId`, the agent's own `session/new` id, is what Resume names) |
+| `acp:sessions` | `{ sessionManagerId?: string, sessions: [...], daemonInstanceId?: string }` | Reply to `acp:list`. `daemonInstanceId` is forwarded verbatim and absent when the host reported none — same forget-only-if-it-matches rule as `sm:processes`. Each session may carry `recovered: true` (with `exited: true` and `recoveredFromDaemonInstanceId`): restore reopens it read-only instead of reporting it lost |
+| `acp:error` | `{ sessionId?: string, error: string, code?: string }` | Error in an ACP session. Also how a failed `acp:list` is answered (ids echoed) — **never** an empty `acp:sessions`, which restore would read as "these chats are gone" and delete still-live layout rows |
+
+## GitHub Copilot (legacy transcripts only)
+
+The Copilot SDK chat (`/pilot`) is removed, and with it every `copilot:*` message and `copilot.*`
+daemon RPC but one: the read-only reader that lets a desktop still holding a `kind: "copilot"`
+attachment reopen it over its transcript. GitHub Copilot itself is now an ACP agent (`/acp copilot`).
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `copilot:transcript` | `{ sessionManagerId: string, sessionId: string, correlationId: string }` | Read a legacy Copilot chat's transcript from the host that holds it (daemon `copilot.transcript { sessionId }`). Never deletes it |
+| `copilot:transcript:result` | `{ sessionManagerId, correlationId, result: { sessionId, found: boolean, messages: { role: "assistant"\|"tool"\|"system", content: string }[], lastActivityUtc?: string } }` | `found: true` reopens the chat read-only with **Start an ACP chat** (opens `/acp copilot` beside it); `found: false` reports the record to interruptions |
+| `copilot:transcript:error` | `{ correlationId, error }` | The read failed; restore reports a verify failure with a retry, never "gone" |
 
 ## Git Operations
 
@@ -534,7 +524,8 @@ treated identically.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `auth:required` | `{ requestId: string, prompt: string }` | Password / key passphrase needed for an SSH or workspace connect |
+| `auth:required` | `{ requestId: string, prompt: string, connectionKey: string \| null, hostLabel: string \| null }` | Password / key passphrase needed for an SSH or workspace connect. Each request gets its own dialog and an empty field; the answer goes back under this `requestId` only |
+| `auth:expired` | `{ requestId: string }` | The backend stopped waiting for that `auth:required` (the connect's budget fired, or it was cancelled); the dialog is taken down with whatever was typed in it, and a later answer for that `requestId` is never sent |
 | `auth:confirm-required` | `{ requestId: string, connectionKey: string, localVersion: string, remoteVersion: string, question: string, timeoutMs: number, prompt: string }` | The remote session server on `connectionKey` is a different build and is currently serving; replacing it restarts the daemon and ends every terminal and agent chat it holds. Answered with `auth:response` — `credential` `"yes"` (also `"true"` / `"1"`) to replace, anything else to keep. An unanswered question keeps the running daemon; an explicit answer is remembered per (connection key, question, remote build) — a "no" for 10 minutes, a "yes" until the host moves to another build — so a reconnect storm asks once but two windows cannot replace each other's daemon under one cached approval; a timeout or dismissal is not remembered. `connectionKey` names the port for SSH. `timeoutMs` is the backend's own budget, which the dialog counts down from |
 | `auth:confirm-expired` | `{ requestId: string, connectionKey: string }` | The backend stopped waiting for `auth:confirm-required` (timeout or cancel) and went ahead with the running server; the dialog is taken down and a later answer for that `requestId` is ignored |
 

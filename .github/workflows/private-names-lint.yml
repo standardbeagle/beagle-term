@@ -1,0 +1,27 @@
+name: Private Names Lint
+
+# Fails a change that names private infrastructure (a machine, a tailnet address, a personal mailbox,
+# a client project) anywhere in the tree. The list is tools/lint/private-names.txt, stored hashed.
+# No paths filter: a name can come back in any file, docs included.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  private-names-lint:
+    name: No private names in the tree
+    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run private-names lint
+        run: bash tools/lint/check-private-names.sh

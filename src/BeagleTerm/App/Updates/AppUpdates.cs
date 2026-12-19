@@ -5,7 +5,9 @@ namespace BeagleTerm.App.Updates;
 /// reload builds a new router, and must not restart the schedule or lose a downloaded update.
 /// <para>
 /// Environment: <c>BEAGLE_UPDATE=off</c> disables it; <c>BEAGLE_UPDATE_CHANNEL</c> picks a channel
-/// (e.g. <c>beta</c>); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed).
+/// (e.g. <c>beta-win</c>, the channel a <c>vX.Y.Z-beta.N</c> tag publishes to); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed). On Linux and macOS
+/// (no Velopack package) <see cref="ReleaseListUpdateEngine"/> only reports a newer release; <c>BEAGLE_UPDATE_API_URL</c>
+/// overrides the releases list it reads.
 /// </para>
 /// </summary>
 internal static class AppUpdates
@@ -18,8 +20,8 @@ internal static class AppUpdates
     {
         var enabled = !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
         var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
-        if (string.IsNullOrWhiteSpace(feed)) feed = UpdateTrust.DefaultFeedBase;
-        if (!feed.EndsWith('/')) feed += "/";
+        if (string.IsNullOrWhiteSpace(feed)) feed = null;   // the releases repository (VelopackUpdateEngine.CreateSource)
+        else if (!feed.EndsWith('/')) feed += "/";
         var channel = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_CHANNEL");
 
         // The web host add-on runs out of the install directory too. The updater would end it and nothing would
@@ -30,8 +32,13 @@ internal static class AppUpdates
         var webResume = RemoteAccess.WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current);
         void Log(string m) => DiagnosticLog.Log($"[AppUpdates] {m}");
 
+        // Windows installs are Velopack packages and update themselves. The Linux and macOS archives are not: their
+        // engine only reports a newer release and the installer command that upgrades in place.
+        IUpdateEngine engine = OperatingSystem.IsWindows()
+            ? new VelopackUpdateEngine(feed, string.IsNullOrWhiteSpace(channel) ? null : channel)
+            : ReleaseListUpdateEngine.ForThisProcess();
         var service = new UpdateService(
-            new VelopackUpdateEngine(feed, string.IsNullOrWhiteSpace(channel) ? null : channel),
+            engine,
             () =>
             {
                 RemoteAccess.WebHostResume.RecordAndStop(webHost, webResume, TimeSpan.FromSeconds(10), Log);

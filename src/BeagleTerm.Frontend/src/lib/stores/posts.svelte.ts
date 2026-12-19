@@ -25,14 +25,15 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
+import { noticeColumn } from './notice-column.svelte';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
 
 export type {
   NoticeKind, NoticeSeverity, NoticeAction, PostOption, PostQuestion, PostAnswer, PostSurface, PostState, Post, Notice,
   PostAnswerInput
 } from './post-model';
-export { parsePost, inQueue, asks } from './post-model';
-import { parsePost, asks, inQueue, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
+import { parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -58,6 +59,19 @@ const isUnsupported = (e: { message: string; payload?: unknown }): boolean =>
 const newestFirst = (a: Notice, b: Notice) => b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : 1);
 
 interface Stamped { sessionId?: string; sessionManagerId?: string }
+/** What the daemon's post feed stamps on every change and on `post.list` (`PostFeed`). */
+interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
+
+/**
+ * The refusals that say a post was settled before this answer reached its host — on another window, the phone, or
+ * by a double tap. They are the post's state, not an error: the store re-reads the post and the card shows how it
+ * ended ("You answered on the web client…"). `superseded` is the one the user must act on: the question changed.
+ */
+export const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
+const refusalCode = (e: { payload?: unknown }): string | null => {
+  const code = objOf(e.payload)?.code ?? objOf(objOf(e.payload)?.payload)?.code;
+  return typeof code === 'string' ? code : null;
+};
 
 /** Exported for tests that need a second window's copy; the app uses `posts`. */
 export function createPostsStore() {
@@ -140,14 +154,39 @@ export function createPostsStore() {
     byHost = { ...byHost, [host]: next };
   }
 
+  /**
+   * Each host's place in its daemon's post feed: the daemon instance and the last revision applied. A change whose
+   * revision skips one means a frame was lost on the way (a full queue, a dropped socket), and the host is listed
+   * again; one at or below the listed revision is already in the list.
+   */
+  const feed = new Map<string, { instance: string; rev: number }>();
+
+  /** Whether to apply a revisioned change from `host`; lists the host again (and skips it) on a gap. */
+  function inOrder(host: string, sessionManagerId: string, p: Revisioned): boolean {
+    if (typeof p.rev !== 'number' || typeof p.daemonInstanceId !== 'string') return true;   // a daemon before revisions
+    const at = feed.get(host);
+    if (!at || at.instance !== p.daemonInstanceId || p.rev > at.rev + 1) {
+      // A new daemon, or a gap: what this window holds may be missing changes, so it lists again.
+      if (!relisting.has(host)) {
+        relisting.add(host);
+        void refresh(sessionManagerId).finally(() => relisting.delete(host));
+      }
+      return false;
+    }
+    if (p.rev <= at.rev) return false;
+    feed.set(host, { instance: at.instance, rev: p.rev });
+    return true;
+  }
+  const relisting = new Set<string>();
+
   /** Hosts whose daemon keeps posts (`post:list` answered): their `notice:*` broadcasts are not for this window. */
   const postHosts = new Set<string>();
   /** How each session manager's host was listed, once it has been: resolved by `refresh`. */
   const listing = new Map<string, Promise<'posts' | 'notices' | 'none'>>();
 
-  function changed(p: Stamped & { notice?: unknown; post?: unknown }) {
+  function changed(p: Stamped & Revisioned & { notice?: unknown; post?: unknown }) {
     const s = stampOf(p);
-    if (!s) return;
+    if (!s || !inOrder(s.host, s.sm, p)) return;
     const n = parsePost(p.post ?? p.notice, s.host, s.sm);
     if (!n) return;
     put(n);
@@ -159,9 +198,9 @@ export function createPostsStore() {
   // notice:* reaches this window only from a host it listed with notice:list (a daemon before posts): the
   // backend relays a host's notice.* only to a window that subscribed to it, and this one subscribes with
   // post:list wherever posts are kept. Both pairs therefore land here, never for the same host.
-  function removed(p: Stamped & { ids?: unknown; reason?: unknown }) {
+  function removed(p: Stamped & Revisioned & { ids?: unknown; reason?: unknown }) {
     const s = stampOf(p);
-    if (!s || !Array.isArray(p.ids)) return;
+    if (!s || !Array.isArray(p.ids) || !inOrder(s.host, s.sm, p)) return;
     drop(s.host, p.ids.filter((x): x is string => typeof x === 'string'), goneReasonOf(p.reason));
     syncAttention();
     flushSync();
@@ -172,7 +211,7 @@ export function createPostsStore() {
     hostOfManager.set(sessionManagerId, host);
     let done: (how: 'posts' | 'notices' | 'none') => void = () => {};
     listing.set(sessionManagerId, new Promise((resolve) => (done = resolve)));
-    let outcome = await tryRequest<{ posts?: unknown[]; notices?: unknown[] }>('post:list', { sessionManagerId });
+    let outcome = await tryRequest<{ posts?: unknown[]; notices?: unknown[] } & Revisioned>('post:list', { sessionManagerId });
     let how: 'posts' | 'notices' = 'posts';
     if (!outcome.ok && isUnsupported(outcome.error)) {
       // A daemon from before posts: its notices, and its questions stay the live surfaces they always were.
@@ -185,6 +224,10 @@ export function createPostsStore() {
       done('none');
       return;
     }
+    const listedAt = outcome.value as Revisioned;
+    if (typeof listedAt.rev === 'number' && typeof listedAt.daemonInstanceId === 'string')
+      feed.set(host, { instance: listedAt.daemonInstanceId, rev: listedAt.rev });
+    else feed.delete(host);
     const next: Record<string, Notice> = {};
     for (const raw of outcome.value.posts ?? outcome.value.notices ?? []) {
       const n = parsePost(raw, host, sessionManagerId);
@@ -210,6 +253,13 @@ export function createPostsStore() {
       out.set(live, [...(out.get(live) ?? []), n]);
     }
     return out;
+  }
+
+  /** The whole post from its host — a closed one's surface data included — or null. */
+  async function fetchPost(n: Post): Promise<Post | null> {
+    const [sessionManagerId] = [...byManager([n]).keys()];
+    const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
+    return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
   }
 
   const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).sort(newestFirst);
@@ -240,7 +290,21 @@ export function createPostsStore() {
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
     },
-    /** A project's notices (by the window's project key), newest first. */
+    /**
+     * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
+     * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
+     * it or move on, so it never goes from under them.
+     */
+    listsFor(windowKey: string, desktopId: string | null = desktopStore.activeDesktopId): { current: Notice[]; earlier: Notice[] } {
+      const current: Notice[] = [];
+      const earlier: Notice[] = [];
+      for (const n of allNotices()) {
+        if (n.windowKey !== windowKey) continue;
+        (isCurrent(n) || noticeColumn.isShown(desktopId, n) ? current : earlier).push(n);
+      }
+      return { current, earlier };
+    },
+    /** A project's notices (by the window's project key), read ones included, newest first. */
     forProject(windowKey: string): Notice[] {
       return allNotices().filter((n) => n.windowKey === windowKey);
     },
@@ -256,9 +320,13 @@ export function createPostsStore() {
     gone(hostKey: string, id: string): GoneNotice | undefined {
       return goneNotices[goneKey(hostKey, id)];
     },
+    /**
+     * A project's unread notices: its queue's (`forProject`) not yet read. The one count every project view shows —
+     * the rail's row, the queue's header, the mini view's and the detail panel's badge (`countsWithSharedRead`).
+     */
     unreadCount(windowKey: string): number {
       let count = 0;
-      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt) count++;
+      for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
       return count;
     },
     /** Marks notices read. Resolves to the first refusal text, or null. */
@@ -287,7 +355,8 @@ export function createPostsStore() {
         }
         // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
         const now = new Date().toISOString();
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, state: n.state === 'open' ? 'dismissed' : n.state });
+        // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
+        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
         drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();
@@ -314,9 +383,24 @@ export function createPostsStore() {
         ...(input.actionId ? { actionId: input.actionId } : {}),
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
-        ...(input.edit ? { edit: input.edit } : {})
+        ...(input.edit ? { edit: input.edit } : {}),
+        // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
+        ...(!n.round && n.updatedAt ? { seen: n.updatedAt } : {})
       });
-      if (!outcome.ok) return outcome.error.message;
+      if (!outcome.ok) {
+        const code = refusalCode(outcome.error);
+        if (code && (SETTLED_ELSEWHERE.has(code) || code === 'superseded')) {
+          // Settled before this answer arrived (first answer wins): show the post as it now stands, not an error.
+          const now = await fetchPost(n);
+          if (now) {
+            put(now);
+            syncAttention();
+            flushSync();
+          }
+          if (code !== 'superseded') return null;
+        }
+        return outcome.error.message;
+      }
       const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
       if (answered) {
         put(answered);
@@ -344,11 +428,7 @@ export function createPostsStore() {
       return outcome.ok ? { html: str(outcome.value.notice?.html) } : null;
     },
     /** The whole post — a closed one's surface data included — or null. */
-    async full(n: Post): Promise<Post | null> {
-      const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:get' : 'notice:get', { sessionManagerId, id: n.id });
-      return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
-    },
+    full: fetchPost,
     /** The queue the Projects lens shows (null: none). */
     get panel(): { windowKey: string; noticeId: string | null; seq: number } | null {
       return panel;
@@ -388,6 +468,8 @@ export function createPostsStore() {
       hostOfManager.clear();
       postHosts.clear();
       listing.clear();
+      feed.clear();
+      relisting.clear();
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;

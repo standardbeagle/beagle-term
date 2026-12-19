@@ -6,6 +6,13 @@
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
 
+/** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
+export type ClientKind = 'desktop' | 'web';
+export const clientKindOf = (v: unknown): ClientKind | null => (v === 'desktop' || v === 'web' ? v : null);
+/** "on the desktop" / "on the web client": where a settled post was settled. */
+export const whereSettled = (on: ClientKind | null | undefined): string | null =>
+  on === 'desktop' ? 'on the desktop' : on === 'web' ? 'on the web client' : null;
+
 export type NoticeKind = 'update' | 'answer' | 'action';
 export type NoticeSeverity = 'info' | 'warning' | 'error';
 
@@ -97,7 +104,8 @@ export interface Post {
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
    * `poster-gone` (its terminal ended and its buttons went only to it). A resolved notice is also read.
    */
-  resolved: { reason: string; at: string } | null;
+  /** `on`: the client the user settled it on (`desktop`, `web`); absent when the daemon settled it. */
+  resolved: { reason: string; at: string; on?: ClientKind } | null;
   /** The session manager it was heard through: the host's daemon is addressed by it. */
   sessionManagerId: string;
   state: PostState;
@@ -219,7 +227,9 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
-    resolved: resolved && typeof resolved.reason === 'string' ? { reason: resolved.reason, at: str(resolved.at) ?? '' } : null,
+    resolved: resolved && typeof resolved.reason === 'string'
+      ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
+      : null,
     sessionManagerId,
     // A notice from a daemon before posts carries none of these: an open post that asks nothing.
     state: STATES.has(r.state as PostState) ? (r.state as PostState) : 'open',
@@ -250,6 +260,19 @@ export interface PostAnswerInput {
 
 /** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
 export const inQueue = (p: Post): boolean => p.dismissedAt === null;
+
+/**
+ * Whether a post still needs the user, read or not: a question or call to act that nobody has answered, pressed,
+ * dismissed or withdrawn. Every fact in it is the daemon's (`answerable`, `resolved`, `pressed`, `state`).
+ */
+export const needsUser = (p: Post): boolean =>
+  inQueue(p) && p.state === 'open' && p.resolved === null && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+
+/**
+ * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
+ * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
+ */
+export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null || needsUser(p));
 
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;

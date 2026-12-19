@@ -18,6 +18,8 @@
   import { focusTrap } from '$lib/utils/focus-trap';
   import SurfaceCard from '../SurfaceCard.svelte';
   import { readInterview } from './interview-model';
+  import { questionsStore } from '$lib/stores/questions.svelte';
+  import { matchPanelKey, isTextField } from '$lib/utils/panel-keys';
 
   interface Props {
     surface: Surface;
@@ -40,14 +42,38 @@
   const title = $derived(data.title || surface.title || 'Questions');
   const titleId = $derived(`iv-popup-title-${surface.id}`);
 
+  /** This interview's key in the window's question round (`questionsFrom`). */
+  const questionKey = $derived(`surface:${surface.ownerProcessId}:${surface.id}`);
+
   async function dismiss() {
+    const key = questionKey;
     error = await surfaces.dismiss(surface);
-    // Gone from the store: the host closes the popup.
+    // Gone from the store: the host closes the popup, and the next question waiting opens.
+    if (!error) questionsStore().advanceFrom(key);
+  }
+
+  /** Skip: answer nothing, send nothing; the next question opens, and this one waits its turn. */
+  function skip() {
+    const key = questionKey;
+    onClose();
+    questionsStore().advanceFrom(key, { skip: true });
   }
 
   onMount(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.defaultPrevented) return;
+      // The panel keys (`utils/panel-keys.ts`) this popup takes: S / Alt+S skip, Esc closes (never answers).
+      // Its options and Ctrl+Enter are the interview's own (InterviewSurface).
+      const active = document.activeElement;
+      if (dialogEl && active && active !== document.body && !dialogEl.contains(active)) return;
+      const action = matchPanelKey(event, { kind: 'question', inText: isTextField(active) });
+      if (action?.type === 'skip') {
+        event.preventDefault();
+        event.stopPropagation();
+        skip();
+        return;
+      }
+      if (action?.type !== 'close') return;
       // Capture phase, as Settings does: a focused terminal behind, or a global binding, must not
       // take the Escape that closes this.
       event.preventDefault();
@@ -82,6 +108,8 @@
       <h2 id={titleId}>{title}</h2>
       {#if surface.emitter?.name}<span class="emitter">{surface.emitter.name}</span>{/if}
       <span class="spacer"></span>
+      <button type="button" class="dismiss" data-testid="interview-popup-skip" onclick={skip} aria-keyshortcuts="S Alt+S"
+        title="Skip (S): go to the next question and come back to these after. Nothing is sent.">Skip <kbd>S</kbd></button>
       <button type="button" class="dismiss" data-testid="interview-popup-dismiss" onclick={dismiss}
         title="Remove these questions (the agent is told they were dismissed)">Dismiss</button>
       <button type="button" class="close" data-testid="interview-popup-close" onclick={onClose}

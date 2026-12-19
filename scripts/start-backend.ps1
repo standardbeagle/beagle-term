@@ -40,13 +40,10 @@ param(
 
     # Point BEAGLE_ACP_COMMAND at the mock ACP agent so the /acp E2E tests have a
     # deterministic agent on the other end of the pipe. AcpService.ResolveAgentCommand reads
-    # it as the default agent; `/acp <cli>` still overrides it per session.
+    # it as the default agent; `/acp <cli>` still overrides it per session. Also puts
+    # tests/playwright/fixtures/agent-shims first on PATH (named in BEAGLE_E2E_AGENT_SHIMS), so a
+    # built-in agent launched by name (`/acp copilot`) answers as the mock instead of the real CLI.
     [switch]$AcpMock,
-
-    # Point BEAGLE_COPILOT_PATH at the mock Copilot CLI server so the /pilot E2E tests are
-    # deterministic and need neither GitHub auth nor network. The Copilot SDK spawns whatever
-    # that path names with --headless and connects to it over TCP (mock-copilot.js).
-    [switch]$CopilotMock,
 
     # Point the daemon's fleet allocation at the fake tman (tests/playwright/fixtures/fake-tman) and
     # the one-machine inventory beside it, so tests/fleet-allocation.spec.ts runs on any box whatever
@@ -69,8 +66,11 @@ if ($SshTestState) {
         Write-Host "SSH test state missing: $stateDir" -ForegroundColor Yellow
         Write-Host "Run 'tman fixtures' first." -ForegroundColor Yellow
     }
-    $env:BEAGLETERM_SSH_CONFIG = Join-Path $stateDir 'config.windows'
+    # setup.sh writes one per client: Windows paths for a Windows backend, POSIX ones elsewhere.
+    $env:BEAGLETERM_SSH_CONFIG = Join-Path $stateDir $(if ($IsWindows) { 'config.windows' } else { 'config.posix' })
     $env:BEAGLETERM_SSH_KNOWN_HOSTS = Join-Path $stateDir 'known_hosts'
+    # "Set up key login" makes its key here, never in the user's ~/.ssh (SshLoginKey).
+    $env:BEAGLETERM_SSH_LOGIN_KEY = Join-Path $stateDir 'login-key\id_ed25519'
     Write-Host "SSH fixtures: $env:BEAGLETERM_SSH_CONFIG" -ForegroundColor Gray
 }
 
@@ -88,6 +88,15 @@ if ($IsolatedRuntime) {
     # MessageRouter.AutoReplaceServerEnvVar). Never set it for a real user.
     $env:BEAGLE_AUTO_REPLACE_SERVER = '1'
     Write-Host "Replace stale remote session servers without asking (headless)" -ForegroundColor Gray
+    # The vault's test unlock: DPAPI refuses the key-authenticated SSH logon the Windows E2E boxes run
+    # the backend under, so the e2e instance's vault key is wrapped with this fixed test passphrase
+    # instead (SecretKeyProtectors.ForInstance). The daemon honours it ONLY on the `e2e` instance
+    # and logs that it is in use. A fixed value, so the vault it makes opens again on the next run;
+    # it protects nothing but test secrets. Never set it for a real user.
+    if ($Instance -eq 'e2e') {
+        $env:BEAGLE_E2E_VAULT_PASSPHRASE = 'beagle-e2e-test-vault-not-a-secret'
+        Write-Host "Secrets vault: E2E test unlock (passphrase, not the OS)" -ForegroundColor Gray
+    }
 }
 
 # The DEV backend is its own instance unless told otherwise. It used to run as `default`, the
@@ -151,21 +160,6 @@ if ($ClaudeMock) {
     Write-Host "Claude mock: $env:BEAGLE_CLAUDE_PATH" -ForegroundColor Gray
 }
 
-if ($CopilotMock) {
-    $copilotMockPath = Join-Path $PSScriptRoot '..\tests\playwright\fixtures\mock-copilot.js'
-    $copilotMockPath = [IO.Path]::GetFullPath($copilotMockPath)
-    if (-not (Test-Path $copilotMockPath)) {
-        Write-Host "Copilot mock missing: $copilotMockPath" -ForegroundColor Yellow
-    }
-    # The Copilot SDK runs a .js CliPath through node itself, so unlike the other mocks this is
-    # a bare path, not a "node <path>" command line (CopilotRpcHandler.ResolveCopilotCliPath).
-    $env:BEAGLE_COPILOT_PATH = $copilotMockPath
-    # The one-shot (/ai) lifetime cap, short enough for stalled-requests.spec to watch a hung
-    # one-shot be ended by it (default 15 min). The mock answers at once, so nothing else meets it.
-    $env:BEAGLE_COPILOT_ONESHOT_MAX_SECONDS = '20'
-    Write-Host "Copilot mock: $env:BEAGLE_COPILOT_PATH" -ForegroundColor Gray
-}
-
 if ($AcpMock) {
     # NOT $acpMock: PowerShell variable names are case-insensitive, so that name is the
     # [switch]$AcpMock parameter itself. Assigning a path to it raises a MetadataError, the
@@ -177,6 +171,13 @@ if ($AcpMock) {
     }
     $env:BEAGLE_ACP_COMMAND = "node $acpMockPath"
     Write-Host "ACP mock: $env:BEAGLE_ACP_COMMAND" -ForegroundColor Gray
+
+    $agentShims = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\playwright\fixtures\agent-shims'))
+    if (Test-Path $agentShims) {
+        $env:PATH = $agentShims + [IO.Path]::PathSeparator + $env:PATH
+        $env:BEAGLE_E2E_AGENT_SHIMS = $agentShims
+        Write-Host "Agent shims first on PATH: $agentShims" -ForegroundColor Gray
+    }
 }
 
 if ($NoBuild) {

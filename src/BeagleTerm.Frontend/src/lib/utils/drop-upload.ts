@@ -103,14 +103,15 @@ export function validateDropFiles(
 
 /**
  * Build a display label for the drop zone overlay.
- * Shows "Drop to upload to hostname:cwd" when info is available.
+ * Shows "Drop to attach on hostname — folders copy to cwd" when info is available.
  */
 export function getDropZoneLabel(hostname?: string, cwd?: string): string {
+  // Files are attached (their paths go at the prompt); a folder is copied into the working directory.
   if (hostname && cwd) {
-    return `Drop to upload to ${hostname}:${cwd}`;
+    return `Drop to attach on ${hostname} — folders copy to ${cwd}`;
   }
   if (hostname) {
-    return `Drop to upload to ${hostname}`;
+    return `Drop to attach on ${hostname}`;
   }
-  return 'Drop to upload';
+  return 'Drop to attach';
 }

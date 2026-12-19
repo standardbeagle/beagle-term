@@ -34,6 +34,12 @@ public static class CapabilityIds
 
     /// <summary>What each project on the host is doing: terminals, agents, time, resources, checks, features, prompts.</summary>
     public const string ProjectSummary = "projectsummary";
+
+    /// <summary>The slash commands an agent CLI running in a terminal offers: its built-ins, and the commands and skills on the host.</summary>
+    public const string AgentCommands = "agentcmd";
+
+    /// <summary>What a file or folder on the host can be served with: a static server, or its web-app config's commands.</summary>
+    public const string Serve = "serve";
 }
 
 /// <summary>

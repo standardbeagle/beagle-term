@@ -29,7 +29,7 @@ public sealed class InboxFollowTests : IDisposable
         _follow = new InboxFollow(_store, _time, startTimer: false)
         {
             OutcomeOf = pid => _outcomes.TryGetValue(pid, out var o) ? o : null,
-            SettleOutcome = pid => _outcomes.Remove(pid),
+            SettleOutcome = (pid, _) => _outcomes.Remove(pid),
         };
     }
 

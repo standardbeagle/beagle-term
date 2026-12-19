@@ -61,14 +61,20 @@ test('an OSC 52 read asks first: Deny answers empty, Allow once answers with the
   // The program asks, then reads the reply in raw mode up to the ST's backslash and prints it.
   const ask = (tag: string) =>
     `stty raw -echo; printf '\\033]52;c;?\\007'; IFS= read -r -d '\\' -t 20 r; stty sane; printf '${tag}[%s]\\n' "\${r//$'\\e'/ESC}"`;
-  const prompt = page.getByRole('alertdialog');
+  // The terminal asking is the one on screen: the question is asked IN PLACE (question-placement.ts)
+  // — a card on that terminal, its pane's ring lit, no dialog over the window, and the keyboard left
+  // where the user was typing.
+  const prompt = page.getByTestId('clipboard-question');
+  const typingInTerminal = () => page.evaluate(() => !!document.activeElement?.closest('.xterm'));
 
   await page.keyboard.type(ask('DENIED'));
   await page.keyboard.press('Enter');
   await expect(prompt).toBeVisible({ timeout: 10_000 });
+  await expect(prompt).toHaveAttribute('data-placement', 'in-place');
   await expect(prompt).toContainText('read your clipboard');
-  // Deny holds focus, so a stray Enter refuses rather than grants.
-  await expect(prompt.getByRole('button', { name: 'Deny' })).toBeFocused();
+  await expect(page.getByRole('alertdialog'), 'an on-screen terminal\'s question opened a dialog').toHaveCount(0);
+  await expect(prompt.getByRole('button', { name: 'Deny' })).not.toBeFocused();
+  expect(await typingInTerminal(), 'the question took the keyboard from the terminal').toBe(true);
   await prompt.getByRole('button', { name: 'Deny' }).click();
   await expect(prompt).toHaveCount(0);
   await expect(xtermContainer(page)).toContainText('DENIED[ESC]52;c;ESC]', { timeout: 15_000 });
@@ -77,6 +83,7 @@ test('an OSC 52 read asks first: Deny answers empty, Allow once answers with the
   await page.keyboard.type(ask('ALLOWED'));
   await page.keyboard.press('Enter');
   await expect(prompt).toBeVisible({ timeout: 10_000 });
+  expect(await typingInTerminal()).toBe(true);
   await prompt.getByRole('button', { name: 'Allow once' }).click();
   // base64('secret-xyz')
   await expect(xtermContainer(page)).toContainText('ALLOWED[ESC]52;c;c2VjcmV0LXh5eg==ESC]', { timeout: 15_000 });

@@ -352,7 +352,9 @@ export function tryRequest<TResult = unknown>(
       listen(type, (payload) => {
         const error = errorField ? resultFailureOf(payload, `${method} failed`) : null;
         if (error !== null) {
-          settle({ ok: false, error: new RpcError('backend', method, correlationId, error) });
+          // The reply rides along: a failure the result type reports (`view:info {exists: false}`)
+          // still carries facts the caller reads (which host, which path).
+          settle({ ok: false, error: new RpcError('backend', method, correlationId, error, payload) });
           return;
         }
         settle({ ok: true, value: payload });

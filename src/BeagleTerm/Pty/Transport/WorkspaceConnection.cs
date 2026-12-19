@@ -1,3 +1,4 @@
+using System.Text;
 using BeagleTerm.Utilities;
 using System.Text.Json;
 using BeagleTerm.Terminal;
@@ -35,7 +36,7 @@ public sealed class WorkspaceNotificationEventArgs : EventArgs
 /// if needed, and provides a JSON-RPC channel over an SSH exec bridge.
 /// Auth is resolved natively by Tmds.Ssh via ~/.ssh/config (including ProxyJump/Include).
 /// </summary>
-public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
+public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, ITreeDownloader
 {
     /// <summary>
     /// An SSH host cannot see the local disk, so the tree travels as one gzip tar streamed into
@@ -114,6 +115,86 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
                 detail: $"tree upload to {Host} made no progress for {deadline.Silence.TotalSeconds:0}s",
                 inner: ex, stage: "upload", host: Host);
+        }
+    }
+
+    /// <summary>
+    /// An SSH host cannot see this disk, so the folder travels as one gzip tar on the connection the
+    /// session already holds: a measure script first (existence, entries, bytes — checked against the
+    /// bounds and the free space here before a byte moves), then <c>tar czf - .</c> streamed straight
+    /// into <see cref="SafeTarExtractor"/>, which writes the staging directory and trusts no entry.
+    /// Symbolic links are never created on this side; they are reported in the result.
+    /// </summary>
+    /// <remarks>
+    /// Under a <see cref="SilenceDeadline"/> like the upload: every entry and every block that arrives
+    /// restarts it, so a large folder that keeps moving is never cut off, while a host that stops
+    /// sending fails after <see cref="TreeUploadSilenceTimeout"/>. Cancelling disposes the channel,
+    /// which is what stops the remote tar.
+    /// </remarks>
+    public async Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+    {
+        var client = _client ?? throw new InvalidOperationException(NotConnectedMessage);
+        using var deadline = new SilenceDeadline(TreeUploadSilenceTimeout, ct);
+        try
+        {
+            TreeDownloadEstimate estimate;
+            using (var measure = await client.ExecuteAsync(SshTreeDownloadCommand.BuildMeasure(remotePath), deadline.Token))
+            {
+                var (stdout, _) = await measure.ReadToEndAsStringAsync(readStdout: true, readStderr: true, deadline.Token);
+                estimate = TreeMeasureScript.Parse(stdout);
+            }
+            target.Admit(estimate);
+            progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
+            deadline.Touch();
+
+            var process = await client.ExecuteAsync(SshTreeDownloadCommand.Build(remotePath), deadline.Token);
+            using (process)
+            using (deadline.Token.Register(static p => ((RemoteProcess)p!).Dispose(), process))
+            {
+                var stderr = new StringBuilder();
+                var stream = new SshProcessStream(process, captureStderr: stderr);
+                var result = await SafeTarExtractor.ExtractAsync(stream, target, estimate.Bytes, progress,
+                    deadline.Token, onActivity: deadline.Touch);
+                // The archive's end-of-archive blocks are in; tar pads its last record and gzip adds a
+                // trailer. Read to EOF (bounded: anything more is not tar's padding), then the exit
+                // status, which proves the host's tar finished rather than the channel being cut.
+                deadline.Rearm(TimeSpan.FromSeconds(30));
+                var tail = new byte[64 * 1024];
+                long trailing = 0;
+                int n;
+                while ((n = await stream.ReadAsync(tail, deadline.Token)) > 0)
+                {
+                    trailing += n;
+                    if (trailing > 1024 * 1024) throw new TreeDownloadException(TreeDownloadFailure.Damaged);
+                }
+                var exitCode = await process.GetExitCodeAsync(deadline.Token);
+                if (exitCode == 1 && stderr.ToString().Contains("changed as we read", StringComparison.Ordinal))
+                {
+                    // GNU tar: "some files differ" (a file changed as it was read). The archive is whole.
+                    Log($"{Host}: tree download: tar exited 1: {stderr.ToString().Trim()}");
+                }
+                else if (exitCode != 0)
+                {
+                    Log($"{Host}: tree download: tar exited {exitCode}: {stderr.ToString().Trim()}");
+                    throw new TreeDownloadException(TreeDownloadFailure.ReadFailed);
+                }
+                return result;
+            }
+        }
+        catch (Exception ex) when (deadline.Expired)
+        {
+            Log($"{Host}: tree download made no progress for {deadline.Silence.TotalSeconds:0}s; channel closed");
+            throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
+                detail: $"folder download from {Host} made no progress for {deadline.Silence.TotalSeconds:0}s",
+                inner: ex, stage: "download", host: Host);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not TreeDownloadException
+                                       and not ConnectionFailedException and not InvalidOperationException)
+        {
+            Log($"{Host}: tree download failed: {ex.GetType().Name}: {ex.Message}");
+            throw new TreeDownloadException(TreeDownloadFailure.HostFailed, inner: ex);
         }
     }
 
@@ -308,6 +389,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// taken down rather than left collecting an answer that has nowhere to go.
     /// </summary>
     public Func<string, CancellationToken, Task<string>>? CancellablePasswordProvider { get; set; }
+
+    /// <summary>
+    /// The prompt that can offer "Remember this password" and report the choice
+    /// (<see cref="CredentialPromptService.CreateQuestionProvider"/>). Null: no remembering.
+    /// </summary>
+    internal Func<CredentialQuestion, CancellationToken, Task<CredentialAnswer>>? QuestionProvider { get; set; }
 
     /// <summary>
     /// Budget for a PERSON to answer a credential prompt; see
@@ -564,6 +651,16 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             var prompter = AttachOnly ? null : CredentialPrompter.Create(
                 PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
                 sshConnectDeadline, ConnectDeadline);
+            // A remembered login password (SshLoginPasswords): offered on the password prompt only
+            // when the dialog can say whether it was ticked, and saved only after the login works.
+            var loginPasswords = prompter is not null && QuestionProvider is not null
+                ? SshLoginPasswords.SessionFor(_config.ConnectionKey)
+                : null;
+            if (prompter is not null)
+            {
+                prompter.QuestionProvider = QuestionProvider;
+                prompter.LoginPasswords = loginPasswords;
+            }
             // The TCP connect's own, shorter clock, nested inside ssh:connect. It never contains a
             // credential prompt — every prompt comes after the socket is up — so nothing suspends it.
             using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
@@ -582,6 +679,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
                 c => ConnectWithinTcpBudgetAsync(_client.ConnectAsync, tcpWatch,
                     $"{_config.Hostname}:{_config.Port}", Host, c));
             Log($"Phase: SSH connected to {Host}");
+            // Logged in: the password the person asked to remember was the one that worked.
+            if (loginPasswords is not null)
+                await loginPasswords.CommitAsync(ct).ConfigureAwait(false);
 
             phase = "bootstrap";
             await RunBootstrapSequenceAsync(progress, ct);
@@ -648,7 +748,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             CleanupSsh();
             throw;
         }
-        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped, Host))
+        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped, Host, _hostKeyGate?.RefusalHint()))
         {
             // WrapWithPhaseContext always returns false for OperationCanceledException
             _state = WorkspaceConnectionState.Disconnected;
@@ -673,7 +773,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// a specific Failed state rather than a generic "connection failed".
     /// </summary>
     internal static bool WrapWithPhaseContext(Exception ex, string phase, out Exception wrapped,
-        string? host = null)
+        string? host = null, string? hostKeyHint = null)
     {
         // Never wrap cancellation — let it propagate as-is
         if (ex is OperationCanceledException)
@@ -687,6 +787,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         {
             wrapped = ex;
             return false;
+        }
+
+        // A server that refused a newer build's database is not a generic start failure: the fix
+        // is updating this app, and Replace (which starts this same build) cannot help.
+        if (ConnectionFailedException.ServerDataNewer(ex, stage: phase, host: host) is { } newer)
+        {
+            wrapped = newer;
+            return true;
         }
 
         // A config this client cannot apply is not an unreachable host: say what to change.
@@ -710,7 +818,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         wrapped = new ConnectionFailedException(reason,
             detail: $"Workspace connection failed during {phase}: {ex.Message}",
             inner: ex, stage: phase, host: host,
-            hint: reason == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+            hint: reason switch
+            {
+                ConnectionFailureReason.AuthFailed => SshAuthOutcome.DescribeWithAdvice(ex),
+                ConnectionFailureReason.HostKeyNotTrusted => hostKeyHint,
+                _ => null,
+            });
         return true;
     }
 
@@ -738,6 +851,45 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         return null;
     }
 
+    /// <summary>
+    /// What an SSH connect's failure was, when its cause says so precisely: the socket's own error (refused, name not
+    /// found, network or host unreachable) or a host key this computer does not trust. Every one of these used to
+    /// read "the host could not be reached", which sends the user to check a VPN for a typo'd host name or a
+    /// stopped sshd. Null when the cause is not one of them.
+    /// </summary>
+    internal static ConnectionFailureReason? ClassifySshConnect(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException socket)
+            {
+                switch (socket.SocketErrorCode)
+                {
+                    case System.Net.Sockets.SocketError.ConnectionRefused:
+                        return ConnectionFailureReason.ConnectionRefused;
+                    case System.Net.Sockets.SocketError.HostNotFound:
+                    case System.Net.Sockets.SocketError.NoData:
+                    case System.Net.Sockets.SocketError.TryAgain:
+                        return ConnectionFailureReason.HostNotFound;
+                    case System.Net.Sockets.SocketError.NetworkUnreachable:
+                    case System.Net.Sockets.SocketError.HostUnreachable:
+                    case System.Net.Sockets.SocketError.NetworkDown:
+                    case System.Net.Sockets.SocketError.TimedOut:
+                        return ConnectionFailureReason.HostUnreachable;
+                }
+            }
+            var msg = e.Message;
+            if (msg.Contains("is not trusted", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("host key", StringComparison.OrdinalIgnoreCase)
+                   && (msg.Contains("changed", StringComparison.OrdinalIgnoreCase)
+                       || msg.Contains("mismatch", StringComparison.OrdinalIgnoreCase)
+                       || msg.Contains("revoked", StringComparison.OrdinalIgnoreCase))
+                || e.GetType().GetProperty("Reason")?.GetValue(e)?.ToString() == "UntrustedPeer")
+                return ConnectionFailureReason.HostKeyNotTrusted;
+        }
+        return null;
+    }
+
     internal static ConnectionFailureReason MapPhaseToReason(string phase, Exception ex)
     {
         // An unanswered credential prompt is an auth failure whichever stage raised it — the
@@ -752,6 +904,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             return ConnectionFailureReason.AuthFailed;
         if (phase.StartsWith("ssh:connect", StringComparison.Ordinal))
         {
+            if (ClassifySshConnect(ex) is { } specific) return specific;
             var msg = ex.Message.ToLowerInvariant();
             if (msg.Contains("auth") || msg.Contains("permission denied"))
                 return ConnectionFailureReason.AuthFailed;
@@ -789,7 +942,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
     private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct,
         SshTcpConnectWatch? tcpWatch = null)
-        => SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch);
+    {
+        _hostKeyGate = SshSettingsBuilder.HostKeyGateFor(_config);
+        return SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch, _hostKeyGate);
+    }
+
+    /// <summary>The host-key decision of the latest client built; names a refused key in the failure.</summary>
+    private HostKeyGate? _hostKeyGate;
+
+    /// <summary>What a failure adds after its reason: the login outcome with advice, or the refused host key.</summary>
+    private string? HintFor(ConnectionFailureReason reason, Exception ex) => reason switch
+    {
+        ConnectionFailureReason.AuthFailed => SshAuthOutcome.DescribeWithAdvice(ex),
+        ConnectionFailureReason.HostKeyNotTrusted => _hostKeyGate?.RefusalHint(),
+        _ => null,
+    };
 
     /// <summary>
     /// Runs the SSH connect with <paramref name="tcpWatch"/>'s TCP budget folded into its token, and
@@ -867,6 +1034,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         MapArchToRid(probe.Arch), probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
         probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
 
+    private protected override TransportConfig? HostConfig => _config;
+
     private protected override string DeployStage => "bootstrap:deploy";
 
     private protected override string HostNoun => "host";
@@ -876,16 +1045,48 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     {
         Log($"Phase: Probing remote environment on {Host}");
         progress?.Report(new ConnectionProgress("bootstrap:probe", "Probing remote environment..."));
+        // Before any script, and first on the connection. cmd does not honour the single quotes our scripts are sent
+        // in: it splits them at && and | and runs the pieces. And a Windows sshd answers every later command of a
+        // connection with the first one's result (Win32-OpenSSH 10.0, measured on two computers), so a question asked
+        // after a failed probe is answered with that failure.
+        if (await IsWindowsAsync(ct).ConfigureAwait(false))
+            throw SetupNeeded(HostSetup.Windows(HostConfig), "the host answered as Windows before anything was run there", "bootstrap:probe");
         var probe = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe",
             c => ProbeSshAsync(c));
         Log($"Phase: Probe complete — arch={probe.Arch}, dotnet={probe.DotnetVersion}, " +
             $"binary={probe.BinaryExists}, socket={probe.SocketRunning}");
 
-        var bootstrapProbe = ToBootstrapProbe(probe);
+        BootstrapProbe bootstrapProbe;
+        try { bootstrapProbe = ToBootstrapProbe(probe); }
+        catch (PlatformNotSupportedException ex)
+        {
+            throw SetupNeeded(HostSetup.Architecture(probe.Arch), ex.Message, "bootstrap:probe");
+        }
         _remoteRid = bootstrapProbe.Rid;
         _dotnetPath = probe.DotnetPath;
         _remoteHome = probe.Home;
         return bootstrapProbe;
+    }
+
+    /// <summary>Whether the host is Windows (<see cref="HostPreflight.WindowsQuestion"/>). A host that cannot be asked is not: its own failure is reported.</summary>
+    private async Task<bool> IsWindowsAsync(CancellationToken ct)
+    {
+        try
+        {
+            var answer = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe", async c =>
+            {
+                using var process = await _client!.ExecuteAsync(HostPreflight.WindowsQuestion, c).ConfigureAwait(false);
+                return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, c).ConfigureAwait(false)).stdout;
+            }).ConfigureAwait(false);
+            var windows = HostPreflight.AnswersWindows(answer);
+            Log($"{Host}: asked which system it runs: {(windows ? "Windows" : "not Windows")} ({answer.Length} characters)");
+            return windows;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Log($"{Host}: could not ask which system it runs: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
     }
 
     private protected override async Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
@@ -902,7 +1103,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         "Run scripts/build.sh && scripts/deploy.sh first.");
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWithStageTimeoutAsync(ct, (DeployLockWaitSeconds + 15) * 1000, "bootstrap:deploy",
             c => RunCommandAsync(script, c)).ConfigureAwait(false);
 
@@ -1103,13 +1304,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// it if it serves, start it if it does not — and say so; or, with no runnable previous install,
     /// fail the connect naming why.
     /// </summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct).ConfigureAwait(false))
-            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
-                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
-                        "no previous session server of this flavor to keep",
-                stage: "bootstrap:deploy", host: Host, hint: failure.UserPhrase());
+            throw DeployFailed(failure,
+                $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                "no previous session server of this flavor to keep");
     }
 
     private async Task<bool> TryKeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
@@ -1603,10 +1803,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         }
         catch (Exception ex)
         {
+            if (ConnectionFailedException.ServerDataNewer(ex, stage: stage, host: Host) is { } newer)
+                throw newer;
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
                 detail: $"Workspace connection failed during {stage}: {ex.Message}",
                 inner: ex, stage: stage, host: Host,
-                hint: MapPhaseToReason(stage, ex) == ConnectionFailureReason.AuthFailed ? SshAuthOutcome.Describe(ex) : null);
+                hint: HintFor(MapPhaseToReason(stage, ex), ex));
         }
     }
 
@@ -1759,6 +1961,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>Throws when a <see cref="RemoteConnectionBase.DaemonStartScript"/> report says the socket never bound.</summary>
     private void ThrowUnlessDaemonStarted(string output)
     {
+        if (DaemonStartBoundElsewhere(output) is { } boundAt)
+            Log($"Daemon start on {Host}: the daemon announced its socket at {boundAt}, not where this " +
+                "connection computed it; it was left running");
         if (DaemonStartFailure(output, DaemonSocketWaitSeconds) is { } detail)
         {
             if (DaemonStartStoppedUnbound(output))

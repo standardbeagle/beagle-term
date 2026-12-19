@@ -4,7 +4,7 @@
 
 Please report vulnerabilities privately. Do not open a public issue.
 
-Use GitHub's private vulnerability reporting for this repository (Security tab, then "Report a vulnerability"). If that option is unavailable, email the maintainer at gandalf@standardbeagle.com.
+Use GitHub's private vulnerability reporting for this repository (Security tab, then "Report a vulnerability"). If that option is unavailable, open an issue that asks for a private contact, without any details of the vulnerability.
 
 Include the affected version or commit, the steps to reproduce, and what an attacker gains. You can expect an acknowledgement within a few days. There is no bug bounty.
 

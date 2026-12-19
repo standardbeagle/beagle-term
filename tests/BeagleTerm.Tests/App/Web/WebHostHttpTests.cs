@@ -133,6 +133,30 @@ public sealed class WebHostHttpTests : IAsyncLifetime
         Assert.Equal("<html>pair</html>", pair.Body);
     }
 
+    [Fact]
+    public async Task VersionNamesTheEntryScriptTheShellLoads_UncachedAndUpdatedWhenTheFilesAreSwapped()
+    {
+        var page = Path.Combine(_dir, "wwwroot", "mobile.html");
+        var none = await SendAsync("GET", "/m/version", Name);
+        Assert.Equal(200, none.Status);
+        Assert.Contains("\"build\":null", none.Body);
+
+        File.WriteAllText(page, "<html><script type=\"module\" crossorigin src=\"./assets/mobile-AAAA1111.js\"></script></html>");
+        var a = await SendAsync("GET", "/m/version", Name, "Origin: https://" + Name);
+        Assert.Equal(200, a.Status);
+        Assert.Contains("Content-Type: application/json", a.Head);
+        Assert.Contains("Cache-Control: no-store", a.Head);
+        Assert.Contains("\"build\":\"/assets/mobile-AAAA1111.js\"", a.Body);
+
+        // A deploy swaps the files under the running host: the next ask sees it.
+        File.WriteAllText(page, "<html><script type=\"module\" crossorigin src=\"./assets/mobile-BBBB2222-longer.js\"></script></html>");
+        File.SetLastWriteTimeUtc(page, DateTime.UtcNow.AddMinutes(1));
+        var b = await SendAsync("GET", "/m/version", Name);
+        Assert.Contains("\"build\":\"/assets/mobile-BBBB2222-longer.js\"", b.Body);
+
+        Assert.Equal(403, (await SendAsync("GET", "/m/version", Name, "Origin: https://evil.example")).Status);
+    }
+
     [Theory]
     [InlineData("/session-file?path=/etc/passwd")]
     [InlineData("/plugins/git/widget.js")]

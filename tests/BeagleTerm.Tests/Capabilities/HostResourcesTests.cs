@@ -104,7 +104,7 @@ public sealed class HostResourcesTests
         {
             new("Ubuntu", "Ubuntu", "wsl", true, Reading("tablet", "linux", "Ubuntu", 8, 7900, 2, 3000), null),
             new("local", "this computer", "local", true, Reading("tablet", "windows", null, 8, 16000, 5, 11000), null),
-            new("beagle@build3:22", "build3", "workspace", false, Reading("build3", "linux", null, 32, 29000, 4, 9000), null),
+            new("beagle@buildhost3:22", "buildhost3", "workspace", false, Reading("buildhost3", "linux", null, 32, 29000, 4, 9000), null),
             new("beagle@down:22", "down", "workspace", false, null, "The host did not answer in time"),
         };
         var machines = HostResourcesMessageHandler.Group(rows);
@@ -114,7 +114,7 @@ public sealed class HostResourcesTests
         Assert.Equal(new[] { "local", "Ubuntu" }, here.Rows.Select(r => r.Key).ToArray());
         // Windows' figures include the VM: what is left after the distro is the machine's own use.
         Assert.Equal(((double?)3, (long?)8000), (here.Rows[0].OwnCpuCores, here.Rows[0].OwnMemUsedMb));
-        Assert.Equal("build3", machines[1].Name);
+        Assert.Equal("buildhost3", machines[1].Name);
         Assert.Equal("The host did not answer in time", machines[2].Rows.Single().Error);
     }
 

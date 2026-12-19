@@ -120,10 +120,12 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await expect(card(page, id)).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => drive(page, id, 'text', { selector: 'h1' }).then(() => true, () => false), { timeout: 30_000 }).toBe(true);
 
-      // ---- back from the dock as a pane -------------------------------------------------------
+      // ---- back from the dock: in front, on its own (an undock adds no pane beside the front) ---
       await card(page, id).locator('.dock-restore').click();
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane', { timeout: 10_000 });
-      await expect(pane(page, id)).toBeVisible();
+      await expect(card(page, id)).toHaveCount(0);
+      await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0);
+      await expect(slot(page, id).frameLocator('iframe.page').getByRole('heading', { name: 'placed page' })).toBeVisible({ timeout: 10_000 });
       await mark(page, id);
 
       // ---- a modal over the desktop: the pane holds its place; Escape takes it back -----------
@@ -135,12 +137,14 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
       expect(await markOf(page, id)).toBe(1);
 
-      // ---- split off: a tab of its own, in front --------------------------------------------
-      await paneMenu(page, id, 'pane-split');
-      await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0);
-      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      // ---- beside what is in front, then on its own again --------------------------------------
       await paneMenu(page, id, 'pane-split');
       await expect(pane(page, id)).toBeVisible({ timeout: 10_000 });
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      await paneMenu(page, id, 'pane-split');
+      await expect(page.locator(`${active} [data-testid="split-panes"]`)).toHaveCount(0, { timeout: 10_000 });
+      await expect(slot(page, id)).toHaveAttribute('data-placement', 'pane');
+      expect(await markOf(page, id)).toBe(1);
 
       // ---- moves to the other desktop, and stays there across a reload -------------------------
       await paneMenu(page, id, 'pane-move-to');
@@ -156,9 +160,16 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await expect(slot(page, id)).toHaveCount(0);
 
       // ---- tidy ------------------------------------------------------------------------------
+      // After the reload the other desktop's shell is in front and the page is parked behind it, so its
+      // Close is not on screen: close it the way that button does.
       await tabs(page).nth(otherTab).click();
-      await slot(page, id).getByRole('button', { name: 'Close panel' }).click();
-      await expect(slot(page, id)).toHaveCount(0);
+      await page.evaluate(async (panelId) => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+          desktopStore: { activeDesktopId: string | null; killProcess(desktopId: string, processId: string): void };
+        };
+        ds.desktopStore.killProcess(ds.desktopStore.activeDesktopId!, panelId);
+      }, id);
+      await expect(slot(page, id)).toHaveCount(0, { timeout: 10_000 });
     } finally {
       await closeAllSessions().catch(() => {});
     }

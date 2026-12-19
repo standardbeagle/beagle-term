@@ -25,7 +25,7 @@ function deferred<T>() {
 }
 
 const claudeRow = (processId: string, extra: Record<string, unknown> = {}) => ({
-  processId, sessionManagerId: 'sm-build2', state: 'idle', agent: 'claude',
+  processId, sessionManagerId: 'sm-buildhost2', state: 'idle', agent: 'claude',
   title: 'Fix the label bug', project: { key: 'origin:x/track', name: 'track' }, ...extra
 });
 
@@ -39,10 +39,10 @@ describe('processActivity seeding from process:listActivity', () => {
     // The daemon pushes once per state per client, and the client (the GUI backend's bridge) outlives
     // a page: a reloaded page is never pushed an idle agent's state again, and its row lost the label.
     tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p-track'), claudeRow('p-agnt')] } });
-    handlers.get('sm:connected')?.({ sessionManagerId: 'sm-build2' });
+    handlers.get('sm:connected')?.({ sessionManagerId: 'sm-buildhost2' });
     await vi.waitFor(() => expect(processActivity.get('p-agnt')).toBeDefined());
 
-    expect(tryRequest).toHaveBeenCalledWith('process:listActivity', { sessionManagerId: 'sm-build2' });
+    expect(tryRequest).toHaveBeenCalledWith('process:listActivity', { sessionManagerId: 'sm-buildhost2' });
     expect(processActivity.get('p-track')).toMatchObject({ state: 'idle', agent: 'claude', title: 'Fix the label bug' });
     expect(processActivity.statusCell('p-agnt')?.state).toBe('idle');
   });
@@ -50,14 +50,14 @@ describe('processActivity seeding from process:listActivity', () => {
   it('never replaces what a push already said', async () => {
     processActivity.apply({ processId: 'p1', state: 'needs-input', agent: 'claude', evidence: 'Allow?' });
     tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p1', { state: 'working' })] } });
-    await processActivity.seed('sm-build2');
+    await processActivity.seed('sm-buildhost2');
     expect(processActivity.get('p1')).toMatchObject({ state: 'needs-input', evidence: 'Allow?' });
   });
 
   it('a push or an exit that lands while the listing is in flight wins over the older listing', async () => {
     const reply = deferred<unknown>();
     tryRequest.mockReturnValue(reply.promise);
-    const seeding = processActivity.seed('sm-build2');
+    const seeding = processActivity.seed('sm-buildhost2');
 
     processActivity.apply({ processId: 'p-pushed', state: 'working', agent: 'claude' });
     // Told it is gone (state unknown) after the request went out: a stale row must not bring it back.
@@ -81,9 +81,9 @@ describe('processActivity seeding from process:listActivity', () => {
   it('asks a host once at a time, however many of its tabs connect together', async () => {
     const reply = deferred<unknown>();
     tryRequest.mockReturnValue(reply.promise);
-    const first = processActivity.seed('sm-build2');
-    void processActivity.seed('sm-build2');
-    void processActivity.seed('sm-build2');
+    const first = processActivity.seed('sm-buildhost2');
+    void processActivity.seed('sm-buildhost2');
+    void processActivity.seed('sm-buildhost2');
     expect(tryRequest).toHaveBeenCalledTimes(1);
     reply.resolve({ ok: true, value: { processes: [] } });
     await first;

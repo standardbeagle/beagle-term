@@ -14,16 +14,18 @@ import { mount, unmount, tick } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport, SessionState } from './transport';
 import MobileApp from './MobileApp.svelte';
-import type { UpdateEnv } from './app-update';
+import { pageIsIdle, type UpdateEnv } from './app-update';
 
-/** Refresh's update check with nothing newer behind it (the browser's would fetch `/m/`). */
+/** The update check with nothing newer behind it (the browser's would fetch `/m/version`). */
 const noUpdates: UpdateEnv = {
+  ownBuild: () => null,
+  hostBuild: async () => null,
   registration: async () => null,
-  fetchShell: async () => null,
-  currentEntry: () => null,
-  controllerChanged: async () => {},
+  isIdle: () => true,
   reload: () => {},
-  storage: null
+  now: () => Date.now(),
+  session: null,
+  local: null
 };
 
 const now = new Date().toISOString();
@@ -78,10 +80,10 @@ function transport(session: SessionState, sent: Array<[string, Record<string, un
 
 let mounted: Record<string, unknown> | null = null;
 
-async function render(t: MobileTransport): Promise<HTMLElement> {
+async function render(t: MobileTransport, updates: UpdateEnv = noUpdates): Promise<HTMLElement> {
   const host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(MobileApp as never, { target: host, props: { transport: t, updates: noUpdates } }) as Record<string, unknown>;
+  mounted = mount(MobileApp as never, { target: host, props: { transport: t, updates } }) as Record<string, unknown>;
   await vi.waitFor(async () => {
     await tick();
     if (!host.querySelector('[data-testid="mobile-section-needs"], [data-testid="mobile-gate"]')) throw new Error('not yet');
@@ -112,7 +114,7 @@ describe('MobileApp', () => {
     });
     expect(host.querySelector('[data-testid="mobile-section-needs"] [data-surface-id="rv-1"]')).toBeNull();
     expect(host.querySelector('[data-testid="mobile-answered"]')?.textContent).toContain('Approve');
-    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
+    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String) });
   });
 
   it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
@@ -164,13 +166,17 @@ describe('MobileApp', () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-shell"]')).not.toBeNull();
     });
     const card = host.querySelector('[data-testid="mobile-terminal-card"]')!;
     expect(card.getAttribute('data-state')).toBe('ready');
-    expect(card.textContent).toContain('bash in demo');
+    // Headed by where it works: a shell's own title (`bash in demo`) is not a name (docs/design/terminal-names.md).
+    expect(card.querySelector('[data-testid="mobile-card-name"]')?.textContent).toBe('demo');
     expect(card.querySelector('[data-testid="mobile-terminal-state"]')?.textContent).toContain('Idle');
     const web = host.querySelector('[data-testid="mobile-project"][data-project="repo:web"]')!;
     (web.querySelector('[data-testid="mobile-new-terminal"]') as HTMLButtonElement).click();
@@ -198,6 +204,42 @@ describe('MobileApp', () => {
     expect(host.querySelector('[data-testid="mobile-drawer"]')).toBeNull();
   });
 
+  it('a newer build named by the host waits under a draft, shows only a dot, and loads once the draft is gone', async () => {
+    let hello: ((p: unknown) => void) | null = null;
+    const t = transport({ kind: 'ready' }, []);
+    t.on = ((type: string, h: (p: unknown) => void) => {
+      if (type === 'web:hello') hello = h;
+      return () => {};
+    }) as MobileTransport['on'];
+    const reloads: Array<string | null> = [];
+    const host = await render(t, {
+      ...noUpdates,
+      ownBuild: () => '/assets/mobile-AAAA1111.js',
+      hostBuild: async () => ({ build: '/assets/mobile-AAAA1111.js', builtAt: '2026-12-11T10:00:00Z' }),
+      isIdle: () => pageIsIdle(document, 0, true),
+      reload: (bust) => void reloads.push(bust)
+    });
+    (host.querySelector('[data-testid="mobile-menu"]') as HTMLButtonElement).click();
+    await tick();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-build-own"]')?.textContent).toBe('AAAA1111'));
+    expect(host.querySelector('[data-testid="mobile-build-host"]')).toBeNull();
+
+    const input = host.querySelector('[data-testid="mobile-quick-reply-input"]') as HTMLInputElement;
+    input.value = 'half typed';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(hello).not.toBeNull();
+    hello!({ build: '/assets/mobile-BBBB2222.js', builtAt: '2026-12-11T12:00:00Z' });
+    await tick();
+    expect(reloads).toEqual([]);
+    expect(host.querySelector('[data-testid="mobile-refresh"]')!.getAttribute('data-update')).toBe('ready');
+    expect(host.querySelector('[data-testid="mobile-build-host"]')?.textContent).toBe('BBBB2222');
+    expect(host.querySelector('[role="dialog"][aria-label="Update"], .modal')).toBeNull();
+
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(reloads).toEqual([null]));
+  });
+
   it('the main actions are a bottom bar; a project opens in a sheet whose sections are tabs', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
@@ -206,6 +248,9 @@ describe('MobileApp', () => {
       expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
     );
     (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
@@ -234,6 +279,9 @@ describe('MobileApp', () => {
       'project:summary': () => fixtureReply()
     }));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
@@ -281,6 +329,9 @@ describe('MobileApp', () => {
       'project:summary': () => fixtureReply()
     }));
     (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await tick();
     await vi.waitFor(async () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();

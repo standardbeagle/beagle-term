@@ -1,0 +1,489 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Terminals that outlive a session server that CRASHED (docs/design/live-upgrade.md §10.7). Two halves: while it runs,
+/// a server leaves a <see cref="CrashNote"/> beside each of its terminals in the PTY host
+/// (<see cref="WriteCrashNotesAsync"/>); and a server that starts and finds terminals nobody holds takes over the ones
+/// with a note (<see cref="RecoverFromCrashAsync"/>), through the same <see cref="AdoptHandover"/> a live upgrade ends in.
+/// A client therefore sees what it sees after an upgrade: the same process ids, a lineage that names the server that
+/// went (<see cref="PredecessorInstanceIds"/>), and terminals it reattaches.
+/// </summary>
+public sealed partial class SessionServer
+{
+    /// <summary>One try at the terminals a crash left.</summary>
+    internal static readonly TimeSpan CrashRecoveryBudget = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The whole recovery, at start, before a client is served, while the host runs and gives nothing up. Serving without
+    /// the terminals is worse than serving late: a window that connects finds a server that knows none of its sessions,
+    /// opens new ones, and shows an empty terminal where a program is running. It shows a late server as one that is
+    /// starting. What has not answered by then is retried while serving.
+    /// </summary>
+    internal TimeSpan CrashRecoveryWait { get; set; } = TimeSpan.FromMinutes(3);
+
+    /// <summary>One terminal: attach it and read what its last server had already been sent.</summary>
+    internal static readonly TimeSpan CrashReplayBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long a try waits for sessions the host says another client holds. The host learns that a server died when it
+    /// reads the end of that server's pipe, which can be after it has answered the next server: taking "held" at its word
+    /// left those terminals running with nobody to show or end them. Bounded, because the holder may be a server that lives.
+    /// </summary>
+    internal TimeSpan HolderGoneWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Set by the real daemon (<c>Program</c>): it leaves notes beside its terminals, so they survive its crash.</summary>
+    internal bool CrashRecovery { get; set; }
+
+    /// <summary>
+    /// It looks for a crashed predecessor's terminals at start. Not for a live upgrade's successor: what it finds unheld
+    /// is what its donor is handing it at that moment.
+    /// </summary>
+    internal bool TakesCrashLeftovers { get; set; }
+
+    private readonly ConcurrentDictionary<string, WrittenNote> _crashNotes = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _crashNoteGate = new(1, 1);
+    private Timer? _crashNoteTimer;
+    private long _servingSince;
+    /// <summary>
+    /// What each taken-over terminal's note counts (<see cref="CrashNote.Attempts"/>), by process id. Per terminal: one
+    /// number for all of them put an old one's count on terminals that had never been through a crash.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, int> _adoptedAttempts = new(StringComparer.Ordinal);
+
+    /// <summary>The last note written for a terminal: its description without the screen (compared), and that screen with its offset.</summary>
+    private sealed record WrittenNote(uint Session, string Facts, string? Screen, long Offset);
+
+    private void StartCrashNotes()
+    {
+        if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
+        _servingSince = Environment.TickCount64;
+        _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
+        // A live upgrade's successor never looked at the host for anyone else's terminals (its donor's were handed to it):
+        // it looks once, after it serves, so a server beside it — or one that ended without a word — is not left unseen.
+        if (!TakesCrashLeftovers) ScheduleHostScan();
+    }
+
+    /// <summary>
+    /// One pass over the terminals in the host: writes the note of each whose facts or screen are due. Never throws.
+    /// The timer skips its turn while a pass runs. Anyone else waits for that one and then makes its own, so what it was
+    /// called for is written when it returns.
+    /// </summary>
+    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false)
+    {
+        // A handover in progress (or done) owns the terminals' state.
+        if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
+        if (!await _crashNoteGate.WaitAsync(skipIfRunning ? TimeSpan.Zero : Timeout.InfiniteTimeSpan).ConfigureAwait(false)) return;
+        try
+        {
+            var live = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in _processHandler.HandoverCandidates())
+            {
+                if (p.Connection is not HostPtyConnection { Client: { IsClosed: false } client } host) continue;
+                if (!client.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Note)) return;
+                live.Add(p.Id);
+                try { await WriteCrashNoteAsync(p, host, client).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or TimeoutException or PtyHostRequestException or OperationCanceledException)
+                {
+                    if (client.IsClosed) return;
+                    ServerLog.Log($"crash-recovery: the note of {Short(p.Id)} was not written: {ex.GetType().Name}");
+                }
+            }
+            foreach (var id in _crashNotes.Keys.Where(id => !live.Contains(id)).ToList()) _crashNotes.TryRemove(id, out _);
+        }
+        catch (Exception ex) { ServerLog.Log($"crash-recovery: writing notes failed: {ex.GetType().Name}: {ex.Message}"); }
+        finally { _crashNoteGate.Release(); }
+    }
+
+    private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
+    {
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        // Its runspace is on another machine: nothing here can give the terminal its session back.
+        if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
+
+        _crashNotes.TryGetValue(p.Id, out var last);
+        if (last is not null && last.Session != host.Session) last = null;
+
+        var (screen, offset) = (last?.Screen, last?.Offset ?? 0);
+        var screenDue = CrashNotes.ScreenDue(last?.Offset, host.Consumed, !Secrets.SecretLeaseCache.Process.Redaction.IsEmpty);
+        if (screenDue && p.Pump.CheckpointScreen() is { } now) (screen, offset) = now;
+        else if (last is null) return; // a secret's possible start is held back this instant: the next pass
+
+        var stable = Environment.TickCount64 - _servingSince >= CrashNotes.StableAfter.TotalMilliseconds;
+        var note = new CrashNote
+        {
+            DaemonInstanceId = InstanceId,
+            Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
+            Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
+            Manager = manager,
+            Process = _processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0)),
+        };
+        var facts = WithoutOutputTime(note).Write();
+        if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
+
+        var text = (note with { Process = note.Process with { Screen = screen, Host = new HostTerminal(host.PipeName, host.Session, offset) } }).Write();
+        if (!await client.NoteAsync(host.Session, text, CancellationToken.None).ConfigureAwait(false))
+        {
+            // Too long (a huge scrollback of styled text), or the terminal is no longer ours. Without the screen it always fits.
+            text = (note with { Process = note.Process with { Host = new HostTerminal(host.PipeName, host.Session, offset) } }).Write();
+            if (!await client.NoteAsync(host.Session, text, CancellationToken.None).ConfigureAwait(false)) return;
+        }
+        _crashNotes[p.Id] = new WrittenNote(host.Session, facts, screen, offset);
+    }
+
+    /// <summary>When output last arrived changes with every chunk and the next server learns it from the replay: not a reason to write.</summary>
+    private static CrashNote WithoutOutputTime(CrashNote note) => note.Process is not { Activity: { } activity } p ? note
+        : note with { Process = p with { Activity = activity with { LastOutputAt = null } } };
+
+    /// <summary>
+    /// Called once this server owns the socket and before it accepts a client: the terminals the last server left
+    /// behind without a word are taken over, and what cannot be is ended as it always was. The socket first, so of two
+    /// servers started at once only the one that serves takes them. Never throws. Bounded by <see cref="CrashRecoveryWait"/> and
+    /// one try: a terminal that has not answered by then is left running and asked again while this server serves.
+    /// </summary>
+    internal async Task RecoverFromCrashAsync()
+    {
+        var until = Environment.TickCount64 + (long)CrashRecoveryWait.TotalMilliseconds;
+        var taken = new List<Recovered>();
+        for (var attempt = 1; ; attempt++)
+        {
+            // Some answered: the host is well, and the rest get one more try. None did: it is the host that is slow.
+            var left = await TryRecoverAsync(taken).ConfigureAwait(false);
+            if (!left || Environment.TickCount64 >= until || (taken.Count > 0 && attempt > 1)) break;
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+        _recoveredAtStart = true;
+        NoteLeft([], []);
+        if (taken.Count == 0) return;
+        try
+        {
+            taken = [.. taken.OrderBy(r => r.Note.Process!.StartedAt)];
+            foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
+            using var package = PackageOf(taken);
+            AdoptHandover(package);
+            ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
+        }
+        catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>What the host holds, once no session is held by a client other than <paramref name="client"/> or <see cref="HolderGoneWait"/> has passed.</summary>
+    private async Task<IReadOnlyList<HostSessionInfo>> ListOnceReleasedAsync(PtyHostClient client, CancellationToken ct)
+    {
+        var until = Environment.TickCount64 + (long)HolderGoneWait.TotalMilliseconds;
+        while (true)
+        {
+            var listed = await client.ListAsync(ct).ConfigureAwait(false);
+            var held = listed.Count(s => s.Attached && !client.Holds(s.Session));
+            if (held == 0) return listed;
+            if (Environment.TickCount64 >= until)
+            {
+                ServerLog.Log($"crash-recovery: {held} terminal(s) in the host are held by another session server; left to it, " +
+                    "and taken over if it lets them go");
+                NoteHeldElsewhere(client, listed);
+                return listed;
+            }
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>One try: adds what it takes over to <paramref name="taken"/>. True when something runs that did not answer. Never throws.</summary>
+    private async Task<bool> TryRecoverAsync(List<Recovered> taken)
+    {
+        using var budget = new CancellationTokenSource(CrashRecoveryBudget);
+        try
+        {
+            if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
+                return _hostUnread = PtyHostRouting.HostRuns();
+            var unheld = (await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false)).Where(s => !s.Attached).ToList();
+            _hostUnread = false;
+            var recovered = CrashNotes.Enabled
+                ? await Task.WhenAll(unheld.Where(s => s.Noted).Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false)
+                : [];
+            taken.AddRange(recovered.OfType<Recovered>());
+            var keep = recovered.Where(r => r is not Ended).Select(r => r.Session).ToHashSet();
+            foreach (var orphan in unheld.Where(s => !keep.Contains(s.Session)))
+            {
+                ServerLog.Log($"crash-recovery: ending terminal pid {orphan.Pid} (host session {orphan.Session}): no session server holds it and it cannot be taken over");
+                client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
+            }
+            NoteLeft(recovered.OfType<Left>(), _left.Keys.Except(recovered.OfType<Left>().Select(l => l.Session)).ToList());
+            return !NothingLeft;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"crash-recovery: a try failed: {ex.GetType().Name}: {ex.Message}");
+            // A host that runs holds terminals this server knows nothing of: they are asked for again, never called lost.
+            _hostUnread = PtyHostRouting.HostRuns();
+            return !NothingLeft;
+        }
+    }
+
+    // ---- Terminals that did not answer at start: still running, and taken over as soon as they do ----------------
+
+    /// <summary>How long between the tries this server makes by itself, and how long a request that asks for one waits.</summary>
+    internal static readonly TimeSpan LeftRetryEvery = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan LeftRequestWait = TimeSpan.FromSeconds(4);
+
+    /// <summary>What a client is told about one. Shown as it is (ErrorSanitizer allowlists it as a daemon refusal).</summary>
+    internal const string StillRunningMessage = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";
+
+    /// <summary>By host session: the process id, null when its note could not be read either.</summary>
+    private readonly ConcurrentDictionary<uint, string?> _left = new();
+    private readonly object _leftLock = new();
+    /// <summary>The host runs and what it holds could not be read at start: anything may still be running.</summary>
+    private volatile bool _hostUnread;
+    private volatile bool _recoveredAtStart;
+    private bool NothingLeft => _left.IsEmpty && !_hostUnread;
+    private Task? _leftPass;
+    private Timer? _leftTimer;
+
+    /// <summary>The terminals known to be running that this server does not hold yet, and whether there are more it cannot name.</summary>
+    internal (IReadOnlyList<string> StillRunning, bool Unnamed) LeftRunning
+    {
+        get
+        {
+            var ids = _left.Values.ToList();
+            return ([.. ids.OfType<string>()], _hostUnread || ids.Any(i => i is null));
+        }
+    }
+
+    private void NoteLeft(IEnumerable<Left> left, IEnumerable<uint> done)
+    {
+        foreach (var session in done) _left.TryRemove(session, out _);
+        foreach (var l in left) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
+        lock (_leftLock)
+        {
+            if (NothingLeft) { _leftTimer?.Dispose(); _leftTimer = null; }
+            else if (!_recoveredAtStart) return; // the start's own tries are not over
+            else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);
+        }
+    }
+
+    /// <summary>
+    /// For a request that concerns terminals (a list, a reconcile, an attach: the window's Retry): another try now, waited
+    /// for briefly. At once when nothing was left.
+    /// </summary>
+    internal async Task RetryLeftAsync(CancellationToken ct)
+    {
+        if (NothingLeft) return;
+        try { await TakeOverLeftAsync().WaitAsync(LeftRequestWait, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
+
+    /// <summary>One try at everything left, shared by all who ask meanwhile. Never throws, and never ends a terminal.</summary>
+    private Task TakeOverLeftAsync()
+    {
+        lock (_leftLock) return _leftPass is { IsCompleted: false } running ? running : _leftPass = Task.Run(PassAsync);
+
+        async Task PassAsync()
+        {
+            try
+            {
+                var scan = _scanHost;
+                var watching = scan || !_heldElsewhere.IsEmpty;
+                if ((NothingLeft && !watching) || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
+                // AdoptHandover starts a rebuild of its own: never two at once.
+                await _handoverRebuild.ConfigureAwait(false);
+                using var budget = new CancellationTokenSource(CrashRecoveryBudget);
+                if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
+                {
+                    if (!PtyHostRouting.HostRuns()) { _hostUnread = false; NoteLeft([], _left.Keys.ToList()); } // gone, with all it held
+                    return;
+                }
+                // Only watching for another server's terminals: what it holds now is the answer, not something to wait out.
+                var listed = NothingLeft
+                    ? await client.ListAsync(budget.Token).ConfigureAwait(false)
+                    : await ListOnceReleasedAsync(client, budget.Token).ConfigureAwait(false);
+                // A scan takes what nobody holds and carries a note, as a cold start does: a server that ended without a word left it.
+                var unread = _hostUnread || scan;
+                var waiting = listed.Where(s => !s.Attached
+                    && (_left.ContainsKey(s.Session) || (unread && s.Noted) || (s.Noted && _heldElsewhere.ContainsKey(s.Session)))).ToList();
+                var released = waiting.Count(s => _heldElsewhere.ContainsKey(s.Session));
+                var gone = _left.Keys.Except(waiting.Select(s => s.Session)).ToList();
+                var tried = await Task.WhenAll(waiting.Select(s => TakeOverAsync(client, s, budget.Token))).ConfigureAwait(false);
+                var taken = tried.OfType<Recovered>().ToList();
+                if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver)
+                {
+                    foreach (var t in taken) t.Connection.ReleaseToHost();
+                    return;
+                }
+                if (taken.Count > 0)
+                {
+                    foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
+                    var lineage = PredecessorInstanceIds;
+                    using var package = PackageOf(taken);
+                    AdoptHandover(package);
+                    PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
+                    ServerLog.Log(released > 0
+                        ? $"crash-recovery: took over {taken.Count} terminal(s); {released} of them another session server had held until it let them go"
+                        : $"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
+                    await _handoverRebuild.ConfigureAwait(false);
+                }
+                if (unread) _hostUnread = false;
+                if (scan) _scanHost = false;
+                NoteHeldElsewhere(client, listed);
+                NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
+                // A window that asked meanwhile was told they run and left them as they were: it attaches them now by itself.
+                if (taken.Count > 0)
+                    await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("process.recovered",
+                        new { processIds = taken.Select(r => r.Note.Process!.Id).ToArray() }), ShutdownNotifyBound).ConfigureAwait(false);
+            }
+            catch (Exception ex) { ServerLog.Log($"crash-recovery: another try failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>
+    /// Host sessions another session server held at this server's last look. Two servers for one instance should never
+    /// run, and one that finds itself displaced keeps its terminals until it is stopped (<see cref="CheckEndpointAsync"/>):
+    /// stopped, it lets them go in the host, each with its note, and the server that serves the path takes them over
+    /// here instead of leaving them running with nobody to show or end them until the next cold start.
+    /// </summary>
+    private readonly ConcurrentDictionary<uint, byte> _heldElsewhere = new();
+    private Timer? _heldTimer;
+    private Timer? _scanTimer;
+    private volatile bool _scanHost;
+
+    /// <summary>How often the host is asked whether another server let its terminals go.</summary>
+    internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long after it serves a live upgrade's successor first looks at the host for anyone else's terminals.</summary>
+    internal TimeSpan HostScanDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Test seam: the host sessions this server is watching for another server to let go.</summary>
+    internal IReadOnlyCollection<uint> HeldElsewhereForTests => [.. _heldElsewhere.Keys];
+
+    private void NoteHeldElsewhere(PtyHostClient client, IReadOnlyList<HostSessionInfo> listed)
+    {
+        foreach (var s in listed)
+        {
+            if (s.Attached && !client.Holds(s.Session)) _heldElsewhere.TryAdd(s.Session, 0);
+            else _heldElsewhere.TryRemove(s.Session, out _);
+        }
+        var present = listed.Select(s => s.Session).ToHashSet();
+        foreach (var gone in _heldElsewhere.Keys.Where(k => !present.Contains(k)).ToList()) _heldElsewhere.TryRemove(gone, out _);
+        lock (_leftLock)
+        {
+            if (_heldElsewhere.IsEmpty || Volatile.Read(ref _disposed) == 1) { _heldTimer?.Dispose(); _heldTimer = null; }
+            else _heldTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, HeldElsewhereRetryEvery, HeldElsewhereRetryEvery);
+        }
+    }
+
+    private void ScheduleHostScan()
+    {
+        lock (_leftLock)
+            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void StopHostWatches()
+    {
+        lock (_leftLock)
+        {
+            _heldTimer?.Dispose();
+            _heldTimer = null;
+            _scanTimer?.Dispose();
+            _scanTimer = null;
+        }
+    }
+
+    private abstract record TakeOver(uint Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, byte[] Replay) : TakeOver(Session);
+    /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
+    private sealed record Ended(uint Session) : TakeOver(Session);
+    /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
+    private sealed record Left(uint Session, string? ProcessId) : TakeOver(Session);
+
+    /// <summary>Test seam: a terminal whose host does not answer for it.</summary>
+    internal Func<string, bool>? UnansweredForTests { get; set; }
+
+    private async Task<TakeOver> TakeOverAsync(PtyHostClient client, HostSessionInfo session, CancellationToken ct)
+    {
+        HostPtyConnection? connection = null;
+        string? processId = null;
+        try
+        {
+            using var step = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            step.CancelAfter(CrashReplayBudget);
+            if (await client.ReadNoteAsync(session.Session, step.Token).ConfigureAwait(false) is not { } kept || CrashNote.Read(kept.Note) is not { } note)
+            {
+                ServerLog.Log($"crash-recovery: host session {session.Session} carries no note this build can read");
+                return new Ended(session.Session);
+            }
+            processId = note.Process!.Id;
+            if (UnansweredForTests?.Invoke(processId) == true) throw new TimeoutException();
+            // One whose program has ended is taken over for its exit code and last screen. It gets no new notes, so nothing
+            // would ever reset its count: it has none.
+            if (session.Exited) note = note with { Attempts = 0 };
+            if (note.Attempts >= CrashNote.MaxAttempts)
+            {
+                // Its saved screen or the output after it may be what takes servers down. The program is neither: it is
+                // taken over from here on, with an empty screen until it draws again.
+                note = note with { Process = note.Process with { Screen = null, Host = note.Process.Host! with { Offset = kept.SentTo } } };
+                ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(processId)} " +
+                    $"(pid {session.Pid}); taking it over without its saved screen");
+            }
+            var from = note.Process!.Host!.Offset;
+            connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
+            // Counted before its state is used: should that be what takes this server down, the next one sees it.
+            if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
+            await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
+
+            // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
+            // terminal: its bells and notifications were raised once already. What came after it is read live.
+            var replay = new MemoryStream();
+            var buffer = new byte[ManagedProcess.ReadBufferBytes];
+            while (connection.Consumed < kept.SentTo)
+            {
+                var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
+                var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
+                if (n == 0) break;
+                replay.Write(buffer, 0, n);
+            }
+            return new Recovered(session.Session, note, connection, replay.ToArray());
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
+        {
+            // An attach nobody waits for any more may still be carried out: undone either way, or the host goes on saying the
+            // terminal is held and no later try takes it.
+            if (connection is not null) connection.ReleaseToHost();
+            else client.LetGo(session.Session);
+            ServerLog.Log($"crash-recovery: host session {session.Session} (pid {session.Pid}) did not answer in time ({ex.GetType().Name}); left running");
+            return new Left(session.Session, processId);
+        }
+    }
+
+    /// <summary>The recovered terminals as a handover's package: what <see cref="AdoptHandover"/> takes.</summary>
+    private static AdoptionPackage PackageOf(IReadOnlyList<Recovered> taken)
+    {
+        // The last server's terminals can carry notes from before it (it went before it wrote its own): the longest
+        // lineage is the newest server, and every other one named is its ancestor.
+        var newest = taken.MaxBy(r => r.Note.Lineage?.Count ?? 0)!.Note;
+        var manifest = new HandoverManifest
+        {
+            FormatVersion = HandoverManifest.HostFormat,
+            DonorInstanceId = newest.DaemonInstanceId,
+            DonorLineage = [.. (newest.Lineage ?? []).Concat(taken.SelectMany(r => (r.Note.Lineage ?? []).Prepend(r.Note.DaemonInstanceId))).Distinct()],
+            DonorPid = 0, // gone already: nothing waits for it
+            Processes = taken.Select(r => r.Note.Process!).ToList(),
+            Managers = taken.Select(r => r.Note.Manager).OfType<HandedManager>().DistinctBy(m => m.Id).ToList(),
+        };
+        return new AdoptionPackage(manifest, [.. taken.Select(r => r.Connection)], [], [])
+        {
+            Replays = [.. taken.Select(r => r.Replay)],
+        };
+    }
+
+    /// <summary>Test seam: this server stops as a killed process does. Nothing is closed, saved or said; the host keeps its terminals.</summary>
+    internal async Task CrashForTestsAsync()
+    {
+        _crashNoteTimer?.Dispose();
+        lock (_leftLock) _leftTimer?.Dispose();
+        StopHostWatches();
+        await ReleaseEndpointAsync().ConfigureAwait(false);
+        await PtyHostRouting.DropConnectionForTestsAsync().ConfigureAwait(false);
+    }
+}

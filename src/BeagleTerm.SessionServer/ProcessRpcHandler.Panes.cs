@@ -120,6 +120,8 @@ internal sealed partial class ProcessRpcHandler
     internal static (string Command, string[] Args) PaneCommand(IReadOnlyList<string> argv, Func<string>? posixShell = null)
     {
         if (argv.Count == 0) return (ShellResolver.GetDefaultShell(), []);
+        // A Windows shell is a name this daemon resolves, not a line for /bin/sh.
+        if (argv.Count == 1 && WindowsShells.WindowsShellCommand.Is(argv[0])) return (argv[0], []);
         if (argv.Count == 1) return ((posixShell ?? PosixShell)(), ["-c", argv[0]]);
         var program = argv[0];
         // Callers fall back to /bin/sh when default-shell is not an absolute POSIX path, which no
@@ -362,7 +364,7 @@ internal sealed partial class ProcessRpcHandler
         catch (ExecutableNotFoundException notFound)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, ct);
+                new { command = notFound.Command, reason = notFound.Reason }, ct);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -428,7 +430,7 @@ internal sealed partial class ProcessRpcHandler
         catch (ExecutableNotFoundException notFound)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, ct);
+                new { command = notFound.Command, reason = notFound.Reason }, ct);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -606,7 +608,7 @@ internal sealed partial class ProcessRpcHandler
         catch (ExecutableNotFoundException notFound)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, ct);
+                new { command = notFound.Command, reason = notFound.Reason }, ct);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

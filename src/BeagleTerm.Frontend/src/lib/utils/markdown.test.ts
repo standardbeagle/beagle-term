@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { renderMarkdown, decodeCode, renderDocument } from './markdown';
 
@@ -28,6 +28,22 @@ describe('renderMarkdown sanitization', () => {
     expect(html).not.toContain('<img');
     expect(html).toContain('&lt;img');
     expect(html).toContain('&gt;');
+  });
+
+  // The canary for markdown.ts's DOMPurify note: under a DOM that mishandles DOMPurify's walk, the
+  // sanitizer stops at the first nested element and returns everything after it untouched. Every
+  // attack here comes AFTER a nested element (marked's own `<p><a>`, and an explicit nest), so the
+  // assertions only hold if the walk really reaches the end.
+  it('sanitizes what follows a nested element, not only what precedes it', () => {
+    const html = renderMarkdown(
+      '[ok](https://example.com) text\n\n<div><span><b>n</b></span></div>\n\n<img src=x onerror=alert(1)>\n\n<a href="javascript:alert(2)">y</a><script>alert(3)</script>',
+    );
+    expect(html).toContain('href="https://example.com"');
+    expect(html).toContain('<b>n</b>');
+    expect(html).not.toContain('onerror');
+    expect(html.toLowerCase()).not.toContain('javascript:');
+    expect(html).not.toContain('<script');
+    expect(html).not.toMatch(/alert\([123]\)/);
   });
 
   it('keeps a code block with a working copy/insert toolbar', () => {
@@ -147,5 +163,24 @@ describe('renderSurfaceMarkdown (a program\'s surface)', () => {
     expect(html).toContain('<h1>Plan</h1>');
     expect(html).toContain('data-action="copy"');
     expect(html).not.toContain('data-action="insert"');
+  });
+
+  it('puts each table in its own scroller, so a wide table never widens the text around it', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nMiddle.\n\n| c |\n|---|\n| 3 |\n');
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+    const tables = [...doc.querySelectorAll('table')];
+    expect(tables).toHaveLength(2);
+    for (const t of tables) expect(t.parentElement?.classList.contains('md-table')).toBe(true);
+    expect(doc.querySelectorAll('.md-table')).toHaveLength(2);
+    expect(doc.querySelector('.md-table p')).toBeNull();
+    expect(tables[0].querySelectorAll('thead th')).toHaveLength(2);
+  });
+
+  it('leaves a table written as raw HTML as text, unwrapped', async () => {
+    const { renderSurfaceMarkdown } = await import('./markdown');
+    const html = renderSurfaceMarkdown('<table><tr><td>x</td></tr></table>\n\n`<table>`');
+    expect(html).not.toContain('md-table');
+    expect(html).toContain('&lt;table&gt;');
   });
 });

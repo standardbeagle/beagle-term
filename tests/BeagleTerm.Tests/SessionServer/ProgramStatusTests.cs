@@ -576,7 +576,7 @@ public class ProgramStatusProcessTests
 
     private sealed record Rig(ActivityPublisher Pub, FeedablePty Pty, MemoryStream Sink, ManagedProcess Proc, EventBus Bus);
 
-    private static Rig Make(string command = "bash")
+    private static Rig Make(string command = "bash", string id = "p1")
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var bus = new EventBus();
@@ -588,14 +588,14 @@ public class ProgramStatusProcessTests
         var pty = new FeedablePty();
         var model = new ProcessModel
         {
-            Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
         // Nothing runs under a fake (pid 1 would "find" the developer's own agents).
         var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
-        handler.SeedOwnerForTest("p1", client.Id);
+        handler.SeedOwnerForTest(id, client.Id);
         return new Rig(new ActivityPublisher(handler) { Bus = bus }, pty, sink, proc, bus);
     }
 
@@ -615,6 +615,38 @@ public class ProgramStatusProcessTests
     }
 
     private static IEnumerable<string?> Ids(Rig rig) => rig.Proc.ProgramStatus.Select(v => v.Record.Id);
+
+    /// <summary>
+    /// agy has no prompt rules here; it says where it is over OSC 7501. That statement is the agent's own word, so a
+    /// message, a phone's input and the restart's continuation may go in at its idle — they were refused "no prompt
+    /// rules for agy" (msg.ping skipped, auto-continue gave up), though agy had said it was at its prompt.
+    /// </summary>
+    [Fact]
+    public async Task AnAgyIdleStatedOverOsc7501_IsItsOwnWord_AndOpensItsPrompt()
+    {
+        var id = "p-agy-" + Guid.NewGuid().ToString("N")[..8];
+        var rig = Make("agy", id);
+        ProcessTokens.Issue(id);
+        try
+        {
+            Assert.Equal("agy", rig.Proc.DetectedAgent);
+            var guessed = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.False(ActivityClassifier.IsOwnWord(guessed));
+            Assert.Equal(InputOutcome.NoPromptRules, TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing)?.Reason);
+
+            await FeedAndSettle(rig, Osc("7501;state=working:app=antigravity"));
+            var working = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.Equal(ActivityClassifier.Working, working.State);
+            Assert.Equal(InputOutcome.Busy, TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing)?.Reason);
+
+            await FeedAndSettle(rig, Osc("7501;state=idle:app=antigravity"));
+            var idle = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+            Assert.Equal(ActivityClassifier.Idle, idle.State);
+            Assert.True(ActivityClassifier.IsOwnWord(idle));
+            Assert.Null(TerminalInputWriter.Precheck(rig.Proc, InputPolicy.MailboxPing));
+        }
+        finally { ProcessTokens.Revoke(id); }
+    }
 
     [Theory]
     [InlineData("\u001b\\")]
@@ -808,6 +840,134 @@ public class ProgramStatusProcessTests
         var text = rig.Pty.Written.Text;
         Assert.NotEmpty(text);
         Assert.Equal("", text.Replace(P.QueryReply, ""));
+    }
+
+    // ---- Stale-state guards: an agent's own records must not outlive the work they describe ----
+
+    private static ActivityClassifier.ReportedTask BgTask(string id, string type, string status) => new(type, status, null, null, id);
+
+    /// <summary>
+    /// Claude Code opens a child record per background shell and subagent and never closes one; its Stop hook's
+    /// background_tasks says which still run. A record for a task that ended goes; the running one stays.
+    /// </summary>
+    [Fact]
+    public async Task AStopHookReport_ClosesTheRecordsOfBackgroundTasksThatEnded()
+    {
+        var rig = Make("claude", "p-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        await FeedAndSettle(rig, Osc("7501;state=working:app=claude-code")
+            + Osc("7501;state=working:id=b3t9d8cfa:title=" + M("until grep -q END out; do sleep 10; done"))
+            + Osc("7501;state=working:id=bflgwv57d:title=" + M("tail -f log"))
+            + Osc("7501;state=working:id=a557607dee0ec8b57:title=" + M("Agent status hygiene")));
+
+        var tasks = new[] { BgTask("a557607dee0ec8b57", "subagent", "running"), BgTask("bflgwv57d", "shell", "completed") };
+        rig.Proc.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, ClaudeHookScope.Agent);
+
+        // bflgwv57d said ended; b3t9d8cfa is not listed and the report speaks the records' ids (a557… is one).
+        Assert.Equal([null, "a557607dee0ec8b57"], Ids(rig));
+    }
+
+    [Fact]
+    public async Task AReportThatNothingRuns_ClosesEveryChildRecordOfTheAgent_ButNotAScriptsRecords()
+    {
+        var rig = Make("claude", "p-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        await FeedAndSettle(rig, Osc("7501;state=working:app=claude-code")
+            + Osc("7501;state=working:id=bhuxy13jg")
+            + Osc("7501;state=working:id=build:app=cargo")
+            + Osc("7501;state=done:id=bo91quws0"));
+
+        rig.Proc.ReportBackground(null, [], ClaudeHookScope.Agent);
+
+        // The script's own record (app cargo) is not the agent's to close; a done record is a result, kept.
+        Assert.Equal([null, "bo91quws0", "build"], Ids(rig));
+    }
+
+    /// <summary>
+    /// The turn is over (Stop) and a subagent still runs: Claude Code keeps saying working over OSC 7501, which read as
+    /// a busy terminal with a spinner while the user's reply sat unsent. It is "working · background" now.
+    /// </summary>
+    [Fact]
+    public async Task AfterTheStopHook_TheAgentsOwnWorking_IsBackgroundWork_UntilANewTurn()
+    {
+        var rig = Make("claude", "p-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        rig.Proc.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, DateTime.UtcNow.AddSeconds(-30));
+        var tasks = new[] { BgTask("ab53b695c688b0844", "subagent", "running") };
+        rig.Proc.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, ClaudeHookScope.Agent);
+        await FeedAndSettle(rig, Osc("7501;state=working:app=claude-code")
+            + Osc("7501;state=working:id=ab53b695c688b0844:title=" + M("Fix the dispatcher")));
+
+        var resting = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+        Assert.Equal((ActivityClassifier.Working, true), (resting.State, resting.InBackground));
+        Assert.Equal("waiting on 1 subagent", resting.Evidence);
+
+        // A prompt submitted is a new turn: working, and not "in the background".
+        rig.Proc.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, DateTime.UtcNow.AddSeconds(1));
+        var busy = rig.Proc.CurrentActivity(DateTime.UtcNow.AddSeconds(1))!;
+        Assert.Equal((ActivityClassifier.Working, false), (busy.State, busy.InBackground));
+    }
+
+    [Fact]
+    public async Task AStopWithNothingBehindIt_LeavesTheProgramsOwnWorkingAlone()
+    {
+        var rig = Make("claude", "p-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        rig.Proc.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, DateTime.UtcNow.AddSeconds(-30));
+        rig.Proc.ReportBackground(null, [], ClaudeHookScope.Agent);
+        await FeedAndSettle(rig, Osc("7501;state=working:app=claude-code"));
+
+        var v = rig.Proc.CurrentActivity(DateTime.UtcNow)!;
+        Assert.Equal((ActivityClassifier.Working, false), (v.State, v.InBackground));
+    }
+
+    [Fact]
+    public async Task AWorkingRecordNobodyHasRenewedInHalfADay_Expires_ABlockedOneNever()
+    {
+        var rig = Make("bash", "p-age-" + Guid.NewGuid().ToString("N")[..8]);
+        await FeedAndSettle(rig, Osc("7501;state=working:id=shell1") + Osc("7501;state=blocked:id=ask:kind=question"));
+        var later = DateTime.UtcNow + ProgramStatusSet.StaleWorkingAge + TimeSpan.FromMinutes(1);
+        rig.Proc.CurrentActivity(later);
+        Assert.Equal(["ask"], Ids(rig));
+    }
+
+    /// <summary>A claude quit inside a shell with no prompt marks: what it said it was doing went with it.</summary>
+    [Fact]
+    public async Task WhenTheAgentUnderTheShellIsGone_ItsTransientRecordsAreDropped()
+    {
+        var rig = Make("bash", "p-gone-" + Guid.NewGuid().ToString("N")[..8]);
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", []), new(2, 1, "claude", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+        Assert.Equal("claude", rig.Proc.DetectedAgent);
+        await FeedAndSettle(rig, Osc("7501;state=working:app=claude-code") + Osc("7501;state=working:id=b1") + Osc("7501;state=done:id=d1"));
+
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+
+        Assert.Null(rig.Proc.DetectedAgent);
+        Assert.Equal(["d1"], Ids(rig));
+    }
+
+    /// <summary>
+    /// Found by the program-status model (tests/Statewalk/models/program-status.kdl): a claude that quit with a
+    /// subagent still running took its records with it, but not its Stop hook's account of that subagent — the shell
+    /// it left read "working · background" for as long as the terminal lived.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheAgentUnderTheShellIsGone_ItsBackgroundWorkIsNoLongerHeld()
+    {
+        var rig = Make("bash", "p-gone-bg-" + Guid.NewGuid().ToString("N")[..8]);
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", []), new(2, 1, "claude", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+        rig.Proc.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, DateTime.UtcNow.AddSeconds(-30));
+        var tasks = new[] { BgTask("ab53b695c688b0844", "subagent", "running") };
+        rig.Proc.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, ClaudeHookScope.Agent);
+        await FeedAndSettle(rig, Osc("7501;state=working:id=ab53b695c688b0844:app=claude-code"));
+        Assert.True(rig.Proc.CurrentActivity(DateTime.UtcNow)!.InBackground);
+
+        rig.Proc.ProcessTable = () => [new(1, 0, "bash", [])];
+        rig.Proc.RunsAnotherAgentThan("none", DateTime.UtcNow);
+
+        Assert.Null(rig.Proc.DetectedAgent);
+        Assert.Empty(Ids(rig));
+        var after = rig.Proc.CurrentActivity(DateTime.UtcNow.Add(ActivityClassifier.BackgroundEndGrace).AddSeconds(1))!;
+        Assert.False(after.InBackground);
     }
 
     private static List<JsonElement> Sent(MemoryStream sink, string method) =>

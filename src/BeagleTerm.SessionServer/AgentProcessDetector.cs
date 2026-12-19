@@ -16,7 +16,9 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal static class AgentProcessDetector
 {
-    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args);
+    /// <param name="CpuTicks">User plus system CPU time so far, its reaped children's included, in clock ticks; -1 where it is
+    /// not read (Windows).</param>
+    internal sealed record ProcInfo(int Pid, int ParentPid, string Name, IReadOnlyList<string> Args, long CpuTicks = -1);
 
     private static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
         { "node", "bun", "deno", "python", "python3", "npx", "dotnet" };
@@ -63,11 +65,79 @@ internal static class AgentProcessDetector
     private static string Normalise(string path) =>
         Path.GetFileNameWithoutExtension(path.Replace('\\', '/').TrimEnd('/')).ToLowerInvariant();
 
+    /// <summary>
+    /// The CPU time used so far by every process under <paramref name="rootPid"/> that is not the root itself and not an
+    /// agent CLI (<see cref="Match"/>) — the tools and builds the terminal's program runs. Null when the table carries
+    /// no CPU times (<see cref="ProcInfo.CpuTicks"/> -1) or the root is not in it. What <see cref="ActivityQuiet"/> reads
+    /// to tell a terminal that is waiting on a busy build from one that is stuck.
+    /// </summary>
+    internal static long? DescendantCpu(int rootPid, IReadOnlyList<ProcInfo> processes)
+    {
+        if (rootPid <= 0) return null;
+        var byParent = processes.ToLookup(p => p.ParentPid);
+        if (!processes.Any(p => p.Pid == rootPid)) return null;
+        var seen = new HashSet<int> { rootPid };
+        var queue = new Queue<int>();
+        queue.Enqueue(rootPid);
+        long total = 0;
+        var any = false;
+        while (queue.Count > 0 && seen.Count < 4096)
+        {
+            var pid = queue.Dequeue();
+            foreach (var child in byParent[pid])
+            {
+                if (!seen.Add(child.Pid)) continue;
+                queue.Enqueue(child.Pid);
+                if (child.CpuTicks < 0) return null;
+                if (Match(child) is not null) continue;
+                total += child.CpuTicks;
+                any = true;
+            }
+        }
+        return any ? total : 0;
+    }
+
     // ---- the live process table -----------------------------------------------------------
+
+    private static readonly object s_sharedLock = new();
+    private static IReadOnlyList<ProcInfo> s_shared = [];
+    private static long s_sharedAtMs = long.MinValue / 2;
+
+    /// <summary>How long one snapshot of the process table serves every terminal that asks.</summary>
+    internal static readonly TimeSpan SharedSnapshotAge = TimeSpan.FromSeconds(1);
+
+    /// <summary>How many snapshots of the process table have been taken (the costly step): the scale test counts them.</summary>
+    internal static long SnapshotsTaken => Interlocked.Read(ref s_snapshotsTaken);
+    private static long s_snapshotsTaken;
+
+    /// <summary>
+    /// The process table, taken at most once per <see cref="SharedSnapshotAge"/> for the whole daemon. Every terminal
+    /// used to take its own (one full walk of /proc per terminal every two seconds), so the cost of finding the agents
+    /// grew with the number of terminals times the number of processes; now it is one walk a second however many
+    /// terminals ask. A caller compares snapshots by reference to tell a new one from the one it already read.
+    /// </summary>
+    internal static IReadOnlyList<ProcInfo> SharedSnapshot()
+    {
+        lock (s_sharedLock)
+        {
+            var now = SharedClock.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerMillisecond;
+            if (now - s_sharedAtMs >= 0 && now - s_sharedAtMs < SharedSnapshotAge.TotalMilliseconds) return s_shared;
+            s_shared = SnapshotSource?.Invoke() ?? Snapshot();
+            s_sharedAtMs = now;
+            return s_shared;
+        }
+    }
+
+    /// <summary>Test seam: where the shared snapshot comes from (null: this machine's process table).</summary>
+    internal static Func<IReadOnlyList<ProcInfo>>? SnapshotSource { get; set; }
+
+    /// <summary>Test seam: the clock the shared snapshot's age is measured by.</summary>
+    internal static TimeProvider SharedClock { get; set; } = TimeProvider.System;
 
     /// <summary>A snapshot of this machine's processes, or empty where it cannot be read (macOS).</summary>
     internal static IReadOnlyList<ProcInfo> Snapshot()
     {
+        Interlocked.Increment(ref s_snapshotsTaken);
         try
         {
             if (OperatingSystem.IsWindows()) return WindowsSnapshot();
@@ -80,40 +150,151 @@ internal static class AgentProcessDetector
         return [];
     }
 
-    private static List<ProcInfo> LinuxSnapshot()
+    private static readonly ProcTableReader s_proc = new("/proc");
+
+    private static List<ProcInfo> LinuxSnapshot() => s_proc.Walk();
+
+    /// <summary>How long a command line is trusted before it is read again although its process looks unchanged.</summary>
+    internal static readonly TimeSpan CmdlineMaxAge = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Walks a <c>/proc</c>-shaped tree, remembering the command lines of the processes the last walk saw. A command
+    /// line is fixed at exec, and an exec changes the process's name (comm) with it, so a pid whose start time and comm
+    /// are what they were is the same program and its cmdline is not read again. Every walk used to read both files of
+    /// every process on the host (and through a stream and a string each): on an agent host with builds running, a
+    /// thousand opens and a few hundred kilobytes of garbage a second for command lines that had not changed. An entry
+    /// is still re-read after <see cref="CmdlineMaxAge"/>, for a program that rewrites its own argv without renaming
+    /// itself.
+    /// </summary>
+    internal sealed class ProcTableReader(string root, Func<long>? clockMs = null)
     {
-        var list = new List<ProcInfo>();
-        foreach (var dir in Directory.EnumerateDirectories("/proc"))
+        private sealed class Cached(long start, byte[] comm, string name, string[] args, long readAtMs)
         {
-            if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
-            try
-            {
-                var stat = File.ReadAllText(Path.Combine(dir, "stat"));
-                // pid (comm) state ppid …  — comm may contain spaces and parentheses, so cut at the LAST ')'.
-                var close = stat.LastIndexOf(')');
-                var open = stat.IndexOf('(');
-                if (close < 0 || open < 0) continue;
-                var comm = stat[(open + 1)..close];
-                var rest = stat[(close + 2)..].Split(' ');
-                if (rest.Length < 2 || !int.TryParse(rest[1], out var ppid)) continue;
-                var args = Array.Empty<string>();
-                try
-                {
-                    args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
-                }
-                catch (IOException) { }
-                // comm is cut to 15 chars; argv[0] is the full name when the process has one.
-                var name = args.Length > 0 ? args[0] : comm;
-                list.Add(new ProcInfo(pid, ppid, name, args.Skip(1).ToArray()));
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            public readonly long Start = start;
+            public readonly byte[] Comm = comm;
+            public readonly string Name = name;
+            public readonly string[] Args = args;
+            public readonly long ReadAtMs = readAtMs;
+            public long SeenIn;
         }
-        return list;
+
+        private readonly object _lock = new();
+        private readonly Dictionary<int, Cached> _cmdlines = new();
+        private readonly byte[] _stat = new byte[4096];
+        private readonly Func<long> _clockMs = clockMs ?? (() => Environment.TickCount64);
+        private long _walk;
+
+        /// <summary>How many cmdline files the walks have read (the regression guard counts them).</summary>
+        public long CmdlinesRead { get; private set; }
+
+        /// <summary>How many processes' command lines are remembered.</summary>
+        public int Remembered { get { lock (_lock) return _cmdlines.Count; } }
+
+        public List<ProcInfo> Walk()
+        {
+            var list = new List<ProcInfo>();
+            lock (_lock)
+            {
+                var walk = ++_walk;
+                var nowMs = _clockMs();
+                foreach (var dir in Directory.EnumerateDirectories(root))
+                {
+                    if (!int.TryParse(Path.GetFileName(dir.AsSpan()), out var pid)) continue;
+                    try
+                    {
+                        var n = ReadSmall(Path.Combine(dir, "stat"), _stat);
+                        if (ParseStat(_stat.AsSpan(0, n)) is not { } st) continue;
+                        var comm = _stat.AsSpan(st.CommStart, st.CommLength);
+                        if (!_cmdlines.TryGetValue(pid, out var cached) || cached.Start != st.Start
+                            || !comm.SequenceEqual(cached.Comm) || nowMs - cached.ReadAtMs >= CmdlineMaxAge.TotalMilliseconds)
+                        {
+                            var commText = System.Text.Encoding.UTF8.GetString(comm);
+                            var args = Array.Empty<string>();
+                            try
+                            {
+                                CmdlinesRead++;
+                                args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                            }
+                            catch (IOException) { }
+                            // comm is cut to 15 chars; argv[0] is the full name when the process has one.
+                            cached = new Cached(st.Start, comm.ToArray(), args.Length > 0 ? args[0] : commText,
+                                args.Length > 1 ? args[1..] : [], nowMs);
+                            _cmdlines[pid] = cached;
+                        }
+                        cached.SeenIn = walk;
+                        list.Add(new ProcInfo(pid, st.ParentPid, cached.Name, cached.Args, st.Cpu));
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                // A process that has gone takes its line with it, so the cache is never larger than the table.
+                if (_cmdlines.Count > list.Count)
+                    foreach (var (pid, c) in _cmdlines)
+                        if (c.SeenIn != walk) _cmdlines.Remove(pid);
+            }
+            return list;
+        }
+    }
+
+    /// <summary>Reads a small file into <paramref name="buffer"/> without a stream or a string; returns its length.</summary>
+    private static int ReadSmall(string path, byte[] buffer)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var total = 0;
+        int read;
+        while (total < buffer.Length && (read = RandomAccess.Read(handle, buffer.AsSpan(total), total)) > 0) total += read;
+        return total;
+    }
+
+    internal readonly record struct StatFields(int CommStart, int CommLength, int ParentPid, long Cpu, long Start);
+
+    /// <summary>
+    /// <c>pid (comm) state ppid …</c> — comm may contain spaces and parentheses, so it is cut at the LAST ')'. The CPU
+    /// is utime + stime + cutime + cstime (fields 14-17): its own and that of the children it has reaped, so a make
+    /// whose compilers each live a second still shows the work they did; -1 when they cannot be read. Start is
+    /// field 22. Null for a line that is not a stat line.
+    /// </summary>
+    internal static StatFields? ParseStat(ReadOnlySpan<byte> stat)
+    {
+        var open = stat.IndexOf((byte)'(');
+        var close = stat.LastIndexOf((byte)')');
+        if (open < 0 || close < open || close + 2 > stat.Length) return null;
+        var rest = stat[(close + 2)..];
+        // rest[0] is field 3 (state); field f is rest[f - 3].
+        int ppid = 0;
+        long cpu = 0, start = -1;
+        var cpuOk = true;
+        var field = 3;
+        while (rest.Length > 0 && field <= 22)
+        {
+            var space = rest.IndexOf((byte)' ');
+            var token = space < 0 ? rest : rest[..space];
+            if (token.EndsWith((ReadOnlySpan<byte>)[(byte)'\n'])) token = token[..^1];
+            switch (field)
+            {
+                case 4:
+                    if (!System.Buffers.Text.Utf8Parser.TryParse(token, out ppid, out var c4) || c4 != token.Length) return null;
+                    break;
+                case >= 14 and <= 17:
+                    if (System.Buffers.Text.Utf8Parser.TryParse(token, out long v, out var cv) && cv == token.Length) cpu += v;
+                    else cpuOk = false;
+                    break;
+                case 22:
+                    if (System.Buffers.Text.Utf8Parser.TryParse(token, out long st, out var cs) && cs == token.Length) start = st;
+                    break;
+            }
+            field++;
+            if (space < 0) break;
+            rest = rest[(space + 1)..];
+        }
+        if (field <= 4) return null;
+        return new StatFields(open + 1, close - open - 1, ppid, cpuOk && field > 17 ? cpu : -1, start);
     }
 
     // Windows: Toolhelp gives pid, parent and exe name cheaply. It has no command line, so an
     // interpreter-hosted agent is found by its own exe (claude.exe, codex.exe) and not by script.
+    internal static List<ProcInfo> WindowsProcesses() => OperatingSystem.IsWindows() ? WindowsSnapshot() : [];
+
     private static List<ProcInfo> WindowsSnapshot()
     {
         var list = new List<ProcInfo>();

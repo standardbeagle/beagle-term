@@ -1,11 +1,15 @@
 name: Deploy Documentation to GitHub Pages
 
+# One Astro Starlight site (site/) for all of https://dev.standardbeagle.com/beagle-term/: the landing page at
+# the root, the user guide under /guide/, and the developer docs under /docs/, which it renders from the
+# repository's docs/ folder. The custom domain comes from the org's Pages site.
+
 on:
   push:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'site/devdocs/**'
+      - 'site/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -22,7 +26,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     # push to main and workflow_dispatch only: needs write access, so no fork reaches this runner.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, buildhost3]
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -36,17 +40,26 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # site/package.json engines
+          node-version: '22'
           cache: 'npm'
-          cache-dependency-path: site/devdocs/package-lock.json
+          cache-dependency-path: site/package-lock.json
 
       - name: Install dependencies
         run: npm ci
-        working-directory: site/devdocs
+        working-directory: site
 
-      - name: Build Docusaurus
+      # starlight-links-validator fails this step on a broken internal link.
+      - name: Build the site under /beagle-term/
         run: npm run build
-        working-directory: site/devdocs
+        working-directory: site
+        env:
+          SITE_URL: https://dev.standardbeagle.com
+          BASE_PATH: /beagle-term
+
+      - name: Every URL the old sites published still answers
+        run: npm run check:old-urls
+        working-directory: site
 
       - name: Setup Pages
         uses: actions/configure-pages@v4
@@ -54,7 +67,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site/devdocs/build
+          path: site/dist
 
       - name: Deploy to GitHub Pages
         id: deployment

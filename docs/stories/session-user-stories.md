@@ -421,37 +421,38 @@ State that must survive GUI restart:
 
 ---
 
-### US-5.2: Start a Copilot chat session
+### US-5.2: Start an ACP agent chat (GitHub Copilot CLI, Antigravity, opencode)
 
-**As a** user wanting Copilot assistance,
-**I want** to launch Copilot as a chat session,
-**so that** I can use Microsoft's AI within the same terminal workflow.
+**As a** user wanting GitHub Copilot (or another ACP agent's) assistance,
+**I want** to launch it as a chat session with `/acp <agent>`,
+**so that** I can use it within the same terminal workflow.
 
 **Flow:**
-1. User types `/copilot`
-2. Frontend sends `copilot:create { correlationId, cwd, sessionId }`
-3. Routes through similar AI handler pipeline
-4. Copilot process spawned on session server
+1. User types `/acp copilot` (or `/acp agy`, `/acp opencode`, `/acp codex`, `/acp cursor`, bare `/acp`, or any ACP command line)
+2. Frontend sends `acp:create { correlationId, command, sessionManagerId }`
+3. The session server's `AcpAgentRegistry` adds the agent's ACP flags (`copilot --acp --stdio`)
+4. The agent process is spawned on the session server and spoken to over ACP
 
 **Acceptance criteria:**
-- [ ] Same lifecycle pattern as Claude (create, output, input, exit)
-- [ ] Copilot process runs on session server, not GUI
-- [ ] Exit properly cleans up and returns to command prompt
+- [ ] Agent process runs on the session server, not the GUI
+- [ ] A built-in agent missing from the host fails with how to install it
+- [ ] `/pilot` and `/copilot` are unknown commands (the Copilot SDK chat was removed)
 
 **Test anchors:**
-- Backend: `CopilotServiceIntegrationTests`
+- Backend: `AcpServiceLifecycleTests`
+- E2E: `acp.spec.ts`, `acp-builtin-agents.spec.ts`
 
 ---
 
 ### US-5.3: Send input to an AI chat session
 
-**As a** user chatting with Claude or Copilot,
+**As a** user chatting with Claude or an ACP agent,
 **I want** to send messages and receive streaming responses,
 **so that** the conversation flows naturally.
 
 **Flow:**
 1. User types message, presses Enter
-2. Frontend sends `claude:input { sessionId, data }` or `copilot:input`
+2. Frontend sends `process:input` (Claude) or `acp:input`
 3. Routes via bridge -> `SessionServer.ai.input`
 4. Server writes to process stdin
 5. Process stdout -> `ai.output` notification -> frontend
@@ -477,7 +478,7 @@ State that must survive GUI restart:
 **Flow:**
 1. AI process exits (user types `/exit` or process terminates)
 2. Server sends `ai.exited { sessionId, exitCode }`
-3. Bridge forwards as `claude:exited` or `copilot:exited`
+3. Bridge forwards as `process:exited` (Claude) or `acp:exited`
 4. Frontend updates desktop process state to `exited`
 
 **Acceptance criteria:**
@@ -2230,7 +2231,7 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 | US-4.1 WSL connect | WslConnectionTests | WslConnectionIntegrationTests | | slash-commands-wsl |
 | US-4.2 WSL daemon survival | | WslDaemonSurvivalTests | | |
 | US-5.1 Claude session | ClaudeSessionTests | ClaudeProtocolIntegrationTests | | slash-commands |
-| US-5.2 Copilot session | | CopilotServiceIntegrationTests | | |
+| US-5.2 ACP agent session | | AcpServiceLifecycleTests | | acp, acp-builtin-agents |
 | US-5.3 AI input/output | | ClaudeProtocolIntegrationTests | | slash-commands |
 | US-5.4 AI exit | ClaudeSessionTests | AiSessionManagerTests | | |
 | US-6.1 Desktop create/switch | | | desktop.test.ts | desktops, desktop-lifecycle |
@@ -2289,7 +2290,7 @@ Window drag produces dozens of resize events per second. The frontend debounces 
 ### State not yet on session server (blocked on LocalSessionBridge unification):
 1. **Desktop layout** — currently persisted GUI-side in `SessionStore` (SQLite on GUI machine). Should move to session server for the tmux model.
 2. **Execution history** — output blocks stored in frontend memory. Should persist on server for replay after GUI restart.
-3. **AI chat sessions** — partially migrated. Local Claude/Copilot still uses `ClaudeSessionManager` in-process when bridge routing fails.
+3. **AI chat sessions** — partially migrated. Local `/acp` falls back to `LocalAcpChannel` in-process when there is no bridge.
 
 ### Safety issues:
 1. **Silent cwd fallback** (US-15.1a) — `SetCurrentDirectory` and `session.create` may silently redirect to home when the target dir doesn't exist. This is a data-loss risk for destructive commands.

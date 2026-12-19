@@ -10,6 +10,11 @@ this computer, every remote host, or named hosts. Each allowed host's session se
 memory. You never need the value, and you must never ask the user to paste one into the chat or a
 command line: send them to Settings > Secrets instead.
 
+Instead of "please paste your OPENAI_API_KEY" or `export KEY=...` in a command line: `beaglectl
+secret has OPENAI_API_KEY`, then `beaglectl secret run OPENAI_API_KEY -- <cmd>` (MCP: `secret_list`,
+then `run_command` with `secrets`). If it is missing, post a kind-`action` notice asking the user to
+add it in Settings > Secrets (beagleterm-notices).
+
 ## See what this host has
 
     beaglectl secret list                 # NAME, ALIASES, DELIVERY, EXPIRES - never a value
@@ -58,7 +63,7 @@ print to a terminal: never run them by hand.
 
 ## Moving a key into BeagleTerm (only when the user asks)
 
-    devkey run b2 -- beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+    direnv exec . beaglectl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
     beaglectl secret set OPENAI_API_KEY --from-env OPENAI_API_KEY --description "evals"
     pass show deploy/token | beaglectl secret set DEPLOY_TOKEN
     beaglectl secret set ANTHROPIC_API_KEY --from-env ANTHROPIC_API_KEY --alias CLAUDE_API_KEY
@@ -70,6 +75,16 @@ WSL/SSH host the user must press Store in the BeagleTerm window (exit 4 if they 
 answer); the key is then allowed on this computer and that host unless `--hosts` says otherwise.
 Exit 3 means it is already stored: pass `--replace` only if the user said to overwrite it. Never
 pipe a value from a command whose output you can see, and never add a key the user did not ask for.
+
+## Backups (the user's, not yours)
+
+`beaglectl secret backup-status` says whether the vault has a recovery key and when the last good
+backup was written. It exits 2 when backups are failing or not set up. If the user asks why, report
+what it prints. Recovery keys, restores (`beaglectl secret restore`) and the after-backup hook
+(`beaglectl secret backup-hook`) are the user's acts:
+- never type a recovery key;
+- never set a hook unless asked;
+- never restore over their secrets.
 
 ## Commands that outlive you, and MCP
 

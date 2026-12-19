@@ -122,8 +122,11 @@ internal sealed partial class ProcessRpcHandler
         hub.Tick();
     }
 
+    /// <summary>The state a watcher is told while Ctrl+Z has the program stopped (<c>process.resume</c> continues it).</summary>
+    internal const string SuspendedState = "suspended";
+
     private ScreenWatchHub NewWatchHub(ManagedProcess managed) =>
-        new(managed.Id, managed.WatchFrame, () => managed.HandedState, WatchClock, WatchIntervalForTest);
+        new(managed.Id, managed.WatchFrame, () => managed.IsSuspended ? SuspendedState : managed.HandedState, WatchClock, WatchIntervalForTest);
 
     private async Task HandleUnwatch(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

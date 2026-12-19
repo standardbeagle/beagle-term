@@ -97,6 +97,48 @@ internal sealed class WebAuth : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// The scopes a window may turn on or off for a device here from another computer (<c>webhost.call
+    /// device.setScope</c>): Settings' three checkboxes. Observe and respond are every paired device's.
+    /// </summary>
+    internal static readonly string[] SettableScopes = [DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Files, DeviceGate.Chats, DeviceGate.Approve];
+
+    /// <summary>
+    /// Turns one of <see cref="SettableScopes"/> on or off for an active device and gives its open sockets the new
+    /// scopes at once — what Settings does for this computer's devices by writing the row and asking
+    /// <c>device.rescope</c>. Only the window's relayed call reaches it (<see cref="HandleWindowCallAsync"/>): not web.sock, not a device.
+    /// </summary>
+    public bool SetScope(string deviceId, string scope, bool enabled)
+    {
+        if (!SettableScopes.Contains(scope, StringComparer.Ordinal)) return false;
+        if (Store.GetWebDevice(deviceId) is not { IsActive: true } device) return false;
+        var scopes = device.Scopes.Where(s => s != scope).ToList();
+        if (enabled) scopes.Add(scope);
+        if (!Store.SetWebDeviceScopes(deviceId, scopes)) return false;
+        DiagnosticLog.Log($"[WebAuth] {scope} {(enabled ? "on" : "off")} for {deviceId}");
+        return Rescope(deviceId);
+    }
+
+    /// <summary>
+    /// One request the user's window relays from another computer through this computer's session server
+    /// (<c>webhost.call</c>, which only a local window there may send): web.sock's requests, plus
+    /// <c>device.setScope</c>. That one is not on web.sock: any process of the user's reaches web.sock, and widening a
+    /// device's scopes is the window's to do, exactly as it is for this computer's devices.
+    /// </summary>
+    public Task<object> HandleWindowCallAsync(JsonElement request)
+    {
+        var method = request.TryGetProperty("method", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+        if (method != "device.setScope") return HandleControlAsync(request);
+        object reply = request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+            && DeviceSessions.IsDeviceId(id.GetString())
+            && request.TryGetProperty("scope", out var sc) && sc.ValueKind == JsonValueKind.String
+            && request.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? SetScope(id.GetString()!, sc.GetString()!, en.ValueKind == JsonValueKind.True)
+                    ? new { devices = ListDevices() } : new { error = "no-device" }
+                : new { error = "bad-request" };
+        return Task.FromResult(reply);
+    }
+
     /// <summary>One web.sock request (<see cref="WebControlSocket"/>).</summary>
     public async Task<object> HandleControlAsync(JsonElement request)
     {
@@ -109,6 +151,7 @@ internal sealed class WebAuth : IDisposable
                 ? new { code = c.Code, expiresAt = c.ExpiresAt.ToString("o") }
                 : new { error = "too-many-codes" },
             "devices.connected" => new { connected = Hub.Connected },
+            "devices.list" => new { devices = ListDevices() },
             "device.rescope" when request.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.String
                 && DeviceSessions.IsDeviceId(rid.GetString()) => new { rescoped = Rescope(rid.GetString()!) },
             "device.revoke" when request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
@@ -117,6 +160,25 @@ internal sealed class WebAuth : IDisposable
             _ => new { error = "bad-request" },
         };
         return reply;
+    }
+
+    /// <summary>
+    /// The active devices as Settings lists them, for a window on another computer (<c>webhost.call devices.list</c>
+    /// through this computer's session server): no key, no push endpoint, no credential.
+    /// </summary>
+    private object[] ListDevices()
+    {
+        var connected = Hub.Connected;
+        return Store.ListWebDevices().Where(d => d.IsActive).Take(64).Select(d => (object)new
+        {
+            id = d.Id,
+            label = d.Label,
+            fingerprint = d.Fingerprint,
+            scopes = d.Scopes,
+            createdAt = d.CreatedAt.ToString("o"),
+            lastSeenAt = d.LastSeenAt.ToString("o"),
+            connected = connected.GetValueOrDefault(d.Id),
+        }).ToArray();
     }
 
     /// <summary>

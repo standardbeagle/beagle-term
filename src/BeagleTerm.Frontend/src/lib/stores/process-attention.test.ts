@@ -80,6 +80,35 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
       { desktopName: 'Desktop 2', durable: false, kind: 'finished', origin: { daemonProcessId: 'dp-1' } });
   });
 
+  it('puts "waiting for your next prompt" down when the agent works again (a prompt sent from any client)', () => {
+    make();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle' });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(clear).not.toHaveBeenCalled();
+    // The phone (or another window) sent the next prompt: the daemon reports it working, and every window hears it.
+    act('dp-1', { state: 'working' });
+    expect(clear).toHaveBeenCalledExactlyOnceWith('d2', 'process-done:dp-1');
+    act('dp-1', { state: 'working' });
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts "finished" down when the agent asks instead, or goes', () => {
+    make();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle' });
+    act('dp-1', { state: 'needs-input' });
+    expect(clear).toHaveBeenCalledWith('d2', 'process-done:dp-1');
+    clear.mockClear();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    act('dp-1', { state: 'idle' });
+    act('dp-1', undefined);
+    expect(clear).toHaveBeenCalledWith('d2', 'process-done:dp-1');
+  });
+
   it('says nothing for a short burst (the echo of typing)', () => {
     make();
     act('dp-1', { state: 'working' });

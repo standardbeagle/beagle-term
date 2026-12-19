@@ -7,6 +7,8 @@ import {
 	shouldAutoApprove,
 	detectPermissionMode,
 	buildPermissionResponse,
+	describeGrants,
+	sessionGrantsOf,
 	buildQuestionResponse,
 	buildInterruptRequest,
 	buildControlErrorResponse,
@@ -154,6 +156,40 @@ describe('control responses', () => {
 		});
 	});
 
+	// Captured from claude 2.x on 2026-12-12: a Bash prompt's own "don't ask again" suggestions.
+	const bashPrompt = {
+		type: 'control_request',
+		request_id: 'b-1',
+		request: {
+			subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'touch probe-file.txt' },
+			permission_suggestions: [
+				{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'touch probe-file.txt' }], behavior: 'allow', destination: 'localSettings' },
+				{ type: 'addDirectories', directories: ['/work/repo'], destination: 'session' },
+				{ type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+			],
+		},
+	};
+
+	it('reads the CLI\'s suggestions as grants for this session only', () => {
+		const req = parsePermissionRequest(bashPrompt)!;
+		expect(req.sessionGrants).toEqual([
+			{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'touch probe-file.txt' }], destination: 'session' },
+			{ type: 'addDirectories', directories: ['/work/repo'], destination: 'session' },
+		]);
+		expect(describeGrants(req.sessionGrants!)).toBe('Bash(touch probe-file.txt), files in /work/repo');
+		expect(sessionGrantsOf([{ type: 'addRules', behavior: 'deny', rules: [{ toolName: 'Bash' }] }, { type: 'setMode' }])).toBeUndefined();
+		expect(parsePermissionRequest(writePrompt)!.sessionGrants).toBeUndefined();
+	});
+
+	it('always-allow hands the grants back as updatedPermissions; a plain allow does not', () => {
+		const req = parsePermissionRequest(bashPrompt)!;
+		const always = JSON.parse(buildPermissionResponse(req, true, true)).response.response;
+		expect(always.behavior).toBe('allow');
+		expect(always.updatedPermissions).toEqual(req.sessionGrants);
+		expect(JSON.parse(buildPermissionResponse(req, true)).response.response.updatedPermissions).toBeUndefined();
+		expect(JSON.parse(buildPermissionResponse(req, false, true)).response.response.updatedPermissions).toBeUndefined();
+	});
+
 	it('denies with a reason', () => {
 		const sent = JSON.parse(buildPermissionResponse(request, false));
 		expect(sent.response.request_id).toBe('a2b50a95');
@@ -256,6 +292,21 @@ describe('classifyClaudeMessage', () => {
 		})).toEqual({ type: 'user', toolResultIds: [] });
 	});
 
+	it('shows a seeded prompt (a terminal conversation opened as a chat) and never a CLI line\'s text', () => {
+		expect(classifyClaudeMessage({
+			type: 'user', beagleterm_seed: true, message: { role: 'user', content: 'Remember AUBERGINE-42' },
+		})).toEqual({ type: 'user', toolResultIds: [], seededText: 'Remember AUBERGINE-42' });
+		expect(classifyClaudeMessage({
+			type: 'user', beagleterm_seed: true,
+			message: { role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] },
+		})).toEqual({ type: 'user', toolResultIds: [], seededText: 'a\nb' });
+		// A seeded tool result settles its call like any other and is not a prompt.
+		expect(classifyClaudeMessage({
+			type: 'user', beagleterm_seed: true,
+			message: { role: 'user', content: [{ tool_use_id: 'toolu_9', type: 'tool_result', content: 'ok' }] },
+		})).toEqual({ type: 'user', toolResultIds: ['toolu_9'] });
+	});
+
 	it('classifies a result message with usage and cost', () => {
 		const msg = classifyClaudeMessage({
 			type: 'result',
@@ -342,5 +393,12 @@ describe('session controls', () => {
 	it('keeps the permission mode a status record reports', () => {
 		expect(classifyClaudeMessage({ type: 'system', subtype: 'status', permissionMode: 'plan' }))
 			.toEqual({ type: 'system', subtype: 'status', model: undefined, permissionMode: 'plan' });
+	});
+
+	it('keeps the compaction status and the boundary metadata', () => {
+		expect(classifyClaudeMessage({ type: 'system', subtype: 'status', status: 'compacting' }))
+			.toEqual({ type: 'system', subtype: 'status', model: undefined, status: 'compacting' });
+		expect(classifyClaudeMessage({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 9 } }))
+			.toEqual({ type: 'system', subtype: 'compact_boundary', model: undefined, compactMetadata: { trigger: 'manual', pre_tokens: 9 } });
 	});
 });

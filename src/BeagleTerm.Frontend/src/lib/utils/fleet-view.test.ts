@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   agentTree, ageText, allocationActions, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
-  groupHosts, hostBar, memText, shareText, sortAllocations, statsChart, toMs, waitText
+  causesText, faultsText, groupHosts, hostBar, memText, ratioText, overuseText, overuseTitle, shareText, sortAllocations, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetAllocation, FleetRunDay } from '$lib/types/fleet';
@@ -86,6 +86,18 @@ describe('hostBar', () => {
   });
 });
 
+describe('overuse handled without asking', () => {
+  const a = (overuse: FleetAllocation['overuse']) =>
+    ({ id: 'x', machine: 'm', kind: 'other', state: 'running', labels: {}, overuse }) as FleetAllocation;
+
+  it('says a booking BeagleTerm raised on its own was raised automatically, and a watched run is left running', () => {
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised', auto: true }))).toBe('9/4c · booking raised automatically');
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised' }))).toBe('9/4c · booking raised');
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toBe('9/4c · left running, no agent to tell');
+    expect(overuseTitle(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toContain('handled without asking');
+  });
+});
+
 describe('allocationOrigin', () => {
   const a = (origin?: FleetAllocation['origin'], labels: Record<string, string> = {}) =>
     ({ id: 'x', machine: 'm', kind: 'other', state: 'running', origin, labels }) as FleetAllocation;
@@ -98,7 +110,7 @@ describe('allocationOrigin', () => {
   });
 
   it('falls back to the terminal, then says unknown, and says nothing before it has looked', () => {
-    expect(allocationOrigin(a({ method: 'ancestry', name: 'bash', host: 'build3', processId: 'p' }))).toBe('started by bash on build3');
+    expect(allocationOrigin(a({ method: 'ancestry', name: 'bash', host: 'buildhost3', processId: 'p' }))).toBe('started by bash on buildhost3');
     expect(allocationOrigin(a({ method: 'label', processId: '0123456789abcdef' }))).toBe('started by 01234567');
     expect(allocationOrigin(a({ method: 'unknown' }))).toBe('origin unknown');
     expect(allocationOrigin(a(undefined))).toBe('');
@@ -197,6 +209,19 @@ describe('the efficiency view', () => {
     expect([waitText(0), waitText(42.4), waitText(300), waitText(4080), waitText(undefined), waitText(null)])
       .toEqual(['0s', '42s', '5m', '1h 8m', '–', '–']);
     expect([shareText(0.234), shareText(0), shareText(undefined)]).toEqual(['23%', '0%', '–']);
+  });
+
+  it("says the fleet's faults apart from what it cannot split, and never re-labels a verdict", () => {
+    // classified: only the daemon's fleet faults
+    expect(faultsText({ failures: 3, fleetFaults: 3, unclassifiedFailures: 0 })).toBe('3');
+    // hours from before outcomes: their failures (tests among them) are shown apart, unsplit
+    expect(faultsText({ failures: 7, fleetFaults: 2, unclassifiedFailures: 5 })).toBe('2+5?');
+    // an older daemon sends no split at all: every failure is unsplit, none is called a fleet fault
+    expect(faultsText({ failures: 4 })).toBe('0+4?');
+    expect(faultsText({ failures: 0 })).toBe('0');
+    expect(causesText({ lost: 1, 'queue-timeout': 3, tempfail: 3 })).toBe('queue-timeout 3, tempfail 3, lost 1');
+    expect(causesText(undefined)).toBe('');
+    expect([ratioText(2.04), ratioText(1), ratioText(undefined)]).toEqual(['2x', '1x', '–']);
   });
 
   it('draws a bar per day scaled to the busiest, and the p90 wait as a line broken where a day had none', () => {

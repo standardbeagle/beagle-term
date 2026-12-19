@@ -1,0 +1,170 @@
+{
+  "$comment": "The one definition of what BeagleTerm's usage statistics and feedback may contain. The app validates every payload against this file before it is sent (BeagleTerm.Telemetry.TelemetrySchema), and the collector (services/telemetry-collector) validates every request against the same file and rejects anything it does not allow: an unknown field, a value outside its list, a string that does not match its pattern. Change it only together with docs/privacy/telemetry.md, and bump version when a field is added: a new field set re-asks people who said no, once, after the next major version.",
+  "version": 1,
+  "limits": {
+    "maxBatchBytes": 32768,
+    "maxFeedbackBytes": 24576
+  },
+  "definitions": {
+    "count": {
+      "$comment": "How many times something happened in the day, as a range. Zero is never sent: the key is left out.",
+      "type": "enum",
+      "values": ["1", "2-4", "5-9", "10-24", "25-99", "100+"]
+    },
+    "duration": {
+      "type": "enum",
+      "values": ["<250ms", "250ms-1s", "1-2s", "2-5s", "5-10s", "10-30s", "30s+"]
+    },
+    "feature": {
+      "type": "enum",
+      "values": [
+        "app.start",
+        "daemon.start",
+        "crash.gui",
+        "client.phone",
+        "session.local",
+        "session.wsl",
+        "session.ssh",
+        "session.other",
+        "agent.acp",
+        "agent.copilot",
+        "agent.claude",
+        "panel.editor",
+        "panel.viewer",
+        "panel.database",
+        "panel.browser",
+        "panel.widget",
+        "panel.settings",
+        "widget.serverReady",
+        "widget.testResult",
+        "widget.compilationError",
+        "widget.buildResult",
+        "widget.stdinPrompt",
+        "widget.progress",
+        "widget.serviceStatus",
+        "widget.apiResponse",
+        "widget.dbResultGrid",
+        "widget.fileGrid",
+        "widget.processGrid",
+        "widget.serviceGrid",
+        "widget.networkGrid",
+        "widget.codeGrid",
+        "widget.transferProgress",
+        "widget.gitStatus",
+        "widget.gitDag",
+        "widget.gitBlame",
+        "widget.gitBisect",
+        "widget.gitConflict",
+        "widget.codeSummary",
+        "widget.codeModules",
+        "widget.httpRequest",
+        "widget.checks",
+        "widget.plugin",
+        "widget.other"
+      ]
+    },
+    "perfMetric": {
+      "type": "enum",
+      "values": ["startup", "connect.local", "connect.wsl", "connect.ssh", "connect.other"]
+    },
+    "exceptionType": {
+      "$comment": "A .NET exception type from a known namespace, else Other. Never a message.",
+      "type": "string",
+      "pattern": "^(Other|(System|Microsoft|BeagleTerm|PsBash|Tmds|Velopack|Photino)(\\.[A-Za-z_][A-Za-z0-9_]{0,63}){1,10})$",
+      "maxLength": 160
+    },
+    "frame": {
+      "$comment": "One stack frame of BeagleTerm's own code: Namespace.Type.Method. No file, no line, no argument.",
+      "type": "string",
+      "pattern": "^(BeagleTerm|PsBash)(\\.[A-Za-z_][A-Za-z0-9_]{0,63}){1,12}$",
+      "maxLength": 200
+    },
+    "app": {
+      "type": "object",
+      "required": ["version", "channel", "install", "os", "osVersion", "arch"],
+      "fields": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,5}(-(alpha|beta|rc|preview|dev)(\\.[0-9]{1,4})?)?$",
+          "maxLength": 32
+        },
+        "channel": { "type": "enum", "values": ["stable", "beta", "dev"] },
+        "install": { "type": "enum", "values": ["installer", "portable", "package", "source"] },
+        "os": { "type": "enum", "values": ["windows", "linux", "macos", "other"] },
+        "osVersion": {
+          "type": "string",
+          "pattern": "^(windows-(10|11|other)|linux-([0-9]{1,2}|other)|macos-([0-9]{1,2}|other)|other)$",
+          "maxLength": 16
+        },
+        "arch": { "type": "enum", "values": ["x64", "arm64", "x86", "arm", "other"] }
+      }
+    },
+    "errorSignature": {
+      "type": "object",
+      "required": ["process", "type", "frames", "count"],
+      "fields": {
+        "process": { "type": "enum", "values": ["gui", "daemon"] },
+        "type": { "ref": "exceptionType" },
+        "frames": { "type": "list", "maxItems": 4, "items": { "ref": "frame" } },
+        "count": { "ref": "count" }
+      }
+    },
+    "settingValue": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,24}$",
+      "maxLength": 24
+    }
+  },
+  "batch": {
+    "type": "object",
+    "required": ["schema", "installId", "day", "app"],
+    "fields": {
+      "schema": { "type": "const", "value": 1 },
+      "installId": { "type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32 },
+      "day": { "type": "string", "pattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]$", "maxLength": 10 },
+      "app": { "ref": "app" },
+      "features": { "type": "map", "keys": { "ref": "feature" }, "values": { "ref": "count" } },
+      "perf": {
+        "type": "map",
+        "keys": { "ref": "perfMetric" },
+        "values": { "type": "map", "keys": { "ref": "duration" }, "values": { "ref": "count" } }
+      },
+      "errors": { "type": "list", "maxItems": 32, "items": { "ref": "errorSignature" } }
+    }
+  },
+  "feedback": {
+    "type": "object",
+    "required": ["schema", "kind", "text"],
+    "fields": {
+      "schema": { "type": "const", "value": 1 },
+      "kind": { "type": "enum", "values": ["bug", "idea", "question", "other"] },
+      "text": { "type": "string", "maxLength": 4000 },
+      "diagnostics": {
+        "type": "object",
+        "required": ["app"],
+        "fields": {
+          "app": { "ref": "app" },
+          "settings": {
+            "type": "map",
+            "keys": {
+              "type": "enum",
+              "values": [
+                "settings.appearance.mode",
+                "settings.clipboard.write",
+                "settings.clipboard.read",
+                "settings.inputPosition",
+                "settings.psbashrc.mode",
+                "settings.claude.tui",
+                "settings.debug.diagnostics",
+                "settings.attention.sound",
+                "telemetry"
+              ]
+            },
+            "values": { "ref": "settingValue" }
+          },
+          "errors": { "type": "list", "maxItems": 32, "items": { "ref": "errorSignature" } }
+        }
+      }
+    }
+  }
+}

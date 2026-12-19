@@ -163,11 +163,11 @@ func TestNoticePostRefusesBeforeSending(t *testing.T) {
 }
 
 func TestNoticeParamsCarryTheSummary(t *testing.T) {
-	params, err := noticePost{Title: "Build", Summary: "Green on build3; 3 flakes noted."}.params("/")
+	params, err := noticePost{Title: "Build", Summary: "Green on buildhost3; 3 flakes noted."}.params("/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if params["summary"] != "Green on build3; 3 flakes noted." {
+	if params["summary"] != "Green on buildhost3; 3 flakes noted." {
 		t.Fatalf("summary not sent: %v", params)
 	}
 	params, _ = noticePost{Title: "Build"}.params("/")
@@ -239,6 +239,14 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 		t.Fatalf("exit %d %q", code, out)
 	}
 	if p := c.last("notice.withdraw"); p["key"] != "build" || p["project"] != "beagle" || p["id"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	// --scope reaches the daemon as given: --scope host names the host's queue, where `post --scope host` filed it.
+	c3 := &fakeCaller{answers: map[string][]string{"notice.withdraw": {`{"withdrawn":1}`}}}
+	if code, _, _ := runNoticeTest(t, c3, noticeTestEnv("", nil), "withdraw", "--key", "disk", "--scope", "host"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if p := c3.last("notice.withdraw"); p["key"] != "disk" || p["scope"] != "host" || p["project"] != nil {
 		t.Fatalf("params %v", p)
 	}
 	for _, args := range [][]string{{"withdraw"}, {"withdraw", "--id", "a", "--key", "b"}} {

@@ -27,6 +27,8 @@ public class ScreenWatchTests
         public int Cols = 20;
         public int CursorRow, CursorCol = 2;
         public bool Alt;
+        public bool[]? Wrapped;
+        public WatchInput? Input;
         public long Rev = 1;
         public string? State = "idle";
         public int Captures;
@@ -38,7 +40,8 @@ public class ScreenWatchTests
         private (WatchFrame, long)? Capture()
         {
             Interlocked.Increment(ref Captures);
-            return (new WatchFrame(Cols, Lines.Length, (string[])Lines.Clone(), null, CursorRow, CursorCol, true, Alt), Rev);
+            return (new WatchFrame(Cols, Lines.Length, (string[])Lines.Clone(), null, CursorRow, CursorCol, true, Alt,
+                (bool[]?)Wrapped?.Clone(), Input), Rev);
         }
 
         public void Draw(int row, string text)
@@ -289,6 +292,123 @@ public class ScreenWatchTests
         Assert.Equal(new[] { 2 }, style);
     }
 
+    [Fact]
+    public async Task SoftWrappedRows_AreNamed_OnTheSnapshotAndOnEachChangedRow()
+    {
+        var rig = new Rig { Lines = ["$ echo aaaaaaaaaaaaaaaaaa", "aaaa", "", ""], Wrapped = [false, true, false, false] };
+        var sink = rig.Watch();
+        rig.Hub.Tick();
+        // The row's text stays; it stops being a continuation (the program redrew it after a newline).
+        rig.Wrapped = [false, false, false, false]; rig.Rev++;
+        rig.Hub.Tick();
+        // A new continuation appears below.
+        rig.Lines[2] = "next"; rig.Lines[3] = "more"; rig.Wrapped = [false, false, false, true]; rig.Rev++;
+        rig.Hub.Tick();
+
+        var e = await sink.WaitForAsync(3);
+        Assert.Equal(new[] { 1 }, e[0].GetProperty("wrapped").EnumerateArray().Select(x => x.GetInt32()).ToArray());
+
+        Assert.Equal(new[] { 1 }, ChangedRows(e[1]));
+        Assert.False(e[1].GetProperty("changes")[0].TryGetProperty("wrapped", out _), "a row that no longer continues says nothing");
+
+        Assert.Equal(new[] { 2, 3 }, ChangedRows(e[2]));
+        Assert.False(e[2].GetProperty("changes")[0].TryGetProperty("wrapped", out _));
+        Assert.True(e[2].GetProperty("changes")[1].GetProperty("wrapped").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ASnapshotWithNoWrappedRow_OmitsTheField()
+    {
+        var rig = new Rig();
+        var sink = rig.Watch();
+        rig.Hub.Tick();
+        var e = await sink.WaitForAsync(1);
+        Assert.False(e[0].TryGetProperty("wrapped", out _));
+    }
+
+    [Fact]
+    public void TheScreen_MarksTheRowsALongLineWrappedOnto()
+    {
+        var screen = new PtyScreen("wrap", 10, 4);
+        screen.Feed(Encoding.UTF8.GetBytes("0123456789abcdefghijKLM\r\nshort"));
+        var frame = screen.TryWatchFrame(styles: false)!;
+        Assert.Equal("0123456789", frame.Lines[0]);
+        Assert.Equal("abcdefghij", frame.Lines[1]);
+        Assert.Equal("KLM", frame.Lines[2]);
+        Assert.Equal(new[] { false, true, true, false }, Enumerable.Range(0, 4).Select(frame.IsWrapped).ToArray());
+        Assert.Equal(new[] { 1, 2 }, frame.WrappedRows());
+    }
+
+    [Fact]
+    public void TheScreen_ReportsTheInputModesAFullScreenClaudeCodeSets()
+    {
+        // Claude Code 2.1 with "tui": "fullscreen", as captured from its PTY: alt screen, mouse 1000/1002/1003, SGR.
+        var screen = new PtyScreen("modes", 40, 6);
+        Assert.Equal(WatchInput.Plain, screen.TryWatchFrame(styles: false)!.Input);
+
+        screen.Feed(Encoding.ASCII.GetBytes("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1h"));
+        var frame = screen.TryWatchFrame(styles: false)!;
+        Assert.True(frame.Alt);
+        Assert.Equal(new WatchInput("any", "sgr", true), frame.Input);
+
+        screen.Feed(Encoding.ASCII.GetBytes("\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[?1l"));
+        Assert.Equal(new WatchInput("none", "default", false), screen.TryWatchFrame(styles: false)!.Input);
+    }
+
+    [Fact]
+    public async Task InputModes_AreOnEverySnapshot_AndOnADeltaOnlyWhenTheyChanged()
+    {
+        var rig = new Rig();
+        var sink = rig.Watch();
+        rig.Hub.Tick();
+        rig.Draw(1, "text");
+        rig.Hub.Tick();
+        rig.Input = new WatchInput("any", "sgr", false); rig.Rev++;
+        rig.Hub.Tick();
+
+        var e = await sink.WaitForAsync(3);
+        var first = e[0].GetProperty("input");
+        Assert.Equal("none", first.GetProperty("mouse").GetString());
+        Assert.Equal("default", first.GetProperty("encoding").GetString());
+        Assert.False(first.GetProperty("appCursor").GetBoolean());
+        Assert.False(e[1].TryGetProperty("input", out _), "unchanged modes are not resent");
+        Assert.Equal("delta", Type(e[2]));
+        Assert.Empty(ChangedRows(e[2]));
+        Assert.Equal("any", e[2].GetProperty("input").GetProperty("mouse").GetString());
+        Assert.Equal("sgr", e[2].GetProperty("input").GetProperty("encoding").GetString());
+    }
+
+    [Fact]
+    public void AnOsc8WebLink_TravelsOnItsRun_AndOtherSchemesDoNot()
+    {
+        var screen = new PtyScreen("links", 60, 3);
+        screen.Feed(Encoding.UTF8.GetBytes(
+            "go \u001b]8;;https://example.com/a?b=1\u001b\\sign in\u001b]8;;\u001b\\ now "
+            + "\u001b]8;;file:///etc/passwd\u001b\\local\u001b]8;;\u001b\\ "
+            + "\u001b]8;;javascript:alert(1)\u001b\\js\u001b]8;;\u001b\\"));
+        var runs = screen.TryWatchFrame(styles: true)!.Runs![0];
+
+        var link = Assert.Single(runs, r => r.Href is not null);
+        Assert.Equal("sign in", link.Text);
+        Assert.Equal("https://example.com/a?b=1", link.Href);
+        Assert.Equal("go sign in now local js", string.Concat(runs.Select(r => r.Text)));
+
+        var json = System.Text.Json.JsonSerializer.Serialize(runs);
+        Assert.DoesNotContain("file:", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("javascript", json, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://example.com", true)]
+    [InlineData("http://localhost:3000/x", true)]
+    [InlineData("file:///etc/hosts", false)]
+    [InlineData("javascript:alert(1)", false)]
+    [InlineData("data:text/html,hi", false)]
+    [InlineData("example.com", false)]
+    [InlineData("", false)]
+    public void OnlyWebAddresses_AreHandedOn(string uri, bool kept) =>
+        Assert.Equal(kept ? uri : null, PtyScreen.WebHref(uri));
+
     // ---- the RPC, over a real process --------------------------------------------------------------------
 
     private sealed class Capture : Stream
@@ -464,6 +584,30 @@ public class ScreenWatchTests
         Assert.Equal("exit", Type(exit));
         Assert.Equal(7, exit.GetProperty("exitCode").GetInt32());
         Assert.Null(d.Handler.WatchHubForTest(d.Process.Id));
+    }
+
+    [Fact]
+    public async Task Watch_SaysWhenCtrlZStopsTheProgram_AndWhenItRunsAgain()
+    {
+        using var d = Daemon.Create();
+        var stopped = false;
+        d.Process.UnderJobParent = true;
+        d.Process.StoppedProbe = _ => stopped;
+        var (client, lines) = d.Connect();
+        await d.CallAsync(client, "process.watch", new { processId = d.Process.Id });
+        await UntilAsync(lines, ev => ev.Length > 0);
+
+        stopped = true;
+        Assert.True(d.Process.RefreshSuspended());
+        var e = await UntilAsync(lines, ev => ev.Any(x => StateOf(x) == "suspended"));
+        Assert.Contains(e, x => StateOf(x) == "suspended");
+
+        stopped = false;
+        Assert.True(d.Process.RefreshSuspended());
+        e = await UntilAsync(lines, ev => ev.Length > 0 && Type(ev[^1]) == "state" && StateOf(ev[^1]) != "suspended");
+        Assert.NotEqual("suspended", StateOf(e[^1]));
+
+        static string? StateOf(JsonElement x) => x.TryGetProperty("state", out var s) ? s.GetString() : null;
     }
 
     [Fact]

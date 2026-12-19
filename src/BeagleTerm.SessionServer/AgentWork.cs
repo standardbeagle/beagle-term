@@ -1,0 +1,176 @@
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// What an agent's hooks say is running right now: the tool calls of its own turn (<c>PreToolUse</c> to
+/// <c>PostToolUse</c> / <c>PostToolUseFailure</c>, by <c>tool_use_id</c>), the subagents it started (<c>SubagentStart</c>
+/// to <c>SubagentStop</c>, by <c>agent_id</c>), and when any hook of its — a subagent's tool call included — was last
+/// heard. It is the evidence that silence on the screen is expected: a Bash call running a twenty-minute test suite
+/// prints nothing through the agent, and a subagent's work happens off screen. <see cref="ActivityQuiet"/> reads it;
+/// nothing here decides a state.
+///
+/// <para>
+/// Bounded (<see cref="MaxTracked"/> of each): a hook stream is the agent's to send and a terminal's token is all it
+/// takes, so a runaway one costs a bounded table. A tool whose end was never reported (Esc cancels a running tool
+/// with no hook) is dropped by the turn's end (<see cref="TurnEnded"/>), or when the agent goes (<see cref="Gone"/>).
+/// </para>
+/// <para>
+/// Order-tolerant: hooks of one event run in parallel and each is its own <c>beaglectl</c> process, so an end can
+/// arrive before its start. An id that ended is remembered (a bounded tombstone) and a late start for it is ignored —
+/// otherwise a tool would read as running until the turn ended. Every change is stamped with the hook's own time
+/// (<see cref="Heard"/>), never older than one already heard.
+/// </para>
+/// Not thread-safe: the owner (<see cref="ManagedProcess"/>) calls it under its activity lock.
+/// </summary>
+internal sealed class AgentWork
+{
+    internal const int MaxTracked = 64;
+    private const int MaxTombstones = 256;
+
+    private readonly Dictionary<string, (string What, DateTime Since)> _tools = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string What, DateTime Since)> _subagents = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _ended = new(StringComparer.Ordinal);
+    // Every subagent id a SubagentStart announced (bounded): what makes a hook's agent_id a subagent's.
+    private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
+    private readonly Queue<string> _announcedOrder = new();
+    private readonly Queue<string> _endedOrder = new();
+
+    // When the last turn ended and when the agent was last gone, by the hooks' own clock: a start fired before either
+    // and landing after it is of a turn (or a session) that is over.
+    private DateTime _turnEndedAt = DateTime.MinValue;
+    private DateTime _goneAt = DateTime.MinValue;
+
+    /// <summary>When a hook of this agent (or of a subagent of it) was last heard; null when none has been.</summary>
+    public DateTime? LastHeardAt { get; private set; }
+
+    public int ToolCount => _tools.Count;
+    public int SubagentCount => _subagents.Count;
+
+    /// <summary>A hook was heard at <paramref name="at"/>: the agent is alive and doing something.</summary>
+    public void Heard(DateTime at)
+    {
+        if (LastHeardAt is not { } was || at > was) LastHeardAt = at;
+    }
+
+    public void ToolStarted(string? id, string? tool, DateTime at)
+    {
+        Heard(at);
+        if (string.IsNullOrEmpty(id) || _ended.Contains("t:" + id) || at < _turnEndedAt || at < _goneAt) return;
+        if (_tools.Count >= MaxTracked && !_tools.ContainsKey(id)) return;
+        _tools[id] = (Describe(tool, "a tool"), at);
+    }
+
+    public void ToolEnded(string? id, DateTime at)
+    {
+        Heard(at);
+        if (string.IsNullOrEmpty(id)) return;
+        _tools.Remove(id);
+        Tombstone("t:" + id);
+    }
+
+    /// <summary>Whether SubagentStart announced this id (it may have ended since: its late hooks are still a subagent's).</summary>
+    public bool WasAnnounced(string id) => _announced.Contains(id);
+
+    public void SubagentStarted(string? id, string? type, DateTime at)
+    {
+        Heard(at);
+        if (!string.IsNullOrEmpty(id) && _announced.Add(id))
+        {
+            _announcedOrder.Enqueue(id);
+            while (_announcedOrder.Count > MaxTombstones) _announced.Remove(_announcedOrder.Dequeue());
+        }
+        if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id) || at < _goneAt) return;
+        if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
+        _subagents[id] = (Describe(type, "a subagent"), at);
+    }
+
+    public void SubagentEnded(string? id, DateTime at)
+    {
+        Heard(at);
+        if (string.IsNullOrEmpty(id)) return;
+        _subagents.Remove(id);
+        Tombstone("a:" + id);
+    }
+
+    /// <summary>
+    /// The turn is over (Stop, Interrupt, a failed turn) or a new one began: no tool of the old turn is still running
+    /// (a cancelled one sent no end). Subagents are not the turn's — a background agent outlives it — and stay.
+    /// </summary>
+    public void TurnEnded(DateTime at)
+    {
+        Heard(at);
+        // A turn that ended before one already reported over (a Stop landing after the next UserPromptSubmit) clears
+        // nothing of the turn after it.
+        if (at < _turnEndedAt) return;
+        _turnEndedAt = at;
+        foreach (var id in _tools.Where(t => t.Value.Since <= at).Select(t => t.Key).ToList()) _tools.Remove(id);
+    }
+
+    /// <summary>The agent is gone (its session ended, or it left the process tree): nothing of it runs.</summary>
+    public void Gone(DateTime? at = null)
+    {
+        if (at is { } g && g > _goneAt) _goneAt = g;
+        _tools.Clear();
+        _subagents.Clear();
+        LastHeardAt = null;
+    }
+
+    /// <summary>What runs, the longest-running first — a tool before a subagent — or null when nothing does.</summary>
+    public (string What, DateTime Since)? Running()
+    {
+        (string What, DateTime Since)? best = null;
+        foreach (var t in _tools.Values)
+            if (best is null || t.Since < best.Value.Since) best = t;
+        if (best is not null) return best;
+        foreach (var a in _subagents.Values)
+            if (best is null || a.Since < best.Value.Since) best = a;
+        return best;
+    }
+
+    internal IReadOnlyList<(string Id, string What, DateTime Since)> ToolsForHandover() =>
+        _tools.Select(kv => (kv.Key, kv.Value.What, kv.Value.Since)).ToList();
+
+    internal IReadOnlyList<(string Id, string What, DateTime Since)> SubagentsForHandover() =>
+        _subagents.Select(kv => (kv.Key, kv.Value.What, kv.Value.Since)).ToList();
+
+    internal void Restore(IEnumerable<(string Id, string What, DateTime Since)>? tools,
+        IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null)
+    {
+        if (turnEndedAt is { } t0 && t0 > _turnEndedAt) _turnEndedAt = t0;
+        foreach (var (id, what, since) in (tools ?? []).Take(MaxTracked))
+            if (!string.IsNullOrEmpty(id)) _tools[id] = (Describe(what, "a tool"), since);
+        foreach (var (id, what, since) in (subagents ?? []).Take(MaxTracked))
+            if (!string.IsNullOrEmpty(id)) _subagents[id] = (Describe(what, "a subagent"), since);
+        if (lastHeard is { } h) Heard(h);
+    }
+
+    internal (DateTime TurnEndedAt, DateTime GoneAt) FloorsForHandover => (_turnEndedAt, _goneAt);
+
+    private void Tombstone(string key)
+    {
+        if (!_ended.Add(key)) return;
+        _endedOrder.Enqueue(key);
+        while (_endedOrder.Count > MaxTombstones) _ended.Remove(_endedOrder.Dequeue());
+    }
+
+    private static string Describe(string? name, string fallback) =>
+        OscSignals.Clean(name, 64) is { Length: > 0 } clean ? clean : fallback;
+}
+
+/// <summary>
+/// One agent hook as <c>beaglectl activity hook</c> relays it (<c>process.reportActivity {event, toolUseId, toolName,
+/// agentId, agentType}</c>): the Claude Code event that fired, and the ids it names. <paramref name="AgentId"/> is set
+/// when the hook fired inside a subagent.
+/// </summary>
+internal sealed record AgentHook(string Event, string? ToolUseId, string? ToolName, string? AgentId, string? AgentType, DateTime At)
+{
+    /// <summary>The events the daemon reads; any other is ignored, so a newer agent's events cost nothing.</summary>
+    internal static readonly IReadOnlySet<string> Events = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+        "PermissionRequest", "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "Interrupt",
+    };
+
+    /// <summary>A hook-supplied id or name, bounded and printable; null otherwise.</summary>
+    internal static string? Id(string? value) =>
+        value is { Length: > 0 and <= 128 } v && !v.Any(char.IsControl) ? v : null;
+}

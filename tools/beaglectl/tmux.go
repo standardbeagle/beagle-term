@@ -272,9 +272,9 @@ func (r *tmuxRun) command(name string, args []string) int {
 	case "rename-window":
 		return r.renameWindow(parseTmuxOpts(args, "t"))
 	case "respawn-pane":
-		return r.respawnPane(parseTmuxOpts(args, "tce"))
+		return r.onNamedPane(r.respawnPane, parseTmuxOpts(args, "tce"))
 	case "send-keys":
-		return r.sendKeys(parseTmuxOpts(args, "tN"))
+		return r.onNamedPane(r.sendKeys, parseTmuxOpts(args, "tN"))
 	case "capture-pane":
 		return r.capturePane(parseTmuxOpts(args, "tSEb"))
 	case "list-panes":
@@ -285,7 +285,7 @@ func (r *tmuxRun) command(name string, args []string) int {
 		o := parseTmuxOpts(args, "Ff")
 		return r.printFormat(o.vals['F'], "#{session_name}: 1 windows (attached)", "")
 	case "kill-pane":
-		return r.killPane(parseTmuxOpts(args, "t"))
+		return r.onNamedPane(r.killPane, parseTmuxOpts(args, "t"))
 	case "display-message":
 		return r.displayMessage(parseTmuxOpts(args, "tFcd"))
 	case "select-pane":
@@ -301,6 +301,16 @@ func (r *tmuxRun) command(name string, args []string) int {
 }
 
 // ---- targets ------------------------------------------------------------------------------------
+
+// onNamedPane runs a command that ends a pane or types into one, refusing a -t that was given blank. tmux
+// reads a blank -t as the current pane, so `kill-pane -t "$PANE"` with PANE unset ends a pane nobody named;
+// this is a deliberate difference (docs/design/live-panes/TMUX-LAYOUT.md). No -t is still the current pane.
+func (r *tmuxRun) onNamedPane(run func(tmuxOpts) int, o tmuxOpts) int {
+	if t, given := o.vals['t']; given && strings.TrimSpace(t) == "" {
+		return r.fail("can't find pane: %s", t)
+	}
+	return run(o)
+}
 
 // paneTarget turns a tmux target into what the daemon takes (%N or @N); empty is the caller's pane.
 func (r *tmuxRun) paneTarget(t string) (string, error) {

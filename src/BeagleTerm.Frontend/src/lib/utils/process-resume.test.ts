@@ -100,6 +100,19 @@ describe('restartInvocation', () => {
     expect(r.label).toBe('claude --continue --model opus');
   });
 
+  it('resumes agy with --continue in its directory, keeping its flags', () => {
+    const r = restartInvocation('/x agy --dangerously-skip-permissions', '/srv/app', DEFAULT_RESUME_RULES);
+    expect(r).toMatchObject({ command: 'agy', args: ['--continue', '--dangerously-skip-permissions'], cwd: '/srv/app', ruleId: 'agy' });
+  });
+
+  it('leaves an agy that named its conversation, a one-shot, or an initial prompt as it was', () => {
+    expect(restartInvocation('agy --conversation=abc', '/p', DEFAULT_RESUME_RULES).args).toEqual(['--conversation=abc']);
+    expect(restartInvocation('agy -c', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-c']);
+    expect(restartInvocation('agy -r abc', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-r', 'abc']);
+    expect(restartInvocation('agy -p hi', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-p', 'hi']);
+    expect(restartInvocation('agy -i "fix the build"', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-i', 'fix the build']);
+  });
+
   it('does not add --continue when the user already chose a conversation', () => {
     const r = restartInvocation('claude --resume abc123', '/srv/app', rules);
     expect(r.args).toEqual(['--resume', 'abc123']);
@@ -146,8 +159,8 @@ describe('restartInvocation', () => {
     expect(restartInvocation('env -i opencode', '/p', DEFAULT_RESUME_RULES).args).toEqual(['-i', 'opencode', '--continue']);
   });
 
-  it('ships rules for claude and opencode', () => {
-    expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode']);
+  it('ships rules for claude, opencode and agy', () => {
+    expect(DEFAULT_RESUME_RULES.map((r) => r.id)).toEqual(['claude', 'opencode', 'agy']);
   });
 });
 

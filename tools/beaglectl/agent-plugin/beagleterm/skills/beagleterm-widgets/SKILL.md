@@ -1,6 +1,6 @@
 ---
 name: beagleterm-widgets
-description: Get structured data out of the BeagleTerm window instead of scraping text - run PowerShell in the window's session and receive typed objects as JSON, read variables, read the data behind a rendered widget (tables, git panels, file listings), read terminal status, open an HTTP request in the window's HTTP client panel or send one and get the response as JSON (beaglectl http, http_request), or open the problem-report form. Use when you need the objects behind what BeagleTerm draws, want the user to see or edit an HTTP request, or the user asks you to file a BeagleTerm bug report.
+description: Get structured data out of the BeagleTerm window instead of scraping text - run PowerShell in the window's session and receive typed objects as JSON, read variables, read the data behind a rendered widget (tables, git panels, file listings), read terminal status, open an HTTP request in the window's HTTP client panel or send one and get the response as JSON (beaglectl http, http_request), or open the problem-report form. Use when you need the objects behind what BeagleTerm draws, are about to parse a table or listing from screen text, want the user to see or edit an HTTP request instead of a curl line, or the user asks you to file a BeagleTerm bug report. To put your own table or chart in front of the user, see beagleterm-surfaces.
 ---
 
 # Widgets, objects and reports

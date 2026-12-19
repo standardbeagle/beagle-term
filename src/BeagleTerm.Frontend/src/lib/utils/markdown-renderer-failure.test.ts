@@ -22,9 +22,11 @@ describe('markdownRenderer when its chunk cannot load', () => {
   });
 
   it('tries again on the next ensure rather than caching the failure', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Vitest 4's spyOn hands back the spy the test above installed, calls included: count from here.
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    logged.mockClear();
     await renderer.ensure();
     await renderer.ensure();
-    expect(console.error).toHaveBeenCalledTimes(2);
+    expect(logged).toHaveBeenCalledTimes(2);
   });
 });

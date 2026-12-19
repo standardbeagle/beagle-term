@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
   cssFetches, NOTICE_MAX_RICH_BLOCKS, NOTICE_MAX_RICH_SOURCE, noticeImageSource, renderNoticeMarkdown, sanitizeDiagramSvg

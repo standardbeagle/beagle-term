@@ -24,6 +24,8 @@ export interface HistoryEntryWire {
   kind: string;
   data?: unknown;
   executionId?: string | null;
+  /** On a CLI command: its place in the CLI's order (docs/features/cli.md). */
+  consoleSeq?: number | null;
 }
 
 /**
@@ -78,7 +80,8 @@ export function rebuildExecutionsFromHistory(
         sessionId,
         sessionManagerId,
         startTime: new Date(entry.timestamp),
-        outputs: []
+        outputs: [],
+        ...(typeof entry.consoleSeq === 'number' && entry.consoleSeq > 0 ? { consoleSeq: entry.consoleSeq } : {})
       };
       // Marked at the command, which is what the user reads: the daemon that ran this is gone,
       // and its outputs below are a record, not a live stream.

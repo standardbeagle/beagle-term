@@ -30,7 +30,9 @@ when nobody renews it within its TTL. Nobody else can release it except the user
       "beaglectl fleet renew" before then, end it with "beaglectl fleet release".
       --wait 0 fails at once when nothing is free. Exit 124 when the wait ran out.
   beaglectl fleet renew [lease-id] [--hold 30m]   Extend this terminal's leases (or one)
-  beaglectl fleet release [lease-id]              End this terminal's leases (or one)
+  beaglectl fleet release [lease-id | --all]     End one lease. With no id: this terminal's lease when
+      it has exactly one; with several it is refused and lists them (other agents in this terminal may
+      be using them), so name yours. --all ends every lease this terminal holds or waits on.
   beaglectl fleet status [--json]                 Machines, who holds them, who is waiting
   beaglectl fleet resources [list] [--json]
   beaglectl fleet resources add <name> --kind <kind> [--capacity N]
@@ -62,6 +64,8 @@ const (
 	fleetWaitSlice    = 25 * time.Second
 	fleetDefaultWait  = 30 * time.Minute
 	fleetDefaultHold  = 30 * time.Minute
+	// fleetReleaseGrace is how long a release keeps asking a window that does not answer.
+	fleetReleaseGrace = time.Minute
 )
 
 // fleetConn is the one call fleet makes; the tests fake it.
@@ -111,6 +115,60 @@ type fleetCLI struct {
 	now       func() time.Time
 	runChild  func(argv []string, env []string) int
 	heartbeat time.Duration
+	// sleep waits between attempts at a window that did not answer; nil means time.Sleep.
+	sleep func(time.Duration)
+}
+
+// windowBlipReasons are refusals that say nothing about the lease, only that the window it lives with
+// was out of reach for a moment: its computer slept, its connection to this host dropped, or it was busy
+// past the relay budget. A wait that hits one keeps waiting (until --wait runs out) instead of failing
+// the lease and leaving its place in the queue to expire.
+var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true}
+
+// windowBlip reports whether err is a refusal from windowBlipReasons.
+func windowBlip(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && windowBlipReasons[rpcErr.Reason()]
+}
+
+func (f *fleetCLI) pause(d time.Duration) {
+	if f.sleep != nil {
+		f.sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+// callThroughBlips calls method until it answers, it is refused for a reason that is not a window blip,
+// or deadline passes. Only for calls that are safe to repeat (renew, release): a repeated fleet.lease
+// could queue twice.
+func (f *fleetCLI) callThroughBlips(method string, params map[string]any, deadline time.Time, what string) (json.RawMessage, error) {
+	backoff := 2 * time.Second
+	said := ""
+	for {
+		raw, err := f.c.Call(method, params)
+		if err == nil || !windowBlip(err) {
+			return raw, err
+		}
+		left := deadline.Sub(f.now())
+		if left <= 0 {
+			return nil, err
+		}
+		var rpcErr *RPCError
+		errors.As(err, &rpcErr)
+		if rpcErr.Reason() != said {
+			fmt.Fprintf(f.errOut, "beaglectl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, deadline.Format("15:04:05"))
+			said = rpcErr.Reason()
+		}
+		f.pause(min(backoff, left))
+		backoff = min(backoff*2, 30*time.Second)
+	}
+}
+
+func init() {
+	declareTargets("fleet", map[string]int{"lease": 1, "renew": 1, "release": 1, "unreserve": 1, "cancel": 1,
+		"overuse": 2}) // overuse reply <incident>
+	declareTargetIDs("lease_id", "allocation_id") // left out, some tools act on all of the terminal's
 }
 
 func cmdFleet(args []string) {
@@ -129,28 +187,95 @@ func cmdFleet(args []string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	defer c.Close()
-	f := &fleetCLI{c: c, out: os.Stdout, errOut: os.Stderr, now: time.Now, runChild: runFleetChild, heartbeat: fleetHeartbeat}
+	rc := &redialConn{c: c, dial: ConnectDaemon}
+	defer rc.Close()
+	f := &fleetCLI{c: rc, out: os.Stdout, errOut: os.Stderr, now: time.Now, runChild: runFleetChild, heartbeat: fleetHeartbeat}
 	os.Exit(f.run(args))
+}
+
+// redialConn is the daemon connection of a fleet command that may outlive it: a lease held for an hour
+// renews every 30s over one socket, and when that socket broke (the daemon restarted, the relay dropped)
+// every renew and the final release failed, so the lease expired under the running command or stayed
+// held after it. A call that fails on the connection itself (not a refusal) dials again and is asked once
+// more, except fleet.lease, whose request may already have queued: repeating it could queue twice.
+type redialConn struct {
+	mu   sync.Mutex
+	c    *Client
+	dial func() (*Client, error)
+}
+
+func (r *redialConn) Call(method string, params any) (json.RawMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	raw, err := r.c.Call(method, params)
+	var rpcErr *RPCError
+	if err == nil || errors.As(err, &rpcErr) || method == "fleet.lease" {
+		return raw, err
+	}
+	fresh, derr := r.dial()
+	if derr != nil {
+		return nil, fmt.Errorf("%w (and dialling the daemon again failed: %v)", err, derr)
+	}
+	r.c.Close()
+	r.c = fresh
+	return r.c.Call(method, params)
+}
+
+func (r *redialConn) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.c.Close()
 }
 
 // runFleetChild runs argv attached to this terminal. Ctrl+C reaches the child (same process group);
 // this process ignores it, so it is still here to release the lease when the child is gone.
+//
+// The child must never outlive the lease. A TERM or HUP aimed at this process (an agent's task being
+// stopped, a closed terminal) used to kill it at once: the lease was never released, so it stayed held
+// for its full TTL, while the child ran on holding nothing, and the table showed the machine free.
+// Now the signal is passed to the child and this process waits for it, so the release below still
+// runs. A SIGKILL cannot be caught, so on Linux the child is also told to end when this process dies
+// (childEndsWithParent); the lease then expires on its TTL with nothing running under it.
 func runFleetChild(argv []string, env []string) int {
 	signal.Ignore(os.Interrupt)
 	defer signal.Reset(os.Interrupt)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), env...)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitCode()
-		}
+	unlock := childEndsWithParent(cmd)
+	defer unlock()
+	ended := make(chan os.Signal, 2)
+	signal.Notify(ended, endSignals...)
+	defer signal.Stop(ended)
+	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
 		return 127
 	}
-	return 0
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var got os.Signal
+	for {
+		select {
+		case sig := <-ended:
+			if got == nil {
+				got = sig
+			}
+			_ = cmd.Process.Signal(sig)
+		case err := <-done:
+			if got != nil {
+				return signalExitCode(got)
+			}
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) {
+					return exitErr.ExitCode()
+				}
+				fmt.Fprintf(os.Stderr, "beaglectl: fleet: %v\n", err)
+				return 127
+			}
+			return 0
+		}
+	}
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
@@ -246,7 +371,9 @@ func (f *fleetCLI) lease(args []string) int {
 		return f.fail("%v", err)
 	}
 
-	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds()}
+	// whileConnected: this command is the waiter, so its place in line ends shortly after its connection
+	// does (killed, Ctrl+C) instead of keeping a queue position, and then the machine, for a whole TTL.
+	params := map[string]any{"target": target, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
 	if reason != "" {
 		params["reason"] = reason
 	}
@@ -274,7 +401,8 @@ func (f *fleetCLI) lease(args []string) int {
 			lastPos = l.Position
 		}
 		slice := min(left, fleetWaitSlice)
-		raw, err = f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds()})
+		raw, err = f.callThroughBlips("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "waitMs": slice.Milliseconds(), "whileConnected": true},
+			deadline, "waiting for "+target)
 		if err != nil {
 			return f.failRPC("waiting for "+target, err)
 		}
@@ -338,7 +466,7 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err == nil {
 		return l
 	}
@@ -347,7 +475,7 @@ func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: renewing %s failed (%v); trying again in %s\n", l.Resource, err, f.heartbeat)
 		return l
 	}
-	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds()})
+	raw, err := f.c.Call("fleet.lease", map[string]any{"target": l.Resource, "reason": l.Reason, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
 	if err != nil {
 		fmt.Fprintf(f.errOut, "beaglectl: fleet: the lease on %s was lost and could not be taken again: %v\n", l.Resource, err)
 		return l
@@ -365,7 +493,8 @@ func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
 }
 
 func (f *fleetCLI) releaseQuietly(id string) {
-	if _, err := f.c.Call("fleet.release", map[string]any{"leaseId": id}); err != nil {
+	// A window blip at the end must not strand the machine for the lease's TTL: keep asking briefly.
+	if _, err := f.callThroughBlips("fleet.release", map[string]any{"leaseId": id}, f.now().Add(fleetReleaseGrace), "releasing lease "+id); err != nil {
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Reason() == "not-found" {
 			return
@@ -440,11 +569,24 @@ func (f *fleetCLI) renew(args []string) int {
 }
 
 func (f *fleetCLI) release(args []string) int {
-	params := map[string]any{"all": true}
-	switch len(args) {
-	case 0:
-	case 1:
-		params = map[string]any{"leaseId": args[0]}
+	// The daemon decides what a release with no id may end (only a sole lease); this passes what was asked.
+	all := false
+	var ids []string
+	for _, a := range args {
+		if a == "--all" {
+			all = true
+		} else {
+			ids = append(ids, a)
+		}
+	}
+	var params map[string]any
+	switch {
+	case all && len(ids) == 0:
+		params = map[string]any{"all": true}
+	case len(ids) == 0:
+		params = map[string]any{"only": true}
+	case len(ids) == 1 && !all:
+		params = map[string]any{"leaseId": ids[0]}
 	default:
 		io.WriteString(f.errOut, fleetUsage+"\n")
 		return 1
@@ -490,6 +632,7 @@ func (f *fleetCLI) status(args []string) int {
 	}
 	if len(s.Resources) == 0 {
 		fmt.Fprintln(f.out, "No fleet resources. Add one: beaglectl fleet resources add <name> --kind <kind>")
+		f.statusMachines()
 		return 0
 	}
 	byID := map[string]fleetLease{}
@@ -519,7 +662,34 @@ func (f *fleetCLI) status(args []string) int {
 	for _, l := range queued {
 		fmt.Fprintf(f.out, "waiting #%d for %s: %s\n", l.Position, l.Target, describeHolder(l, now))
 	}
+	f.statusMachines()
 	return 0
+}
+
+// statusMachines prints every fleet machine's free disk and the daemon's warnings, from the aggregating daemon's
+// snapshot (fleet.allocation, as `fleet top` reads it). The level and the alert are the daemon's; a disk it could
+// not read prints as unknown. Nothing is printed when the snapshot cannot be had: the leases above still stand.
+func (f *fleetCLI) statusMachines() {
+	raw, err := f.c.Call("fleet.allocation", map[string]any{})
+	if err != nil {
+		return
+	}
+	var s fleetSnapshot
+	if json.Unmarshal(raw, &s) != nil || len(s.Machines) == 0 {
+		return
+	}
+	fmt.Fprintf(f.out, "\n%-20s %-12s %s\n", "MACHINE", "STATE", "DISK FREE")
+	for _, m := range s.Machines {
+		disk := diskCell(m)
+		if v, ok := worstVolume(m); ok && v.TotalMb > 0 {
+			disk = fmt.Sprintf("%s free of %s on %s", mbText(v.FreeMb), mbText(v.TotalMb), v.Mount)
+			if v.Level == "warning" || v.Level == "error" {
+				disk += " [" + v.Level + "]"
+			}
+		}
+		fmt.Fprintf(f.out, "%-20s %-12s %s\n", m.Name, m.State, disk)
+	}
+	renderMachineAlerts(f.out, s.Machines)
 }
 
 func describeHolder(l fleetLease, now time.Time) string {

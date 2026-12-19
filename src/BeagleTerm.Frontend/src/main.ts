@@ -3,6 +3,7 @@ import AppRoot from './AppRoot.svelte';
 import { installClientDiagnostics, setDiagnosticSink } from '$lib/utils/client-diagnostics';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { pageVisibility } from '$lib/stores/page-visibility.svelte';
+import { startAnimationBudget } from '$lib/utils/animation-budget';
 import { on, send } from '$lib/stores/messages';
 
 installClientDiagnostics();
@@ -12,6 +13,8 @@ themeStore.init(); // apply OS-derived theme to :root before first paint
 // Periodic work and animations pause while nobody can see the page. The host reports minimize and
 // restore itself: WebView2 does not mark the document hidden when its window is minimized.
 pageVisibility.start();
+// No CSS loop runs forever (animation-budget.ts): an idle window must stop drawing.
+startAnimationBudget();
 on<{ minimized?: boolean }>('window:state', (payload) => pageVisibility.setMinimized(payload?.minimized === true));
 
 const app = mount(AppRoot, {

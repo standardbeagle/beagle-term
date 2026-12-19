@@ -14,7 +14,8 @@ public sealed class AppHost : IDisposable
     private readonly SessionManager _sessionManager;
     private bool _disposed;
 
-    public AppHost(string? devUrl = null, string? openUri = null)
+    /// <param name="onFatal">Reports a failure the window cannot recover from (the crash dialog, then exit).</param>
+    public AppHost(string? devUrl = null, string? openUri = null, Action<Exception>? onFatal = null)
     {
         // The constructing thread runs the window's message loop (Run -> WaitForClose).
         UiThread.Capture();
@@ -28,11 +29,32 @@ public sealed class AppHost : IDisposable
             .SetSize(1200, 800)
             .SetDevToolsEnabled(true)
             .Center();
+        // This instance's own web view folder (BeagleTermPaths.WebViewDataDirectoryFor): every copy used to share
+        // Photino's default, and WebView2 refuses a shared folder opened with different options.
+        var webViewFolder = BeagleTerm.Utilities.BeagleTermPaths.WebViewDataDirectory(BeagleTerm.Utilities.PathSettings.Current);
+        try
+        {
+            Directory.CreateDirectory(webViewFolder);
+            _window.SetTemporaryFilesPath(webViewFolder);
+            DiagnosticLog.Log($"[AppHost] web view data folder: {webViewFolder}");
+        }
+        catch (Exception ex)
+        {
+            // Not fatal here: Photino's default folder still works for a lone copy. The watchdog below reports a web
+            // view that then fails to start.
+            DiagnosticLog.Log($"[AppHost] could not use web view data folder {webViewFolder}: {ex.Message}");
+        }
+        // SetSize does not turn off Photino's UseOsDefaultSize (true by default), and the native side
+        // then ignores the size: GTK sizes the window to its content (about 200x200 px), so the page
+        // fell back to its narrow layout with no terminal and never opened a session; macOS used
+        // 800x600. Windows keeps the OS default size it has always had.
+        if (!OperatingSystem.IsWindows())
+            _window.SetUseOsDefaultSize(false);
 
         // The window icon is separate from the exe icon: <ApplicationIcon> covers Explorer,
         // the taskbar and Alt+Tab, but Photino draws its own title bar and needs the file.
         // Guarded because a missing icon must never be fatal — a dev tree that has not run
-        // tools/icon/build-icon.mjs should still launch, just without the icon.
+        // tools/icon/build-icons.mjs should still launch, just without the icon.
         try
         {
             var iconPath = Path.Combine(AppContext.BaseDirectory, "beagle-term.ico");
@@ -45,6 +67,18 @@ public sealed class AppHost : IDisposable
         }
 
         _transport = new PhotinoTransport(_window);
+        // A packaged page speaks within a second or two of the window opening. One that has said nothing for a minute
+        // never will: its web view did not start, and the first send to it would be a native crash (WebViewStartGate).
+        // Not for a dev URL, where a Vite server that is down shows its own error page.
+        if (onFatal is not null && string.IsNullOrEmpty(devUrl))
+        {
+            _transport.StartGate.StartWatchdog(WebViewStartGate.DefaultSilence, TimeProvider.System, () =>
+            {
+                var ex = new WebViewDidNotStartException(webViewFolder, WebViewStartGate.DefaultSilence);
+                DiagnosticLog.Log($"[AppHost] {ex.Message}");
+                onFatal(ex);
+            });
+        }
 
         // OS-level attention signalling. Focus is tracked here because the host is the only
         // place that knows it: a permission prompt raised while the user is in another app has
@@ -149,20 +183,28 @@ public sealed class AppHost : IDisposable
         // Reachable from outside the window: the in-app menu, the tray icon, the Jump List, and a
         // second `BeagleTerm.exe --exit` / `--close-all`. All four funnel into RequestCommand.
         _router.RegisterAppHandlers(RequestCommand, PickPathsAsync);
-        _control = new AppControl.Listener(RequestCommand);
         if (OperatingSystem.IsWindows())
         {
+            // Named events exist only on Windows: .NET throws PlatformNotSupportedException for a named
+            // EventWaitHandle anywhere else, and that killed the app at startup on Linux and macOS. The
+            // senders (tray, Jump List, `--exit` / `--close-all`) are Windows-only too; the in-app menu
+            // reaches RequestCommand without it.
+            _control = new AppControl.Listener(RequestCommand);
             _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
             _ = Task.Run(WindowsShell.PublishJumpList);
         }
     }
 
     /// <summary>The window's native picker. Photino runs the dialog on the UI thread and awaits the choice.</summary>
-    private async Task<string[]> PickPathsAsync(bool folders)
+    /// <remarks>
+    /// A caller that names its own title picks ONE thing (the secrets backup folder, a backup file); the
+    /// untitled upload pickers take several.
+    /// </remarks>
+    private async Task<string[]> PickPathsAsync(bool folders, string? title)
     {
         var chosen = folders
-            ? await _window.ShowOpenFolderAsync("Choose folders to upload", null, multiSelect: true)
-            : await _window.ShowOpenFileAsync("Choose files to upload", null, multiSelect: true);
+            ? await _window.ShowOpenFolderAsync(title ?? "Choose folders to upload", null, multiSelect: title is null)
+            : await _window.ShowOpenFileAsync(title ?? "Choose files to upload", null, multiSelect: title is null);
         return chosen ?? [];
     }
 
@@ -199,6 +241,7 @@ public sealed class AppHost : IDisposable
     {
         if (_minimized == minimized) return;
         _minimized = minimized;
+        _probe?.SetMinimized(minimized);
         _transport.Send(WindowStateMessage(minimized));
     }
 

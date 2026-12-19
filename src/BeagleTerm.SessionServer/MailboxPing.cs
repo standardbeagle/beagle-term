@@ -180,6 +180,18 @@ internal sealed class MailboxPing
         return line.Length > MessageRpcHandler.MaxTypedChars ? line[..MessageRpcHandler.MaxTypedChars] : line;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex PingTitle = new(
+        @"^\W*beagleterm\]\s*\d+\s+unread\s+messages?\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether <paramref name="title"/> is a <see cref="PingLine"/>: an agent CLI titles its terminal from the prompt it
+    /// was given, and the ping is typed in as one, so the delivery notice became the terminal's name and stayed there
+    /// long after the mail was read. A notice is never a name (<see cref="TerminalNaming.CleanTitle"/>); the mail mark
+    /// is what says a terminal has mail, and it goes when the mail is read or acked.
+    /// </summary>
+    internal static bool IsPingTitle(string? title) => title is { Length: > 0 } t && PingTitle.IsMatch(t);
+
     private static string SenderLabel(ProcessMailboxes.Sender from)
     {
         var address = from.PaneId ?? from.ProcessId ?? (from.Address.StartsWith("client:", StringComparison.Ordinal) ? "beaglectl" : from.Address);

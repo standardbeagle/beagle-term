@@ -124,6 +124,40 @@ public class ProjectTerminalRpcTests
     }
 
     [Fact]
+    public async Task TheListing_SaysEachProjectsBranch_AndAFolderLabel_ForATerminalInNoProject()
+    {
+        var (handler, window) = Make();
+        var onMain = "pt-" + Guid.NewGuid().ToString("N");
+        var onFeature = "pt-" + Guid.NewGuid().ToString("N");
+        var loose = "pt-" + Guid.NewGuid().ToString("N");
+        var atHome = "pt-" + Guid.NewGuid().ToString("N");
+        var nowhere = "pt-" + Guid.NewGuid().ToString("N");
+        handler.SeedProcessForTest(Process(onMain, "/work/demo"));
+        handler.SeedProcessForTest(Process(onFeature, "/work/demo-wt"));
+        handler.SeedProcessForTest(Process(loose, "/srv/scratch/notes"));
+        handler.SeedProcessForTest(Process(atHome, "/home/me"));
+        handler.SeedProcessForTest(Process(nowhere, null));
+        handler.HomeDirectory = "/home/me";
+        handler.ProjectOfCwd = cwd => cwd is "/work/demo" or "/work/demo-wt" ? ("repo:/work/demo", "demo") : null;
+        handler.BranchOfCwd = cwd => cwd == "/work/demo" ? "main" : cwd == "/work/demo-wt" ? "feature/cards" : null;
+
+        var reply = await CallAsync(handler, window, "process.listActivity", new { });
+        var rows = reply.GetProperty("result").GetProperty("processes").EnumerateArray()
+            .ToDictionary(r => r.GetProperty("processId").GetString()!);
+
+        // One project, two checkouts: the branch is what differs, and it is the daemon's to say.
+        Assert.Equal("demo", rows[onMain].GetProperty("project").GetProperty("name").GetString());
+        Assert.Equal("main", rows[onMain].GetProperty("project").GetProperty("branch").GetString());
+        Assert.Equal("feature/cards", rows[onFeature].GetProperty("project").GetProperty("branch").GetString());
+        Assert.True(IsAbsent(rows[onMain], "folder"));
+        // No project: the folder's last two segments, or relative to home; nothing at all with no folder.
+        Assert.True(IsAbsent(rows[loose], "project"));
+        Assert.Equal("scratch/notes", rows[loose].GetProperty("folder").GetString());
+        Assert.Equal("~", rows[atHome].GetProperty("folder").GetString());
+        Assert.True(IsAbsent(rows[nowhere], "folder"));
+    }
+
+    [Fact]
     public async Task SpawnInProject_TakesAProjectKey_AndRefusesWithAReason()
     {
         var (handler, window) = Make();

@@ -338,12 +338,12 @@ describe('the backend\'s verdict decides forget vs casualty', () => {
 // --- F8: a tombstone is dismissible, and dismissing retires the record ---
 
 describe('a daemon-restart tombstone can be cleared for good', () => {
-  async function restoreLostPty() {
+  async function restoreLostPty(payload?: { cwd: string }) {
     answerActiveList();
     emit('desktop:restored', {
       desktops: [desktopWire({
         attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
-          daemonInstanceId: 'daemon-OLD' }]
+          daemonInstanceId: 'daemon-OLD', ...(payload ? { payload } : {}) }]
       })]
     });
     await settle();
@@ -362,6 +362,14 @@ describe('a daemon-restart tombstone can be cleared for good', () => {
     expect(tombstones[0].outputs[0]).toMatchObject({ type: 'error' });
     expect((tombstones[0].outputs[0] as { message: string }).message).toMatch(/session lost/i);
     expect((tombstones[0].outputs[0] as { message: string }).message).toContain('top');
+  });
+
+  it('the tombstone carries the directory its record says the terminal ran in', async () => {
+    await restoreLostPty({ cwd: '/home/u/work/client/acme-2020' });
+
+    const [tombstone] = desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top');
+    expect(tombstone.renderState?.cwd).toBe('/home/u/work/client/acme-2020');
+    expect(tombstone.sessionManagerId).toBe('sm-1');
   });
 
   it('does not stack a second tombstone when the verification runs again', async () => {

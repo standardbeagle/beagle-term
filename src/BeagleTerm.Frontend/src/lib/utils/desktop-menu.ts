@@ -39,6 +39,11 @@ export interface DesktopMenuFacts {
   hasConnectedRemotes: boolean;
   /** The remote hosts this desktop's processes run on, first-seen order. */
   hosts: readonly DesktopMenuHost[];
+  /**
+   * The machines this desktop's terminals run on, as home choices (Decision 3: the home is the user's to change, and
+   * only theirs). `key` is the daemon's stored form (`utils/desktop-home.ts`); `current` marks the home now.
+   */
+  homeChoices?: readonly { key: string; label: string; current: boolean }[];
 }
 
 export interface DesktopMenuHost {
@@ -62,6 +67,8 @@ export interface DesktopMenuActs {
    * followed by a shutdown from the Detached list.
    */
   shutdown?(desktopId: string): void;
+  /** Makes `homeHostKey` the desktop's home machine (`desktop:setHomeHost`). */
+  setHomeHost?(desktopId: string, homeHostKey: string): void;
   /** Disconnects the host (`connection:detach`); it asks the user first. */
   disconnectHost(connectionKey: string, label: string): void;
   /**
@@ -138,6 +145,16 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
 
   if (facts.hasConnectedRemotes) {
     items.push({ label: 'Attach Session', action: () => acts.attachSession(desktopId) });
+  }
+
+  // Home machine (Decision 3): offered only when there is a choice — a terminal on a machine that is not the home.
+  const choices = facts.homeChoices ?? [];
+  if (acts.setHomeHost && choices.some((c) => !c.current)) {
+    const set = acts.setHomeHost;
+    for (const c of choices) {
+      if (c.current) continue;
+      items.push({ label: `Home machine: ${c.label}`, action: () => set(desktopId, c.key) });
+    }
   }
 
   for (const host of facts.hosts) {

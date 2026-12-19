@@ -85,7 +85,7 @@ public partial class SurfaceRpcTests
         Assert.Equal("split commit 2", entry.Answer.Values!.Value.GetProperty("comment").GetString());
         Assert.Equal("Plan: ship surfaces", entry.Title);
         Assert.Contains("Daemon store", entry.Surface!.Data.GetProperty("markdown").GetString());
-        Assert.Equal("claude", entry.From.Name);
+        Assert.Equal("Claude Code", entry.From.Name);
 
         // Not deleted: still in the store, marked answered (off the strip), and announced.
         Assert.Equal(SurfaceReview.Submitted, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);

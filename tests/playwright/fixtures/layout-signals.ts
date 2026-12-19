@@ -57,6 +57,8 @@ export interface PersistedDesktop {
     args?: string[] | null;
     daemonProcessId?: string | null;
     isForeground?: boolean;
+    /** Where its desktop shows it: on the dock, or not. Absent: never placed, so not docked. */
+    placement?: { kind?: 'drawer' | 'pane'; column?: string | null } | null;
   }>;
   attachments?: Array<{
     id: string;
@@ -72,8 +74,8 @@ export interface PersistedDesktop {
  * applied. Sent on the page's own socket (`__beagleBackendSocket`), with a correlation id of its
  * own: the page ignores a `desktop:restored` that answers another request.
  */
-export async function persistedLayout(page: Page, timeoutMs = 10_000): Promise<PersistedDesktop[]> {
-  return page.evaluate(async (budget) => {
+export async function persistedLayout(page: Page, timeoutMs = 10_000, hosts: readonly string[] = []): Promise<PersistedDesktop[]> {
+  return page.evaluate(async ([budget, hostUris]) => {
     const socket = (window as unknown as { __beagleBackendSocket?: WebSocket }).__beagleBackendSocket;
     if (!socket) throw new Error('backend socket seam missing: installBackendSocketSeam(page) before the first goto');
     const correlationId = `e2e-layout-${crypto.randomUUID()}`;
@@ -92,9 +94,11 @@ export async function persistedLayout(page: Page, timeoutMs = 10_000): Promise<P
         else resolve(msg.payload?.desktops ?? []);
       }
       socket.addEventListener('message', onMessage);
-      socket.send(JSON.stringify({ type: 'desktop:restore', payload: { correlationId } }));
+      // A desktop a host's daemon owns is listed only for the hosts the request names (LayoutHandler.ListHostsAsync).
+      const payload = hostUris.length > 0 ? { correlationId, hosts: hostUris } : { correlationId };
+      socket.send(JSON.stringify({ type: 'desktop:restore', payload }));
     });
-  }, timeoutMs);
+  }, [timeoutMs, [...hosts]] as const);
 }
 
 /**
@@ -106,11 +110,13 @@ export async function persistedLayout(page: Page, timeoutMs = 10_000): Promise<P
 export async function waitForLayoutPersisted(
   page: Page,
   check?: (desktops: PersistedDesktop[]) => boolean,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  /** Hosts whose daemons own desktops the check counts (their URIs): a host's desktops are its daemon's, not this computer's. */
+  hosts: readonly string[] = []
 ): Promise<PersistedDesktop[]> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const desktops = await persistedLayout(page, Math.max(1_000, deadline - Date.now()));
+    const desktops = await persistedLayout(page, Math.max(1_000, deadline - Date.now()), hosts);
     if (!check || check(desktops)) return desktops;
     if (Date.now() > deadline) {
       throw new Error(`the persisted layout never satisfied the check: ${JSON.stringify(desktops).slice(0, 600)}`);

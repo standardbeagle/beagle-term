@@ -309,7 +309,15 @@ describe('processes are managed from their rows (no process taskbar)', () => {
     expect(onMenu).toHaveBeenCalledTimes(1);
     const [x, y, items] = onMenu.mock.calls[0] as [number, number, { label: string; action: () => void }[]];
     expect([x, y]).toEqual([5, 6]);
-    expect(items.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Close']);
+    // Location… opens the place card at the row (Decision 2), as ⋯ → Location… does on the tile.
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Location…', 'Dock to right rail', 'Close']);
+    items[1].action();
+    await settle();
+    expect(document.querySelector('[data-testid="place-card"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle();
+    expect(document.querySelector('[data-testid="place-card"]')).toBeNull();
 
     items[0].action();
     await settle();
@@ -338,14 +346,14 @@ describe('processes are managed from their rows (no process taskbar)', () => {
 });
 
 /**
- * An exited terminal tile's row: it reads as exited, and it carries the tile's own Dismiss and
+ * An exited terminal tile's row: it reads as "ended" (the tile's own word), and it carries the tile's own Dismiss and
  * Resume (EndedTileActions) — a dead tile used to sit in the rail with nothing to do about it.
  */
 describe('an exited tile\'s row', () => {
   const RESUME_ID = '19498993-bda9-47f9-9b6b-f9fba940e230';
 
   async function renderWithExitedTile() {
-    desktopStore.createPtyProcess('dA', 'claude', ['--resume', RESUME_ID], 'sm-tile', { cwd: '/work/kadence-child' }, 'pT', 'pT');
+    desktopStore.createPtyProcess('dA', 'claude', ['--resume', RESUME_ID], 'sm-tile', { cwd: '/work/theme-child' }, 'pT', 'pT');
     const block = desktopStore.executionsForDesktop('dA').find((e) => e.outputs.some((o) => o.type === 'pty'))!;
     desktopStore.registerInlineSpawn(block.id, 'corr-pT');
     emit('process:spawned', { correlationId: 'corr-pT', processId: 'process:pT', pid: 1, sessionManagerId: 'sm-tile' });
@@ -359,11 +367,12 @@ describe('an exited tile\'s row', () => {
 
   const tileRow = () => host!.querySelector<HTMLElement>('[data-testid="process-row"][data-process-id="pT"]');
 
-  it('says exited and dismisses the tile without stopping anything', async () => {
+  it('says ended and dismisses the tile without stopping anything', async () => {
     await renderWithExitedTile();
     expect(tileRow()).not.toBeNull();
     expect(tileRow()!.dataset.status).toBe('exited');
-    expect(tileRow()!.textContent).toContain('exited');
+    expect(tileRow()!.textContent).toContain('ended');
+    expect(tileRow()!.textContent).not.toContain('exited');
     expect(host!.querySelector('[data-testid="process-row"][data-process-id="pA1"] [data-testid="ended-tile-actions"]')).toBeNull();
     mockSend.mockClear();
 
@@ -380,7 +389,7 @@ describe('an exited tile\'s row', () => {
     await renderWithExitedTile();
     const resume = tileRow()!.querySelector<HTMLButtonElement>('[data-testid="ended-tile-resume"]')!;
     expect(resume.title).toContain(`claude --resume ${RESUME_ID}`);
-    expect(resume.title).toContain('/work/kadence-child');
+    expect(resume.title).toContain('/work/theme-child');
 
     resume.click();
     await settle();
@@ -391,7 +400,7 @@ describe('an exited tile\'s row', () => {
     const ptys = desktopStore.executionsForDesktop('dA').flatMap((e) => e.outputs).filter((o) => o.type === 'pty');
     expect(ptys).toHaveLength(2);
     const pty = ptys[1];
-    expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/kadence-child' }));
+    expect(pty).toEqual(expect.objectContaining({ command: 'claude', args: ['--resume', RESUME_ID], cwd: '/work/theme-child' }));
     expect(tileRow()!.querySelector('[data-testid="ended-tile-actions"]')).toBeNull();
   });
 });

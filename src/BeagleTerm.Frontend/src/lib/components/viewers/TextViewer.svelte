@@ -18,13 +18,15 @@
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose: () => void;
+    /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
+    onSave?: () => void;
     /** Open the same file in the editor. Absent: no Edit button. */
     onEdit?: () => void;
     /** Shown as a toggle in the header (an HTML page's "Rendered" view). */
     altView?: { label: string; title: string; onSelect: () => void };
   }
 
-  let { filePath, sessionId = null, cache, onCacheChange, onClose, onEdit, altView }: Props = $props();
+  let { filePath, sessionId = null, cache, onCacheChange, onClose, onEdit, altView, onSave }: Props = $props();
 
   /** What a preview reads at most. The editor is the place for the whole of a larger file. */
   const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -121,6 +123,7 @@
     {#if onEdit}
       <button type="button" class="hdr-btn" title="Open in the editor" onclick={onEdit}>Edit</button>
     {/if}
+    {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
     <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
 

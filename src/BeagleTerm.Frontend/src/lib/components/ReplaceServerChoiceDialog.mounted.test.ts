@@ -35,7 +35,7 @@ const hub: ReplaceChoiceHost = {
     ]
   })
 };
-const quiet: ReplaceChoiceHost = { key: 'u@build3:22', label: 'build3', preview: parseReplacePreview({ total: 0, terminals: [] }) };
+const quiet: ReplaceChoiceHost = { key: 'u@buildhost3:22', label: 'buildhost3', preview: parseReplacePreview({ total: 0, terminals: [] }) };
 const unreachable: ReplaceChoiceHost = { key: 'u@ab:22', label: 'ab', preview: null, error: 'Could not ask u@ab:22 what is running on it' };
 
 function render(hosts: ReplaceChoiceHost[]) {
@@ -105,7 +105,7 @@ describe('ReplaceServerChoiceDialog', () => {
     const { el } = render([hub, quiet, unreachable]);
     expect(el.querySelector('h2')!.textContent).toBe('Replace the session servers on 3 hosts?');
     const rows = [...el.querySelectorAll('[data-testid="replace-choice-host"]')];
-    expect(rows.map((r) => r.getAttribute('data-connection'))).toEqual(['andy@hub:22', 'u@build3:22', 'u@ab:22']);
+    expect(rows.map((r) => r.getAttribute('data-connection'))).toEqual(['andy@hub:22', 'u@buildhost3:22', 'u@ab:22']);
     const summaries = rows.map((r) => r.querySelector('[data-testid="replace-choice-summary"]')!.textContent);
     expect(summaries).toEqual([
       '5 terminals — 3 working, 1 waiting for you',

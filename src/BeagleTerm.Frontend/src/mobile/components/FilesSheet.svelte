@@ -1,0 +1,139 @@
+<script lang="ts">
+  /**
+   * A terminal's files on the phone (DESIGN.md "Files"): attach a file (it goes to the terminal's computer and its path
+   * is typed at the prompt), send one without typing, or save a file from the computer to the phone by its path — as
+   * the terminal printed it; the computer works out which file that is. Needs the Transfer files scope; without it the
+   * sheet says how to turn it on.
+   */
+  import BottomSheet from './BottomSheet.svelte';
+  import type { FileTransferStore } from '../file-transfer.svelte';
+
+  interface Props {
+    files: FileTransferStore;
+    /** Whether the phone may type here (an agent, or a shell with Full terminal): attach types the path, else it only sends. */
+    canType: boolean;
+    /** A path to offer for saving (a path tapped in the terminal), if any. */
+    initialPath?: string;
+    onclose: () => void;
+  }
+
+  let { files, canType, initialPath = '', onclose }: Props = $props();
+
+  // svelte-ignore state_referenced_locally
+  let path = $state(initialPath);
+  let picker = $state<HTMLInputElement | null>(null);
+  const busy = $derived(files.status?.kind === 'busy');
+
+  async function picked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const chosen = Array.from(input.files ?? []);
+    input.value = '';
+    if (!chosen.length) return;
+    if (canType) {
+      if (await files.attach(chosen)) onclose();
+    } else {
+      await files.upload(chosen);
+    }
+  }
+</script>
+
+<BottomSheet title="Files" {onclose} testid="mobile-files-sheet">
+  {#if !files.allowed}
+    <p class="muted" data-testid="mobile-files-off">
+      This phone may not transfer files. Turn on “Transfer files” for it in BeagleTerm › Settings › Remote access on your
+      computer.
+    </p>
+  {:else}
+    <section class="part">
+      <input bind:this={picker} type="file" multiple class="hidden" onchange={picked} data-testid="mobile-files-input" />
+      <button type="button" class="primary" disabled={busy} onclick={() => picker?.click()} data-testid="mobile-files-attach">
+        {canType ? 'Attach a file' : 'Send a file to the computer'}
+      </button>
+      <p class="hint">
+        {canType
+          ? 'It goes to the computer this terminal runs on, and its path is typed at the prompt.'
+          : 'It goes to the computer this terminal runs on. This phone cannot type here, so the path is shown below.'}
+      </p>
+    </section>
+
+    <form class="part" onsubmit={(e) => { e.preventDefault(); void files.download(path); }}>
+      <label class="label" for="mobile-files-path">Save a file from the computer</label>
+      <div class="row">
+        <input id="mobile-files-path" type="text" bind:value={path} placeholder="Path, e.g. ./out/report.pdf" autocapitalize="off"
+          autocomplete="off" spellcheck="false" data-testid="mobile-files-path" />
+        <button type="submit" disabled={busy || !path.trim()} data-testid="mobile-files-download">Save</button>
+      </div>
+    </form>
+  {/if}
+
+  {#if files.status}
+    <div class="status" data-kind={files.status.kind} role="status" data-testid="mobile-files-status">
+      <span>{files.status.text}</span>
+      {#each files.status.paths ?? [] as p (p)}
+        <code class="path" data-testid="mobile-files-path-result">{p}</code>
+      {/each}
+    </div>
+  {/if}
+</BottomSheet>
+
+<style>
+  .part {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .hidden {
+    display: none;
+  }
+  .primary,
+  .row button {
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--accent);
+    color: var(--text-on-accent, #fff);
+    font: inherit;
+    font-weight: 600;
+  }
+  .row {
+    display: flex;
+    gap: 6px;
+  }
+  .row input {
+    flex: 1;
+    min-height: 44px;
+    min-width: 0;
+    padding: 0 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+  }
+  .label {
+    font-weight: 600;
+  }
+  .hint,
+  .muted {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .status {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-raised);
+    font-size: 14px;
+  }
+  .status[data-kind='error'] {
+    color: var(--intent-error);
+  }
+  .path {
+    word-break: break-all;
+    font-size: 12px;
+  }
+</style>

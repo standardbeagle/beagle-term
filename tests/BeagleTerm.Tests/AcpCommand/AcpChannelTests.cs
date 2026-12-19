@@ -25,14 +25,9 @@ public class AcpChannelTests
 
     private static JsonElement Json(string raw) => JsonDocument.Parse(raw).RootElement;
 
-    /// <summary>Invokes the private parser through a real session/new-shaped payload.</summary>
+    /// <summary>The parser the service reads every session/new result and update with.</summary>
     private static IReadOnlyList<AcpConfigOption> Parse(string raw)
-    {
-        var method = typeof(AcpService).GetMethod(
-            "ParseConfigOptions",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        return (IReadOnlyList<AcpConfigOption>)method.Invoke(null, [Json(raw)])!;
-    }
+        => AcpSessionSettings.ParseConfigOptions(Json(raw));
 
     [Fact]
     public void ParseConfigOptions_ReadsOpencodeSessionNewShape()

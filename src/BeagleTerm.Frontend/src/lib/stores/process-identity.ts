@@ -15,7 +15,7 @@ import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types/terminal';
 import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
-import { processTitle } from '$lib/stores/process-title';
+import { daemonTerminalName, processTitle } from '$lib/stores/process-title';
 import { processActivity } from '$lib/stores/process-activity.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { processPreview } from '$lib/stores/process-preview.svelte';
@@ -32,6 +32,11 @@ import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
 import { chosenName, dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
+import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+import { chatPlaces } from '$lib/stores/chat-places.svelte';
+import { terminalPlaces, type CwdSource } from '$lib/stores/terminal-places.svelte';
+import { knownComputers } from '$lib/stores/host-identity.svelte';
+import { placeRepoIdentity } from '$lib/utils/chat-place';
 
 /** The id the daemon reports this process's activity and screen under. */
 function activityIdOf(process: DesktopProcess): string {
@@ -43,6 +48,107 @@ export interface ProcessWhere {
   repo?: RepoIdentity;
 }
 
+/**
+ * A terminal's place as every surface shows it (header, rail row, Projects tree, dock card, place card): one accessor,
+ * one order. The order itself is the daemon's (`PlaceObserver`: the running program's own place, the shell's report only
+ * while the shell is in front, a far host's report behind ssh, else unknown); this only adds what the page holds —
+ * the shell's own place for a PowerShell tab, the last place of a terminal that has ended (`last`), and where it was
+ * started when nothing was ever observed (`start`).
+ */
+export interface PlaceView {
+  /** The full path; null when unknown (behind a transparent program, or never reported). */
+  cwd: string | null;
+  project: string | null;
+  branch: string | null;
+  /** Which fact said it: the daemon's word, `shell` for a PowerShell tab's session, `last` for an ended terminal. */
+  source: CwdSource | 'shell' | 'last' | null;
+  /** When it was observed (this page's clock), when the daemon said. */
+  observedAt?: number;
+  startedIn: string | null;
+  /** The far host a `remote` place is on (its label by the window's host names), else null: the terminal's own host. */
+  remoteHost: string | null;
+  /** The home and platform of the host the path is on, for `formatPlacePath`; none for a far host. */
+  home?: string;
+  platform?: string;
+}
+
+/** A far host's name as OSC 7 gave it (`devbox-7.lan`), by the window's host names (`devbox`) when it is one of them. */
+export function remoteHostLabel(host: string): string {
+  const bare = host.toLowerCase().split('.')[0];
+  for (const [key, computer] of knownComputers()) {
+    if (computer.toLowerCase() === host.toLowerCase() || computer.toLowerCase().split('.')[0] === bare) return hostLabelOf(key);
+  }
+  return host;
+}
+
+function envOf(sessionManagerId: string | null | undefined, hostKey: string | null | undefined) {
+  const own = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
+  if (own?.env?.home) return own.env;
+  return hostKey ? sessionManagerStore.managersOn(hostKey).find((m) => m.env?.home)?.env : undefined;
+}
+
+/**
+ * The place of the terminal the daemon reports under `activityId` (a tile's daemon process, or an inline terminal's
+ * session): `startCwd` is where the page recorded it started, used only when nothing was ever observed; `ended` reads
+ * its last observed place. `sessionManagerId` / `hostKey` find the host's home for display.
+ */
+export function terminalPlaceOf(
+  activityId: string | null | undefined,
+  f: { startCwd?: string | null; ended?: boolean; sessionManagerId?: string | null; hostKey?: string | null } = {}
+): PlaceView {
+  const place = activityId ? terminalPlaces.of(activityId) : undefined;
+  const dir = place?.dir ?? (f.ended ? terminalPlaces.lastOf(activityId) : undefined);
+  const env = envOf(f.sessionManagerId, f.hostKey);
+  const project = place?.project?.name ?? null;
+  const branch = place?.project?.branch ?? null;
+  if (dir) {
+    const remote = dir.source === 'remote';
+    return {
+      cwd: dir.cwd,
+      project: remote ? null : project,
+      branch: remote ? null : branch,
+      source: f.ended ? 'last' : dir.source,
+      observedAt: dir.observedAt,
+      startedIn: dir.startedIn ?? f.startCwd ?? null,
+      remoteHost: remote && dir.host ? remoteHostLabel(dir.host) : null,
+      ...(remote ? {} : { home: env?.home, platform: env?.platform })
+    };
+  }
+  // An older daemon (no directory facts), or a terminal not placed yet: where it was started, said as such.
+  const start = f.startCwd ?? null;
+  return {
+    cwd: start, project, branch, source: start ? (f.ended ? 'last' : 'start') : null, startedIn: start,
+    remoteHost: null, home: env?.home, platform: env?.platform
+  };
+}
+
+/**
+ * `terminalPlaceOf` for a process on a desktop: a terminal tile by its daemon id; a PowerShell tab by its session's
+ * location (`shell`: where its next command runs); an agent chat by the daemon's chat place.
+ */
+export function terminalPlace(process: DesktopProcess, chat?: AgentChatSlot): PlaceView {
+  const hostKey = processConnectionKey(process);
+  const ended = process.state === 'exited';
+  if (process.type === 'pty') {
+    return terminalPlaceOf(activityIdOf(process), {
+      startCwd: process.startCwd ?? process.source?.cwd, ended, sessionManagerId: process.sessionManagerId, hostKey
+    });
+  }
+  const where = processWhere(process, chat);
+  const env = envOf(process.sessionManagerId, hostKey);
+  const placed = terminalPlaces.of(process.type === 'powershell' ? process.id : activityIdOf(process));
+  return {
+    cwd: where.cwd ?? null,
+    project: placed?.project?.name ?? (where.repo?.state === 'repo' ? reviewPlaceName(where.repo, where.cwd) || null : null),
+    branch: placed?.project?.branch ?? (where.repo?.state === 'repo' ? where.repo.branch ?? null : null),
+    source: where.cwd ? (process.type === 'powershell' ? 'shell' : 'process') : null,
+    startedIn: process.source?.cwd ?? null,
+    remoteHost: null,
+    home: env?.home,
+    platform: env?.platform
+  };
+}
+
 /** Where the process runs, and the repository there when it is in one. */
 export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): ProcessWhere {
   const hostKey = processConnectionKey(process);
@@ -51,11 +157,37 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
     return { cwd: sm?.cwd || process.source?.cwd, repo: sm?.repo };
   }
   if (process.type === 'agent') {
+    // The daemon's own word on where the agent works (§6.3) when it has given one: nothing to guess or ask.
+    const place = chatPlaces.get(chat?.session.sessionId);
+    if (place) return { cwd: place.cwd, repo: placeRepoIdentity(place) ?? { state: 'none' } };
     const cwd = chat?.session.agentCwd ?? undefined;
     return { cwd, repo: cwd ? projectsStore().identityOf(hostKey, cwd) : undefined };
   }
-  const cwd = process.startCwd ?? process.source?.cwd;
+  // A terminal is where its daemon last saw it (terminalPlaceOf's order), else where it was started.
+  const id = activityIdOf(process);
+  const dir = terminalPlaces.of(id)?.dir ?? (process.state === 'exited' ? terminalPlaces.lastOf(id) : undefined);
+  const live = dir && dir.source !== 'remote' && dir.cwd ? dir.cwd : undefined;
+  const started = process.startCwd ?? process.source?.cwd;
+  if (live && live !== started) return { cwd: live, repo: projectsStore().identityOf(hostKey, live) };
+  const cwd = started;
   return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
+}
+
+/**
+ * Where a process runs, as a header shows it: `processWhere`'s directory — for a terminal the one
+ * its row records it started in (`startCwd`, kept by the daemon's layout), so it is known for a
+ * terminal that ended or was lost with its daemon — with the host's home shown as `~` by that host's
+ * own rules (`collapseHome`, as the block header does). The home comes from the process's session
+ * manager, else from any manager on its host (a lost terminal's manager is usually gone); without
+ * one nothing is collapsed. Null when no directory is known.
+ */
+export function processCwdDisplay(process: DesktopProcess, chat?: AgentChatSlot): { text: string; raw: string } | null {
+  const raw = processWhere(process, chat).cwd;
+  if (!raw) return null;
+  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+  const env = own?.env?.home ? own.env
+    : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+  return { text: collapseHome(raw, env?.home, isCaseInsensitivePlatform(env?.platform)) || raw, raw };
 }
 
 /**
@@ -64,18 +196,23 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
  * `reviewPlaceName`, the rule reviews are filed under. Null when nothing is known (a web page).
  */
 export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
-  if (process.type === 'browser') return null;
+  if (process.type === 'browser' || process.type === 'viewer') return null;
   const where = processWhere(process, chat);
   return reviewPlaceName(where.repo, where.cwd) || daemonProjectName(activityIdOf(process));
 }
 
 /**
- * The project the daemon names for where a terminal was started (`process.listActivity`), or null.
+ * The project the daemon names for where a terminal IS (`processActivity.placeOf`), or null.
  * The fallback for a terminal the page holds no directory for — one docked from an inline block
  * started before blocks recorded theirs, or an inline block itself, whose rail row has no process.
+ *
+ * Read from the place, never the activity record's `project`: that one was set by a listing only for a
+ * process the page had not heard of, and kept across pushes — so after a reconnect or a live upgrade
+ * handover (a listing for a known process) and after a `cd` out of a repository (a push with a folder),
+ * it still named the project the terminal had left (terminal-project-transitions.test.ts).
  */
 export function daemonProjectName(activityId: string | undefined | null): string | null {
-  return activityId ? processActivity.get(activityId)?.project?.name ?? null : null;
+  return activityId ? processActivity.placeOf(activityId)?.project?.name ?? null : null;
 }
 
 /**
@@ -85,6 +222,9 @@ export function daemonProjectName(activityId: string | undefined | null): string
  * One derivation for the row and the pane header, so they cannot name a terminal differently.
  */
 export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  // The daemon's name, when it has given one: the rule every surface shows (docs/design/terminal-names.md).
+  const named = daemonTerminalName(process);
+  if (named) return named;
   if (process.type !== 'pty' || chosenName(process)) return null;
   return processProjectName(process, chat);
 }
@@ -102,6 +242,9 @@ export function processListName(process: DesktopProcess, chat?: AgentChatSlot): 
 export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
   const where = processWhere(process, chat);
   const daemon = processActivity.get(activityIdOf(process));
+  // The daemon's name decides the lead as it does everywhere: a chosen name leads, an agent's session title (live or
+  // remembered for its conversation) is its task.
+  const named = process.type === 'pty' && process.daemonProcessId ? processActivity.nameOf(process.daemonProcessId) : undefined;
   return dockIdentity({
     type: process.type,
     agentKind: process.agentKind,
@@ -110,10 +253,12 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     displayName: processTitle(process),
     repo: where.repo,
     cwd: where.cwd,
-    title: daemon?.title,
+    title: named ? (named.nameSource === 'title' ? named.name : undefined) : daemon?.title,
     project: daemon?.project?.name,
     // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
-    givenName: process.type === 'pty' ? chosenName(process) ?? undefined : undefined
+    givenName: named
+      ? (named.nameSource === 'user' ? named.name : undefined)
+      : process.type === 'pty' ? chosenName(process) ?? undefined : undefined
   });
 }
 

@@ -269,8 +269,11 @@ public class ActivityPublisherTests
         pub.Poll(at + TimeSpan.FromSeconds(6));
         pub.Poll(at + TimeSpan.FromMinutes(2));
 
-        await SentEventually(sink, 1);
-        Assert.Equal(new string?[] { "working" }, States(sink));
+        await SentEventually(sink, 2);
+        // Working throughout, never needs-input. Two minutes with its spinner frozen (Claude repaints it every second
+        // while it works) and no hook is a real stall, and the second push says so (ActivityQuiet).
+        Assert.Equal(new string?[] { "working", "working" }, States(sink));
+        Assert.Equal(JsonValueKind.Object, Sent(sink)[1].GetProperty("params").GetProperty("quiet").ValueKind);
     }
 
     [Fact]
@@ -362,6 +365,96 @@ public class ActivityPublisherTests
         pub.Poll(at + TimeSpan.FromSeconds(5));
         await SentEventually(windowSink, 2);
         Assert.Equal(["needs-input", "working"], States(windowSink));
+    }
+
+    // ── Who holds it: what a "held in another window" card is re-checked against ──────────────────
+
+    private static JsonElement Last(MemoryStream sink) => Sent(sink)[^1].GetProperty("params");
+
+    private static string? Str(JsonElement p, string name) =>
+        p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    [Fact]
+    public async Task EveryWindow_HearsWhoHoldsATerminal_AndThatTheHolderLetGo()
+    {
+        // The card stood after the other window closed: the refused window was never told anything more.
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        var (_, refusedSink) = Window(clients);
+        var (holder, holderSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        Assert.True(await proc.AttachAsync(holder, null, null));
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(refusedSink, 1);
+        await SentEventually(holderSink, 1);
+
+        var seen = Last(refusedSink);
+        Assert.Equal(ProcessHolding.Other, Str(seen, "held"));
+        Assert.Equal(holder.Id, Str(seen, "holderClientId"));
+        var own = Last(holderSink);
+        Assert.Equal(ProcessHolding.You, Str(own, "held"));
+        Assert.Null(Str(own, "holderClientId"));
+
+        // The holder's connection ends (the other window closed): its hold is not live, and that is news.
+        holder.Supersede();
+        pub.Poll(at + TimeSpan.FromSeconds(4));
+        await SentEventually(refusedSink, 2);
+        Assert.Equal(ProcessHolding.None, Str(Last(refusedSink), "held"));
+        Assert.Equal("needs-input", Str(Last(refusedSink), "state"));
+    }
+
+    [Fact]
+    public async Task AHolderThatDetaches_IsNews_AndAClaimOrADetachNudgesATick()
+    {
+        var (pub, pty, _, proc, handler, clients) = Rig("claude");
+        var nudges = CountNudges(handler);
+        var (_, refusedSink) = Window(clients);
+        var (holder, _) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        Assert.True(await proc.AttachAsync(holder, null, null));
+        Assert.True(nudges() >= 1, "a claim did not ask for a tick");
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(refusedSink, 1);
+
+        var before = nudges();
+        Assert.True(proc.DetachIf(holder));
+        Assert.True(nudges() > before, "a release did not ask for a tick");
+        pub.Poll(at + TimeSpan.FromSeconds(4));
+        await SentEventually(refusedSink, 2);
+        Assert.Equal(ProcessHolding.None, Str(Last(refusedSink), "held"));
+    }
+
+    [Fact]
+    public async Task ATerminalThatEnded_IsSaidToBeGone_ToEveryWindowThatHeardIt()
+    {
+        var (pub, pty, _, proc, _, clients) = Rig("claude");
+        var (_, windowSink) = Window(clients);
+        pty.Feed(ClaudePrompt);
+        var at = await WaitForOutputAsync(proc);
+        pub.Poll(at + TimeSpan.FromSeconds(3));
+        await SentEventually(windowSink, 1);
+
+        proc.Model.State = ProcessModelState.Exited;
+        pub.Poll(at + TimeSpan.FromSeconds(5));
+        await SentEventually(windowSink, 2);
+        var gone = Last(windowSink);
+        Assert.True(gone.GetProperty("gone").GetBoolean());
+        Assert.Equal(ProcessHolding.None, Str(gone, "held"));
+    }
+
+    [Fact]
+    public void ANonWindow_IsToldWhetherItHolds_NeverWhoDoes()
+    {
+        var agent = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        Assert.True(window.TryDeclareWindow());
+        Assert.Equal(ProcessHolding.Other, ProcessHolding.HeldFor("someone", agent));
+        Assert.Null(ProcessHolding.HolderIdFor("someone", agent));
+        Assert.Equal("someone", ProcessHolding.HolderIdFor("someone", window));
+        Assert.Equal(ProcessHolding.You, ProcessHolding.HeldFor(window.Id, window));
+        Assert.Null(ProcessHolding.HolderIdFor(window.Id, window));
+        Assert.Equal(ProcessHolding.None, ProcessHolding.HeldFor(null, window));
     }
 
     [Fact]
@@ -550,14 +643,41 @@ public class ActivityPublisherTests
         proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
         Assert.Equal("claude", proc.DetectedAgent);
 
+        // The pane draws again (a lookup is due only after output: a silent pane runs what it ran).
+        pty.Feed("y\r\n");
+        var at2 = await WaitForOutputAfterAsync(proc, at);
         table = [];
-        proc.CurrentActivity(at + TimeSpan.FromSeconds(6));
+        proc.CurrentActivity(at2 + TimeSpan.FromSeconds(6));
         Assert.Equal("claude", proc.DetectedAgent);
 
-        // A table that can be read and no longer has it: the user quit the agent.
+        // A table that can be read and no longer has it: the user quit the agent (and the shell drew its prompt).
+        pty.Feed("PS> ");
+        var at3 = await WaitForOutputAfterAsync(proc, at2);
         table = [new(1, 0, "pwsh.exe", [])];
-        proc.CurrentActivity(at + TimeSpan.FromSeconds(9));
+        proc.CurrentActivity(at3 + TimeSpan.FromSeconds(9));
         Assert.Null(proc.DetectedAgent);
+    }
+
+    [Fact]
+    public async Task ASilentPane_IsNotLookedUpAgain_UntilItDrawsOrAMinutePasses()
+    {
+        // Every idle pane used to snapshot the process table every 2 s for as long as it was open. A pane that printed
+        // nothing since the last lookup runs what it ran: it is asked again only after output, or a minute on.
+        var (_, pty, _, proc, _, _) = Rig("pwsh");
+        var reads = 0;
+        proc.ProcessTable = () => { reads++; return [new(1, 0, "pwsh.exe", [])]; };
+        pty.Feed("x\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(3));
+        Assert.Equal(1, reads);
+        for (var s = 6; s <= 60; s += 3) proc.CurrentActivity(at + TimeSpan.FromSeconds(s));
+        Assert.Equal(1, reads);
+        proc.CurrentActivity(at + TimeSpan.FromSeconds(64));
+        Assert.Equal(2, reads);
+        pty.Feed("y\r\n");
+        var at2 = await WaitForOutputAfterAsync(proc, at);
+        proc.CurrentActivity(at2 + TimeSpan.FromSeconds(67));
+        Assert.Equal(3, reads);
     }
 
     [Fact]
@@ -634,9 +754,9 @@ public class ActivityPublisherTests
         // Later idle ticks keep it: nothing has read it.
         Assert.Equal(outcome, publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "x"), T0.AddMinutes(5)));
 
-        Assert.True(handler.SettleOutcome!("p1"));
+        Assert.True(handler.SettleOutcome!("p1", ActivityPublisher.WireMs(outcome!.At)));
         Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle), T0.AddMinutes(6)));
-        Assert.False(handler.SettleOutcome!("p1"));
+        Assert.False(handler.SettleOutcome!("p1", null));
     }
 
     [Fact]
@@ -657,5 +777,60 @@ public class ActivityPublisherTests
         publisher.TrackTurn("p1", working, T0.AddSeconds(60));
         Assert.NotNull(publisher.TrackTurn("p1", idle, T0.AddSeconds(70)));
         Assert.Null(publisher.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Proceed?"), T0.AddSeconds(80)));
+    }
+
+    /// <summary>
+    /// "No output for a while" is the daemon's word now, pushed with the activity: once when a working terminal goes
+    /// quiet and once when it comes back — never per tick, and never decided by a window from <c>lastOutputAt</c>, which
+    /// is as of the last frame (frames are sent on change, so a window's copy of it went stale the moment it arrived).
+    /// </summary>
+    [Fact]
+    public async Task GoingQuiet_IsPushedOnceWhenItBegins_AndOnceWhenItEnds()
+    {
+        var (pub, pty, sink, proc, _, _) = Rig("some-agent");
+        pty.Feed("thinking...\r\n");
+        var at = await WaitForOutputAsync(proc);
+        proc.ReportActivity("working", "on it", at);
+        pub.Poll(at + TimeSpan.FromSeconds(1));
+        for (var s = 2; s < 60; s++) pub.Poll(at + TimeSpan.FromSeconds(s));
+        var sent = await SentEventually(sink, 2);
+        Assert.Equal(2, sent.Count);
+        Assert.False(HasQuiet(sent[0]));
+        var quiet = sent[1].GetProperty("params").GetProperty("quiet");
+        Assert.Equal(new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds(), quiet.GetProperty("since").GetInt64());
+
+        // Output again: no longer quiet, said once.
+        pty.Feed("more\r\n");
+        var again = await WaitForOutputAfterAsync(proc, at);
+        proc.ReportActivity("working", "on it", again);
+        for (var s = 0; s < 5; s++) pub.Poll(again + TimeSpan.FromSeconds(s));
+        sent = await SentEventually(sink, 3);
+        Assert.Equal(3, sent.Count);
+        Assert.False(HasQuiet(sent[2]));
+    }
+
+    private static bool HasQuiet(JsonElement frame) =>
+        frame.GetProperty("params").TryGetProperty("quiet", out var q) && q.ValueKind == JsonValueKind.Object;
+    /// <summary>
+    /// A read decided in a window lands later: the phone shows turn A's outcome, the user reads it, and by the time the
+    /// settle lands the agent has finished turn B. The settle names A; B, which nobody has seen, stays in every Inbox.
+    /// Before, the settle named only the terminal and cleared B.
+    /// </summary>
+    [Fact]
+    public void ASettle_ClearsTheOutcomeItRead_NeverOneThatEndedSince()
+    {
+        var (pub, _, _, proc, _, _) = Rig("claude");
+        var t0 = DateTime.UtcNow;
+        pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), t0);
+        var a = pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "first"), t0.AddSeconds(10))!;
+        var readA = ActivityPublisher.WireMs(a.At);
+        pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Working), t0.AddSeconds(20));
+        var b = pub.TrackTurn("p1", new ActivityClassifier.Verdict(ActivityClassifier.Idle, "second"), t0.AddSeconds(30))!;
+
+        Assert.False(pub.Settle("p1", readA));
+        Assert.Equal("second", pub.OutcomeOf("p1")?.Said);
+        Assert.True(pub.Settle("p1", ActivityPublisher.WireMs(b.At)));
+        Assert.Null(pub.OutcomeOf("p1"));
+        GC.KeepAlive(proc);
     }
 }

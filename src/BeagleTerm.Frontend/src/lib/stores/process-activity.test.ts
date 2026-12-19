@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { processActivity } from './process-activity.svelte';
+import { processActivity, readInferred } from './process-activity.svelte';
 
 describe('processActivity', () => {
   beforeEach(() => processActivity.reset());
@@ -15,6 +15,22 @@ describe('processActivity', () => {
     processActivity.apply({ processId: 'p1', state: 'working' });
     expect(processActivity.get('p1')?.state).toBe('working');
     expect(processActivity.get('p1')?.evidence).toBeUndefined();
+  });
+
+  it('keeps the daemon\'s inferred guess as display text, and drops one it cannot read', () => {
+    processActivity.apply({
+      processId: 'p1', state: 'idle', agent: 'codex',
+      inferred: { state: 'needs-input', title: 'Asks to approve the deploy', at: 5, model: 'claude-haiku-5-5', inferred: true }
+    });
+    expect(processActivity.get('p1')?.inferred).toEqual({ state: 'needs-input', title: 'Asks to approve the deploy', at: 5, model: 'claude-haiku-5-5' });
+    // The guess never changes the state: the daemon's verdict stands.
+    expect(processActivity.get('p1')?.state).toBe('idle');
+    // Gone from the next push (the program spoke for itself): gone here.
+    processActivity.apply({ processId: 'p1', state: 'working', agent: 'codex' });
+    expect(processActivity.get('p1')?.inferred).toBeUndefined();
+    expect(readInferred({ state: 'busy', title: 'x' })).toBeUndefined();
+    expect(readInferred({ state: 'idle', title: '  ' })).toBeUndefined();
+    expect(readInferred('idle')).toBeUndefined();
   });
 
   it('keeps the daemon\'s background phase, and its other-task count, only on a working state', () => {
@@ -33,6 +49,35 @@ describe('processActivity', () => {
     // A phase on any other state is not one this build reads.
     processActivity.apply({ processId: 'p1', state: 'idle', phase: 'background' });
     expect(processActivity.get('p1')?.phase).toBeUndefined();
+  });
+
+  it('keeps where a plain shell works, though its activity is forgotten, and a push keeps the listed branch', () => {
+    // A plain shell: the daemon cannot classify it, so its activity is forgotten — its place is not.
+    processActivity.apply({ processId: 'p1', state: 'unknown', name: 'pwsh', nameSource: 'command',
+      project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    expect(processActivity.get('p1')).toBeUndefined();
+    expect(processActivity.placeOf('p1')).toEqual({ project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    // A push names the project without a branch: the branch it was listed on stays.
+    processActivity.apply({ processId: 'p1', state: 'working', name: 'pwsh', nameSource: 'command', project: { key: 'k', name: 'acme-web' } });
+    expect(processActivity.placeOf('p1')?.project?.branch).toBe('main');
+    // It moved to another repository: the push says so.
+    processActivity.apply({ processId: 'p1', state: 'working', name: 'pwsh', nameSource: 'command', project: { key: 'k2', name: 'acme-api' } });
+    expect(processActivity.placeOf('p1')?.project).toEqual({ key: 'k2', name: 'acme-api', branch: null });
+    // A folder that is no project.
+    processActivity.apply({ processId: 'p2', state: 'idle', name: 'bash', nameSource: 'command', project: null, folder: 'scratch/notes' });
+    expect(processActivity.placeOf('p2')).toEqual({ project: null, folder: 'scratch/notes' });
+  });
+
+  it('places a PowerShell tab from its session\'s place, under the tab\'s own id, and leaves it on a delivery with none', () => {
+    // A tab's runspace is no daemon process: no push or listing names it, so sm:complete / sm:connected carry `place`.
+    processActivity.notePlaceOf('tab-1', { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    expect(processActivity.placeOf('tab-1')).toEqual({ project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    // It cd'd out of the repository: the folder replaces the project.
+    processActivity.notePlaceOf('tab-1', { project: null, folder: '~/notes' });
+    expect(processActivity.placeOf('tab-1')).toEqual({ project: null, folder: '~/notes' });
+    // An older daemon sends no place: what is held stays.
+    processActivity.notePlaceOf('tab-1', undefined);
+    expect(processActivity.placeOf('tab-1')?.folder).toBe('~/notes');
   });
 
   it('treats a state it does not know as no information, not as idle', () => {

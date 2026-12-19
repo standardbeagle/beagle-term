@@ -80,14 +80,9 @@ internal sealed partial class PostRpcHandler
                 await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
                 return;
             }
-            if (post.Answer is not null)
+            if (Closed(post, SeenOf(request)) is { } closed)
             {
-                await RefuseAsync(client, request, "This has already been answered", new { reason = "answered" }, ct);
-                return;
-            }
-            if (!PostAsks.TakesAnswer(post))
-            {
-                await RefuseAsync(client, request, "This does not take an answer", new { reason = "not-a-question" }, ct);
+                await RefuseAsync(client, request, closed.Message, closed.Data, ct);
                 return;
             }
             if (post.From.ProcessId is not { } poster || (post.Surface is null && DescribeProcess(poster) is null))
@@ -178,6 +173,41 @@ internal sealed partial class PostRpcHandler
         ServerLog.Log($"post.answer: {asked.Id} answered via {via}");
         var reply = answered is null ? null : Store.Wire(answered, withHtml: false);
         await client.ReplyAsync(request, new { delivered = true, via, notice = reply, post = reply, archiveId = answered?.Id }, ct);
+    }
+
+    /// <summary>The <c>updatedAt</c> of the copy the user answered (<c>seen</c>), when the client sent it.</summary>
+    private static DateTime? SeenOf(JsonRpcRequest request) =>
+        request.GetStringParam("seen") is { Length: > 0 and <= 40 } s
+        && DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
+            ? at.ToUniversalTime() : null;
+
+    /// <summary>
+    /// Why a post no longer takes this answer, in words a client shows as the post's state rather than as an error —
+    /// or null when it does. First answer wins: a second (from another window, the phone, a double tap) is told where
+    /// the first was given (<see cref="PostResolved.On"/>). <paramref name="seen"/> is the version the user answered:
+    /// a post re-posted in place since (same key, new question) is <c>superseded</c>, never answered blind.
+    /// </summary>
+    internal static (string Message, object Data)? Closed(Post post, DateTime? seen = null)
+    {
+        var on = post.Resolved?.On;
+        if (post.Answer is not null)
+            return ($"Already answered {ClientKinds.Where(on)}", new { reason = "answered", on });
+        if (post.State == Post.Withdrawn)
+            return ("The agent took this question back", new { reason = "withdrawn", on = (string?)null });
+        if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
+            return ($"Already dismissed {ClientKinds.Where(on)}", new { reason = "dismissed", on });
+        if (post.Resolved is { } r && post.Asks)
+            return r.Reason switch
+            {
+                InboxRule.Answered => ($"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", new { reason = "answered", on }),
+                InboxRule.PosterGoneReason => ("The terminal that asked has ended, so nobody can hear the answer", new { reason = "poster-gone", on = (string?)null }),
+                _ => ("This no longer takes an answer", new { reason = "expired", on = (string?)null }),
+            };
+        if (!PostAsks.TakesAnswer(post))
+            return ("This does not take an answer", new { reason = "not-a-question", on = (string?)null });
+        if (seen is { } s && post.UpdatedAt.ToUniversalTime() > s.AddMilliseconds(1))
+            return ("This question changed since you saw it. Read it again before answering", new { reason = "superseded", on = (string?)null });
+        return null;
     }
 
     private static async Task<bool> DeliveredAsync(ServerClient client, JsonRpcRequest request, AnswerDelivery.Result result, CancellationToken ct)

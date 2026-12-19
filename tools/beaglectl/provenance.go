@@ -23,7 +23,7 @@ found (label | ancestry | ssh-socket | unknown) and each step of the way, includ
   <run-id>   or a tman run id (a unique prefix of 6 or more characters will do)
 
 Examples:
-  beaglectl provenance build3 8fa04d6258edba86
+  beaglectl provenance buildhost3 8fa04d6258edba86
   beaglectl provenance . 41234 --json`
 
 type provenanceAnswer struct {

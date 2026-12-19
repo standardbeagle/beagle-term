@@ -9,6 +9,13 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook session-end", "timeout": 5 }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
@@ -31,12 +38,26 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook permission-request", "timeout": 10 }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [
           { "type": "command", "command": "beaglectl activity hook post-tool-use", "timeout": 10 },
           { "type": "command", "command": "beaglectl msg hook post-tool-use", "timeout": 10 },
           { "type": "command", "command": "beaglectl turn hook post-tool-use", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook post-tool-use-failure", "timeout": 10 }
         ]
       }
     ],
@@ -47,12 +68,33 @@
         ]
       }
     ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook subagent-start", "timeout": 10 }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           { "type": "command", "command": "beaglectl activity hook stop", "timeout": 10 },
           { "type": "command", "command": "beaglectl msg hook stop", "timeout": 10 },
           { "type": "command", "command": "beaglectl turn hook stop", "timeout": 10 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook stop-failure", "timeout": 10 }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          { "type": "command", "command": "beaglectl activity hook interrupt", "timeout": 10 }
         ]
       }
     ],

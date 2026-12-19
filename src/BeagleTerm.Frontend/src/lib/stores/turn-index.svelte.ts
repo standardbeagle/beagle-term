@@ -22,12 +22,15 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 import type { SpawnedLaunch } from './launch';
+import { outcomeAlerts, type RunOutcome } from '../utils/run-outcome';
 
 export type EndReason = 'complete' | 'stopped' | 'cancelled-pending' | 'pty-exit' | 'failed-start' | 'lost';
 
 export interface TurnEnd {
   exit?: number;
   reason: EndReason;
+  /** How it ended, as the daemon classified it (run-outcome.ts). Only an outcome that alerts is a failure here. */
+  outcome?: RunOutcome;
 }
 
 export interface Turn {
@@ -69,9 +72,14 @@ export function endProducesReturn(reason: EndReason): boolean {
   return reason === 'complete' || reason === 'pty-exit' || reason === 'failed-start' || reason === 'lost';
 }
 
+/**
+ * Whether an ending is a failure to come back to. Lost and failed-to-start are the machinery's, known here. A
+ * command or terminal that ran to its end failed only when the daemon says the machinery did (`outcome.alerts`):
+ * one that exited non-zero with failing tests delivered its verdict, and that is not a failure of the terminal.
+ */
 function isFailure(end: TurnEnd): boolean {
   if (end.reason === 'lost' || end.reason === 'failed-start') return true;
-  if (end.reason === 'complete' || end.reason === 'pty-exit') return end.exit !== undefined && end.exit !== 0;
+  if (end.reason === 'complete' || end.reason === 'pty-exit') return outcomeAlerts(end.outcome);
   return false;
 }
 

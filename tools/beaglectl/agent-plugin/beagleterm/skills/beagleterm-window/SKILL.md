@@ -1,6 +1,6 @@
 ---
 name: beagleterm-window
-description: Open, read and close what the BeagleTerm window shows beside your terminal - editor overlays (open a file at a line, read or replace its buffer, save), file viewers, git widget panels, agent chat overlays, the dock (its preview and compact columns), and a screenshot of the window itself - from any host's terminal with beaglectl editor|viewer|panel|chat|overlay|dock|screenshot or the `ui` MCP tool. Use when you want the user to see a file, a diff or git state in the window, need to read or change what they have open in an editor, want to tidy what is open over a desktop, or need to SEE the window to diagnose a UI problem.
+description: Show the user a file, a diff or git state in the BeagleTerm window instead of cat-ing it into the terminal - open a file at a line in an editor overlay, read or replace its buffer, have the user edit a file and wait (EDITOR=beaglectl edit --wait), offer a diff, open an image or document in a viewer, git status/log panels, agent chat overlays, the dock, and a screenshot of the window - from any host's terminal with beaglectl editor|viewer|edit|panel|chat|overlay|dock|screenshot or the `ui` MCP tool. Use when you want the user to look at or review a file, a change you made, a diff or git state, need to read or change what they have open in an editor, want the user to write or edit a file, want to tidy what is open over a desktop, or need to SEE the window to diagnose a UI problem.
 ---
 
 # Editors, viewers, panels, chats and the dock
@@ -12,6 +12,16 @@ terminal. The window must be open; without one every verb fails with reason `no-
 What you open lands on the desktop holding your terminal (else the active one); add
 `--desktop <id|name>` to choose. A file path names a file on the host you are running on, and a
 relative path is taken against your working directory.
+
+## Instead of printing
+
+| Instead of... | Do |
+|---|---|
+| `cat src/app.ts` or pasting 80 lines for the user to read | `ui {domain: "editor", cmd: "open", args: {path: "src/app.ts", line: 40}}` |
+| pasting a diff of what you changed | `beaglectl edit --git HEAD src/app.ts` (the user opens the diff from the offer) |
+| "please edit PLAN.md and tell me when done" | `beaglectl edit --wait PLAN.md` |
+| describing a screenshot or diagram file | `ui {domain: "viewer", cmd: "open", args: {path: "out/diagram.png"}}` |
+| pasting `git status` / `git log` | `ui {domain: "panel", cmd: "open", args: {kind: "gitStatus"}}` |
 
 ## Editors
 
@@ -57,8 +67,14 @@ revision name (`HEAD~2`, `main`, a hash) and needs `git` on this host.
 ## Viewers
 
     beaglectl viewer open docs/diagram.png
+    beaglectl viewer open out/clips --panel     # beside your terminal, not over it
     beaglectl viewer list
     beaglectl viewer close diagram.png
+
+A viewer opens over the desktop. With `--panel` it is a pane beside your terminal instead, so the
+user can keep typing to you while a video plays. Use it for anything the user will watch or read
+while they answer you: videos, recordings, screenshots, a folder of results. A folder panel lists
+the folder; the user clicks a file in it to open that file in a pane beside it.
 
 ## Widget panels
 
@@ -73,7 +89,12 @@ Git views and other widget panels, bound to a repository on this host:
 
 ## Agent chats, overlays and the dock
 
-    beaglectl chat open claude                  # acp | copilot | claude
+    beaglectl chat open claude                  # acp | claude
+    beaglectl chat open acp --agent copilot     # ACP agent: copilot, agy, opencode (default), codex, cursor or any ACP command
+    beaglectl chat open acp --agent agy --permission accept-edits   # ask | accept-edits | allow-all
+                                                # allow-all asks the user in the window first (Allow/Deny);
+                                                # declined, the call fails with reason refused
+    beaglectl chat open claude --cwd ../api     # start the agent in another directory (acp, claude)
     beaglectl chat list
     beaglectl chat close <id>
     beaglectl overlay list                      # everything open over a desktop: editor, viewer, panel, chat, browser, dock

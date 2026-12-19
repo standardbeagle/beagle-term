@@ -27,8 +27,8 @@ public class ProvenanceProbeTests
     }
 
     [Theory]
-    [InlineData("BEAGLE-INSPIRON", "beagle-inspiron")]
-    [InlineData("Build 3!", "build3")]
+    [InlineData("BASEHUB", "basehub")]
+    [InlineData("Buildhost 3!", "buildhost3")]
     [InlineData("", "host")]
     public void Stamp_HostIsLabelSafe(string name, string expected) => Assert.Equal(expected, OriginStamp.CleanHost(name));
 
@@ -82,12 +82,12 @@ public class ProvenanceProbeTests
     public void Chain_Parse_ReadsStepsAndOnlyTheListedVariables()
     {
         var chains = ProcChain.Parse(
-            "B 500\nP 500 499 tman run\nE SSH_CLIENT=100.69.135.95 41522 22\nE BEAGLE_PROCESS_TOKEN=secret\nP 499 1 bash\n" +
+            "B 500\nP 500 499 tman run\nE SSH_CLIENT=100.64.0.12 41522 22\nE BEAGLE_PROCESS_TOKEN=secret\nP 499 1 bash\n" +
             "B 7\nP 7 1 (sd-pam)\ngarbage\nE TMAN_LABELS=origin=hub/p6\n");
         Assert.Equal(2, chains.Count);
         Assert.Equal([500, 499], chains[0].Select(s => s.Pid));
         Assert.Equal("tman run", chains[0][0].Comm);
-        Assert.Equal("100.69.135.95 41522 22", chains[0][0].Get("SSH_CLIENT"));
+        Assert.Equal("100.64.0.12 41522 22", chains[0][0].Get("SSH_CLIENT"));
         Assert.Null(chains[0][0].Get("BEAGLE_PROCESS_TOKEN"));
         Assert.Empty(chains[0][1].Env);
         Assert.Equal("origin=hub/p6", chains[1][0].Get("TMAN_LABELS"));
@@ -139,8 +139,8 @@ public class ProvenanceProbeTests
     private const string Tcp =
         "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
         "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 11111 1 0 100 0 0 10 0\n" +
-        "   1: 365E7264:A212 0387A864:0016 01 00000000:00000000 02:000A7B1F 00000000  1000        0 22222 2 0 20 4 30 10 -1\n" +
-        "   2: 365E7264:A212 0487A864:0016 01 00000000:00000000 02:000A7B1F 00000000  1000        0 33333 2 0 20 4 30 10 -1\n";
+        "   1: 16004064:A212 0387A864:0016 01 00000000:00000000 02:000A7B1F 00000000  1000        0 22222 2 0 20 4 30 10 -1\n" +
+        "   2: 16004064:A212 0487A864:0016 01 00000000:00000000 02:000A7B1F 00000000  1000        0 33333 2 0 20 4 30 10 -1\n";
 
     [Fact]
     public void Socket_ParsesProcNetTcp()
@@ -151,7 +151,7 @@ public class ProvenanceProbeTests
         Assert.Equal(IPAddress.Loopback, rows[0].LocalIp);
         Assert.Equal(41490, rows[1].LocalPort);
         Assert.Equal(22, rows[1].RemotePort);
-        Assert.Equal(IPAddress.Parse("100.114.94.54"), rows[1].LocalIp);
+        Assert.Equal(IPAddress.Parse("100.64.0.22"), rows[1].LocalIp);
         Assert.Equal(IPAddress.Parse("100.168.135.3"), rows[1].RemoteIp);
         Assert.Equal(22222, rows[1].Inode);
     }
@@ -179,7 +179,7 @@ public class ProvenanceProbeTests
                 File.CreateSymbolicLink(Path.Combine(fd, "3"), $"socket:[{inode}]");
             }
             // Same local port, two servers: the server address tells them apart.
-            Assert.Equal(900, SocketOwner.FindPid(41490, 22, "100.114.94.54", "100.168.135.3", root));
+            Assert.Equal(900, SocketOwner.FindPid(41490, 22, "100.64.0.22", "100.168.135.3", root));
             Assert.Equal(901, SocketOwner.FindPid(41490, 22, null, "100.168.135.4", root));
             Assert.Null(SocketOwner.FindPid(41490, 2222, null, null, root));
             Assert.Null(SocketOwner.FindPid(8080, null, null, null, root)); // listening, not established
@@ -205,8 +205,8 @@ public class ProvenanceProbeTests
     }
 
     [Theory]
-    [InlineData("100.69.135.95 41522 100.80.1.3 22", null, "100.69.135.95:41522 -> 100.80.1.3:22")]
-    [InlineData(null, "100.69.135.95 41522 22", "100.69.135.95:41522 -> :22")]
+    [InlineData("100.64.0.12 41522 100.64.0.21 22", null, "100.64.0.12:41522 -> 100.64.0.21:22")]
+    [InlineData(null, "100.64.0.12 41522 22", "100.64.0.12:41522 -> :22")]
     [InlineData("junk", "also junk", null)]
     public void Socket_ParsesSshVariables(string? connection, string? client, string? expected) =>
         Assert.Equal(expected, SocketOwner.ParseSsh(connection, client)?.ToString());

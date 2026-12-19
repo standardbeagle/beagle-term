@@ -10,6 +10,7 @@ import { isViewProcess } from '$lib/types/desktop';
 import type { Execution, HistoryEntry } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 import { turnIndex, type EndReason } from './turn-index.svelte';
+import type { RunOutcome } from '../utils/run-outcome';
 
 export type { EndReason } from './turn-index.svelte';
 
@@ -85,11 +86,13 @@ export function appendExecution(
  */
 export function endExecution(
   e: Execution,
-  end: { exit?: number; endTime?: Date; reason: EndReason; hydrating?: boolean }
+  end: { exit?: number; endTime?: Date; reason: EndReason; hydrating?: boolean; outcome?: RunOutcome }
 ): void {
-  if (!end.hydrating) turnIndex.finished(e.id, { exit: end.exit, reason: end.reason });
+  if (!end.hydrating) turnIndex.finished(e.id, { exit: end.exit, reason: end.reason, outcome: end.outcome });
   if (!e.endTime) e.endTime = end.endTime ?? new Date();
   if (end.exit !== undefined) e.exitCode = end.exit;
+  // The daemon's verdict on how it ended (run-outcome.ts): what the block, the dock and the tab render.
+  if (end.outcome) e.outcome = end.outcome;
   if (e.backgrounded && end.exit !== undefined) e.backgrounded = false;
 }
 
@@ -123,19 +126,28 @@ export function backgroundExecution(e: Execution): void {
  * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
  * foreground process (a tile found exited, a killed process). Leaving a desktop with processes but
  * no foreground drops every typed command silently — `execute` has nowhere to send it.
+ *
+ * A docked process is out of the way by the user's own act, so it is not brought to the front while
+ * anything else is on the desktop. With everything docked the shell is in front (still docked: its
+ * card is not emptied by somebody else's exit), because there must be something to type into.
  */
 export function fallbackForegroundProcessId(
-  processes: readonly Pick<DesktopProcess, 'id' | 'type'>[]
+  processes: readonly Pick<DesktopProcess, 'id' | 'type'>[],
+  isDocked: (processId: string) => boolean
 ): string | null {
-  return (processes.find((p) => p.type === 'powershell')
-    ?? processes.find((p) => !isViewProcess(p))
-    ?? processes[0])?.id ?? null;
+  const shown = processes.filter((p) => !isDocked(p.id));
+  return (firstForFront(shown) ?? firstForFront(processes))?.id ?? null;
+}
+
+function firstForFront<P extends Pick<DesktopProcess, 'id' | 'type'>>(processes: readonly P[]): P | undefined {
+  return processes.find((p) => p.type === 'powershell') ?? processes.find((p) => !isViewProcess(p)) ?? processes[0];
 }
 
 /**
  * Who takes the front when `leavingId` stops being there but stays on the desktop — docked,
- * backgrounded, or a tile whose program exited: the fallback among the OTHER live processes, else
- * `leavingId` itself.
+ * backgrounded, or a tile whose program exited: the fallback among the OTHER live processes that are
+ * on the desktop, else `leavingId` itself. Never a docked one: docking the front used to put another
+ * docked process there, highlighted on the rail and filling the view at once.
  *
  * Never null while the desktop has processes. Docking a tab's only process, or a tile exiting with
  * nothing live beside it, used to set the front to null — and the input read "Connecting..." for
@@ -144,9 +156,10 @@ export function fallbackForegroundProcessId(
  */
 export function successorForegroundProcessId(
   processes: readonly Pick<DesktopProcess, 'id' | 'type' | 'state'>[],
-  leavingId: string
+  leavingId: string,
+  isDocked: (processId: string) => boolean
 ): string {
-  return fallbackForegroundProcessId(processes.filter((p) => p.id !== leavingId && p.state !== 'exited'))
+  return firstForFront(processes.filter((p) => p.id !== leavingId && p.state !== 'exited' && !isDocked(p.id)))?.id
     ?? leavingId;
 }
 
@@ -351,6 +364,8 @@ export interface DetachedDesktop {
   processCount: number;
   /** What was live and blocked in it when it was closed; null when none was recorded. */
   closeSummary?: DesktopCloseSummary | null;
+  /** The host whose daemon owns it, as a restore said (null: this computer's); absent when none has said. */
+  host?: string | null;
   /**
    * A `desktop:reattach` is in flight. The entry stays in the list until the reply renders the
    * desktop as a tab: removing it early left the id in neither list, which the OverlayManager
@@ -453,7 +468,7 @@ export interface DesktopContext {
   // (Svelte context) and this store has no access to it. Restore publishes; the manager takes.
   // `take` clears the entries, so a chat is reopened once even though the manager's effect
   // reruns whenever the desktop list changes. A LIST, because the surfaces are independent: a
-  // desktop holding both an ACP chat and a Copilot chat gets both back, one restore per kind.
+  // desktop holding both an ACP chat and a Claude chat gets both back, one restore per kind.
   setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
   takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
 

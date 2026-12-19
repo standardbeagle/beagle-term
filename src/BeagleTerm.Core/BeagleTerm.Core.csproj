@@ -22,7 +22,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.5.10" />
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.11" />
     <PackageReference Include="PsBash.Core" Version="0.15.7" />
     <!-- Object styling: Strata's CSS cascade over result objects (PowerShell/Styling). Managed only. -->
     <PackageReference Include="StandardBeagle.Strata.Css" Version="0.1.0-alpha.6" />
@@ -32,5 +32,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="PowerShell\Scripts\*.ps1" />
+    <!-- The one definition of what usage statistics and feedback may contain; the collector
+         (services/telemetry-collector) validates against the same file. -->
+    <EmbeddedResource Include="..\..\docs\privacy\telemetry-schema.v1.json" LogicalName="BeagleTerm.Telemetry.telemetry-schema.v1.json" />
   </ItemGroup>
 </Project>

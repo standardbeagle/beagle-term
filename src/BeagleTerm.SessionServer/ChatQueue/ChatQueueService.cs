@@ -1,0 +1,659 @@
+using System.Collections.Concurrent;
+using BeagleTerm.Agents;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// The daemon-owned prompt queue for agent chats (design §6.1, D2): what a user types while the agent is
+/// mid-turn waits here, and the daemon — never a window — decides when it goes.
+///
+/// <para>
+/// <b>Draining.</b> Exactly one item goes after a turn ends <c>done</c>. The queue PAUSES (and stays paused
+/// until the user resumes it) on Stop, a failed turn, a permission question, the agent's exit, a restart, and
+/// a resume that fell back to a fresh conversation — the user decides whether the queued work still makes
+/// sense. A pause applies only to a queue with something in it; an emptied queue forgets its pause. A
+/// pending shutdown or upgrade plan (<see cref="UpgradeHolds"/>) HOLDS the queue at turn end without pausing
+/// it: the plan is checked again every <see cref="UpgradeRecheck"/> and the queue drains when it is gone, so a
+/// busy queue never starves an upgrade. A detached chat keeps draining; the agent is the daemon's.
+/// </para>
+/// <para>
+/// <b>Interrupt &amp; send.</b> The item goes to the front, the agent is asked to cancel, and the item is sent
+/// once the daemon sees that turn END (cancelled, or done if it finished first). No end within
+/// <see cref="InterruptTimeout"/>: the item stays queued at the front and the queue pauses. With no turn
+/// running it is sent at once.
+/// </para>
+/// <para>
+/// <b>Durability.</b> An item is recorded <c>dispatching</c> on disk BEFORE the prompt is written to the
+/// agent, and leaves the file once the agent took it. So an item found <c>dispatching</c> by the next daemon
+/// may or may not have been delivered: it becomes <c>uncertain</c>, offered Resend and Discard, never replayed.
+/// A queue read back at start is paused (<see cref="ChatQueuePauses.Restored"/>) until a restart of its chat
+/// adopts it (<see cref="AdoptAsync"/>) with a proven <c>session/load</c>.
+/// </para>
+/// <para>
+/// Every operation on one chat runs under that chat's async gate, in arrival order. Nothing here blocks a
+/// thread: the agent's events call in and return at the first await.
+/// </para>
+/// </summary>
+internal sealed class ChatQueueService : IDisposable
+{
+    public const int MaxItems = 50;
+    public const int MaxTextChars = 100_000;
+
+    private readonly IChatQueueAgent _agent;
+    private readonly ChatQueueStore? _store;
+    private readonly Action<string, ChatQueueSnapshot, ChatQueueItem?> _publish;
+    private readonly TimeProvider _time;
+    private readonly Action<string>? _log;
+    private readonly ConcurrentDictionary<string, ChatState> _chats = new(StringComparer.Ordinal);
+    private readonly object _recheckLock = new();
+    private ITimer? _recheck;
+    private int _disposed;
+
+    /// <param name="publish">Told every change: (chat id, the queue now, the item just handed to the agent or null).</param>
+    public ChatQueueService(IChatQueueAgent agent, ChatQueueStore? store,
+        Action<string, ChatQueueSnapshot, ChatQueueItem?> publish, TimeProvider? time = null, Action<string>? log = null)
+    {
+        _agent = agent;
+        _store = store;
+        _publish = publish;
+        _time = time ?? TimeProvider.System;
+        _log = log;
+    }
+
+    /// <summary>A shutdown or upgrade plan is in force: hold every queue at turn end.</summary>
+    public Func<bool> UpgradeHolds { get; set; } = static () => false;
+
+    /// <summary>
+    /// Why one chat's queue may not send anything now, or null. A <c>/claude</c> chat handed over to a terminal (D8)
+    /// answers <see cref="ChatQueuePauses.InTerminal"/>: nothing is sent — not even an explicit Send now — until the
+    /// chat is back, because its conversation is the terminal's while it is there.
+    /// </summary>
+    public Func<string, string?> ChatHold { get; set; } = static _ => null;
+
+    public TimeSpan InterruptTimeout { get; set; } = TimeSpan.FromSeconds(15);
+    public TimeSpan UpgradeRecheck { get; set; } = TimeSpan.FromSeconds(2);
+
+    private sealed class ChatState(string chatId)
+    {
+        public string ChatId { get; set; } = chatId;
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public List<ChatQueueItem> Items { get; } = [];
+        public string? Paused { get; set; }
+        public bool HeldForUpgrade { get; set; }
+        public string? InterruptItemId { get; set; }
+        public ITimer? InterruptTimer { get; set; }
+        /// <summary>The last turn ordinal seen ending. An idle at or below it ended no turn (a resumed load's).</summary>
+        public long LastCompletedOrdinal { get; set; }
+        /// <summary>A file is on disk for this queue.</summary>
+        public bool Persisted { get; set; }
+        public bool Forgotten { get; set; }
+    }
+
+    // ---- reads ----------------------------------------------------------------------------------------
+
+    /// <summary>The queue as it stands, for <c>*.attached</c>. Empty for a chat with none.</summary>
+    public ChatQueueSnapshot Snapshot(string chatId)
+    {
+        if (!_chats.TryGetValue(chatId, out var st)) return ChatQueueSnapshot.Empty;
+        lock (st.Items) return SnapshotOf(st);
+    }
+
+    private static ChatQueueSnapshot SnapshotOf(ChatState st)
+    {
+        lock (st.Items)
+            return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId);
+    }
+
+    // ---- start ----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Reads the queues a previous daemon left. Every one starts paused; an item it was handing to the agent
+    /// is <c>uncertain</c>. Returns how many queues were read.
+    /// </summary>
+    public int LoadRecovered()
+    {
+        if (_store is null) return 0;
+        var count = 0;
+        foreach (var (chatId, items) in _store.LoadAll())
+        {
+            if (items.Count == 0) continue;
+            var st = new ChatState(chatId) { Persisted = true, Paused = ChatQueuePauses.Restored };
+            foreach (var item in items)
+            {
+                if (item.State == ChatQueueStates.Dispatching) item.State = ChatQueueStates.Uncertain;
+                st.Items.Add(item);
+            }
+            if (_chats.TryAdd(chatId, st)) count++;
+        }
+        return count;
+    }
+
+    // ---- facts from the agent -------------------------------------------------------------------------
+
+    /// <summary>
+    /// The agent reported idle. <paramref name="completedOrdinal"/> is the turn state's completed count:
+    /// an idle that does not raise it ended no turn (the one a resumed <c>session/load</c> announces), and
+    /// is ignored. <paramref name="outcome"/> is how that turn ended (<see cref="AgentTurnOutcomes"/>), null
+    /// when unknown.
+    /// </summary>
+    public Task OnTurnEndedAsync(string chatId, long completedOrdinal, string? outcome)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (completedOrdinal <= st.LastCompletedOrdinal) return;
+            st.LastCompletedOrdinal = completedOrdinal;
+            if (st.Items.Count == 0) return;
+
+            if (st.InterruptItemId is { } interruptId)
+            {
+                ClearInterrupt(st);
+                if (Find(st, interruptId) is { State: ChatQueueStates.Queued } item)
+                {
+                    // The turn is over — cancelled as asked, or finished first. Either way the prompt can go.
+                    if (outcome is AgentTurnOutcomes.Cancelled or AgentTurnOutcomes.Done)
+                        await TryDispatchAsync(st, item, explicitByUser: true);
+                    else PauseIfAny(st, ChatQueuePauses.Failed);
+                    Publish(st);
+                    return;
+                }
+            }
+
+            switch (outcome)
+            {
+                case AgentTurnOutcomes.Done:
+                    await TryDrainAsync(st);
+                    break;
+                case AgentTurnOutcomes.Cancelled:
+                    PauseIfAny(st, ChatQueuePauses.Stopped);
+                    break;
+                default:
+                    // Failed, exited, or an ending nobody could read: the user decides what happens next.
+                    PauseIfAny(st, ChatQueuePauses.Failed);
+                    break;
+            }
+            Publish(st);
+        });
+
+    /// <summary>The agent asked the user a question (a permission prompt).</summary>
+    public Task OnPermissionRequestedAsync(string chatId)
+        => WithChat(chatId, create: false, st =>
+        {
+            if (PauseIfAny(st, ChatQueuePauses.Permission)) Publish(st);
+            return Task.CompletedTask;
+        });
+
+    /// <summary>The user pressed Stop (an abort the queue did not ask for). Ends a pending interrupt too.</summary>
+    public Task OnUserStopAsync(string chatId)
+        => WithChat(chatId, create: false, st =>
+        {
+            var changed = ClearInterrupt(st);
+            changed |= PauseIfAny(st, ChatQueuePauses.Stopped);
+            if (changed) Publish(st);
+            return Task.CompletedTask;
+        });
+
+    /// <summary>The agent process is gone. <paramref name="reason"/> says why, when it is not just an exit (a handover).</summary>
+    public Task OnAgentExitedAsync(string chatId, string? reason = null)
+        => WithChat(chatId, create: false, st =>
+        {
+            var changed = ClearInterrupt(st);
+            changed |= PauseIfAny(st, reason ?? ChatQueuePauses.Exited);
+            if (changed) Publish(st);
+            return Task.CompletedTask;
+        });
+
+    // ---- the user's ops -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// One op the user asked for: <c>add</c>, <c>interrupt</c> (Interrupt &amp; send), <c>sendNow</c>,
+    /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>. Returns the queue after it;
+    /// throws <see cref="ChatQueueRefusedException"/> for one that cannot be done.
+    /// </summary>
+    public async Task<ChatQueueSnapshot> ApplyAsync(string chatId, string op, string? text, string? itemId)
+    {
+        ChatQueueSnapshot? result = null;
+        await WithChat(chatId, create: true, async st =>
+        {
+            switch (op)
+            {
+                case "add":
+                {
+                    var item = NewItem(st, text, interrupt: false);
+                    lock (st.Items) st.Items.Add(item);
+                    await PersistAsync(st);
+                    // A turn that ended as Enter was pressed: the daemon sends it now rather than leave it waiting.
+                    await TryDrainAsync(st);
+                    break;
+                }
+                case "interrupt":
+                {
+                    var item = NewItem(st, text, interrupt: true);
+                    InsertAtFront(st, item);
+                    await PersistAsync(st);
+                    await InterruptAndSendAsync(st, item);
+                    break;
+                }
+                case "sendNow":
+                {
+                    var item = Require(st, itemId);
+                    if (item.State is not (ChatQueueStates.Queued or ChatQueueStates.Uncertain))
+                        throw new ChatQueueRefusedException("That prompt is already being sent.");
+                    item.State = ChatQueueStates.Queued;
+                    item.Interrupt = true;
+                    lock (st.Items) st.Items.Remove(item);
+                    InsertAtFront(st, item);
+                    await PersistAsync(st);
+                    await InterruptAndSendAsync(st, item);
+                    break;
+                }
+                case "remove":
+                case "discard":
+                {
+                    var item = Require(st, itemId);
+                    if (item.State == ChatQueueStates.Dispatching)
+                        throw new ChatQueueRefusedException("That prompt is already being sent.");
+                    if (st.InterruptItemId == item.Id) ClearInterrupt(st);
+                    lock (st.Items) st.Items.Remove(item);
+                    await PersistAsync(st);
+                    break;
+                }
+                case "edit":
+                {
+                    var item = Require(st, itemId);
+                    if (item.State != ChatQueueStates.Queued)
+                        throw new ChatQueueRefusedException("Only a prompt still waiting in the queue can be edited.");
+                    item.Text = ValidText(text);
+                    await PersistAsync(st);
+                    break;
+                }
+                case "resend":
+                {
+                    var item = Require(st, itemId);
+                    if (item.State != ChatQueueStates.Uncertain)
+                        throw new ChatQueueRefusedException("Only a prompt whose delivery is uncertain can be resent.");
+                    item.State = ChatQueueStates.Queued;
+                    lock (st.Items) st.Items.Remove(item);
+                    InsertAtFront(st, item);
+                    await PersistAsync(st);
+                    // Sent now when the agent is free (the user asked for it); otherwise next, ahead of the rest.
+                    if (!_agent.IsTurnRunning(st.ChatId)) await TryDispatchAsync(st, item, explicitByUser: true);
+                    break;
+                }
+                case "resume":
+                    st.Paused = null;
+                    await TryDrainAsync(st);
+                    break;
+                default:
+                    throw new ChatQueueRefusedException($"Unknown queue operation '{Truncate(op)}'.");
+            }
+            ResetPauseIfEmpty(st);
+            Publish(st);
+            result = SnapshotOf(st);
+        });
+        return result ?? ChatQueueSnapshot.Empty;
+    }
+
+    /// <summary>
+    /// A restart of a recovered chat (<c>adoptQueueOf</c>): the old chat's queue becomes the new one's. With
+    /// <paramref name="contextRestored"/> (a proven <c>session/load</c>) it drains as normal — at once if the
+    /// agent is idle; otherwise it pauses, because the queued prompts were written for a conversation the
+    /// agent no longer has.
+    /// </summary>
+    public async Task AdoptAsync(string newChatId, string oldChatId, bool contextRestored)
+    {
+        if (newChatId == oldChatId || !_chats.TryGetValue(oldChatId, out var old)) return;
+        await old.Gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (old.Forgotten || old.Items.Count == 0) return;
+            if (!_chats.TryAdd(newChatId, old)) return; // the new chat already has a queue: leave both alone
+            _chats.TryRemove(new KeyValuePair<string, ChatState>(oldChatId, old));
+            ClearInterrupt(old);
+            var wasPersisted = old.Persisted;
+            old.ChatId = newChatId;
+            old.LastCompletedOrdinal = 0;
+            old.HeldForUpgrade = false;
+            old.Persisted = false;
+            old.Paused = contextRestored ? null : ChatQueuePauses.FreshSession;
+            await PersistAsync(old);
+            if (wasPersisted && _store is not null)
+            {
+                try { await _store.DeleteAsync(oldChatId).ConfigureAwait(false); }
+                catch (Exception ex) { _log?.Invoke($"[queue] old queue file not deleted: {ex.GetType().Name}"); }
+            }
+            await TryDrainAsync(old);
+            Publish(old);
+        }
+        finally { old.Gate.Release(); }
+    }
+
+    /// <summary>
+    /// The chat's agent came across a live upgrade still running (a <c>/claude</c> process the PTY host kept): the
+    /// queue read back at start was paused only for the restart, which this chat did not have, so it drains again —
+    /// unless an item's delivery is uncertain, which is the user's to settle first.
+    /// </summary>
+    public Task ContinueAfterHandoverAsync(string chatId)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (st.Paused != ChatQueuePauses.Restored) return;
+            bool uncertain;
+            lock (st.Items) uncertain = st.Items.Any(i => i.State == ChatQueueStates.Uncertain);
+            if (uncertain) return;
+            st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+
+    /// <summary>
+    /// A hold (<see cref="ChatHold"/>) ended without the chat moving — a handover that did not happen: a queue paused only
+    /// for it drains again; any other pause stays the user's to resume.
+    /// </summary>
+    public Task ReleaseHoldAsync(string chatId, string reason)
+        => WithChat(chatId, create: false, async st =>
+        {
+            if (st.Paused != reason) return;
+            st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+
+    /// <summary>Whether a queue with anything in it is kept for <paramref name="chatId"/>.</summary>
+    public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && st.Items.Count > 0;
+
+    /// <summary>The user closed the chat: its queue and its file go.</summary>
+    public async Task ForgetAsync(string chatId, CancellationToken ct = default)
+    {
+        if (!_chats.TryGetValue(chatId, out var st))
+        {
+            // No queue in memory, but a file a crashed write left is still the user's to end with the chat.
+            if (_store is not null) await _store.DeleteAsync(chatId, ct).ConfigureAwait(false);
+            return;
+        }
+        await st.Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // Adopted by a restart while this waited (the recovered chat's close lands just after the restart took
+            // its queue): the queue is the new chat's now, and the old id has nothing left to forget.
+            if (st.Forgotten || st.ChatId != chatId) return;
+            ClearInterrupt(st);
+            st.Forgotten = true;
+            _chats.TryRemove(new KeyValuePair<string, ChatState>(chatId, st));
+            if (st.Persisted && _store is not null) await _store.DeleteAsync(chatId, ct).ConfigureAwait(false);
+            st.Persisted = false;
+        }
+        finally { st.Gate.Release(); }
+    }
+
+    // ---- decisions ------------------------------------------------------------------------------------
+
+    private async Task InterruptAndSendAsync(ChatState st, ChatQueueItem item)
+    {
+        if (!_agent.IsTurnRunning(st.ChatId))
+        {
+            await TryDispatchAsync(st, item, explicitByUser: true);
+            return;
+        }
+        if (st.InterruptItemId is not null) return; // already interrupting: this one goes right after it
+        st.InterruptItemId = item.Id;
+        var chatId = st.ChatId;
+        var itemId = item.Id;
+        st.InterruptTimer = _time.CreateTimer(_ => Fire(() => OnInterruptTimedOutAsync(chatId, itemId)),
+            null, InterruptTimeout, Timeout.InfiniteTimeSpan);
+        try { _agent.Interrupt(st.ChatId); }
+        catch (Exception ex) { _log?.Invoke($"[queue] interrupt not sent: {ex.GetType().Name}"); }
+    }
+
+    private Task OnInterruptTimedOutAsync(string chatId, string itemId)
+        => WithChat(chatId, create: false, st =>
+        {
+            if (st.InterruptItemId != itemId) return Task.CompletedTask;
+            ClearInterrupt(st);
+            PauseIfAny(st, ChatQueuePauses.InterruptTimedOut);
+            Publish(st);
+            return Task.CompletedTask;
+        });
+
+    /// <summary>Sends the first queued item when nothing stands in the way.</summary>
+    private async Task TryDrainAsync(ChatState st)
+    {
+        if (st.Paused is not null || st.InterruptItemId is not null) return;
+        ChatQueueItem? next;
+        lock (st.Items) next = st.Items.FirstOrDefault(i => i.State == ChatQueueStates.Queued);
+        if (next is null) return;
+        if (_agent.IsTurnRunning(st.ChatId)) return;
+        if (_agent.HasPendingQuestion(st.ChatId))
+        {
+            PauseIfAny(st, ChatQueuePauses.Permission);
+            return;
+        }
+        await TryDispatchAsync(st, next, explicitByUser: false);
+    }
+
+    /// <summary>
+    /// Hands one item to the agent: <c>dispatching</c> on disk first, then the turn. An explicit send (Send
+    /// now, Interrupt &amp; send, Resend) ignores a pause; nothing ignores a pending upgrade.
+    /// </summary>
+    private async Task TryDispatchAsync(ChatState st, ChatQueueItem item, bool explicitByUser)
+    {
+        if (ChatHold(st.ChatId) is { } hold)
+        {
+            PauseIfAny(st, hold);
+            return;
+        }
+        if (!explicitByUser && st.Paused is not null) return;
+        if (UpgradeHolds())
+        {
+            st.HeldForUpgrade = true;
+            ArmUpgradeRecheck();
+            return;
+        }
+        st.HeldForUpgrade = false;
+
+        item.State = ChatQueueStates.Dispatching;
+        if (!await PersistAsync(st))
+        {
+            item.State = ChatQueueStates.Queued;
+            PauseIfAny(st, ChatQueuePauses.NotSaved);
+            return;
+        }
+
+        var accepted = false;
+        try
+        {
+            _agent.StartTurn(st.ChatId, item.Text, () =>
+            {
+                accepted = true;
+                item.State = ChatQueueStates.Delivered;
+                lock (st.Items) st.Items.Remove(item);
+                ResetPauseIfEmpty(st);
+                Publish(st, sent: item);
+            });
+        }
+        catch (Exception ex) when (!accepted)
+        {
+            item.State = ChatQueueStates.Queued;
+            // A turn someone else started just now: the item waits for that turn's end. Anything else means
+            // there is no agent to take it.
+            if (!_agent.IsTurnRunning(st.ChatId))
+            {
+                _log?.Invoke($"[queue] dispatch refused for {st.ChatId}: {ex.GetType().Name}");
+                PauseIfAny(st, ChatQueuePauses.Exited);
+            }
+            await PersistAsync(st);
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Thrown after the agent took the prompt: it is delivered, whatever failed behind it.
+            _log?.Invoke($"[queue] after dispatch for {st.ChatId}: {ex.GetType().Name}");
+        }
+        await PersistAsync(st);
+    }
+
+    // ---- upgrade hold ---------------------------------------------------------------------------------
+
+    private void ArmUpgradeRecheck()
+    {
+        lock (_recheckLock)
+        {
+            if (_recheck is not null || Volatile.Read(ref _disposed) == 1) return;
+            _recheck = _time.CreateTimer(_ => Fire(RecheckHeldAsync), null, UpgradeRecheck, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>The plan is checked again; when it is gone, every held queue drains as its turn end would have.</summary>
+    private async Task RecheckHeldAsync()
+    {
+        lock (_recheckLock)
+        {
+            _recheck?.Dispose();
+            _recheck = null;
+        }
+        if (UpgradeHolds())
+        {
+            if (_chats.Values.Any(c => c.HeldForUpgrade)) ArmUpgradeRecheck();
+            return;
+        }
+        foreach (var chatId in _chats.Where(kv => kv.Value.HeldForUpgrade).Select(kv => kv.Key).ToList())
+        {
+            await WithChat(chatId, create: false, async st =>
+            {
+                if (!st.HeldForUpgrade) return;
+                st.HeldForUpgrade = false;
+                await TryDrainAsync(st);
+                Publish(st);
+            });
+        }
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------
+
+    private async Task WithChat(string chatId, bool create, Func<ChatState, Task> body)
+    {
+        ChatState? st;
+        while (true)
+        {
+            st = create ? _chats.GetOrAdd(chatId, id => new ChatState(id)) : _chats.GetValueOrDefault(chatId);
+            if (st is null) return;
+            await st.Gate.WaitAsync().ConfigureAwait(false);
+            // Adopted or forgotten while this waited: the state now answers to another id, or to none.
+            if (!st.Forgotten && st.ChatId == chatId) break;
+            st.Gate.Release();
+            if (!create) return;
+        }
+        try { await body(st).ConfigureAwait(false); }
+        finally { st.Gate.Release(); }
+    }
+
+    /// <summary>Runs an event's work, logging what it throws: an agent event or a timer must never fault.</summary>
+    private void Fire(Func<Task> work)
+    {
+        if (Volatile.Read(ref _disposed) == 1) return;
+        _ = Run();
+        async Task Run()
+        {
+            try { await work().ConfigureAwait(false); }
+            catch (Exception ex) { _log?.Invoke($"[queue] {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>For the agent's events: fire and forget, in arrival order (each enters its chat's gate in turn).</summary>
+    public void Post(Func<ChatQueueService, Task> work) => Fire(() => work(this));
+
+    private ChatQueueItem NewItem(ChatState st, string? text, bool interrupt)
+    {
+        var valid = ValidText(text);
+        lock (st.Items)
+            if (st.Items.Count >= MaxItems)
+                throw new ChatQueueRefusedException($"The queue is full ({MaxItems} prompts).");
+        return new ChatQueueItem
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Text = valid,
+            CreatedAt = _time.GetUtcNow(),
+            Interrupt = interrupt,
+        };
+    }
+
+    private static string ValidText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new ChatQueueRefusedException("A queued prompt cannot be empty.");
+        if (text.Length > MaxTextChars) throw new ChatQueueRefusedException($"A queued prompt is limited to {MaxTextChars} characters.");
+        return text;
+    }
+
+    private static ChatQueueItem? Find(ChatState st, string id)
+    {
+        lock (st.Items) return st.Items.FirstOrDefault(i => i.Id == id);
+    }
+
+    private static ChatQueueItem Require(ChatState st, string? id)
+        => (id is null ? null : Find(st, id)) ?? throw new ChatQueueRefusedException("That prompt is no longer in the queue.");
+
+    /// <summary>To the front, but behind an interrupt already on its way: the user's order of asking is kept.</summary>
+    private static void InsertAtFront(ChatState st, ChatQueueItem item)
+    {
+        lock (st.Items)
+        {
+            var at = st.InterruptItemId is { } pending && st.Items.FindIndex(i => i.Id == pending) is var p and >= 0 ? p + 1 : 0;
+            st.Items.Insert(at, item);
+        }
+    }
+
+    private static bool PauseIfAny(ChatState st, string reason)
+    {
+        if (st.Items.Count == 0 || st.Paused == reason) return false;
+        st.Paused = reason;
+        return true;
+    }
+
+    private static void ResetPauseIfEmpty(ChatState st)
+    {
+        if (st.Items.Count > 0) return;
+        st.Paused = null;
+        st.HeldForUpgrade = false;
+    }
+
+    private static bool ClearInterrupt(ChatState st)
+    {
+        if (st.InterruptItemId is null) return false;
+        st.InterruptTimer?.Dispose();
+        st.InterruptTimer = null;
+        st.InterruptItemId = null;
+        return true;
+    }
+
+    /// <summary>Writes the queue as it stands. False when it could not be written (logged).</summary>
+    private async Task<bool> PersistAsync(ChatState st)
+    {
+        if (_store is null) return true;
+        List<ChatQueueItem> items;
+        lock (st.Items) items = [.. st.Items];
+        if (items.Count == 0 && !st.Persisted) return true;
+        try
+        {
+            await _store.SaveAsync(st.ChatId, items).ConfigureAwait(false);
+            st.Persisted = items.Count > 0;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private void Publish(ChatState st, ChatQueueItem? sent = null)
+    {
+        try { _publish(st.ChatId, SnapshotOf(st), sent); }
+        catch (Exception ex) { _log?.Invoke($"[queue] publish failed: {ex.GetType().Name}"); }
+    }
+
+    private static string Truncate(string? s) => s is null ? "" : s.Length <= 40 ? s : s[..40];
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        lock (_recheckLock) { _recheck?.Dispose(); _recheck = null; }
+        foreach (var st in _chats.Values) st.InterruptTimer?.Dispose();
+    }
+}

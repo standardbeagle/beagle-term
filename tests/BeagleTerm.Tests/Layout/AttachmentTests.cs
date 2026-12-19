@@ -177,7 +177,7 @@ public sealed class AttachmentTests : IDisposable
 
         svc.RecordAttachment(desktopId, "panel-1", DesktopAttachmentKinds.Widget,
             ownerProcessId: "proc-1",
-            payload: """{"widgetKind":"gitStatus","repoPath":"/home/andy/api"}""");
+            payload: """{"widgetKind":"gitStatus","repoPath":"/home/jdoe/api"}""");
 
         var attachment = Assert.Single(AttachmentsOf(new LayoutService(_store).GetLayout(), desktopId));
         Assert.Equal(DesktopAttachmentKinds.Widget, attachment.Kind);
@@ -185,7 +185,7 @@ public sealed class AttachmentTests : IDisposable
         Assert.Null(attachment.DaemonInstanceId);
         Assert.Equal("proc-1", attachment.OwnerProcessId);
         Assert.Contains("gitStatus", attachment.Payload);
-        Assert.Contains("/home/andy/api", attachment.Payload);
+        Assert.Contains("/home/jdoe/api", attachment.Payload);
     }
 
     /// <summary>

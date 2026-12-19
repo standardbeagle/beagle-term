@@ -14,7 +14,6 @@ public class ServiceContainerTests
 
         Assert.NotNull(container.BackgroundManager);
         Assert.NotNull(container.PtySessionManager);
-        Assert.NotNull(container.CopilotService);
         Assert.NotNull(container.NotificationService);
         Assert.NotNull(container.PluginService);
         Assert.NotNull(container.ControlSocket);

@@ -1,5 +1,7 @@
 using BeagleTerm.Agents;
+using BeagleTerm.Agents.Turns;
 using System.Collections.Concurrent;
+using System.Text.Json;
 using BeagleTerm.Acp;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -8,8 +10,8 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// Handles the <c>acp.*</c> RPC surface: <c>create</c>, <c>input</c>, <c>close</c>,
-/// <c>abort</c>, <c>permissionResponse</c>, <c>setConfigOption</c>, and the attach trio
-/// <c>list</c> / <c>attach</c> / <c>detach</c>.
+/// <c>abort</c>, <c>permissionResponse</c>, <c>setConfigOption</c>, <c>queue</c> (the prompt queue,
+/// <see cref="ChatQueueService"/>), and the attach trio <c>list</c> / <c>attach</c> / <c>detach</c>.
 ///
 /// <para>
 /// Owns a single <see cref="AcpService"/> (shared Core implementation) that spawns the
@@ -33,7 +35,7 @@ namespace BeagleTerm.SessionServer;
 /// has ACCEPTED the prompt; <c>acp.idle</c> and <c>acp.error</c> say when it ended.
 /// </para>
 /// </summary>
-internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
+internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
     private readonly AcpService _acp;
 
@@ -46,13 +48,53 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly EventSubscriptionTracker _tracker = new(msg => ServerLog.Log(msg));
 
     /// <summary>
-    /// The send chain, the created-gate and the attach sequence — shared with Copilot. See
+    /// The send chain, the created-gate and the attach sequence. See
     /// <see cref="AgentSurface"/>. Notably the gate: the agent reports its model/mode options from
     /// inside <c>session/new</c>, before <c>acp.created</c> goes out, and remote sessions had no
     /// model picker until those were held for it.
     /// </summary>
     private readonly AgentSurface _surface;
     private readonly ConcurrentDictionary<string, byte> _creating = new();
+
+    /// <summary>The sender's id for the prompt being handed to the agent on this flow of control; null for any other prompt.</summary>
+    private readonly AsyncLocal<string?> _sendingPromptId = new();
+
+    /// <summary>
+    /// The daemon-owned prompt queue (design §6.1): what is typed while the agent is mid-turn, sent one per
+    /// turn end. Fed the agent's facts from the events below; told the user's ops by <c>acp.queue</c>.
+    /// </summary>
+    private readonly ChatQueueService _queue;
+
+    /// <summary>
+    /// Each chat's running turn reduced to its work fold (design §4.6): <c>acp.turnFold</c>. A running
+    /// turn's folds are statements about this moment (unjournaled; an attach states the current one); the
+    /// final one is recorded, so a replay — and a recovered chat's transcript — renders its turns folded.
+    /// </summary>
+    private readonly AcpTurnTracker _turns;
+
+    /// <summary>
+    /// chat id -> the session manager it was opened from (<c>acp.create {sessionManagerId}</c>): where its
+    /// agent's terminals run while that manager is live (<see cref="AcpTerminalHost"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _chatSessionManagers = new(StringComparer.Ordinal);
+
+    /// <summary>The agent terminals of this daemon's chats, once wired (<see cref="UseProcesses"/>).</summary>
+    private AcpTerminalHost? _terminals;
+
+    /// <summary>
+    /// Gives this daemon's chats the ACP client terminal capability: an agent's commands run as PTY
+    /// processes of <paramref name="processes"/>. Called once, before any chat is created.
+    /// </summary>
+    internal void UseProcesses(ProcessRpcHandler processes)
+    {
+        _terminals = new AcpTerminalHost(processes,
+            chatId => _chatSessionManagers.TryGetValue(chatId, out var sm) ? sm : null,
+            (chatId, payload) => _surface.SendGated(chatId, "acp.terminal", payload));
+        _acp.Terminals = _terminals;
+    }
+
+    /// <summary>The terminal host, for tests.</summary>
+    internal AcpTerminalHost? TerminalsForTest => _terminals;
     internal Func<Task>? CreateReservedForTest { get; set; }
 
     /// <summary>Test seam: runs after the agent is created but before the commit, so a test can
@@ -70,6 +112,20 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("acp transcript recovery", ex); }
         _acp = new AcpService(msg => ServerLog.Log(msg));
+        // Before every handler below subscribes: the final fold then goes out ahead of acp.idle.
+        _turns = new AcpTurnTracker(_acp);
+        Action<string, ChatTurnFoldSnapshot> onTurnFold = (sid, fold) =>
+        {
+            var payload = new { sessionId = sid, fold = fold.ToWire() };
+            if (fold.Final) _surface.SendGated(sid, "acp.turnFold", payload);
+            else _surface.SendUnjournaled(sid, "acp.turnFold", payload);
+        };
+        _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
+        _queue = new ChatQueueService(new AcpChatQueueAgent(_acp),
+            transcripts is null ? null : new ChatQueueStore(transcripts), PublishQueue, log: msg => ServerLog.Log(msg));
+        // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon.
+        try { _queue.LoadRecovered(); }
+        catch (Exception ex) { RpcErrorScrub.LogFault("acp queue recovery", ex); }
 
         // Gated on acp.created, all of them. Before the created goes out the GUI has no session id
         // to match on and drops whatever arrives — which was invisible while nothing spoke during
@@ -77,8 +133,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // its whole history as deltas BEFORE session/load returns, so every one of them was
         // recorded in the journal (a later attach showed them) and lost to the live chat. After
         // MarkCreated the gate is open and these send straight through, in arrival order.
+        // segKey: the turn's text segment this prose belongs to, which the fold names when it folds it.
         Action<string, string> onDelta = (sid, content) =>
-            _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content });
+            _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content, segKey = _turns.SegmentKeyOf(sid) });
         Action<string, string> onReasoning = (sid, content) =>
             _surface.SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
         // B11: the idle carries the turn state End produced; turnBegan announces a beginning. Both
@@ -98,6 +155,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // overtake it during the gate's drain or reach a chat that has not bound the session.
         Action<string, string> onPermission = (sid, request) =>
             _surface.SendGated(sid, "acp.permissionRequest", new { sessionId = sid, request });
+        // A request BeagleTerm approved at the chat's level. Journaled like the request it replaces, so the transcript
+        // — live, replayed on attach, or recovered after a restart — says what was approved without the user.
+        Action<string, AcpAutoApproval> onAutoApproved = (sid, approval) =>
+            _surface.SendGated(sid, "acp.permissionAutoApproved", approval.Wire(sid));
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry lingers until the exited TTL or an explicit close; its transcript until the close.
@@ -106,14 +167,27 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // remote session gets the same model picker a local one does — but never BEFORE
         // acp.created, which is what silently cost remote sessions their picker. See
         // _pendingNotifications.
-        Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = (sid, options) =>
-            _surface.SendGated(sid, "acp.configOptions", new { sessionId = sid, options });
+        Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = SendConfigOptions;
 
         // Every session/update, forwarded raw so a protocol variant with no case on either side
         // still reaches the renderer.
         Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
             _surface.SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
+        // The user's own prompt: in the transcript where it was asked, so a reattach or a recovered chat shows both
+        // sides of the conversation (the shape is the one a session/load replay uses, so the chat renders both the
+        // same way), and told to every window showing the chat, so a phone's prompt appears on the desktop and the
+        // other way round. One delivery, raised before the agent is handed the prompt: a window hears it exactly once,
+        // ahead of anything the agent says in answer.
+        Action<string, string> onPromptSent = (sid, text) =>
+            _surface.SendGated(sid, "acp.update", new
+            {
+                sessionId = sid,
+                kind = "user_message_chunk",
+                update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
+            }, "acp.prompted", new { sessionId = sid, content = text, promptId = _sendingPromptId.Value });
+
+        _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
         _tracker.Track(() => _acp.SessionIdle += onIdle, () => _acp.SessionIdle -= onIdle);
@@ -122,11 +196,31 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.ToolExecutionStarted += onToolStart, () => _acp.ToolExecutionStarted -= onToolStart);
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
         _tracker.Track(() => _acp.PermissionRequested += onPermission, () => _acp.PermissionRequested -= onPermission);
+        _tracker.Track(() => _acp.PermissionAutoAnswered += onAutoApproved, () => _acp.PermissionAutoAnswered -= onAutoApproved);
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
+        // D9: the agent is signed out. Gated (it is raised inside the handshake, before acp.created) and
+        // recorded like every other notification, so a reattach replays the card along with the chat.
+        Action<string, AcpSignInRequired> onSignInRequired = (sid, signIn) =>
+            _surface.SendGated(sid, "acp.signedOut", signIn.ToWire(sid));
+        _tracker.Track(() => _acp.SignInRequired += onSignInRequired, () => _acp.SignInRequired -= onSignInRequired);
         _tracker.Track(() => _acp.ConfigOptionsReceived += onConfigOptions,
                        () => _acp.ConfigOptionsReceived -= onConfigOptions);
         _tracker.Track(() => _acp.SessionUpdateReceived += onSessionUpdate,
                        () => _acp.SessionUpdateReceived -= onSessionUpdate);
+
+        // The queue hears the same facts, AFTER the chat's own notification for each was queued (subscribed
+        // later, raised in order): a window sees the idle before the next prompt the queue sends.
+        Action<string, AgentTurnSnapshot> queueOnIdle = (sid, state) =>
+        {
+            // The outcome of the turn this idle ended; an idle that ended none (a resumed load) has none.
+            var outcome = state.LastOutcome is { } last && last.Ordinal == state.CompletedOrdinal ? last.Outcome : null;
+            _queue.Post(q => q.OnTurnEndedAsync(sid, state.CompletedOrdinal, outcome));
+        };
+        Action<string, string> queueOnPermission = (sid, _) => _queue.Post(q => q.OnPermissionRequestedAsync(sid));
+        Action<string> queueOnExited = sid => _queue.Post(q => q.OnAgentExitedAsync(sid));
+        _tracker.Track(() => _acp.SessionIdle += queueOnIdle, () => _acp.SessionIdle -= queueOnIdle);
+        _tracker.Track(() => _acp.PermissionRequested += queueOnPermission, () => _acp.PermissionRequested -= queueOnPermission);
+        _tracker.Track(() => _acp.SessionExited += queueOnExited, () => _acp.SessionExited -= queueOnExited);
 
         Register("acp.create", RpcWork.NewWork, HandleCreate);
         Register("acp.input", RpcWork.Plumbing, HandleInput);
@@ -134,13 +228,87 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.abort", RpcWork.Plumbing, HandleAbort);
         Register("acp.permissionResponse", RpcWork.Plumbing, HandlePermissionResponse);
         Register("acp.setConfigOption", RpcWork.Plumbing, HandleSetConfigOption);
+        Register("acp.setPermission", RpcWork.Plumbing, HandleSetPermission);
+        Register("acp.reviewRule", RpcWork.Plumbing, HandleReviewRule);
+        Register("acp.reviewRules", RpcWork.Plumbing, HandleReviewRules);
+        Register("acp.removeReviewRule", RpcWork.Plumbing, HandleRemoveReviewRule);
+        Register("acp.queue", RpcWork.Plumbing, HandleQueue);
         Register("acp.list", RpcWork.Plumbing, HandleList);
         Register("acp.attach", RpcWork.Plumbing, HandleAttach);
         Register("acp.detach", RpcWork.Plumbing, (c, r, ct) => AgentSessionAttach.DetachAsync(_journal, c, r, ct));
+        RegisterTerminals();
+        RegisterPlace();
+        RegisterWatch();
     }
 
     /// <summary>What a stop or replace cuts off, kept for the daemon that comes next (<see cref="Shutdown.ShutdownLedger"/>).</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
+    /// <summary>
+    /// A shutdown or upgrade plan is in force: the prompt queue holds at turn end rather than start another
+    /// turn, and drains once the plan is gone (<see cref="ChatQueueService"/>).
+    /// </summary>
+    internal Func<bool> UpgradeHolds
+    {
+        get => _queue.UpgradeHolds;
+        set => _queue.UpgradeHolds = value;
+    }
+
+    /// <summary>The prompt queue, for tests.</summary>
+    internal ChatQueueService QueueForTest => _queue;
+
+    /// <summary>Every change to a chat's queue, to its window: unjournaled, on the chat's chain.</summary>
+    private void PublishQueue(string sessionId, ChatQueueSnapshot queue, ChatQueueItem? sent)
+    {
+        _surface.SendUnjournaled(sessionId, "acp.queue", new
+        {
+            sessionId,
+            queue = queue.ToWire(),
+            // The prompt the daemon just handed to the agent: the window shows it as the user's message. Whoever follows
+            // the chat without holding it (a phone, acp.watch) hears of it as of any prompt, from onPromptSent — which
+            // carries no promptId for this one, so the holder, having shown `sent`, passes over it.
+            sent = sent?.ToWire(),
+        });
+    }
+
+    /// <summary>
+    /// The user's op on a chat's prompt queue: <c>add</c> (Enter while a turn runs), <c>interrupt</c>
+    /// (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>.
+    /// The window passes the fact; the daemon decides what is sent and when. Answers with the queue.
+    /// </summary>
+    private async Task HandleQueue(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        var op = request.GetStringParam("op");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(op))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'op' parameter", ct);
+            return;
+        }
+        if (!_journal.TryGet(sessionId, out _))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, _journal.DescribeMissing(sessionId), ct);
+            return;
+        }
+        // What is sent into a conversation is the holding window's to decide, as acp.input is.
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+            return;
+
+        try
+        {
+            var queue = await _queue.ApplyAsync(sessionId, op, request.GetStringParam("text"), request.GetStringParam("itemId"));
+            await client.ReplyAsync(request, new { sessionId, queue = queue.ToWire() }, ct);
+        }
+        catch (ChatQueueRefusedException ex)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ex.Message, ct);
+        }
+        catch (Exception ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.queue", ex, ct);
+        }
+    }
 
     /// <summary>
     /// The live chats as the ledger records them at a stop or replace: working (a turn in flight), waiting on the user
@@ -152,7 +320,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         foreach (var s in _journal.List())
         {
             if (s.Exited || s.Recovered) continue;
-            var state = _acp.IsTurnInFlight(s.SessionId) ? ActivityClassifier.Working
+            // A command the agent left running in a terminal is the chat working, turn or no turn.
+            var state = _acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId) ? ActivityClassifier.Working
                 : _acp.PendingPermissionRequestIds(s.SessionId).Count > 0 ? ActivityClassifier.NeedsInput
                 : ActivityClassifier.Idle;
             var conversation = s.AgentSessionId ?? _acp.AgentSessionIdOf(s.SessionId);
@@ -161,6 +330,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 Kind = Shutdown.LedgerKinds.Acp,
                 ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
+                Chat = true,
+                // Only an agent that can load its session by id resumes it; any other starts over (session/new).
+                Resumable = conversation is not null && _acp.CanLoadSessionOf(s.SessionId),
             });
         }
         return rows;
@@ -185,8 +357,19 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
 
         // Changing another window's model mid-conversation is a mutation of its chat.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+        if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
+
+        // An agent's own "bypass" or "auto" mode does what Allow all does, with no record: only the user at the computer
+        // puts an agent in one (a phone chooses Allow all, which needs Full terminal and is recorded). "Accept edits" is
+        // any window's, as the level is.
+        if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options
+            && AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = "user-only" }, ct);
+            return;
+        }
 
         try
         {
@@ -208,6 +391,142 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
     }
 
+    private void SendConfigOptions(string sid, IReadOnlyList<AcpConfigOption> options) => _surface.SendGated(sid, "acp.configOptions", new
+    {
+        sessionId = sid, options,
+        // Set when the agent's own mode skips questions the chat's level promises.
+        skipsQuestions = _acp.SkipsQuestionsOf(sid, options),
+    });
+
+    /// <summary>The remembered levels (<see cref="AcpPermissionMemory"/>); null in a test handler, which remembers nothing.</summary>
+    internal AcpPermissionMemory? PermissionMemory { get; set; }
+
+    /// <summary>Each conversation's own level, by the agent's session id: what a resume continues at, so a restart never
+    /// raises a chat back to the flag it was typed with.</summary>
+    internal AcpPermissionMemory? ChatLevels { get; set; }
+
+    /// <summary>The user's standing review answers; null in a test handler.</summary>
+    internal ReviewRuleStore? ReviewRules
+    {
+        get => _reviewRules;
+        set { _reviewRules = value; _acp.ReviewRuleFor = value is null ? null : value.For; }
+    }
+    private ReviewRuleStore? _reviewRules;
+
+    /// <summary>
+    /// <c>acp.reviewRule {sessionId, permissionId, answer: "allow" | "ask"}</c>: the user's standing answer for one request
+    /// the reviewer saw in this chat, for this project. The rule is made from the request the daemon holds.
+    /// </summary>
+    private async Task HandleReviewRule(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        var sessionId = request.GetStringParam("sessionId");
+        var requestId = request.GetStringParam("permissionId");
+        BeagleTerm.Review.ReviewRuleAnswer? answer = request.GetStringParam("answer") switch
+        {
+            "allow" => BeagleTerm.Review.ReviewRuleAnswer.Allow, "ask" => BeagleTerm.Review.ReviewRuleAnswer.Ask, _ => null,
+        };
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId) || answer is null || ReviewRules is not { } rules)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "acp.reviewRule needs a 'sessionId', a 'permissionId' and an 'answer' of allow or ask", ct);
+            return;
+        }
+        if (_acp.ReviewOf(sessionId, requestId) is not { } verdict || _acp.CwdOf(sessionId) is not { } cwd)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "BeagleTerm no longer holds that request, so it can't be remembered", ct);
+            return;
+        }
+        var (kept, problem) = rules.Add(cwd, verdict, answer.Value);
+        if (kept is null) { await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, problem!, ct); return; }
+        ServerLog.Log($"review rule: {kept.Answer} {kept.Key.Split('|')[0]} in {kept.Project}");
+        await client.ReplyAsync(request, new { id = kept.Id, answer = kept.Answer, subject = kept.Subject }, ct);
+    }
+
+    private async Task HandleReviewRules(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        await client.ReplyAsync(request, new
+        {
+            rules = (ReviewRules?.All ?? []).Select(r => new { id = r.Id, project = r.Project, subject = r.Subject, answer = r.Answer, at = r.At }).ToArray(),
+        }, ct);
+    }
+
+    private async Task HandleRemoveReviewRule(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await RefuseUnlessUserAsync(client, request, ct)) return;
+        var removed = request.GetStringParam("id") is { Length: > 0 } id && ReviewRules?.Remove(id) == true;
+        if (removed) await client.ReplyAsync(request, new { removed }, ct);
+        else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "That answer could not be removed", ct);
+    }
+
+    /// <summary>The review rules are the user's: only a window reads or changes them.</summary>
+    private static async Task<bool> RefuseUnlessUserAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        if (client.IsLocalWindow) return false;
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Review answers are the user's, in the BeagleTerm window", new { reason = "user-only" }, ct);
+        return true;
+    }
+
+    /// <summary>The memory key for an agent in a directory: the directory's project where the daemon knows it.</summary>
+    private string? PermissionKeyOf(string? command, string? cwd)
+    {
+        if (string.IsNullOrEmpty(cwd)) return null;
+        string? project = null;
+        try { project = Places?.Peek(cwd)?.ProjectKey; }
+        catch (Exception ex) { RpcErrorScrub.LogFault("acp permission project", ex); }
+        return AcpPermissionMemory.KeyOf(project ?? cwd, command);
+    }
+
+    /// <summary>
+    /// <c>acp.setPermission {sessionId, level}</c> → <c>{sessionId, level, answered}</c>. A window — the user, on the
+    /// desktop or on a paired phone through the web host — may set any level on any chat, held by whichever window;
+    /// another client may lower a chat it may change, and is refused Allow all (<see cref="AcpPermissionAuthority"/>).
+    /// The change is announced in the chat (<c>acp.permissionLevel</c>, journaled), requests it approves that were
+    /// waiting are answered, and the user's own choice is remembered for this agent in this project.
+    /// </summary>
+    private async Task HandleSetPermission(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        var level = AcpPermissionPolicy.Parse(request.GetStringParam("level"));
+        if (string.IsNullOrEmpty(sessionId) || level is null)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "acp.setPermission needs a 'sessionId' and a 'level' of ask, accept-edits, review or allow-all", ct);
+            return;
+        }
+        client.TryDeclareWindow(request);
+        var isWindow = client.IsWindow;
+        if (AcpPermissionAuthority.RefuseSet(isWindow, level.Value) is { } refusal)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal, new { reason = "user-only" }, ct);
+            return;
+        }
+        // A window is the user and may change any chat's level (the phone's web host is a window that holds none);
+        // another client only one it may act on.
+        if (!isWindow && await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+            return;
+
+        IReadOnlyList<string> answered;
+        try { answered = await _acp.SetPermissionAsync(sessionId, level.Value, ct); }
+        catch (KeyNotFoundException)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, _journal.DescribeMissing(sessionId), ct);
+            return;
+        }
+
+        // The same options can mean something else at the new level.
+        if (_acp.ConfigOptionsOf(sessionId) is { Count: > 0 } now) SendConfigOptions(sessionId, now);
+        var wire = AcpPermissionPolicy.Wire(level.Value);
+        var by = !isWindow ? "client" : client.WindowOrigin == WindowOrigin.Remote ? "remote" : "window";
+        _surface.SendGated(sessionId, "acp.permissionLevel", new { sessionId, level = wire, by });
+        if (AcpPermissionAuthority.Remembers(isWindow) && _journal.TryGet(sessionId, out var entry))
+            PermissionMemory?.Remember(PermissionKeyOf(entry.Command, entry.Cwd), level.Value);
+        ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), level.Value);
+        ServerLog.Log($"ACP permission: {sessionId} -> {wire} by {by}" + (answered.Count > 0 ? $", {answered.Count} waiting request(s) approved" : ""));
+        await client.ReplyAsync(request, new { sessionId, level = wire, answered = answered.Count }, ct);
+    }
+
     private async Task HandleCreate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
@@ -223,21 +542,75 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var correlationId = request.GetStringParam("correlationId");
         var command = request.GetStringParam("command");
         var initialPrompt = request.GetStringParam("initialPrompt");
+        // A chat started by a client that names no folder (the phone, AcpRpcHandler.Watch.cs): a project KEY, or the
+        // chat it resumes. The daemon decides the folder, the agent and its own conversation id from its records.
+        var started = await ResolveStartAsync(client, request, ct);
+        if (started.Refused) return;
+        if (started.Command is not null) command = started.Command;
+        // Claude runs only through its own CLI (/claude, or a terminal), never through an ACP adapter. Refused before
+        // anything is taken or reserved, so a continuation the ledger holds for the chat stays where it is.
+        if (AcpService.LaunchesClaude(command))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, AcpAgentRegistry.ClaudeNotAnAcpAgent, ct);
+            return;
+        }
         // A resume of a conversation a replace cut off mid-turn: the continuation is its first prompt (ShutdownLedger).
-        var continued = string.IsNullOrWhiteSpace(initialPrompt)
+        // Taken now (once: the record is this chat's), sent only after the agent has PROVEN it took the
+        // conversation (session/load answered) — a fresh session told to "continue what you were doing" has
+        // nothing to continue — and never when the user turned auto-continue off (`autoContinue: false`).
+        var continuation = string.IsNullOrWhiteSpace(initialPrompt)
             ? Shutdown.ChatContinuation.Take(Ledger, Shutdown.LedgerKinds.Acp, request.GetStringParam("resumeAgentSessionId"))
             : null;
-        if (continued is not null) initialPrompt = continued;
+        if (continuation is not null && request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False })
+        {
+            ServerLog.Log("ACP continuation not sent: auto-continue is off for this window");
+            continuation = null;
+        }
+        string? continued = null;
 
         // Required, like sessionId. Only the caller knows which session this agent belongs to, so
         // only the caller can name its directory; this daemon's own cwd is whatever launched it,
         // which for a wsl.exe launch is a Windows-mapped path (see SessionRpcHandler). Rejecting
         // here gives the client a named parameter instead of a scrubbed internal error.
-        var cwd = request.GetStringParam("cwd");
+        var cwd = started.Cwd ?? request.GetStringParam("cwd");
         if (string.IsNullOrEmpty(cwd))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 "Missing required 'cwd' parameter", ct);
+            return;
+        }
+        // Optional: the session manager the chat was opened from, where its agent's terminals run.
+        var sessionManagerId = request.GetStringParam("sessionManagerId");
+
+        // The permission level (AcpPermissionAuthority). Both levels are optional; a spelling that is not a level is
+        // refused rather than read as Ask, so a typo never silently means "ask" when the caller meant more — or less.
+        var requestedText = request.GetStringParam("permission");
+        var defaultText = request.GetStringParam("defaultPermission");
+        var requested = AcpPermissionPolicy.Parse(requestedText);
+        var userDefault = AcpPermissionPolicy.Parse(defaultText);
+        if ((requestedText is not null && requested is null) || (defaultText is not null && userDefault is null))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "'permission' must be ask, accept-edits, review or allow-all", ct);
+            return;
+        }
+        bool typedAllowAll;
+        try { typedAllowAll = AcpService.ResolveAgent(command).AllowAll; }
+        catch (AcpUserFacingException) { typedAllowAll = false; } // the create below reports the bad command itself
+        // A window says so on the request (`window: true`, `remote` for the web host), as every window-only act does.
+        client.TryDeclareWindow(request);
+        // A chat a caller had the window open (`chat open`), with no Allow from the user, is that caller's: not the user's act.
+        // Nor does a chat started or resumed from a phone begin at Allow all: starting one does not need the phone to have
+        // Full terminal, and choosing Allow all does. A phone that has it can raise the level in the chat.
+        var callerIsUser = client.IsLocalWindow && request.GetParam("openedByCaller") is not { ValueKind: JsonValueKind.True };
+        var resumeId = started.ResumeAgentSessionId ?? request.GetStringParam("resumeAgentSessionId");
+        var permission = AcpPermissionAuthority.ForCreate(callerIsUser, typedAllowAll, requested,
+            PermissionMemory?.LevelFor(PermissionKeyOf(command, cwd)), userDefault,
+            resuming: !string.IsNullOrEmpty(resumeId), resumed: ChatLevels?.LevelFor(AcpPermissionMemory.ChatKeyOf(resumeId)));
+        if (permission.Refusal is { } refusal)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, refusal,
+                new { reason = "user-only" }, ct);
             return;
         }
 
@@ -255,7 +628,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         // A restart of a recovered chat: resume the agent's own session when the agent can
         // (session/load); the transcript the client already holds is the fallback continuity.
-        var resumeAgentSessionId = request.GetStringParam("resumeAgentSessionId");
+        var resumeAgentSessionId = resumeId;
         var created = false;
 
         try
@@ -268,18 +641,33 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 return;
             }
             _surface.BeginCreate(sessionId, correlationId);
+            if (!string.IsNullOrEmpty(sessionManagerId)) _chatSessionManagers[sessionId] = sessionManagerId;
             if (CreateReservedForTest is { } reserved) await reserved();
+
+            // The MCP servers the agent is offered (AcpMcpOffer): BeagleTerm's own, as this chat — its
+            // identity minted here and revoked when the chat ends — and the user's, from Settings.
+            var mcp = OfferMcp(sessionId, command, cwd, request.GetParam("mcp"));
 
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
             // GUI binds its sessionId before any prompt output streams back.
             await _acp.CreateSessionAsync(initialPrompt, cwd, command, sessionId,
-                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId);
+                sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId, permission: permission.Level,
+                mcpServers: mcp.Servers);
             created = true;
             if (AfterCreateForTest is { } afterCreate) await afterCreate();
 
             // The agent's own id, kept with the transcript so a recovered entry can be resumed.
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
             committed = true;
+            ChatLevels?.Remember(AcpPermissionMemory.ChatKeyOf(_acp.AgentSessionIdOf(sessionId)), permission.Level);
+
+            // null: nothing was asked to resume. false: a fresh conversation in place of the one asked for.
+            var contextRestored = string.IsNullOrEmpty(resumeAgentSessionId) ? (bool?)null : _acp.ContextRestoredOf(sessionId) == true;
+            if (continuation is not null)
+            {
+                if (contextRestored == true) initialPrompt = continued = continuation;
+                else ServerLog.Log($"ACP continuation not sent: the agent did not resume the conversation (session {sessionId})");
+            }
 
             // Commit, not response delivery, is the lifetime boundary. Even a cancelled reply
             // must finish the created gate so a later attach can replay the full handshake.
@@ -290,14 +678,26 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId, continued });
-            ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
+            // Started for nobody's window (`unheld`): left detached, like a terminal the phone starts, so any window may
+            // attach it and the starter follows it with acp.watch.
+            if (started.Unheld) _journal.Detach(sessionId, client.Id);
+            // `queues`: this host keeps a prompt queue for the chat (acp.queue); an in-GUI channel has none.
+            _surface.Send(sessionId, "acp.created", new
+            {
+                sessionId, correlationId, continued, contextRestored, place = PlaceNow(sessionId), queues = true,
+                permission = AcpPermissionPolicy.Wire(permission.Level), permissionSource = permission.Source,
+                mcp = McpWire(sessionId, mcp),
+            });
+            ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]} " +
+                $"permission={AcpPermissionPolicy.Wire(permission.Level)} ({permission.Source})");
 
             // Release anything the agent reported during session/new — its model, mode and
             // effort options — now that the GUI has a session to attach them to.
             _surface.MarkCreated(sessionId);
+            RefreshPlaceInBackground(sessionId);
 
-            if (!string.IsNullOrEmpty(initialPrompt))
+            // A signed-out agent cannot take it; the chat keeps it, and Retry sends it to the new session.
+            if (!string.IsNullOrEmpty(initialPrompt) && _acp.SignInOf(sessionId) is null)
             {
                 try { _ = _acp.StartTurn(sessionId, initialPrompt); }
                 catch (Exception ex)
@@ -314,6 +714,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                     _surface.Send(sessionId, "acp.error", new { sessionId, error });
                 }
             }
+
+            // A restart of a recovered chat takes over that chat's prompt queue. After the initial prompt, so a
+            // queue that drains at once cannot take the turn a continuation was about to begin. Only a chat whose
+            // agent is gone gives its queue up: a live one's queue is still its own.
+            if (request.GetStringParam("adoptQueueOf") is { Length: > 0 } adoptFrom && adoptFrom != sessionId
+                && (!_journal.TryGet(adoptFrom, out var donor) || donor.Recovered || donor.Summarize().Exited))
+            {
+                await _queue.AdoptAsync(sessionId, adoptFrom, _acp.ContextRestoredOf(sessionId) == true);
+            }
         }
         catch (Exception ex)
         {
@@ -322,6 +731,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create after commit", ex);
                 return;
             }
+            EndChatCaller(sessionId);
             try
             {
                 if (created) await _acp.CloseSessionAsync(sessionId);
@@ -332,6 +742,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 // the reservation: log the cleanup fault and continue to the rollback.
                 RpcErrorScrub.LogFault("acp.create cleanup", cleanupError);
             }
+            _chatSessionManagers.TryRemove(sessionId, out _);
             if (registration is not null)
             {
                 // The reservation goes whether or not the stop worked. A stop that failed (or
@@ -349,9 +760,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 finally { _surface.ForgetPending(sessionId); }
             }
 
-            if (ex is AcpUserFacingException)
+            if (ex is AcpUserFacingException or AcpMcpOfferException)
             {
-                // Composed for the user — the command it typed, the agent's own auth instructions.
+                // Composed for the user — the command it typed, the agent's own auth instructions,
+                // what is wrong with an MCP server listed in Settings.
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, ct);
                 return;
             }
@@ -376,6 +788,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// </summary>
     private void OnAgentExited(string sessionId)
     {
+        // Its tools act for nobody once the agent is gone.
+        EndChatCaller(sessionId);
         if (!_journal.TryGet(sessionId, out var entry) || entry.Recovered)
         {
             _surface.ForgetPending(sessionId);
@@ -419,12 +833,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         // Injecting a prompt into a conversation another window is holding is a mutation of that
         // window's transcript, not a read.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+        if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
         try
         {
-            _ = _acp.StartTurn(sessionId, content);
+            // Read by onPromptSent, which StartTurn raises on this thread before it returns.
+            _sendingPromptId.Value = PromptIdOf(request);
+            try { _ = _acp.StartTurn(sessionId, content); }
+            finally { _sendingPromptId.Value = null; }
             await client.ReplyAsync(request, new { ok = true }, ct);
         }
         catch (KeyNotFoundException)
@@ -469,7 +886,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private async Task CloseCoreAsync(string sessionId, CancellationToken ct)
     {
         await _acp.CloseSessionAsync(sessionId, ct);
+        _turns.Forget(sessionId);
+        _chatSessionManagers.TryRemove(sessionId, out _);
+        EndChatCaller(sessionId);
+        _surface.Announce(sessionId, "acp.closed", new { sessionId });
+        _surface.EndWatchesOfSession(sessionId);
         _journal.MarkExited(sessionId);
+        // The user's own end of the chat: its queue goes with it. A file left behind is logged, never a failed close.
+        try { await _queue.ForgetAsync(sessionId, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { RpcErrorScrub.LogFault("acp queue forget", ex); }
         try { await _journal.ForgetAsync(sessionId, ct); }
         finally { _surface.ForgetPending(sessionId); }
         ServerLog.Log($"ACP session closed: id={sessionId}");
@@ -496,8 +921,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (!string.IsNullOrEmpty(sessionId))
         {
             // Aborting someone else's turn is destructive in the same way closing it is.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+            if (await RefuseIfForeignAsync(client, request, sessionId, ct))
                 return;
+            // The user's Stop pauses the queue: what was queued behind the stopped turn waits for Resume.
+            _queue.Post(q => q.OnUserStopAsync(sessionId));
             _acp.Abort(sessionId);
         }
         await client.ReplyAsync(request, new { ok = true }, ct);
@@ -509,6 +936,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var requestId = request.GetStringParam("requestId");
         var optionId = request.GetStringParam("optionId");
         var cancelled = request.GetParam("cancelled") is { ValueKind: System.Text.Json.JsonValueKind.True };
+        // An agent question's answer (elicitation/create) rides the permission answer path, so it
+        // is journaled, gated, owned and released exactly like a permission prompt.
+        var answer = AcpQuestionAnswer.From(request.GetParam("answer"));
 
         if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(requestId))
         {
@@ -517,10 +947,18 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
 
         // Approving a tool call in a conversation another window holds is that window's decision.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), ct))
+        if (await RefuseIfForeignAsync(client, request, sessionId, ct))
             return;
 
-        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled);
+        var answered = _acp.RespondPermission(sessionId, requestId, optionId, cancelled, answer);
+        if (answered) _turns.NoteUserAnswered(sessionId);
+        // Answered here: every other window showing the question puts it away (the desktop's card when the phone
+        // answered, and the other way round).
+        if (answered)
+            _surface.Announce(sessionId, "acp.permissionResolved", new
+            {
+                sessionId, requestId, optionId, cancelled, answered = answer is not null,
+            });
         if (request.IsNotification) return;
 
         // A click that answered nothing must not look like one that did: the chat has already
@@ -530,6 +968,37 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         else
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited", ct);
+    }
+
+    /// <summary>
+    /// <c>acp.terminalKill {sessionId, terminalId}</c> — the user's Stop on an agent terminal's block. It is
+    /// the spec's <c>terminal/kill</c>: the command ends, the terminal stays readable, and the agent (which
+    /// is usually waiting on it) reads the output and the exit and releases it as it would after its own
+    /// kill. Checked like every other mutation of a chat: its holder, or a window watching it.
+    /// </summary>
+    private async Task HandleTerminalKill(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        var terminalId = request.GetStringParam("terminalId");
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(terminalId))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' and/or 'terminalId' parameter", ct);
+            return;
+        }
+        if (await RefuseIfForeignAsync(client, request, sessionId, ct))
+            return;
+
+        try
+        {
+            var killed = await _acp.KillTerminalAsync(sessionId, terminalId, ct);
+            if (killed) await client.ReplyAsync(request, new { sessionId, terminalId, killed = true }, ct);
+            else await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, TerminalGone, ct);
+        }
+        catch (Exception ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.terminalKill", ex, ct);
+        }
     }
 
     /// <summary>Test seam: routes one notification through the per-session send chain.</summary>
@@ -560,8 +1029,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             transcriptKept = s.TranscriptKept,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
             agentSessionId = s.AgentSessionId,
+            permission = _acp.PermissionOf(s.SessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
             // B11. Null for a recovered conversation: its agent is gone and so are its turns.
             turnState = _acp.TurnState(s.SessionId)?.ToWire(),
+            // What a list of chats shows without opening one (the phone's): working, waiting on the user, where.
+            busy = !s.Exited && (_acp.IsTurnInFlight(s.SessionId) || _acp.HasRunningTerminals(s.SessionId)),
+            waiting = s.Exited ? 0 : _acp.PendingPermissionRequestIds(s.SessionId).Count,
+            place = PeekPlace(s.Cwd),
         }).ToList();
 
         // See ProcessRpcHandler.HandleProcessList: the id makes "missing from this list" mean
@@ -599,10 +1073,14 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         // The chat's resume record (ProgramResumeStore), what a recovered chat's Resume runs.
         var resume = await ProgramResumeStore.WireForAsync(_journal.Store, sessionId, ct);
-        await _surface.AttachAsync(client, request, sessionId,
-            response: v => new
+        await _surface.AttachAsync(client, request, sessionId, AttachResponse, v => AttachedStatement(v, resume), ct);
+        RefreshPlaceInBackground(sessionId);
+    }
+
+    /// <summary>An attach's (and a watch's) result: what the chat is, as the journal knows it.</summary>
+    private static object AttachResponse(AgentAttachView v) => new
             {
-                sessionId,
+                sessionId = v.SessionId,
                 correlationId = v.CorrelationId,
                 command = v.Summary.Command,
                 cwd = v.Summary.Cwd,
@@ -610,10 +1088,15 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 recovered = v.Summary.Recovered,
                 replayCount = v.Summary.BufferedNotifications,
                 droppedNotifications = v.Summary.DroppedNotifications,
-            },
-            // What is live NOW, after the history. Not recorded in the transcript: it describes
-            // this moment, and replaying it later would be exactly the stale claim it corrects.
-            attached: v => new
+            };
+
+    /// <summary>The statement that closes an attach's (and a watch's) replay: what is live NOW, after the history.</summary>
+    private object AttachedStatement(AgentAttachView v, object? resume)
+    {
+        var sessionId = v.SessionId;
+        // Not recorded in the transcript: it describes this moment, and replaying it later would be exactly the stale
+        // claim it corrects.
+        return new
             {
                 sessionId,
                 correlationId = v.CorrelationId,
@@ -631,12 +1114,23 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 // The resume record, when the chat has one: Resume runs it, its absence is Start over.
                 resume,
                 busy = _acp.IsTurnInFlight(sessionId),
+                // The agent's terminals as they stand now (running or exited, not yet released): the
+                // replayed acp.terminal history says how each got here, this says where it is.
+                terminals = _terminals?.Snapshot(sessionId) ?? [],
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
+                // The level as it stands, after the replay (whose acp.permissionLevel lines are history).
+                permission = _acp.PermissionOf(sessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
                 // A recovered chat a replace cut off: whether it comes back by itself (ShutdownLedger).
                 continuable = v.Summary.Recovered ? Ledger?.Peek(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId))?.Wire() : null,
                 // B11: the snapshot the page baselines this chat's turns on, after the replay.
                 turnState = _acp.TurnState(sessionId)?.ToWire(),
-            }, ct);
+                // The prompt queue as it stands (§6.1). Later changes arrive as acp.queue.
+                queue = _queue.Snapshot(sessionId).ToWire(),
+                // The running turn's work fold (§4.6); ended turns' folds were in the replay.
+                turnFold = _turns.Current(sessionId)?.ToWire(),
+                // Where the agent works, as it stands (§6.3); a background read follows with git.
+                place = PlaceNow(sessionId),
+            };
     }
 
     /// <summary>
@@ -647,6 +1141,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// </summary>
     public void CleanupClient(string clientId)
     {
+        _surface.EndWatchesOf(clientId);
         var released = _journal.DetachClient(clientId);
         if (released.Count > 0)
             ServerLog.Log($"ACP: detached {released.Count} session(s) from a disconnecting client; the agents keep running");
@@ -659,6 +1154,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _tracker.Dispose();
+        _turns.Dispose();
+        _queue.Dispose();
         await _acp.DisposeAsync();
+        foreach (var sessionId in _chatCallers.Keys) EndChatCaller(sessionId);
     }
 }

@@ -44,12 +44,12 @@ public sealed class ShutdownRelayRouteTests
     public async Task AChoiceForAManagerRetiredWithItsDaemon_IsRefused_AndReachesNoDaemon()
     {
         var rig = new Rig();
-        rig.Registry.Register("sm-build3", new LocalTransportConfig(), "uri:workspace://build3", "d-old");
-        rig.Registry.RetireWithDaemon("sm-build3");
+        rig.Registry.Register("sm-buildhost3", new LocalTransportConfig(), "uri:workspace://buildhost3", "d-old");
+        rig.Registry.RetireWithDaemon("sm-buildhost3");
         rig.Bridge.On("server.announceShutdown", """{"pending":false,"proceeding":true}""");
 
         var (type, payload) = await rig.SendAsync("shutdown:announce",
-            """{"correlationId":"c1","sessionId":"sm-build3","action":"replace","immediately":true}""");
+            """{"correlationId":"c1","sessionId":"sm-buildhost3","action":"replace","immediately":true}""");
 
         Assert.Equal("shutdown:announce:error", type);
         Assert.Equal(BridgeRefusals.DaemonRestartedCode, payload.GetProperty("code").GetString());

@@ -1,0 +1,100 @@
+// UNPROTECTED VARIANT of ../lease-waiter-race.kdl, for evidence only: no waiter lock: the renew runs between the cleanup's untie and its shorten
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and
+// fleet.renew, owner side). `beaglectl fleet lease` ties its queued lease to its connection (whileConnected): when
+// that connection closes, the daemon unties it and cuts the lease's TTL to 20 s (WaiterGoneGrace), so a killed
+// waiter does not keep a machine. A waiter whose socket broke dials again and renews from the new connection,
+// waitMs 25 s, which ties the lease to the new connection and restores its TTL — and then long-polls.
+//
+// The cleanup of the old connection runs after a bounded drain, so it can land beside the new renew. Its atomic
+// steps: untie (a compare-and-remove on _waitingOn) and shorten (FleetLeaseTable.ShortenQueued); the renew's:
+// renew-and-tie. The protection is one lock (_waiterGate) around untie-and-shorten and around renew-and-tie, so a
+// renew that arrives while the cleanup holds it waits (`renewBlocked`) and lands after the shorten.
+//
+// Safety: a waiter that renewed and is long-polling is never dropped under the poll (`renewed-not-dropped`). Without
+// the lock, `renewSent` is enabled while the cleanup is Holding, and statewalk check finds: cleanupStarts, renewSent,
+// shortenAlone, lapse — the poll (25 s) outlives the grace (20 s) and watches the lease expire.
+//
+// Driven (tests/Statewalk/Driver/Fleet/WaiterDriver.cs): the cleanup parks at `fleet.waiter.untied`, inside the lock.
+model "unprotected-fleet-lease-waiter-race"
+fixture "runner-a-held-l1-queued-on-c1"
+
+actor "daemon" role="daemon"
+
+machine "Tie" {
+    state "Old" initial=#true observe="l1 is tied to c1, the connection that broke"
+    state "Untied" terminal=#true observe="l1 is tied to no connection"
+    state "New" terminal=#true observe="l1 is tied to c2, the connection the waiter dialled again"
+    instance "tie"
+}
+
+machine "Lease" {
+    state "Full" initial=#true terminal=#true observe="fleet.status: l1 queued, expiring a full TTL after its last renew"
+    state "Short" observe="fleet.status: l1 queued, expiring within the 20 s grace"
+    state "Expired" terminal=#true observe="gone from fleet.status; fleet.released why expired"
+    instance "l1"
+
+    action "lapse" environment=#true description="35 s pass (the grace and one sweep): a lease cut short expires" {
+        move from="Short" to="Expired"
+        roles "daemon"
+        clock by="PT35S"
+        effect machine="Renew" from="Polling" to="Lost"
+    }
+}
+
+machine "Cleanup" {
+    state "Idle" initial=#true observe="c1's cleanup has not reached the waiters"
+    state "Holding" observe="c1's cleanup untied l1 and holds the waiter lock, about to cut its TTL"
+    state "Done" terminal=#true observe="c1's cleanup is finished"
+    instance "c1"
+
+    action "cleanupStarts" environment=#true description="c1's cleanup takes the lock and unties l1 (it was tied to c1)" {
+        move from="Idle" to="Holding"
+        roles "daemon"
+        requires "tie is Old" bound=#true
+        effect instance="tie" from="Old" to="Untied"
+    }
+    action "cleanupMisses" environment=#true description="c1's cleanup finds l1 tied to another connection and leaves it" {
+        move from="Idle" to="Done"
+        roles "daemon"
+        requires "tie is New" bound=#true
+    }
+    action "shortenAlone" environment=#true description="the cleanup cuts l1's TTL to the grace and lets the lock go" {
+        move from="Holding" to="Done"
+        roles "daemon"
+        requires "count(Renew, Blocked) == 0" bound=#true
+        effect instance="l1" from="Full" to="Short"
+    }
+    action "shortenThenRenew" environment=#true description="the cleanup cuts the TTL and lets go; the renew waiting on the lock renews and ties" {
+        move from="Holding" to="Done"
+        roles "daemon"
+        requires "count(Renew, Blocked) == 1" bound=#true
+        effect machine="Renew" from="Blocked" to="Polling"
+        effect instance="tie" from="Untied" to="New"
+    }
+}
+
+machine "Renew" {
+    state "Unsent" initial=#true observe="the waiter has not renewed from c2"
+    state "Blocked" observe="c2's fleet.renew waits for the waiter lock"
+    state "Polling" terminal=#true observe="renewed and tied to c2; long-polling for the grant"
+    state "Lost" terminal=#true observe="the long poll answered not-found: the lease expired under it"
+    instance "r1"
+
+    action "renewSent" environment=#true description="fleet.renew {leaseId: l1, waitMs, whileConnected} from c2: renews, ties, long-polls" {
+        move from="Unsent" to="Polling"
+        roles "daemon"
+        requires "c1 in (Idle, Holding, Done) and l1 in (Full, Short)" bound=#true
+        effect instance="l1" from="Short" to="Full"
+        effect instance="tie" from="Old" to="New"
+        effect instance="tie" from="Untied" to="New"
+    }
+    action "renewBlocked" environment=#true description="the same renew while the cleanup holds the lock: it waits" {
+        move from="Unsent" to="Blocked"
+        roles "daemon"
+        requires "c1 is Holding and not (c1 is Holding)" bound=#true
+    }
+}
+
+invariant "renewed-not-dropped" "count(Renew, Lost) == 0"
+invariant "renewed-not-cut-short" "not (r1 is Polling and l1 is Short)"

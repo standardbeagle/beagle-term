@@ -17,8 +17,10 @@
  *    as waiting) is not listed again;
  *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
  */
-import { asks, type Post } from '$lib/stores/post-model';
-import { STALL_AFTER_MS } from '$lib/utils/activity-state';
+import { promptIdOf } from './console-prompt';
+import { asks, isCurrent, type Post } from '$lib/stores/post-model';
+import { unreadOf } from '$lib/utils/unread-messages';
+import type { Quiet } from '$lib/utils/activity-state';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -51,16 +53,41 @@ export interface TerminalActivity {
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
   agent: string | null;
-  /** Epoch ms of the last output, when known. */
+  /** Epoch ms of the last output, as of the frame that said it (frames are sent on change): never a stall measure. */
   lastOutputAt: number | null;
+  /**
+   * Gone quiet while working, as the daemon decided it (`ActivityQuiet.cs`): its last sign of life and what it checked.
+   * The phone's "No output for a while" is this, never a timer over `lastOutputAt`.
+   */
+  quiet?: Quiet | null;
   /** Its last turn ended and nobody has read it (the daemon keeps it). */
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
   /** When this state began, as this page saw it (epoch ms). */
   since: number;
   /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
-  project: { key: string; name: string } | null;
+  project: { key: string; name: string; branch?: string | null } | null;
+  /** Where a terminal in no project works, as its daemon labels the folder (`~/notes`, `scratch/notes`); listing only. */
+  folder?: string | null;
+  /** Its tmux pane (`%3`), when it is one; listing only. */
+  pane?: string | null;
+  /** Epoch ms it started, when the listing said. */
+  startedAt?: number | null;
   /** The program the daemon says runs in it (`node`, `bash`), when said: what a card is called when nothing else names it. */
   program?: string | null;
+  /**
+   * What the daemon calls it (`TerminalNaming`, docs/design/terminal-names.md) and where that name came from: the card's
+   * headline, the same name the window's Inbox, dock and pane header show. Null from a daemon too old to say.
+   */
+  name?: string | null;
+  nameSource?: string | null;
+  /** The command line it runs: detail, never the headline. */
+  commandLine?: string | null;
+  /** Epoch ms its current turn began: "on task 12m". */
+  turnStartedAt?: number | null;
+  /** The program's own one-line status. */
+  status?: string | null;
+  /** Messages its agent has not read, as its daemon counts them; 0 from a daemon too old to push the count. */
+  unread?: number;
 }
 
 export interface InboxHost {
@@ -75,7 +102,12 @@ export interface InboxHost {
   reason: string | null;
 }
 
-export type InboxSection = 'needs' | 'done' | 'working' | 'idle';
+/**
+ * `notice` is a project's own message that only informs — a status update, a direct answer, a call to act already
+ * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
+ * the user or finished, and the project queue is everything the project's agents posted, read or not.
+ */
+export type InboxSection = 'needs' | 'done' | 'working' | 'idle' | 'notice';
 
 /** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
 export const CONSENT_PREFIX = 'beagle-consent-';
@@ -156,6 +188,8 @@ const time = (iso: string | null | undefined): number => {
 /** A post that is waiting on the user now: an open question it can still take an answer to, or an unread call to act. */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
+  // A console command blocked on a prompt: its host notice is the prompt, answered in the row (ConsolePromptCard).
+  if (promptIdOf(p) !== null) return true;
   if (asks(p)) return p.answerable;
   return p.kind === 'action' && p.readAt === null;
 }
@@ -170,6 +204,49 @@ export function postIsDone(p: Post): boolean {
   if (p.dismissedAt !== null) return false;
   if (p.state === 'answered' || p.answer) return true;
   return p.kind === 'action' && (p.pressed !== null || p.resolved !== null);
+}
+
+/**
+ * A post in its project's queue that is neither waiting on the user nor done: what the desktop's project queue
+ * (`notices.forProject`) lists beside the questions. Read or unread is the daemon's `readAt`, nothing here.
+ */
+export function postIsNotice(p: Post): boolean {
+  return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && !asks(p);
+}
+
+/**
+ * One project's messages on one host (the project sheet's Messages): what needs the user first, then the project's
+ * notices newest first, then what is done. `inbox` is the built inbox (its rows are reused, so a row that needs the
+ * user keeps its answer controls); `posts` is every post the page holds, for the notices the inbox does not list.
+ */
+export function projectMessageRows(inbox: Pick<MobileInbox, 'needs' | 'done'>, posts: readonly Post[], projectKey: string, hostKey: string): InboxRow[] {
+  const mine = (r: InboxRow): boolean => {
+    if (r.kind === 'post') return r.post.projectKey === projectKey && r.post.hostKey === hostKey;
+    if (r.kind === 'consent') return false;
+    return r.activity.project?.key === projectKey && r.activity.hostKey === hostKey;
+  };
+  const notices: InboxRow[] = posts
+    .filter((p) => p.projectKey === projectKey && p.hostKey === hostKey && postIsNotice(p))
+    .map((p) => ({ kind: 'post' as const, key: `post:${p.id}`, section: 'notice' as const, at: time(p.updatedAt), post: p }))
+    .sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
+  return [...inbox.needs.filter(mine), ...notices, ...inbox.done.filter(mine)];
+}
+
+/**
+ * A project's message rows as its sheet lists them: `current` — what needs the user, what is unread, an agent's ended
+ * turn — and `earlier`, the posts already read (the window's rule, `isCurrent`). `held` are the rows on screen when they
+ * were read: they stay until the user leaves the list, so none goes from under them.
+ */
+export function splitMessageRows(rows: readonly InboxRow[], held: ReadonlySet<string>): { current: InboxRow[]; earlier: InboxRow[] } {
+  const current: InboxRow[] = [];
+  const earlier: InboxRow[] = [];
+  for (const r of rows) (r.kind !== 'post' || r.section === 'needs' || isCurrent(r.post) || held.has(r.key) ? current : earlier).push(r);
+  return { current, earlier };
+}
+
+/** The unread notices among a project's message rows: what looking at its Messages reads (`post:read`). */
+export function unreadNotices(rows: readonly InboxRow[]): Post[] {
+  return rows.flatMap((r) => (r.kind === 'post' && r.section === 'notice' && r.post.readAt === null ? [r.post] : []));
 }
 
 /** When a post entered the section it is in. */
@@ -211,7 +288,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
         done.push({ kind: 'outcome', key, section: 'done', at: a.outcome.at, activity: a });
       }
     } else if (a.state === 'working') {
-      const stalled = !a.background && a.lastOutputAt !== null && now - a.lastOutputAt > STALL_AFTER_MS;
+      const stalled = isQuiet(a);
       working.push({ kind: 'terminal', key, section: 'working', at: a.since, activity: a, stalled });
     } else if (a.state === 'idle' && a.agent) {
       // An idle agent is waiting for its next prompt; an idle shell is just a shell, and not listed.
@@ -257,6 +334,20 @@ const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
  * A `process:activity` payload as the phone holds it, or null when it carries nothing worth a row (a state
  * this build does not know). `prev` carries `since` across updates that did not change the state.
  */
+/** The daemon's quiet from a wire row, or null. */
+function quietOf(raw: unknown): Quiet | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const q = raw as Record<string, unknown>;
+  if (typeof q.since !== 'number' || !Number.isFinite(q.since)) return null;
+  const why = typeof q.why === 'string' && q.why.trim() ? q.why.trim().slice(0, 200) : undefined;
+  return { since: q.since, ...(why ? { why } : {}) };
+}
+
+/** Working and gone quiet, as the daemon says (its turn in the background is never quiet: the daemon says so too). */
+export function isQuiet(a: Pick<TerminalActivity, 'state' | 'background' | 'quiet'>): boolean {
+  return a.state === 'working' && !a.background && !!a.quiet;
+}
+
 export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity, host: RowHost = THIS_COMPUTER): TerminalActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Record<string, unknown>;
@@ -281,24 +372,51 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
+    quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
     since: prev && prev.state === state ? prev.since : now,
     // Only the listing says it; a push keeps what the listing said.
-    project: projectOf(p.project) ?? prev?.project ?? null,
-    program: typeof p.name === 'string' && p.name ? p.name : (prev?.program ?? null)
+    project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,
+    folder: str(p.folder) ?? prev?.folder ?? null,
+    pane: str(p.pane) ?? prev?.pane ?? null,
+    startedAt: (str(p.startedAt) ? time(str(p.startedAt)) || null : null) ?? prev?.startedAt ?? null,
+    // `name` is the daemon's resolved name when it says where it came from; an older daemon's `name` is its spawn name.
+    program: str(p.commandLine) ?? str(p.spawnName) ?? (str(p.nameSource) ? null : str(p.name)) ?? prev?.program ?? null,
+    name: (str(p.nameSource) ? str(p.name) : null) ?? prev?.name ?? null,
+    nameSource: (str(p.name) ? str(p.nameSource) : null) ?? prev?.nameSource ?? null,
+    commandLine: str(p.commandLine) ?? prev?.commandLine ?? null,
+    turnStartedAt: typeof p.turnStartedAt === 'number' && p.turnStartedAt > 0 ? p.turnStartedAt : state === 'working' ? prev?.turnStartedAt ?? null : null,
+    status: str(p.status),
+    unread: unreadOf(p.mail) ?? 0
   };
 }
 
-function projectOf(v: unknown): { key: string; name: string } | null {
+function projectOf(v: unknown): { key: string; name: string; branch: string | null } | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
   if (typeof r.key !== 'string' || !r.key) return null;
-  return { key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key };
+  return {
+    key: r.key,
+    name: typeof r.name === 'string' && r.name ? r.name : r.key,
+    branch: typeof r.branch === 'string' && r.branch ? r.branch : null
+  };
 }
 
-/** What a terminal row is called: what it said it is about, else the agent, else "Terminal". */
+/** A push names the project but not its branch: it keeps the branch a listing gave the same project. */
+function withBranch(raw: unknown, prev: TerminalActivity['project'] | undefined): TerminalActivity['project'] {
+  const next = projectOf(raw);
+  if (!next || 'branch' in (raw as object)) return next;
+  return prev && prev.key === next.key ? { ...next, branch: prev.branch ?? null } : next;
+}
+
+/** Whether a row carries what a card leads with (where it works). */
+export function hasPlaceFacts(a: TerminalActivity): boolean {
+  return a.project !== null || !!a.folder;
+}
+
+/** What a terminal row is called: the daemon's name for it, else what it said it is about, else the agent, else "Terminal". */
 export function terminalName(a: TerminalActivity): string {
-  return a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
+  return a.name ?? a.title ?? (a.agent ? a.agent[0].toUpperCase() + a.agent.slice(1) : 'Terminal');
 }
 
 /** Who asked a post, in a few words. */

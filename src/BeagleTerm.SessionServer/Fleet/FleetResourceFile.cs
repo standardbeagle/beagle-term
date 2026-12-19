@@ -48,7 +48,14 @@ internal sealed class FleetResourceFile(string path)
     /// <summary>Replaces the file with <paramref name="resources"/>. False (logged) when it could not be written.</summary>
     public bool Save(IReadOnlyList<FleetResource> resources)
     {
-        var tmp = path + ".tmp";
+        lock (_gate) return SaveLocked(resources);
+    }
+
+    private readonly object _gate = new();
+
+    private bool SaveLocked(IReadOnlyList<FleetResource> resources)
+    {
+        var tmp = FleetFiles.StagePath(path);
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);

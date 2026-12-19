@@ -18,8 +18,10 @@ internal sealed record PostPressed(string ActionId, DateTime At);
 /// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
 /// <c>answered</c> (the user answered it, or answered its terminal after it was posted), <c>poster-gone</c>.
 /// Distinct from <see cref="Post.ReadAt"/>: read is "seen", resolved is "handled". A resolved post is also read.
+/// <see cref="On"/> is the client the user did it on (<see cref="ClientKinds"/>: <c>desktop</c>, <c>web</c>), when the
+/// user did it through a client; null when the daemon decided (the terminal answered, the poster left).
 /// </summary>
-internal sealed record PostResolved(string Reason, DateTime At);
+internal sealed record PostResolved(string Reason, DateTime At, string? On = null);
 
 /// <summary>
 /// One choice a question offers: its id (what the poster hears), its label, an optional detail line, and an optional

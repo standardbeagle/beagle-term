@@ -15,7 +15,11 @@ const h = vi.hoisted(() => ({
   alerts: [] as Array<Record<string, unknown>>,
   older: new Map<string, Record<string, unknown>>(),
   replacements: new Map<string, Record<string, unknown>>(),
-  bootstrapFailed: false
+  bootstrapFailed: false,
+  local: undefined as { state: string; error?: string } | undefined,
+  request: vi.fn(async (type: string): Promise<unknown> => ({ ok: true, value: type === 'connection:restartLocalServer' ? h.restart : { triggered: true } })),
+  restart: { restarted: true } as { restarted: boolean; message?: string },
+  handlers: new Map<string, (p: unknown) => void>()
 }));
 
 vi.mock('$lib/stores/local-holder.svelte', () => ({
@@ -30,11 +34,13 @@ vi.mock('$lib/stores/connection.svelte', () => ({
     get olderServers() { return h.older; },
     get replacements() { return h.replacements; },
     getOlderServer: (k: string) => h.older.get(k),
+    getConnectionState: (k: string) => (k === 'local' ? h.local : undefined),
     replaceOlderServers: vi.fn(),
     dismissOlderServer: vi.fn(),
     dismissReplaceFailure: vi.fn(),
     cancelPendingReplace: vi.fn()
   },
+  LOCAL_CONNECTION_KEY: 'local',
   describeOlderServer: (key: string) => `${key} is running an older session server`
 }));
 vi.mock('$lib/stores/replace-choice.svelte', () => ({ replaceChoice: { checking: false, ask: vi.fn() } }));
@@ -45,11 +51,17 @@ vi.mock('$lib/stores/restore-status.svelte', () => ({
     retry: vi.fn(), retryVerify: vi.fn(), dismissVerifyFailure: vi.fn()
   }
 }));
+vi.mock('$lib/stores/rpc', () => ({ tryRequest: h.request }));
+vi.mock('$lib/stores/messages', () => ({
+  on: (type: string, fn: (p: unknown) => void) => { h.handlers.set(type, fn); return () => h.handlers.delete(type); },
+  onConnectionChange: () => () => {}, send: vi.fn(), discardQueued: vi.fn(), getConnectionStatus: () => 'connected'
+}));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string) => k }));
 vi.mock('$lib/utils/client-diagnostics', () => ({ recordDiagnostic: vi.fn() }));
 
 import { mount, unmount, flushSync } from 'svelte';
 import ActionBar from './ActionBar.svelte';
+import { localServer } from '$lib/stores/local-server.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -72,6 +84,9 @@ afterEach(() => {
   h.older.clear();
   h.replacements.clear();
   h.bootstrapFailed = false;
+  h.local = undefined;
+  h.request.mockClear();
+  vi.useRealTimers();
 });
 
 describe('ActionBar', () => {
@@ -79,6 +94,89 @@ describe('ActionBar', () => {
     const bar = render().querySelector('[data-testid="action-bar"]')!;
     expect(bar).not.toBeNull();
     expect(bar.querySelector('*')).toBeNull();
+  });
+
+  it('says nothing about a background process that comes straight back, and explains one that does not', () => {
+    vi.useFakeTimers();
+    h.local = { state: 'reconnecting' };
+    const bar = render();
+    expect(bar.querySelector('[data-testid="local-server-bar"]')).toBeNull();
+    vi.advanceTimersByTime(3_900);
+    flushSync();
+    expect(bar.querySelector('[data-testid="local-server-bar"]')).toBeNull();
+    vi.advanceTimersByTime(200);
+    flushSync();
+    const row = bar.querySelector('[data-testid="local-server-bar"]')!;
+    expect(row.getAttribute('role')).toBe('status');
+    expect(row.querySelector('button')).toBeNull();
+  });
+
+  it('offers to start a background process that was left stopped, and says why it was', () => {
+    h.local = { state: 'failed', error: "BeagleTerm's background process stopped 5 times in 3 minutes" };
+    const row = render().querySelector('[data-testid="local-server-bar"]')!;
+    expect(row.getAttribute('role')).toBe('alert');
+    expect(row.textContent).toContain('stopped 5 times');
+    (row.querySelector('[data-testid="local-server-start"]') as HTMLButtonElement).click();
+    expect(h.request).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'local' });
+  });
+
+  it('says a background process is not answering, what a restart costs, and restarts only when pressed', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    h.handlers.get('connection:localServer')!({ notAnswering: true, keepsTerminals: true });
+    flushSync();
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    expect(row()!.getAttribute('role')).toBe('alert');
+    expect(row()!.textContent).toContain("isn't answering");
+    expect(row()!.textContent).toContain('keep running if you restart it');
+    expect(row()!.textContent).toContain('PowerShell tabs lose their variables');
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.restart = { restarted: false, message: 'BeagleTerm could not end it.' };
+    (row()!.querySelector('[data-testid="local-server-restart"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(row()!.querySelector('[data-testid="local-server-error"]')?.textContent).toContain('could not end it'));
+    expect(h.request).toHaveBeenCalledWith('connection:restartLocalServer', {});
+
+    h.handlers.get('connection:localServer')!({ notAnswering: false });
+    flushSync();
+    expect(row()).toBeNull();
+    stop();
+  });
+
+  it('says how long a background process has been starting, and offers another only after a while, only when pressed', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    const say = (startingMs: number | null) => {
+      h.handlers.get('connection:localServer')!({ startingMs, keepsTerminals: true });
+      flushSync();
+    };
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    const button = () => row()?.querySelector<HTMLButtonElement>('[data-testid="local-server-restart"]');
+    say(1_000);
+    expect(row()).toBeNull();
+    // Past the attempts the window makes: it is still starting, so this is said and not "did not start".
+    h.local = { state: 'failed', error: 'x' };
+    say(20_000);
+    expect(row()!.textContent).toContain('20 s so far');
+    expect(row()!.textContent).toContain('keep running');
+    expect(button()).toBeNull();
+    say(65_000);
+    expect(row()!.textContent).toContain('1 min 5 s');
+    expect(row()!.textContent).toContain('ends only the process that is starting. Programs in your terminals keep running');
+    expect(h.request).not.toHaveBeenCalled();
+
+    h.restart = { restarted: false, message: 'BeagleTerm could not end it.' };
+    button()!.click();
+    await vi.waitFor(() => expect(row()!.querySelector('[data-testid="local-server-error"]')?.textContent).toContain('could not end it'));
+    expect(h.request).toHaveBeenCalledWith('connection:restartLocalServer', {});
+    say(null);
+    stop();
   });
 
   it('is one region with every row in it, most urgent first', () => {

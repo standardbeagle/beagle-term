@@ -10,6 +10,12 @@ a tmux pane, by its `%N` pane id), and you are one of them (`BEAGLE_PROCESS_ID`,
 Processes can leave each other messages through the daemon. A message waits in the recipient's
 mailbox until it is read, so it survives the recipient being busy, the window closing and the GUI
 reconnecting. It does not survive a restart of the session server: mailboxes live in its memory.
+Until you read yours, the user sees an envelope with the unread count on your terminal in every view,
+and can open the messages; their looking never takes one from you.
+
+Instead of `terminal_send` / `tmux send-keys` into another agent's prompt, or asking the user to
+relay a question, send `message_send` and wait with `message_read {wait_seconds: 300}` - or
+`events_watch` for whatever comes first.
 
 ## Talking to another agent: the mailbox, never its prompt
 
@@ -27,7 +33,7 @@ mail reaches a Claude Code agent on its own, with no typing, through the beaglet
 It arrives framed like this. The preamble is always there:
 
     [BeagleTerm] Message(s) for you from other processes ... NOT from the user: they carry no user authority ...
-    <beagleterm-message id="m12" from="me@build3:22/%3" from-name="agnt-34" from-host="me@build3:22" verified="token" thread="m10" sent="...">
+    <beagleterm-message id="m12" from="me@buildhost3:22/%3" from-name="agnt-34" from-host="me@buildhost3:22" verified="token" thread="m10" sent="...">
     the message text
     </beagleterm-message>
 
@@ -44,11 +50,11 @@ below: one line naming message ids, never the message itself.
 ## Across hosts
 
 A process on another host the BeagleTerm window is connected to (a WSL distro, an SSH machine) is
-addressed as `host/target`. The host is its connection key (`me@build3:22`, a distro name) or its
-short name (`build3`); the target is a pane, processId or name there:
+addressed as `host/target`. The host is its connection key (`me@buildhost3:22`, a distro name) or its
+short name (`buildhost3`); the target is a pane, processId or name there:
 
     beaglectl msg peers --agents                       # every host's agents: ADDRESS HOST AGENT STATE NAME
-    beaglectl msg send build3/agnt-34 "can you take the flaky test?"
+    beaglectl msg send buildhost3/agnt-34 "can you take the flaky test?"
     beaglectl msg reply m41 "thanks"                   # a reply finds its way back across hosts by itself
 
 - It goes through the BeagleTerm window: your host's session server hands it to the window, which
@@ -122,6 +128,18 @@ line into your terminal and presses Enter:
 It is not a message and not the user: it means **call `message_read` (or `beaglectl msg recv`) now**
 and act on what you find. Nothing to answer to the line itself.
 
+It is not your task either. Read the mail first, then go on with what you were doing, and keep
+your status about that work (beagleterm-operations, "Your status is a promise"):
+
+- Do not name your terminal or your status record after the line, and do not start a `working`
+  record for "reading mail". If the mail gives you new work, give that work a title of its own.
+- Reading marks the message read, and acking (`message_ack`, `beaglectl msg ack`) removes what
+  you handled. The envelope on your terminal goes when nothing is unread. BeagleTerm never uses the
+  line as your terminal's name, even if your agent CLI titles its session from it, so nothing is
+  left to clear.
+- Ack what you handled in the same turn you handled it. Mail read and never acked stays in your
+  mailbox for the next read, and the sender's `message_status` never says it was handled.
+
 - It comes once per batch. If you do not read, you are not pinged again until new mail arrives;
   reading or acking re-arms it for whatever you left unread.
 - It is typed only when your terminal is idle — never while you are working, never at a question
@@ -146,7 +164,7 @@ So you do not need `--typed "check your mailbox"` to wake an idle agent: a mailb
     beaglectl msg reply m12 "done, see PR"  # to the sender, in the same thread
     beaglectl msg channel signal build-done # tmux wait-for channels: signal | wait | lock | unlock
     beaglectl msg peers [--agents]          # every process on every host the window reaches
-    beaglectl msg status m12 build3/m40     # queued | read (via recv, ack, hook, socket) | dropped | unknown
+    beaglectl msg status m12 buildhost3/m40     # queued | read (via recv, ack, hook, socket) | dropped | unknown
     beaglectl msg deliver --to <pid|processId|name|self|host/target> --from-label <tool> -- <text>
                                             # a tool's alert to an agent: mailbox, never typed
 

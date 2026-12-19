@@ -62,18 +62,30 @@ async function render(data: Record<string, unknown>, onOpen?: (p: string, l?: nu
 }
 
 describe('ChecksWidget', () => {
-  it('shows a failed build with its ring, counts and diagnostic, and opens file:line in the run directory', async () => {
-    checksStore.changed({ sessionManagerId: 'sm-a', run: failedBuild() });
+  it('shows a failed build as findings — counts and diagnostic, no alarm — and opens file:line in the run directory', async () => {
+    checksStore.changed({ sessionManagerId: 'sm-a', run: failedBuild({ outcome: { outcome: 'failed-verdict', cause: 'errors', alerts: false } }) });
     const onOpen = vi.fn();
     const el = await render({}, onOpen);
     const row = el.querySelector('[data-testid="check-row"]')!;
     expect(row.getAttribute('data-state')).toBe('failed');
-    expect(row.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
+    // The build ran and found errors in the code: a verdict, so the ring rests and nothing asks for attention.
+    expect(row.querySelector('.state-ring')?.getAttribute('data-state')).toBe('ready');
+    expect(row.getAttribute('data-tone')).toBe('finding');
     expect(el.querySelector('[data-testid="check-counts"]')?.textContent).toBe('1 error');
     const loc = el.querySelector<HTMLButtonElement>('[data-testid="check-diagnostic-location"]')!;
     expect(loc.textContent).toBe('Program.cs:3:9');
     loc.click();
     expect(onOpen).toHaveBeenCalledWith('/repo/app/Program.cs', 3);
+  });
+
+  it('a run the machinery failed (the daemon says it alerts) is the alarm: red counts, a ring that asks', async () => {
+    checksStore.changed({ sessionManagerId: 'sm-a', run: failedBuild({ kind: 'test', tool: 'testwalk', exitCode: 2,
+      counts: { errors: 0, warnings: 0, passed: 0, failed: 0, skipped: 0 }, diagnostics: [],
+      outcome: { outcome: 'infra-failed', cause: 'harness-unreadable', alerts: true } }) });
+    const el = await render({});
+    const row = el.querySelector('[data-testid="check-row"]')!;
+    expect(row.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
+    expect(row.getAttribute('data-tone')).toBe('alarm');
   });
 
   it('lists failed tests by name and reruns the recorded command', async () => {

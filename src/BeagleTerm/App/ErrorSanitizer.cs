@@ -66,6 +66,12 @@ internal static class ErrorSanitizer
         typeof(LocalDaemonHeldElsewhereException),
         // One fixed sentence: BeagleTerm is not running on this computer yet (the attach-only web host waits for it).
         typeof(LocalDaemonNotRunningException),
+        // Fixed sentences chosen by LocalServerUnavailableException.From: which part of starting this computer's
+        // session server failed and what to do. Only a pid and an exit code (integers) are interpolated.
+        typeof(LocalServerUnavailableException),
+        // One fixed sentence per TreeDownloadFailure, composed by the constructor from the reason
+        // and integers (a limit, a byte count). Never a host's output, never a path.
+        typeof(TreeDownloadException),
     };
 
     /// <summary>

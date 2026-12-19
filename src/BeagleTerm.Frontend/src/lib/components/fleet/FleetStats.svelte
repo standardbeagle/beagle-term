@@ -3,13 +3,15 @@
   /**
    * The Fleet panel's efficiency view: the fleet's builds, tests and CI per day — runs as bars, the p90
    * queue wait as a line — the daemon's trend verdict, and a row per host (runs a day, cpu-hours, median
-   * and p90 wait, how much of its cores tman's runs used). Asked of the daemon as `fleet:stats`, which
+   * and p90 wait, how much of its cores tman's runs used, how far its bookings overstate that, and its outcomes:
+   * fleet faults — the fleet's own failures — apart from verdicts, failing tests that are the work's result and a
+   * success for the fleet, drawn in a neutral colour). Asked of the daemon as `fleet:stats`, which
    * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
    */
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { FleetRunStats } from '$lib/types/fleet';
-  import { TREND_TEXT, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
+  import { TREND_TEXT, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
 
   interface Props {
     /** Days to show, ending today. */
@@ -86,7 +88,7 @@
     {/if}
     <table class="hosts" data-testid="fleet-stats-hosts">
       <thead>
-        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th>Failed</th></tr>
+        <tr><th>Host</th><th>Runs/day</th><th>CPU-h</th><th>p50</th><th>p90</th><th title="CPU used by tman's runs, of the host's cores">Used</th><th title="Booked core-hours over the CPU-hours that ran: how far bookings overstate use">Booked</th><th title="The fleet's own failures: queue timeouts, limits, lost runs, missing tools, a harness that could not judge, runs cancelled by the system. +N?: failures from before runs were classified, not split.">Fleet faults</th><th title="Failing tests, lint or builds: the work's result. The fleet did its job.">Verdicts</th><th title="Ended while still queued: moved, withdrawn or its caller gone.">Cancelled</th></tr>
       </thead>
       <tbody>
         {#each [...stats.hosts, stats.fleet] as h, i (i === stats.hosts.length ? "\u0000fleet" : h.host)}
@@ -97,7 +99,11 @@
             <td>{waitText(h.total.waitP50Seconds)}</td>
             <td>{waitText(h.total.waitP90Seconds)}</td>
             <td>{shareText(h.total.utilisation)}</td>
-            <td>{h.total.failures}</td>
+            <td>{ratioText(h.total.bookedOverUsedCores)}</td>
+            <td class="faults" class:has-faults={(h.total.fleetFaults ?? 0) > 0} data-testid="fleet-stats-faults"
+              title={causesText(h.total.infraCauses) || undefined}>{faultsText(h.total)}{#if h.total.infraFailureRate !== undefined}<span class="rate">{` (${shareText(h.total.infraFailureRate)})`}</span>{/if}</td>
+            <td class="verdicts">{h.total.verdicts ?? '–'}</td>
+            <td>{h.total.cancelled ?? 0}</td>
           </tr>
         {/each}
       </tbody>
@@ -135,4 +141,7 @@
   .hosts th { color: var(--fg-muted); font-weight: normal; }
   .total td { border-top: 1px solid var(--border-color); }
   .note { color: var(--fg-muted); margin: 4px 0; }
+  /* Only the fleet's own failures are a warning; verdicts are the work's result and stay neutral. */
+  .has-faults { color: var(--tx-warn, #d4a017); }
+  .rate, .verdicts { color: var(--fg-muted); }
 </style>

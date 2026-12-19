@@ -18,6 +18,11 @@ internal sealed class HostNotices
     internal const string ShutdownKey = "beagleterm.server.shutdown";
     internal const string UpgradedKey = "beagleterm.server.upgraded";
     internal const string BusyKeyPrefix = "beagleterm.server.busy.";
+    internal const string LeftoversReapedKey = "beagleterm.server.leftovers.reaped";
+    internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
+
+    internal const string ActReapLeftovers = "reap";
+    internal const string ActKeepLeftovers = "keep";
 
     internal const string ActNow = "now";
     internal const string ActIdle = "idle";
@@ -82,12 +87,24 @@ internal sealed class HostNotices
 
     /// <summary>
     /// At start: a plan lives only in its daemon's memory, so a shutdown notice a previous daemon left in the queue is
-    /// about a plan that is over.
+    /// about a plan that is over. So is every console prompt it posted: a prompt is its command's, and the command died
+    /// with that daemon — left in the queue, a phone would draw a prompt nobody can read back or answer.
     /// </summary>
     public void ClearStale()
     {
+        WithdrawStalePrompts();
         lock (_lock) if (_plan is not null) return;
         Withdraw(ShutdownKey);
+    }
+
+    private void WithdrawStalePrompts()
+    {
+        try
+        {
+            var ids = _store.List(Post.HostProjectKey, filter: p => p.InQueue && PromptIdOf(p) is not null).Select(p => p.Id).ToList();
+            if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
+        }
+        catch (Exception ex) { ServerLog.Log($"stale prompt notices were not withdrawn: {ex.GetType().Name}"); }
     }
 
     /// <summary>
@@ -125,9 +142,96 @@ internal sealed class HostNotices
         return true;
     }
 
+    internal const string PromptKeyPrefix = "beagleterm.server.prompt.";
+
+    /// <summary>
+    /// A console command has been waiting on a prompt (<see cref="ConsolePromptBroker.NoticeAfter"/>): said where every
+    /// device sees what waits on the user — a paired phone included. This post is the prompt's record in the shared
+    /// model: its key names the prompt (<see cref="PromptKeyPrefix"/> + id), the phone reads what is asked from the
+    /// daemon by that id (<c>sm.promptGet</c>) and answers it there (<c>sm.promptAnswer</c>), and whichever client
+    /// answers first takes it out of every queue (<see cref="PromptClosed"/>). The post names what is asked, never an
+    /// answer: an answer goes to the daemon's prompt, never into a post, so a secret is never stored or pushed.
+    /// </summary>
+    public void PromptWaiting(string promptId, string question)
+    {
+        var what = string.IsNullOrWhiteSpace(question) ? "for input" : $"“{Trim(question, 120)}”";
+        Write(PromptKeyPrefix + promptId, "info", "blocked", "PowerShell is waiting for input",
+            $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it here, or in the command's block on the desktop.",
+            []);
+    }
+
+    /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
+    internal static string? PromptIdOf(Post post) =>
+        IsOurs(post) && post.Key is { } key && key.StartsWith(PromptKeyPrefix, StringComparison.Ordinal)
+            ? key[PromptKeyPrefix.Length..] : null;
+
+    /// <summary>
+    /// The prompt ended: its notice is taken back. Answered or cancelled by the user, it is first resolved as
+    /// <c>answered</c> on the client they used (<paramref name="on"/>), so every client's record says where.
+    /// </summary>
+    public void PromptClosed(string promptId, ConsolePromptBroker.Outcome outcome = ConsolePromptBroker.Outcome.Stopped,
+        string? on = null)
+    {
+        var key = PromptKeyPrefix + promptId;
+        if (outcome is ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled)
+        {
+            try
+            {
+                using var _ = PostStore.ActAs(on);
+                var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+                if (ids.Count > 0) _store.Resolve(ids, "answered");
+            }
+            catch (Exception ex) { ServerLog.Log($"host notice {key} was not resolved: {ex.GetType().Name}"); }
+        }
+        Withdraw(key);
+    }
+
+    private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    /// <summary>What a button on the leftover-processes notice does (<see cref="ActReapLeftovers"/>, <see cref="ActKeepLeftovers"/>).</summary>
+    public Func<string, Task>? LeftoverChoice { get; set; }
+
+    /// <summary>
+    /// The daemon ended leftover processes of its own terminals' agents (<see cref="Leftovers.LeftoverWatch"/>): an outcome
+    /// to read, updated in place, never a question. <paramref name="lines"/> names each (pid, command, whose, why).
+    /// </summary>
+    public void LeftoversReaped(int total, long bytes, IReadOnlyList<string> lines)
+    {
+        if (total <= 0) return;
+        var mb = bytes / (1024.0 * 1024.0);
+        Write(LeftoversReapedKey, "info", "ambient", $"Cleaned up {total} leftover process{(total == 1 ? "" : "es")}",
+            $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that agents of its "
+            + "terminals left running after they ended (followers such as `tail -F` whose reader was gone). Latest:\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)), []);
+    }
+
+    /// <summary>
+    /// Leftovers the daemon will not end by itself: their owner ended, but they may have been meant to outlive it (a
+    /// server, a build), or the setting is report-only. The user decides: Clean up or Keep. Withdrawn when none are left.
+    /// </summary>
+    public void LeftoversFound(int count, IReadOnlyList<string> lines)
+    {
+        if (count <= 0) { Withdraw(LeftoversFoundKey); return; }
+        Write(LeftoversFoundKey, "warning", "decide", $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}",
+            $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
+            + "Clean up ends them (SIGTERM, then SIGKILL); Keep leaves them and stops asking.\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)),
+            [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
+    }
+
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {
+        if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is { } leftoverPress)
+        {
+            if (LeftoverChoice is { } decide)
+                _ = Task.Run(async () =>
+                {
+                    try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
+                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                });
+            return true;
+        }
         if (!IsOurs(post) || post.Key != ShutdownKey || post.Pressed is not { } pressed) return false;
         ShutdownNotice? plan;
         lock (_lock) plan = _plan;

@@ -85,6 +85,28 @@ describe('fleet host views', () => {
     expect(box.alerts).toEqual([{ kind: 'io', level: 'warning', reason: 'box-win: 0 C: queue 3.1' }]);
   });
 
+  it("carries the daemon's disk reading and alert onto the machine's row, unknown stays absent, and BeagleTerm's own volumes win", () => {
+    const snap = snapshot();
+    snap.machines[0].volumes = [{ mount: '/', totalMb: 479118, freeMb: 675, level: 'error' }];
+    snap.machines[0].alerts = [{ kind: 'disk', level: 'error', reason: '/ 675 MB free (0.1%)' }];
+    const box = hostViews(snap, [])[0];
+    expect(box.rows[0].volumes).toEqual([{ mount: '/', totalMb: 479118, freeMb: 675, level: 'error' }]);
+    expect(box.rows[0].alerts).toEqual([{ kind: 'disk', level: 'error', reason: '/ 675 MB free (0.1%)' }]);
+    expect(box.alerts).toEqual([{ kind: 'disk', level: 'error', reason: 'box: / 675 MB free (0.1%)' }]);
+    // box-win's disk was not read: no volume, no alert.
+    expect(box.rows[1].volumes).toBeUndefined();
+    expect(box.rows[1].alerts).toEqual([]);
+
+    // BeagleTerm measures the WSL row's volumes itself: its reading replaces the fleet's, and so does its verdict.
+    const measured: HostResourcesReply = { machines: [{ name: 'box', rows: [{ key: 'Ubuntu', label: 'Ubuntu', kind: 'wsl', thisComputer: true,
+      reading: { hostname: 'box', os: 'linux', wsl: 'Ubuntu', logicalCores: 12, memTotalMb: 48000, cpuCores: 5, memUsedMb: 12000, measuredAtMs: NOW, processes: [],
+        volumes: [{ mount: '/', totalMb: 479118, freeMb: 900, level: 'error' }],
+        alerts: [{ kind: 'disk', level: 'error', reason: '/ 900 MB free (0.2%)' }] } }] }] };
+    const merged = hostViews(snap, machineViews(measured)).find((v) => v.name === 'box')!;
+    expect(merged.rows[0].volumes?.[0].freeMb).toBe(900);
+    expect(merged.rows[0].alerts.filter((a) => a.kind === 'disk')).toEqual([{ kind: 'disk', level: 'error', reason: '/ 900 MB free (0.2%)' }]);
+  });
+
   it('without any inventory, this computer and its distro are still a pair', () => {
     const only = {
       rev: 1, at: NOW, instanceId: 'i', allocations: [], agents: [], hosts: [],

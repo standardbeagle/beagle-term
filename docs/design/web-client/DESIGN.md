@@ -7,10 +7,10 @@ Paths are relative to the repository root.
 - **Window not required:** a separate headless process, `BeagleTerm --serve`, started from Settings → Remote access or `beaglectl web start`, optionally at login.
 - **Typing:** agent terminals yes (compose box, quick answers, key bar). Plain shells only with a per-device "Full terminal" scope, off by default. A phone NEVER resizes or attaches a desktop PTY.
 - **Approvals:** an agent's own questions (`surface_ask`) with a tap. `UserConsent` (force:"user") cards need WebAuthn user verification (Face ID / fingerprint). Secrets and SSH credential prompts are never answerable from a phone.
-- **Device approval:** only in the local desktop window in v1.
+- **Device approval:** only in the user's desktop window, never from a device, a terminal or the CLI. A web host on a computer with no desktop window (a Linux server reached over SSH) is paired from the window that is attached to that computer's session server: "Window pairs it remotely" (2026-12-10; see "Pairing from another computer").
 - **Push content:** none by default ("An agent needs you"); opt-in to include the terminal name.
 - **Lifetimes:** a 12 h session cookie with silent re-signing; a device expires after 90 days unused.
-- **No spawning** of new agents or terminals from the phone in v1.
+- **Spawning from the phone:** v1 said none. Revised 2026-12-10 at the user's request: a phone may **start an agent (claude or agy) in a project**, on whichever host that project lives on, through that host's backlog — the session server's slot and priority rules decide when it starts ("Start now if there's room" = the front of the project's queue, "Add to queue" = its back). It needs a per-device **Start agents** scope, off by default and granted in Settings › Remote access. "New terminal here" (a plain shell) stays Full terminal's. Nothing else spawns from a phone.
 - **Auto-continue:** ON by default for resumes after a daemon restart or server replace. The "idle after a reconnect error" check is opt-in. Default text `continue`.
 
 ## Code facts the design rests on
@@ -48,7 +48,9 @@ Paths are relative to the repository root.
   - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
   - **approve:** `UserConsent` cards, with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
-  - **Never:** secrets, SSH credentials, `file.*`, settings, plugins, spawn, desktop shutdown, server replace, layout.
+  - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
+  - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it (see "Files"). Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
+  - **Never:** secrets, SSH credentials, any other `file.*` (listing, writing anywhere, reading without the files scope), settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
 - **Pairing:**
   1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
   2. The QR code is `https://<host>.ts.net:8443/pair#c=<code>`, so the code is in the fragment and never reaches logs.
@@ -68,9 +70,56 @@ Paths are relative to the repository root.
   - Sources: each host's processes plus `process.activity`, turn outcomes, surfaces, notices, host state, desktop names.
   - Sections in `buildInbox` order: Needs you / Done / Working, Stalled / Idle / Disconnected hosts.
   - Rows show the redacted prompt lines from `process.preview`.
-- **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Fit to width, pinch zoom and pan. Never resize, never attach.
-- **Key bar:** Esc, Tab, sticky Ctrl, arrows, Enter, ^C, PgUp/PgDn, plus quick answers read from a visible numbered menu.
-- **Compose box:** `msg:send` with typed + whenReady, i.e. `TypedMessageWhenReady` with confirmed submit. It shows queued, sent or not-submitted.
+- **Cards** (`card-identity.ts`, drawn by `CardHeader.svelte`): every terminal card, inbox row, question and consent
+  card leads with WHO it is, so two Claude sessions are told apart at a glance.
+  - **First line:** the project (the daemon's project name: the repository's, else its folder's) and its branch; a
+    terminal in no project leads with its folder label. Beside it, the agent's mark — the same faces the window's dock
+    cards draw (`dock-identity.ts`): Claude Code, Antigravity, Copilot, ACP agent, …, or "Shell".
+  - **Second line:** the agent's name, then the host (`hostLabelOf`), the desktop that shows it, and the name the user
+    gave it (Rename; a name that is only its command is not one).
+  - **Then** the state in the shared vocabulary (`activity-state.ts`, `StateRing`), how long, when it last wrote, and
+    what it is working on (its program's title) or last said.
+  - Two cards that would still read the same get ONE disambiguator, the first fact that differs: the tmux pane, else
+    when each started (to the minute, then the second), else `#1`/`#2` — never every field.
+  - Long names are shortened in the middle, keeping the tail that tells them apart; the full name is the tooltip.
+  - Accessible name: "project, agent, state" (plus the disambiguator).
+  - The facts are the daemon's (`process.listActivity`: `project {key, name, branch}`, `folder`, `pane`, `agent`); a
+    terminal a push introduced has its host listed again so its card gets them.
+- **Terminal view:** a `screen:watch` / `screen:unwatch` relay over `process.watch` (counted per device). `WatchScreen.svelte` draws rows as DOM. Never resize, never attach.
+  - **Wrapped by default** (2026-12-11, user request: "wrap the terminal lines by default"): the rows the desktop's emulator soft-wrapped are joined back into the line the program printed (the daemon names them: `wrapped` on the watch stream) and wrapped again at the phone's width at a readable size (`screen-layout.ts`). The PTY is never resized for it: the phone is one viewer of a terminal the desktop also shows, and resizing would reflow the desktop window. The cost: a program that positions its own output (a TUI's columns, Claude Code's box borders) loses that layout when wrapped, so the **Grid** toggle shows the exact cols×rows (fit to width, pinch zoom and pan), remembered per device, and the alternate screen (a full-screen program) is always the grid. A rule or box edge is clipped rather than wrapped into two.
+  - **Links, as the desktop terminal has them:** a printed web address (`link-scan.ts`) and an OSC 8 hyperlink (the run's `href`, which the daemon sends only for http(s)) open in the phone's browser; a file path with `:line[:col]` (`agent-path-links.ts`, the desktop's detector) opens a sheet to copy it or add it to the message. Links are found on the joined line, so one the terminal wrapped is one link.
+  - **One link menu with the desktop (`link-actions.ts`).** What a link offers is decided once, for both clients: the desktop's right-click menu (`LinkMenu.svelte`) and the phone's link sheet (`PathSheet.svelte`) render the same model and perform it. A path offers Download to this phone (through the Files sheet, so the `files` scope applies), Copy path and, where the phone may type, Add to message; an address offers Open in browser and Copy link. Pressing and holding a link opens its sheet; the **Links** button lists every link on screen, newest first.
+- **Key bar:** Esc, ^C, arrows, Tab, Enter, PgUp/PgDn, a Ctrl menu, plus quick answers read from a visible numbered menu.
+  One row that never scrolls sideways (`key-bar.ts`): as many 44px keys as the width takes, most useful first
+  (Esc, ^C, ↑, ↓, →, then Tab, ←, Ctrl, PgUp, PgDn — 2026-12-11, user: "right arrow is common with claude, ctrl on
+  its own is almost useless"), re-ranked by how often THIS device presses each (counts in localStorage, a clear lead
+  needed to move, read once per view), the rest behind ⋯ in a second row. Enter is pinned last and is never the key
+  left out. **Ctrl is a menu, not a modifier** (user: "turn ctrl into a menu with common key combinations and then a
+  full remaining alphabet"): the combinations people use, labelled (^C ^D ^R ^L ^Z ^A ^E ^U ^K ^W, and Claude Code's
+  ^O transcript, ^T task list, ^B background, ^G editor), re-ranked by use on this device, then every other letter
+  and `[ \ ] _`. One tap sends the byte and closes it. It opens inside the view above the key bar, so it stays in the
+  visual viewport with the keyboard up and never covers the compose box; Ctrl again, ✕ or Esc close it.
+- **Slash commands** (2026-12-11, user: "loading common / commands too is based"). An agent terminal's key bar has a
+  `/` key (after Ctrl) that opens a sheet of the commands its agent offers, with a filter box: the agent's common
+  built-ins first (a fixed table per agent — Claude Code, Codex, Antigravity, Gemini — read off each CLI as it
+  ships), then the commands and skills its files define ON THE TERMINAL'S HOST: `~/.claude/commands` and `skills`,
+  the project's `.claude/commands` and `skills` from the terminal's directory up, installed plugins as
+  `plugin:name`, Codex's `~/.codex/prompts`. The phone names the terminal only; the daemon's `agentcmd.list`
+  capability takes the agent it detected and the directory the terminal runs in, and returns names and one-line
+  frontmatter descriptions — never a file's body (bounded: 1500 files, 8 KB of head each, links not followed). It is
+  respond's (`screen:commands`, a reply to the asking socket only), read again each time the sheet opens. A tap puts
+  `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it like a message, Enter included.
+- **Drag to scroll the program** (2026-12-11, user: "see if you can drag scroll within claude code"). A one-finger
+  vertical drag on the screen sends what a mouse wheel over the desktop's xterm sends in the same program, read
+  from the modes the daemon reports on the watch (`input`: mouse tracking, its encoding, DECCKM; `drag-scroll.ts`):
+  mouse reporting on → wheel reports (button 64/65) at the finger's cell, in the program's encoding; the alternate
+  screen without mouse → Up/Down arrows (xterm's alternate scroll); the normal buffer → nothing, the drag pans.
+  Claude Code's fullscreen mode (`"tui": "fullscreen"`, 2.1.x) is the first case: alt screen, ?1000/1002/1003 +
+  SGR ?1006, and it scrolls its transcript on wheel reports. Its default mode draws in the normal buffer, whose
+  history is scrollback the watch does not carry. One notch per 24px of travel, a fling adds a few, sends are quiet
+  and coalesced. Taps, holds, sideways drags and pinches are left alone; a zoomed view pans first and notches at its
+  edge. The same gesture layer (`touch-scroll.ts`) serves the window's terminal on a touchscreen.
+- **Compose box:** `msg:send`, typed now (`interrupt`), with confirmed submit. It shows sent or not-submitted, never queued: a terminal is never queued by BeagleTerm, since a busy TUI (Claude Code mid-turn) queues a typed line itself. BeagleTerm's prompt queue is the `/acp` and `/claude` chats' only.
 - **Interaction model: a phone app, not a small desktop.**
   - **Layout:** a sticky bottom bar holds the main actions (Inbox, Terminals, Settings). Settings live in a drawer that slides in from the left. It opens from ☰ or from a swipe that starts just inside Android's back-gesture band, and never inside it (`edge-drawer.ts`). Details open in bottom sheets that close when dragged down (`BottomSheet.svelte`).
   - **Gestures:**
@@ -85,7 +134,7 @@ Paths are relative to the repository root.
     - An agent at its prompt gets the phone's quick replies through `msg:send`.
   - **Quick replies and dictation:** quick replies ("continue", "yes", "stop" by default) are set in the drawer and kept on the device (`mobile-settings.ts`). Compose boxes have a mic button wherever the Web Speech API exists (`speech.ts`). Dictated words go into the box for the user to send; they are never sent on their own.
   - **Project screen:** `ProjectScreen.svelte`'s Summary tab is the project view (#97) as cards (`ProjectSummary.svelte`): Timing, Agents, Resources, Tests & Builds, Features, Prompts. It asks the project's host while the tab shows; an agent row or a prompt's turn opens its terminal (docs/features/project-view.md, "Mobile").
-- **Agent chats** (ACP / Copilot / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
+- **Agent chats** (ACP / `/claude`) come later (W7). They need a read-only `*.peek`, and `pendingPermission` in `*.list`.
 
 ## Push (W6)
 - **Sender:** the web host, on needs-input, turn ended, surface asks and consent.
@@ -112,20 +161,20 @@ Paths are relative to the repository root.
 ## Auto-continue
 - **Hooks:**
   - `lib/stores/interruptions.svelte.ts` (auto-restart ~346-379, ~502; the marker Restart/Resume ~116-131) → `inline-pty-restart.ts` (`resumeInlinePty` ~114, `restartInlinePty` ~129); `utils/process-resume.ts` (`claude --continue`); `SessionServer/Osc7577.cs`, `ProgramResume.cs`.
-  - Recovered chats: `AcpChat.svelte` ~505-526 (`acp.create {resumeAgentSessionId}`), `CopilotChat.svelte` ~490 (`copilot.create {resumeSessionId}`), `ClaudeChat.svelte` ~162-184 (`--resume`).
+  - Recovered chats: `AcpChat.svelte` ~505-526 (`acp.create {resumeAgentSessionId}`), `ClaudeChat.svelte` ~162-184 (`--resume`).
 - **Detection,** in the daemon (`SessionServer/AutoContinue.cs`):
   - Was a turn open at the cut?
     - Terminal Claude Code: a `ClaudeTurnTail` classifier reads Claude's JSONL tail, with the containment of `Capabilities/ClaudeSessionDirectory.cs` (UUID only, bounded). It returns `open` (last is a user prompt or tool_result, or an unanswered tool_use), `ended` (end_turn), `ended-error` (isApiErrorMessage) or `user-interrupted`. The id comes from the resume argv or the OSC 7577 record; for `--continue`, the newest file in the encoded cwd. The persisted last activity transition is backup evidence.
-    - ACP / Copilot: the journal works out `cutMidTurn` on read-back and reports it on `*.list` / `*.attached`.
+    - ACP: the journal works out `cutMidTurn` on read-back and reports it on `*.list` / `*.attached`.
     - `/claude` pipes: no `result` after the last turnStart.
   - After the resume: idle (a non-generic verdict for an agent with prompt rules), quiet past `QuietBeforeIdle` plus a settle, NOT needs-input (never answer a trust prompt). For chats: the resume finished and no turn is running.
 - **Delivery:**
   - Terminals: the restart or resume spawn carries `autoContinue: {text, cut}` (forwarded like `respawnOf` at `App/Handlers/ProcessHandler.cs` ~263). The daemon waits on `ManagedProcess.NextActivityChange` up to 120 s, then writes with a new `InputPolicy.AutoContinue`: screen required, idle only, agent prompt required, no ownership check, `DraftRule.WaitThenSkip`, `EnterRetries 3`, `LogName "input.autoContinue"`.
-  - Chats: `acp.create` / `copilot.create {autoContinue}`, sent after the load succeeds.
+  - Chats: `acp.create {autoContinue}`, sent after the load succeeds.
 - **Guardrails:**
   - Once per cut: armed per (process, cut id = the dead daemon's instance id or the reconnect epoch); the record keeps `autoContinuedForCut`.
   - Only `open` or `ended-error` count.
-  - Disarmed by user input: a `userInputSeq` bumped in `UserDraft.ObserveUser`, plus any `acp.input` / `copilot.send` / typed message, plus the agent going working or needs-input on its own. A pending draft skips.
+  - Disarmed by user input: a `userInputSeq` bumped in `UserDraft.ObserveUser`, plus any `acp.input` / typed message, plus the agent going working or needs-input on its own. A pending draft skips.
   - Settings: global `agents.autoContinue {enabled, text}`, per agent kind, and a per-pane toggle. The GUI holds them and passes the result when it arms.
   - A visible daemon-owned pinned note on the terminal, with [Turn off for this agent]; a system entry in chat transcripts; `process.notify` reason `auto-continued`; not-submitted shown honestly.
   - A daemon-wide cap of 20 per 10 min.
@@ -172,6 +221,49 @@ Paths are relative to the repository root.
   `WindowDeclarationTests` fails on a hand-written `window = true` in the GUI backend.
 - **Static containment fix:** `PackagedResourceServer.ResolveStaticFile` compared case-insensitively on every
   platform. It now compares ordinally on Linux and refuses NUL and backslash.
+
+### Pairing from another computer
+
+The web host can run on a computer with no desktop window: a Linux server the user reaches over SSH, whose session
+server is the remote-mode one the window deployed there. Its pairing code came from Settings on its OWN computer
+(`web.sock`), and its approval card went to its LOCAL session server, which such a computer does not have. So a phone
+could not pair with it. User decision (2026-12-10): **the window pairs it remotely.**
+
+- **Home.** The web host's session server for devices is `HomeDaemon` (`src/BeagleTerm.Web/HomeDaemon.cs`): the
+  remote-mode one serving on this computer when there is one (its socket in the instance's runtime directory,
+  authenticated with the owner-only key beside it, exactly as `--attach` does) — it exists only because the user's
+  window deployed it, so that window is attached there — else the local session server as before (which the router
+  may start, as at log-in). Not "local first": a package that carries a session server makes the router start a local
+  one on a server, which no window ever attaches to. It is attach-only: it never starts, deploys or
+  replaces that daemon. The approval ask (`webdevice.ask`) and the consent relay go to home. Needed: without it, a
+  server's web host has nowhere to ask and every pairing failed `503 unavailable`. Not done: phone reads that name no
+  host still go to the local route (on such a server they reach its daemon as `host:<key>` instead).
+- **Registration.** Connected to home, the web host declares itself a REMOTE window and registers its origin
+  (`webhost.register`, the first `--allow-host` over https, else `http://127.0.0.1:<port>`). A registration goes with
+  its connection; a lost home is retried with backoff and registered again.
+- **The window asks through the daemon.** `webhost.list` and `webhost.call {id, op}` are for a LOCAL window only.
+  `op` is one of `code.create`, `devices.list`, `device.revoke`, `device.setScope`; the daemon hands it to the web host
+  as a `webhost.request {requestId, op, deviceId?, scope?, enabled?}` notification and returns its `webhost.reply`
+  (10 s, 8 at once, 64 KiB, only from the web host it was handed to). Settings → Remote access lists every attached
+  computer's web hosts (`remote:hostWebHosts`), shows a code and QR for one (`remote:hostPairCode`: the URL is built in
+  the window from the registered origin, checked on both sides, and a code of the right shape), and lists and revokes
+  its devices.
+- **Scopes from the window too.** A device paired through another computer's web host gets the same three checkboxes as
+  this computer's (Full terminal, Start agents, Approve: `remote:hostSetScope` → `webhost.call device.setScope
+  {deviceId, scope, enabled}`). That web host writes its own device row and gives the device's open sockets the new
+  scopes at once. Only those three scopes are settable (checked in the window, the daemon and the web host), and
+  `device.setScope` is not on web.sock: the web host takes it only as the window's relayed call
+  (`WebAuth.HandleWindowCallAsync`), because web.sock is reachable by every process of the user's on that computer,
+  agents included. Added 2026-12-11 so a phone paired with a server's web host can start agents.
+- **Approval does not move.** The card is raised by that computer's session server and is shown to the windows
+  attached to it as local windows: the desktop window is one on every host it connects to. `WebDeviceMessageHandler`
+  listens on every attached host's bridge (`HostBridges`, fed by `SmHandler.BridgeConnected`), tags each card with
+  its host, and sends the answer back to that host. `webdevice.answer` still needs a local window; nothing new answers it.
+- **Threat model, unchanged.** An agent on that server reaches the daemon with its terminal's token, so it is never a
+  window: it cannot list web hosts, get a code, change a device's scopes, or answer the card. A paired phone reaches it only as the web host's
+  remote window. Minting a code is not approving: the phone that uses it is still shown on the card with its
+  fingerprint. The limit is the one AGENTS.md states for every window claim: a same-uid process that reads the socket
+  key and connects without a token can claim to be a window, here as on a desktop computer.
 
 ### Lifetime: stop, install, update, log-in
 
@@ -246,17 +338,25 @@ Paths are relative to the repository root.
   clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
   out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
 - **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
-  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key.
-- **Compose** is `msg.send { typed, whenReady, device }`: `MessageRpcHandler` treats a window sender with no terminal
-  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) under the device guards
-  (`DeviceMessageWhenReady`), and refuses mailbox mode.
+  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key. It is asked **once per
+  terminal per signed-in session**, not per entry: the web host's hub records the grant when a device's typing frame
+  names a holder (`HeldTerminalGrants`, keyed by the session's id — a digest of its cookie — the route and the process
+  id), and marks that session's later typing into that terminal `typeWhileHeld` (stripping any the device sent);
+  `ScreenHandler` repeats a send refused ONLY as `held` naming the holder it was given, and the reply says
+  `typedWhileHeld` so the phone can say the window shows what it types. The grant is the web host's, not the phone's,
+  so a reload keeps it and nothing on the phone can forge it; it ends with the session's expiry, sign-out, the
+  device's revocation, any change of its scopes, or the terminal's exit. Every other device rule is judged again by
+  the daemon on the resend.
+- **Compose** is `msg.send { typed, interrupt, device }`: `MessageRpcHandler` treats a window sender with no terminal
+  behind it as a device, types the text raw (`Sender.AsUser`, no `[from …]` header) at once under the device guards
+  (`InputPolicy.DeviceMessage`: an unsent line at the computer refuses it), and refuses mailbox mode.
 - **Watches are per socket.** `DeviceSocketHub` follows a `screen:watch`'s correlation id to its reply, records the
   watch against that socket, sends its frames there alone, refuses a device's fifth, and unwatches on close. The
   daemon's per-connection cap is 64 for a window (one router relays every device).
 - **Rendering** is DOM rows (`WatchScreen.svelte`), styled through the CSSOM (the host's CSP forbids style
   attributes), fit to width with pinch zoom; quick answers come from the last numbered menu on screen (or a `[y/n]`
   on the cursor row) — `screen-model.ts`, pure and unit-tested.
-- **Deferred:** sticky Ctrl (the key bar has ^C only), the outcome of a queued compose after the reply (the screen
+- **Deferred:** the outcome of a queued compose after the reply (the screen
   shows it; no later push).
 - **Remote hosts** (#77's `host:<connection key>` routes) need nothing of their own: `ScreenHandler` routes through
   the shared registry like every read. Typing additionally requires the owning daemon to declare `input.device`
@@ -291,6 +391,36 @@ Paths are relative to the repository root.
 - **Deferred**: closing a notification when its item is answered elsewhere (needs a second push). (WebAuthn for
   consent cards landed afterwards; see Approvals below.)
 
+### Updates (the phone app keeps itself current)
+
+- **A build is the entry script's path** (`/assets/mobile-<hash>.js`, named by Vite from the entry bundle's content).
+  The page reads its own off its `<script type="module">`; the web host reads the one it serves off `mobile.html`
+  (`MobileBuild`, re-read when the file's stamp changes, so a deploy that swaps files under a running host is seen).
+  The host says it at `/m/version` (`{build, builtAt}`, `no-store` like every response) and as the first frame on
+  every device socket (`web:hello`). A host without `/m/version` (the dev server) is asked for its shell, and the same
+  path is read from it. Settings shows the page's build (hash and time) and, when they differ, the host's.
+- **When the page asks** (`app-update.ts`): every socket (re)connect — a deploy restarts the web host, so every deploy
+  is one — the hello itself, a return to the screen (at most every 10 s), every 15 min while on screen, and Refresh.
+  Each ask also runs `registration.update()`.
+- **When it moves: only when nothing can be lost.** At once when idle: no text in any field, no password field, no
+  picked file unsent, no hold (`update-holds.ts`: an upload, a WebAuthn sheet), and while on screen no text field
+  focused. Otherwise a dot on Refresh, and it moves when typing stops, a hold ends, or the page is hidden or shown. A
+  draft always wins. The list, the open terminal and the scroll position are kept across the reload. No prompt, no
+  modal: "Updated" shows for 8 s on the new page; a tap on it opens "What's new".
+- **No loops.** The reload records `{from, to}`. A page that comes back still on `from` while the host says `to` (a
+  stale cache between) waits 10 min before trying again by itself and shows "Update pending"; Refresh is never held
+  by that and reloads to a fresh URL (`?v=…`, removed from the address once loaded).
+- **What's new.** The Vite build writes `changelog.json` beside the pages (`src/changelog-build/changelog-gen.ts`): the
+  first-parent history, newest first, at most 200 entries of `{commit, date, title, pr}`. A merged PR is its title
+  (the merge commit body's first line) and number, a squash merge its subject; never a body, an author or a branch
+  name. Each bundle carries its own commit (`__BEAGLE_COMMIT__`). The phone remembers the commit it last ran; a launch
+  on another one records the move (`changelog.ts`, whichever way it happened), and a dot on Settings stays until the
+  user opens "What's new" — from the "Updated" chip or Settings › App version. The sheet lists the entries after the
+  old commit up to the new one, New and Fixes first, chores/tests/CI/docs folded under Other; an old commit not in
+  the list gives the latest 20 with a note. `verify-package.ps1` requires `wwwroot/changelog.json`.
+- **The worker never serves a page.** It has no `fetch` listener, so every navigation and bundle goes to the network;
+  it skips waiting on install, claims pages on activate, and empties CacheStorage of anything an older build left.
+
 ### Approvals (consent cards with WebAuthn)
 
 - **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`
@@ -316,3 +446,38 @@ Paths are relative to the repository root.
 - **Never:** secrets and SSH credential prompts are not consent cards — `secret:*` and `auth:*` stay off every scope,
   and the secret store needs the local window. Tests hold that an approve-scoped device with a valid assertion reaches
   neither.
+
+## Files (desktop and phone, one mechanism; added 2026-12-11)
+
+- **Attach a file to a terminal.** A file dropped or pasted into a terminal on the desktop (any file, not only an
+  image), or chosen with the phone's attach button (Files › Attach, a paste into the compose box, a drop on the view),
+  is written on the terminal's HOST — where the program in it runs and reads files — and its path is put at the
+  prompt. The daemon owns it (`PasteRpcHandler.Files`, `paste.fileBegin/Append/End/Abort`): in chunks of at most
+  192 KB (a phone frame is bounded at 256 KB, and no hop should hold a large file as one message), capped at
+  `FileRpcHandler.MaxFileBytes` (50 MB, declared at begin, each chunk at exactly the offset received so far), under
+  `<data>/pasted-files/<stamp>-<random>/<safe name>` (the name kept, reduced to letters, digits, `.`, `_`, `-`; 0700
+  parent), kept 7 days like pasted images, at most 16 open uploads, an idle one removed after 10 minutes. It answers
+  `{path, insert}`: `insert` is the path as that host's shells read it (bare, else single-quoted on Unix, double-quoted
+  on Windows), and the client types exactly that.
+- **One GUI relay** (`FileTransferHandler`, `files:uploadBegin/Chunk/End/Abort`, `files:download`), routed like every
+  read by `sessionManagerId` (a session manager's id on the desktop, a remote host's route id on the phone), and one
+  client module (`lib/utils/host-file-transfer.ts`) used by the desktop's `file-attach.ts` and the phone's
+  `file-transfer.svelte.ts`.
+- **Desktop.** A drop or paste of files on an inline terminal goes to that terminal's program (`pty-setup.ts`,
+  `InlinePtyTerminal`); a drop on the rest of the pane puts the paths in the console's command input. A drop that holds
+  a FOLDER is still copied into the session's directory (`transfer:uploadTree`): a page cannot read a folder. Drops on
+  a directory listing still copy into that directory. Download stays `transfer:download` (listing rows, the viewer).
+- **Phone.** The terminal view's Files sheet: Attach (types the path; with no typing allowed here it sends the file
+  and shows the path), and Save a file from the computer by its path as printed — the host resolves it
+  (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length,
+  capped: true}` — `capped` holds a sliced read to the same 50 MB as a whole one). `TerminalView.openFiles(path)` is the
+  hook a tapped path uses.
+- **Scope.** All of it is the per-device **files** scope ("Transfer files"), off until granted in Settings › Remote
+  access (`remote:setFiles`, and `remote:hostSetScope` for another computer's web host). Typing the path is the typing
+  scopes' (`screen:input` for an agent, `screen:inputAny` with Full terminal) and the daemon's device rules: never a
+  secret prompt, never beside an unsent line at the computer. When typing is refused the file is still on the host and
+  the sheet says where. The hub sends every `files:*` reply to the socket that asked (by correlation id, at most 8 in
+  flight per socket, forgotten after 2 minutes unanswered), never broadcast: another device without the scope never
+  sees a byte or a path.
+- **Deferred:** the Web Share Target (sharing a file INTO the installed app from another app) needs a POST endpoint
+  and the service worker to hand the file to a chosen terminal.

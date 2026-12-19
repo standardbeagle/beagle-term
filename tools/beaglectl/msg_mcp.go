@@ -48,7 +48,8 @@ func messagingMCPTools() []mcpTool {
 		},
 		{
 			Name: "message_send",
-			Description: "Send a message to another process. mode \"mailbox\" (the default) queues it on the daemon until " +
+			Description: "Send a message to another process - use it to ask, answer or hand off to another agent instead of typing into its terminal " +
+				"or asking the user to relay. mode \"mailbox\" (the default) queues it on the daemon until " +
 				"the recipient reads it with message_read: it never interrupts, waits out a busy recipient, and is the " +
 				"right choice for anything that runs beaglectl or these tools. mode \"typed\" types one line " +
 				"`[from %3 you | m12] text` into the recipient's terminal and presses Enter: use it only for a program " +

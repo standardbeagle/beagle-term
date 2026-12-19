@@ -291,6 +291,7 @@ const OVERUSE_STAGE: Record<string, string> = {
   asked: 'asked you',
   left: 'left to finish',
   raised: 'booking raised',
+  watching: 'left running, no agent to tell',
   cancelling: 'cancelling',
 };
 
@@ -312,7 +313,8 @@ export function overuseText(a: FleetAllocation): string {
   if (!o) return '';
   const parts = [`${coresText(o.measured)}/${coresText(o.booked)}c`];
   if (o.reasons?.includes('memory') && o.memMb !== undefined) parts.push(`${memText(o.memMb)}/${memText(o.bookedMemMb)}`);
-  const stage = OVERUSE_STAGE[o.stage] ?? o.stage;
+  // `auto`: BeagleTerm handled it without asking anyone (the daemon's AutoHandlingOf); the marker says so.
+  const stage = (OVERUSE_STAGE[o.stage] ?? o.stage) + (o.auto && o.stage === 'raised' ? ' automatically' : '');
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
 }
 
@@ -327,6 +329,7 @@ export function overuseTitle(a: FleetAllocation): string {
   if (o.ownerAddress ?? o.owner) lines.push(`agent ${o.ownerAddress ?? o.owner}${o.reply ? ` answered ${o.reply}` : ''}`);
   if (o.replyNote) lines.push(`"${o.replyNote}"`);
   if (o.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[o.escalated] ?? o.escalated}`);
+  if (o.auto) lines.push('handled without asking: nobody could be told and it is not severe');
   return lines.join('\n');
 }
 
@@ -558,6 +561,27 @@ export function waitText(seconds: number | undefined | null): string {
 /** 0.234 → "23%"; "–" when unknown. */
 export function shareText(v: number | undefined | null): string {
   return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`;
+}
+
+/**
+ * A day's fleet faults as the daemon split them: "3", or "3+5?" when it also holds failures from before runs were
+ * classified (failing tests and fleet faults together, which nothing can split now). An older daemon that sends no
+ * `fleetFaults` has only those. This draws the daemon's numbers; it decides nothing.
+ */
+export function faultsText(d: { failures: number; fleetFaults?: number; unclassifiedFailures?: number }): string {
+  const faults = d.fleetFaults ?? 0;
+  const unsplit = d.fleetFaults === undefined ? d.failures : (d.unclassifiedFailures ?? 0);
+  return unsplit > 0 ? `${faults}+${unsplit}?` : String(faults);
+}
+
+/** The daemon's infra causes as "queue-timeout 3, lost 1", largest first. */
+export function causesText(causes: Record<string, number> | undefined): string {
+  return Object.entries(causes ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
+}
+
+/** 2.14 → "2.1x" (booked over used); "–" when unknown. */
+export function ratioText(v: number | undefined | null): string {
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
 }
 
 export interface StatsChartBar {

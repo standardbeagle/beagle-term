@@ -37,7 +37,8 @@ function parseTiming(v: unknown): ProjectTiming {
 
 const COUNT_KEYS: Array<keyof ProjectCounts> = [
   'terminals', 'agents', 'agentsWorking', 'agentsNeedsInput', 'agentsIdle', 'agentsUnknown', 'unreadNotices',
-  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning'
+  'operationsRunning', 'operationsDone', 'operationsFailed', 'operationsCancelled', 'checksRunning',
+  'operationsWithFindings'
 ];
 
 function parseCounts(v: unknown): ProjectCounts {
@@ -270,18 +271,44 @@ export function agoText(at: number | null | undefined, now: number): string {
   return `${durationText(now - at)} ago`;
 }
 
+/** What the window holds of the daemons' shared post record (`notices` in posts.svelte.ts): the one source of read. */
+export interface SharedNoticeRead {
+  /** Whether the host's posts have been listed (and its post feed followed) by this window. */
+  listed(hostKey: string): boolean;
+  /** Unread notices in a project's queue, by the window's project key. */
+  unreadCount(windowKey: string): number;
+}
+
+/**
+ * A project's counts with its unread notices read from the shared post record, not from the summary. The summary's
+ * `unreadNotices` is the daemon's count at the moment it was asked (polled every few seconds); the post record is the
+ * same daemon fact followed live (`post:changed`), so a notice read in another window, on the phone, or here drops the
+ * project's count at once and agrees with the rail's and the queue's. Until every host of the project has been listed
+ * here the summary's number is all there is, and it is kept.
+ */
+export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 'parts'>, shared: SharedNoticeRead): ProjectCounts {
+  if (view.parts.length === 0 || !view.parts.every((p) => shared.listed(p.hostKey))) return view.counts;
+  return { ...view.counts, unreadNotices: shared.unreadCount(view.key) };
+}
+
 /** The compact badges of a mini row, in priority order: what needs you, then what runs, then what there is. */
 export interface CountBadge { id: string; text: string; label: string; tone: 'attention' | 'busy' | 'failed' | 'plain' }
 
 export function countBadges(c: ProjectCounts): CountBadge[] {
   const b: CountBadge[] = [];
-  if (c.agentsNeedsInput > 0) b.push({ id: 'waiting', text: `${c.agentsNeedsInput}?`, label: `${c.agentsNeedsInput} waiting for you`, tone: 'attention' });
+  const needs = `${c.agentsNeedsInput} need${c.agentsNeedsInput === 1 ? 's' : ''} you`;
+  if (c.agentsNeedsInput > 0) b.push({ id: 'waiting', text: needs, label: needs, tone: 'attention' });
   if (c.unreadNotices > 0) b.push({ id: 'notices', text: `✉${c.unreadNotices}`, label: `${c.unreadNotices} unread notice${c.unreadNotices === 1 ? '' : 's'}`, tone: 'attention' });
-  if (c.agents > 0) b.push({ id: 'agents', text: `${c.agentsWorking}/${c.agents}A`, label: `${c.agentsWorking} of ${c.agents} agent${c.agents === 1 ? '' : 's'} working`, tone: c.agentsWorking > 0 ? 'busy' : 'plain' });
+  // Words, not `1/1A 1T` (core-state UI, Decision 7): how many agents; the breakdown is the tooltip.
+  if (c.agents > 0) b.push({ id: 'agents', text: `${c.agents} agent${c.agents === 1 ? '' : 's'}`, label: `${c.agentsWorking} of ${c.agents} agent${c.agents === 1 ? '' : 's'} working · ${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: c.agentsWorking > 0 ? 'busy' : 'plain' });
   const running = c.operationsRunning + c.checksRunning;
   if (running > 0) b.push({ id: 'running', text: `▶${running}`, label: `${running} check${running === 1 ? '' : 's'} or operation${running === 1 ? '' : 's'} running`, tone: 'busy' });
+  // Failed is the machinery's fault only (the daemon's outcome); an operation that ran and reported failing tests
+  // delivered its result, so it is a finding in a plain tone, never the red failed badge.
   if (c.operationsFailed > 0) b.push({ id: 'failed', text: `✕${c.operationsFailed}`, label: `${c.operationsFailed} operation${c.operationsFailed === 1 ? '' : 's'} failed`, tone: 'failed' });
-  b.push({ id: 'terminals', text: `${c.terminals}T`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
+  if (c.operationsWithFindings > 0) b.push({ id: 'findings', text: `◆${c.operationsWithFindings}`, label: `${c.operationsWithFindings} operation${c.operationsWithFindings === 1 ? '' : 's'} reported findings`, tone: 'plain' });
+  // The terminal count only when there are no agents to name (then it is the one count left to say).
+  if (c.agents === 0 && c.terminals > 0) b.push({ id: 'terminals', text: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
   return b;
 }
 

@@ -14,7 +14,7 @@
    * decision. A host from before posts keeps the old placement (`legacy`).
    */
   import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive, isInterview } from '$lib/stores/interview-popup.svelte';
   import SurfaceCard from './SurfaceCard.svelte';
   import InterviewChip from './interview/InterviewChip.svelte';
   import PostMarker from '../posts/PostMarker.svelte';
@@ -34,7 +34,7 @@
   // Posts go to the column; what remains here is live displays (and an old host's questions).
   const mine = $derived(all.filter((s) => surfaceRoute(s) !== 'post'));
   const markerOwners = $derived([processId, ...owners]);
-  const interviews = $derived(mine.filter(isInterview));
+  const interviews = $derived(mine.filter(interviewIsLive));
   const rest = $derived(mine.filter((s) => !isInterview(s) && s.review?.state !== 'submitted'));
   const pinned = $derived(rest.filter((s) => s.placement === 'pinned'));
   const panels = $derived(rest.filter((s) => s.placement === 'panel'));
@@ -85,6 +85,8 @@
     border-bottom: 1px solid var(--border-color);
     max-height: 50vh;
     overflow: auto;
+    /* A wheel that reaches the end of the strip stays here; it never scrolls the transcript under it. */
+    overscroll-behavior: contain;
     min-width: 0;
   }
 </style>

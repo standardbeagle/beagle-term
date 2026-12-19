@@ -43,6 +43,27 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     // ---- console timeline ----
 
     /// <summary>
+    /// A CLI command's place in the CLI's order (docs/features/cli.md) rides its Command entry, and survives a
+    /// restart: the list is sorted by it on every machine, so a recovered timeline must keep it.
+    /// </summary>
+    [Fact]
+    public async Task Console_CliOrderOnACommand_SurvivesARestart()
+    {
+        var first = new ConsoleProcess("sm-cli");
+        await first.BindPersistenceAsync(_store, "cli", Header("d-1"));
+        first.AppendCommand("uname -a", "x1", consoleSeq: 7, acceptId: "a-7");
+        first.AppendCommand("ls", "x2");
+        await _store.FlushAsync();
+
+        var second = new ConsoleProcess("sm-cli-2");
+        await second.BindPersistenceAsync(_store, "cli", Header("d-2"));
+        var commands = second.GetHistory().Where(e => e.Kind == HistoryEntryKind.Command).ToList();
+        Assert.Equal(7, commands.Single(e => e.ExecutionId == "x1").ConsoleSeq);
+        Assert.Equal("a-7", commands.Single(e => e.ExecutionId == "x1").AcceptId);
+        Assert.Null(commands.Single(e => e.ExecutionId == "x2").ConsoleSeq);
+    }
+
+    /// <summary>
     /// A seed took the newest 10,000 lines of the file whatever their size, so a reconnect
     /// could put far more in memory than the live timeline would ever have held. It now takes the
     /// newest entries that fit the byte budget as well.
@@ -516,7 +537,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
+    [InlineData("ai")]
     public async Task Journal_UnreadableTranscript_IsSkipped_LeftOnDisk_AndRecoveredOnRetry(string kind)
     {
         _store.Begin(kind, "readable", Header("d-1"));
@@ -580,12 +601,12 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Fact]
     public void Journal_RecoveredSession_ReplaysItsTranscriptOnAttach()
     {
-        var before = new AgentSessionJournal("copilot", _store);
+        var before = new AgentSessionJournal("ai", _store);
         before.Register("s1", "client-a", "gpt", null);
         before.RecordAndResolveOwner("s1", "first");
         before.RecordAndResolveOwner("s1", "second");
 
-        var after = new AgentSessionJournal("copilot", _store);
+        var after = new AgentSessionJournal("ai", _store);
         after.RecoverFromStore();
 
         var entry = after.Attach("s1", "client-b");
@@ -633,7 +654,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     /// </summary>
     [Theory]
     [InlineData("acp")]
-    [InlineData("copilot")]
+    [InlineData("ai")]
     public async Task Journal_ExitedSweep_KeepsTheTranscript_AndTheChatComesBackRecovered(string kind)
     {
         var journal = new AgentSessionJournal(kind, _store);
@@ -985,7 +1006,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Fact]
     public void Journal_WithoutAStore_AnExitedChatKeepsNothing()
     {
-        var journal = new AgentSessionJournal("copilot");
+        var journal = new AgentSessionJournal("ai");
         journal.Register("gone-1", "client-a", null, null);
         journal.MarkExited("gone-1");
         Assert.False(journal.List().Single().TranscriptKept);

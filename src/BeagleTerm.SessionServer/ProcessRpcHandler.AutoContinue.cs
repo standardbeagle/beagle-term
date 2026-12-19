@@ -63,8 +63,21 @@ internal sealed partial class ProcessRpcHandler
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf) =>
-        continueOf is null ? null : Ledger?.Take(continueOf);
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false) =>
+        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf), autoContinueOff);
+
+    /// <summary>
+    /// The user's setting (<c>process.spawn {autoContinue: false}</c>) applied to a taken record: it is still this
+    /// restart's — a claude in a shell is still resumed — but nothing is typed or sent to continue it.
+    /// </summary>
+    internal static Shutdown.LedgerDecision? WithholdWhenOff(Shutdown.LedgerDecision? decision, bool autoContinueOff) =>
+        autoContinueOff && decision is { Continue: true }
+            ? decision with { Continue = false, Why = "auto-continue is off for this window" }
+            : decision;
+
+    /// <summary>The spawn's <c>autoContinue: false</c>: the user turned auto-continue off.</summary>
+    internal static bool AutoContinueOff(JsonRpcRequest request) =>
+        request.GetParam("autoContinue") is { ValueKind: JsonValueKind.False };
 
     /// <summary>The <c>continue</c> a spawn's reply carries for a pipes chat its window must continue; null otherwise.</summary>
     internal static object? ContinueFor(Shutdown.LedgerDecision? decision, bool usePty) =>
@@ -82,14 +95,16 @@ internal sealed partial class ProcessRpcHandler
     {
         if (continueOf is not null && taken is { } decision)
         {
-            var spawnedClaude = ClaudeResumeArgv.IsClaude(managed.Model.Command);
+            // Spawned AS the agent: it is the agent, nothing to type into a shell.
+            var spawnedClaude = ClaudeResumeArgv.IsClaude(managed.Model.Command)
+                || (decision.Agent is { } recorded && ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == recorded);
             if (decision.ShellResume is { Count: > 0 } resume && managed.HasScreen && !spawnedClaude)
             {
                 _ = ResumeAgentInShellAsync(managed, decision, resume);
                 return;
             }
-            if (decision.Agent == "claude" && decision.ShellResumeWhy is { } why && !spawnedClaude)
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its claude could not be resumed ({why})");
+            if (decision.Agent is "claude" or "agy" && decision.ShellResumeWhy is { } why && !spawnedClaude)
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its {decision.Agent} could not be resumed ({why})");
             if (!decision.Continue)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) not armed: {decision.Why}");
@@ -116,13 +131,14 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     private async Task ResumeAgentInShellAsync(ManagedProcess managed, Shutdown.LedgerDecision decision, IReadOnlyList<string> resume)
     {
+        var agent = decision.Agent ?? "claude";
         try
         {
             var line = Shutdown.ShellAgentResume.CommandLine(resume, managed.Model.Command);
             var ready = await Shutdown.ShellAgentResume.WaitUntilReadyAsync(managed.Preview, () => managed.IsRunning).ConfigureAwait(false);
             if (!ready)
             {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its claude could be resumed");
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its {agent} could be resumed");
                 return;
             }
             // Through the one writer: its guards (a screen, the user's unsent text) apply to this line too.
@@ -130,10 +146,10 @@ internal sealed partial class ProcessRpcHandler
                 caller: null, CancellationToken.None).ConfigureAwait(false);
             if (!outcome.Written)
             {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its claude was not resumed: {outcome.Reason}");
+                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its {agent} was not resumed: {outcome.Reason}");
                 return;
             }
-            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its claude in the shell");
+            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its {agent} in the shell");
             if (!decision.Continue)
             {
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}) not armed: {decision.Why}");
@@ -144,14 +160,14 @@ internal sealed partial class ProcessRpcHandler
             {
                 if (!managed.IsRunning) return;
                 var verdict = managed.CurrentActivity(DateTime.UtcNow);
-                if (managed.DetectedAgent == "claude" && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
+                if (managed.DetectedAgent == agent && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
                 await Task.Delay(500).ConfigureAwait(false);
             }
             ArmFromLedger(managed, decision);
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"autoContinue: {managed.Id}: resuming its claude in the shell failed: {ex.GetType().Name}");
+            ServerLog.Log($"autoContinue: {managed.Id}: resuming its {decision.Agent ?? "agent"} in the shell failed: {ex.GetType().Name}");
         }
     }
 

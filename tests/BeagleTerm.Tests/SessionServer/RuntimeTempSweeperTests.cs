@@ -358,7 +358,26 @@ public class DaemonLaunchEnvironmentTests
 /// </summary>
 public class RuntimeTempSweeperLinuxTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-sweep-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = Path.Combine(FixtureRoot(Path.GetTempPath()), "beagle-sweep-" + Guid.NewGuid().ToString("N")[..8]);
+
+    // A Unix socket's address is sun_path: 108 bytes including the NUL, and bind() fails past it
+    // rather than truncating. The sockets below are named like the runtime's
+    // (dotnet-diagnostic-<pid>-<start ticks>-socket, at most 53 bytes), so under a nested TMPDIR
+    // (fleet-run's, a CI runner's) a fixture directory in the temp directory cannot hold them, and
+    // the test failed at its first Socket() for a reason that had nothing to do with the sweeper.
+    // The sweeper itself never binds: statx and unlink take a path up to PATH_MAX, which
+    // RealHost_SweepsADirectoryLongerThanSunPath proves with a FIFO. So the fixture's ROOT goes
+    // where a socket fits: the temp directory when it does, else /tmp — the runtime's own
+    // default temp directory, which is what the sweeper sweeps when TMPDIR is unset.
+    internal const int SunPathBytes = 108;
+    internal const int LongestSocketName = 64;
+    private const string FallbackRoot = "/tmp";
+
+    internal static string FixtureRoot(string temp)
+    {
+        var dir = Path.Combine(temp, "beagle-sweep-01234567");
+        return System.Text.Encoding.UTF8.GetByteCount(dir) + 1 + LongestSocketName < SunPathBytes ? temp : FallbackRoot;
+    }
 
     public RuntimeTempSweeperLinuxTests()
     {
@@ -457,6 +476,58 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
         {
             try { alive.Kill(); alive.WaitForExit(10_000); } catch { /* already gone */ }
         }
+    }
+
+    [Fact]
+    public void FixtureRoot_HoldsTheLongestSocketName_HoweverLongTheTempDirectoryIs()
+    {
+        var nested = "/tmp/fr.Ab12Cd/t/" + new string('n', 120);
+        Assert.Equal("/tmp", FixtureRoot(nested));
+        Assert.Equal("/tmp/fr.Ab12Cd/t", FixtureRoot("/tmp/fr.Ab12Cd/t"));
+        foreach (var temp in new[] { nested, "/tmp/fr.Ab12Cd/t", "/tmp" })
+        {
+            var socket = Path.Combine(FixtureRoot(temp), "beagle-sweep-01234567", new string('s', LongestSocketName));
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(socket) < SunPathBytes, socket);
+        }
+        // The longest name this class binds: a 7-digit pid (pid_max is 2^22) and a 20-digit key.
+        Assert.True($"dotnet-diagnostic-{4194304}-{ulong.MaxValue}-socket".Length <= LongestSocketName);
+    }
+
+    /// <summary>
+    /// The sweeper does not share the fixture's limit: it never binds, and <c>statx</c> / <c>unlink</c>
+    /// take any path up to PATH_MAX. A directory longer than sun_path (which a nested TMPDIR is) is
+    /// swept like any other — with a FIFO, the endpoint kind that can be made at any path length.
+    /// </summary>
+    [SkippableFact]
+    public void RealHost_SweepsADirectoryLongerThanSunPath()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "statx and /proc are Linux; the rules are covered by RuntimeTempSweeperTests");
+
+        var deep = Path.Combine(_dir, new string('d', 60), new string('e', 60));
+        Directory.CreateDirectory(deep);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(deep) > SunPathBytes);
+
+        var host = new LinuxRuntimeTempHost();
+        var dead = StartSleeper();
+        var deadPid = dead.Id;
+        dead.Kill();
+        Assert.True(dead.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
+        dead.Dispose();
+        Assert.False(host.ReadProcessStart(deadPid).Exists);
+
+        var self = host.ReadProcessStart(Environment.ProcessId);
+        var stale = Path.Combine(deep, $"clr-debug-pipe-{deadPid}-1-out");
+        var own = Path.Combine(deep, $"clr-debug-pipe-{Environment.ProcessId}-{self.StartTicks}-in");
+        Assert.Equal(0, mkfifo(stale, 0x180));
+        Assert.Equal(0, mkfifo(own, 0x180));
+        Assert.Equal(RuntimeTempFileType.Fifo, host.Stat(stale)!.Value.Type);
+
+        var result = RuntimeTempSweeper.Sweep(deep, host, Environment.ProcessId);
+
+        Assert.False(Path.Exists(stale));
+        Assert.True(Path.Exists(own));
+        Assert.Equal(1, result.Removed);
+        Assert.Equal(0, result.FailedDeletes);
     }
 
     [SkippableFact]

@@ -6,8 +6,8 @@
  * one with no message — can be opened and typed into. A project the host knows (`project:list`) with no live terminal
  * is listed too, offering "New terminal here".
  */
-import { ACTIVITY_STATE_LABEL, STALL_AFTER_MS, type ActivityState } from '$lib/utils/activity-state';
-import { LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
+import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
+import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
 
 /** A project a host's daemon knows (`project:list`), as the phone holds it. */
 export interface HostProject {
@@ -71,12 +71,11 @@ export const IDLE_PROJECT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const ORDER: Record<ActivityState, number> = { 'needs-input': 0, stalled: 1, working: 2, ready: 3, disconnected: 4 };
 
 /** A terminal's state in the shared vocabulary. */
-export function cardState(a: TerminalActivity, now: number, reachable = true): ActivityState {
+export function cardState(a: TerminalActivity, _now: number, reachable = true): ActivityState {
   if (!reachable) return 'disconnected';
   if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked')) return 'needs-input';
   if (a.state === 'working') {
-    const silent = !a.background && a.lastOutputAt !== null && now - a.lastOutputAt > STALL_AFTER_MS;
-    return silent ? 'stalled' : 'working';
+    return isQuiet(a) ? 'stalled' : 'working';
   }
   return 'ready';
 }
@@ -98,7 +97,8 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
     activity: a,
     state,
     label: cardLabel(a, state),
-    name: a.title ?? placeName ?? (a.agent || !a.program ? terminalName(a) : a.program),
+    // The daemon's name for it first (docs/design/terminal-names.md): the name the window shows too.
+    name: a.name ?? a.title ?? placeName ?? (a.agent || !a.program ? terminalName(a) : a.program),
     line: line?.trim() ? line.trim() : null,
     since: a.outcome && state !== 'working' && state !== 'stalled' ? a.outcome.at : a.since
   };

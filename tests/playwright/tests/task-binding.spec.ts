@@ -1,5 +1,6 @@
 import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import {
+  answerShutdown,
   addDesktop,
   closeAllSessions,
   resetAppState,
@@ -7,10 +8,11 @@ import {
   desktopSidebar,
   getDefaultWslDistro,
   checkWslSessionServer,
+  checkWslFixture,
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop, statusMenu} from '../fixtures';
+  unfoldActiveDesktop, statusMenu, foregroundHostLabel } from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
@@ -144,7 +146,7 @@ async function addProcess(page: Page, uri: string, hostLabel: string): Promise<v
   await expect(entry, `${uri} is not among the listed connections`).toBeVisible({ timeout: 30_000 });
   await entry.click();
   await expect(processTabs(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
-  await expect(page.locator('.status-bar .connection-indicator .connection-label')).toContainText(hostLabel, { timeout: 150_000 });
+  await expect(foregroundHostLabel(page)).toContainText(hostLabel, { timeout: 150_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 150_000 });
 }
 
@@ -190,6 +192,7 @@ test.describe('task binding across hosts', () => {
   let context: BrowserContext;
   let page: Page;
   let distro = '';
+  let wslDown = false;
   let desktopId = '';
   let pids = { local: '', wsl: '' };
   const LOCAL_MARK = `TASKMARK-local-${Date.now()}`;
@@ -197,6 +200,12 @@ test.describe('task binding across hosts', () => {
 
   test.beforeAll(async ({ browser }: { browser: Browser }) => {
     distro = (await getDefaultWslDistro()) ?? '';
+    // A registered distro that does not answer (the WSL service timing out, as it does for a session with
+    // no desktop) is an absent fixture: skip, saying so, rather than fail on a connect that cannot land.
+    if (distro && !(await checkWslFixture())) {
+      wslDown = true;
+      return;
+    }
     if (!distro || !(await checkWslSessionServer())) return;
     test.setTimeout(420_000);
 
@@ -241,6 +250,7 @@ test.describe('task binding across hosts', () => {
 
   test.beforeEach(() => {
     test.skip(!distro, 'WSL is not available on this machine');
+    test.skip(wslDown, `WSL distro ${distro} does not answer (wsl -d ${distro} which pwsh failed)`);
     test.skip(!pids.wsl, `no WSL session server payload to deploy to ${distro}`);
     test.setTimeout(360_000);
   });
@@ -364,5 +374,6 @@ async function desktopStoreShutdown(page: Page, desktopId: string): Promise<void
   await tab.locator('.tab-close').click({ force: true, timeout: 5_000 });
   const item = desktopSidebar(page).locator('.detached-list .detached-item').filter({ hasText: name }).first();
   await item.locator('.detached-action.shutdown').click({ timeout: 10_000 });
+  await answerShutdown(page);
   await expect(item).toHaveCount(0, { timeout: 15_000 });
 }

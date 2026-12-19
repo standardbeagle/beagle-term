@@ -199,7 +199,12 @@ switch (cmd) {
       fs.writeFileSync(endedFile, JSON.stringify([...ended]));
       process.exit(0);
     }
-    process.stderr.write(`tman: no run or hold ${id}\n`);
+    // as tman does: release of an ended hold exits 1; kill of a run that is not live says so and exits 3
+    if (cmd === 'kill') {
+      process.stdout.write('no matching live runs\n');
+      process.exit(3);
+    }
+    process.stderr.write(`tman: no live hold '${id}'\n`);
     process.exit(1);
     break;
   }

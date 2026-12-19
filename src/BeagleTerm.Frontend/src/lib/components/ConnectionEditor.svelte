@@ -14,15 +14,22 @@
 
   interface Props {
     onClose: () => void;
+    /**
+     * Start on a NEW profile filled in from this (the picker's "Save as profile…" for a host typed
+     * into its Host box). Nothing is saved until Save is pressed.
+     */
+    draft?: Partial<ConnectionProfile> | null;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, draft = null }: Props = $props();
 
   let selectedId = $state<string | null>(null);
   let formDirty = $state(false);
   let deleteConfirmId = $state<string | null>(null);
   let testResult = $state<{ ok: boolean; message: string } | null>(null);
   let wslDistros = $state<string[]>([]);
+  /** Why detection found nothing usable ("WSL isn't responding — …"); null when WSL answered. */
+  let wslMessage = $state<string | null>(null);
   let detectingWsl = $state(false);
   /** A save or delete is out; the form stays as typed until it is answered. */
   let saving = $state(false);
@@ -110,6 +117,17 @@
    * can only fail.
    */
   const isImported = $derived(!!selectedProfile?.sshConfigHost);
+
+  // "Always show": the profile's host stays in the rail whatever is open or connected (profile:pin).
+  let pinning = $state(false);
+  let pinError = $state<string | null>(null);
+  async function togglePin(id: string, alwaysShow: boolean) {
+    pinning = true;
+    pinError = null;
+    const outcome = await sessionStore.setAlwaysShow(id, alwaysShow);
+    pinning = false;
+    if (!outcome.ok && outcome.error.code !== 'aborted') pinError = outcome.error.message;
+  }
 
   /** The kinds the Kind select offers: an existing profile keeps showing its own kind. */
   const kindChoices = $derived(
@@ -363,7 +381,9 @@
   async function handleDetectWsl() {
     detectingWsl = true;
     try {
-      wslDistros = await sessionStore.detectWslDistros();
+      const found = await sessionStore.detectWsl();
+      wslDistros = found.distros;
+      wslMessage = found.message;
     } finally {
       detectingWsl = false;
     }
@@ -376,8 +396,23 @@
     }
   }
 
+  function loadDraft(d: Partial<ConnectionProfile>) {
+    handleAddNew();
+    formName = d.name ?? '';
+    formKind = d.transportKind ?? 'ssh';
+    formHostname = d.hostname ?? '';
+    formPort = d.port ?? 22;
+    formUsername = d.username ?? '';
+    formAuthMethod = d.authMethod ?? 'agent';
+    formDistro = d.distro ?? '';
+    // Unsaved: Save is enabled and Cancel goes back to an empty form.
+    formDirty = true;
+  }
+
   onMount(() => {
-    if (sessionStore.profiles.length > 0) {
+    if (draft) {
+      loadDraft(draft);
+    } else if (sessionStore.profiles.length > 0) {
       selectProfile(sessionStore.profiles[0].id);
     }
     return () => lifetime.abort();
@@ -668,6 +703,9 @@
 
           {#if formKind === 'wsl'}
             <label class="form-label" for="ce-distro">Distro</label>
+            {#if wslMessage}
+              <div class="form-hint form-hint--warn" data-testid="wsl-detect-message">{wslMessage}</div>
+            {/if}
             {#if wslDistros.length > 0}
               <select id="ce-distro" class="form-input" bind:value={formDistro} onchange={markDirty}>
                 <option value="">Select distro...</option>
@@ -732,6 +770,21 @@
           />
         </fieldset>
 
+        {#if selectedProfile?.connectionKey}
+          <!-- Its own act, saved at once and outside the form: pinning is the user's choice for any
+               profile, an imported one included, and is not part of an edit. -->
+          <label class="form-check pin-check" data-testid="profile-always-show">
+            <input
+              type="checkbox"
+              checked={!!selectedProfile.alwaysShow}
+              disabled={pinning}
+              onchange={(e) => void togglePin(selectedProfile.id, (e.currentTarget as HTMLInputElement).checked)}
+            />
+            Always show in the sidebar, connected or not
+          </label>
+          {#if pinError}<div class="form-hint--warn" role="alert">{pinError}</div>{/if}
+        {/if}
+
         {#if testResult}
           <div
             class="test-result"
@@ -777,6 +830,12 @@
 </div>
 
 <style>
+  .form-hint--warn {
+    font-size: 0.85em;
+    color: var(--warning, #d97706);
+    margin: 2px 0 4px;
+  }
+
   .overlay {
     position: fixed;
     inset: 0;
@@ -1109,6 +1168,10 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
+  }
+
+  .pin-check {
+    margin: 10px 0 2px;
   }
 
   .form-check.insecure {

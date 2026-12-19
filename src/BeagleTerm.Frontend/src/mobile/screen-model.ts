@@ -11,6 +11,7 @@
  * the key bar sends. What they are allowed to reach is the session server's decision, not this module's.
  */
 import type { PreviewRun } from '$lib/utils/preview-style';
+import { parseInputModes, type InputModes } from './drag-scroll';
 
 export interface WatchCursor {
   row: number;
@@ -25,9 +26,19 @@ export interface ScreenState {
   lines: string[];
   /** Per row, its styled runs; null for a row that came without them. */
   runs: (PreviewRun[] | null)[];
+  /**
+   * Per row, whether it CONTINUES the row above (the terminal soft-wrapped a long line there). From the daemon's
+   * emulator; all false from a daemon too old to say, which only means each row wraps on its own on the phone.
+   */
+  wrapped: boolean[];
   cursor: WatchCursor;
   alt: boolean;
-  /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`), once it has said one. */
+  /**
+   * The program's input modes (mouse reporting, its encoding, DECCKM): what a drag on the screen turns into
+   * (`drag-scroll.ts`). Null from a daemon too old to send them — then a drag sends nothing.
+   */
+  input: InputModes | null;
+  /** The daemon's activity state (`needs-input`, `working`, `idle`, `unknown`, `suspended`), once it has said one. */
   state: string | null;
   exited: boolean;
   exitCode: number | null;
@@ -73,13 +84,22 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
       const given = raw.lines as unknown[];
       const lines = Array.from({ length: rows }, (_, i) => (typeof given[i] === 'string' ? (given[i] as string) : ''));
       const runList = Array.isArray(raw.runs) ? raw.runs : [];
+      const wrapped = lines.map(() => false);
+      if (Array.isArray(raw.wrapped)) {
+        for (const r of raw.wrapped) {
+          const row = int(r, 1, rows - 1);
+          if (row !== null) wrapped[row] = true;
+        }
+      }
       return {
         cols,
         rows,
         lines,
         runs: lines.map((_, i) => runsOf(runList[i])),
+        wrapped,
         cursor: cursorOf(raw.cursor) ?? { row: 0, col: 0, visible: false },
         alt: raw.alt === true,
+        input: parseInputModes(raw.input),
         state: typeof raw.state === 'string' ? raw.state : (screen?.state ?? null),
         exited: false,
         exitCode: null,
@@ -90,6 +110,7 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
       if (!screen) return screen;
       const lines = screen.lines.slice();
       const runs = screen.runs.slice();
+      const wrapped = screen.wrapped.slice();
       if (Array.isArray(raw.changes)) {
         for (const c of raw.changes) {
           if (!isObj(c)) continue;
@@ -97,14 +118,17 @@ export function applyWatchEvent(screen: ScreenState | null, raw: unknown): Scree
           if (row === null || typeof c.text !== 'string') continue;
           lines[row] = c.text;
           runs[row] = runsOf(c.runs);
+          wrapped[row] = row > 0 && c.wrapped === true;
         }
       }
       return {
         ...screen,
         lines,
         runs,
+        wrapped,
         cursor: cursorOf(raw.cursor) ?? screen.cursor,
         alt: typeof raw.alt === 'boolean' ? raw.alt : screen.alt,
+        input: parseInputModes(raw.input) ?? screen.input,
         seq
       };
     }
@@ -140,7 +164,12 @@ const MENU_ROW = /^[\s│|]*(?:[❯>›●▶]\s*)?(\d{1,2})[.)]\s+(\S.*?)[\s│
 /** A line-oriented yes/no prompt at the end of a row (`[Y/n]`, `(y/N)`, `yes/no`). */
 const YES_NO = /(?:\[(?:y\/n|yes\/no)\]|\((?:y\/n|yes\/no)\))\s*[:?]?\s*$/i;
 
-/** How far up from the bottom a visible menu is looked for. */
+/**
+ * How far up from the bottom of what is DRAWN a visible menu is looked for. The drawn bottom, not the grid's: a
+ * program that clears and draws its question at the top (Claude Code after a clear, the E2E mock) leaves the rest
+ * of a tall terminal blank, and on a desktop tile 35+ rows high the menu then sat above a reach counted from the
+ * grid's last row — the phone offered no answer for a question it was showing (mobile-held-consent hung on it).
+ */
 const MENU_REACH = 24;
 
 /**
@@ -151,11 +180,13 @@ const MENU_REACH = 24;
  */
 export function quickAnswers(screen: ScreenState | null): QuickAnswer[] {
   if (!screen || screen.exited) return [];
-  const from = Math.max(0, screen.rows - MENU_REACH);
+  let bottom = screen.rows;
+  while (bottom > 0 && !(screen.lines[bottom - 1] ?? '').trim()) bottom--;
+  const from = Math.max(0, bottom - MENU_REACH);
   // The LAST run of consecutive numbered rows from 1 is the live menu.
   let best: QuickAnswer[] = [];
   let current: QuickAnswer[] = [];
-  for (let i = from; i < screen.rows; i++) {
+  for (let i = from; i < bottom; i++) {
     const m = MENU_ROW.exec(screen.lines[i] ?? '');
     if (m) {
       const n = Number(m[1]);
@@ -193,8 +224,10 @@ export function quickAnswersFromLines(lines: readonly string[] | undefined): Qui
     rows: lines.length,
     lines: [...lines],
     runs: lines.map(() => null),
+    wrapped: lines.map(() => false),
     cursor: { row: lines.length - 1, col: lines[lines.length - 1].length, visible: true },
     alt: false,
+    input: null,
     state: 'needs-input',
     exited: false,
     exitCode: null,
@@ -243,7 +276,8 @@ export function refusalText(code: string | null | undefined, message?: string): 
     case 'not-an-agent':
       return 'This is a plain shell. Typing into shells needs “Full terminal” for this phone (Settings › Remote access on your computer).';
     case 'held':
-      return 'Your computer’s window has this terminal open.';
+      // Answered by "Type anyway", which this sign-in is asked once per terminal (the web host remembers it).
+      return 'Your computer’s window has this terminal open. Type here anyway? You will not be asked again for this terminal.';
     case 'user-held':
       return 'Your computer’s window has this terminal open.';
     case 'read-only':

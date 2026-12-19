@@ -7,12 +7,14 @@ internal static class ResumeKinds
 {
     /// <summary>An argv run again as given (OSC 7577's own shape): a terminal, or a <c>/claude</c> pipes chat.</summary>
     public const string Argv = "argv";
-    /// <summary>A Copilot conversation, resumed through the SDK by its id (<c>copilot.create {resumeSessionId}</c>).</summary>
-    public const string Copilot = "copilot";
     /// <summary>An ACP agent's conversation, resumed by <c>session/load</c> (<c>acp.create {resumeAgentSessionId}</c>).</summary>
     public const string Acp = "acp";
 
-    public static bool IsAgent(string kind) => kind is Copilot or Acp;
+    /// <summary>
+    /// A kind resumed by the provider's conversation id. Only ACP now: a record of kind <c>copilot</c> (the removed
+    /// Copilot SDK) is not valid and is ignored.
+    /// </summary>
+    public static bool IsAgent(string kind) => kind is Acp;
 }
 
 /// <summary>
@@ -35,7 +37,7 @@ internal sealed record ResumeCommand(IReadOnlyList<string> Argv, string? Cwd)
     public string? AgentSessionId { get; init; }
     /// <summary>The ACP agent's command line (kind <see cref="ResumeKinds.Acp"/>).</summary>
     public string? Command { get; init; }
-    /// <summary>The model the chat ran (kind <see cref="ResumeKinds.Copilot"/>), when known.</summary>
+    /// <summary>The model the chat ran, when known. Written only by the removed Copilot SDK surface; kept so an old record reads.</summary>
     public string? Model { get; init; }
     /// <summary>BeagleTerm built it; the program did not report it.</summary>
     public bool Synthesized { get; init; }
@@ -47,9 +49,25 @@ internal sealed record ResumeCommand(IReadOnlyList<string> Argv, string? Cwd)
     public bool IsValid => Kind switch
     {
         ResumeKinds.Argv => Argv.Count is > 0 and <= Osc7577.MaxArgs && !string.IsNullOrEmpty(Argv[0]),
-        ResumeKinds.Copilot or ResumeKinds.Acp => !string.IsNullOrEmpty(AgentSessionId) && AgentSessionId.Length <= 256,
+        ResumeKinds.Acp => !string.IsNullOrEmpty(AgentSessionId) && AgentSessionId.Length <= 256,
         _ => false,
     };
+
+    /// <summary>
+    /// The record a restart acts on now. An ACP record of a Claude chat that ran through one of Claude's ACP adapters
+    /// (which BeagleTerm no longer starts, <see cref="BeagleTerm.Acp.AcpAgentRegistry.IsClaude"/>) becomes the
+    /// <c>/claude</c> chat that resumes the same conversation: the adapter's session id IS Claude Code's, so
+    /// <c>claude --resume &lt;id&gt;</c> in the chat's directory continues it. Any other record is itself. One that
+    /// cannot be carried over (an id that is not Claude's UUID) is kept as it was; its restart says why it is refused.
+    /// </summary>
+    public ResumeCommand ForCurrentLaunch()
+    {
+        if (Kind != ResumeKinds.Acp || string.IsNullOrWhiteSpace(Command) || string.IsNullOrEmpty(AgentSessionId)
+            || !BeagleTerm.Acp.AcpService.LaunchesClaude(Command))
+            return this;
+        var argv = ClaudeTerminalToChat.ChatArgv(["claude"], AgentSessionId);
+        return argv is null ? this : new ResumeCommand(argv, Cwd) { Synthesized = true };
+    }
 
     public bool SameAs(ResumeCommand? other) =>
         other is not null && Kind == other.Kind && Cwd == other.Cwd && AgentSessionId == other.AgentSessionId
@@ -287,6 +305,16 @@ internal sealed class ProgramResumeTracker : IDisposable
     }
 
     /// <summary>
+    /// The process whose own report is the current record (OSC 7577: verified a descendant of this terminal, of this
+    /// uid), or null when the record was synthesised or there is none. What ending "the program that named this
+    /// conversation" signals — never a pid read from anywhere else.
+    /// </summary>
+    public ProcIdentity? CurrentOwner
+    {
+        get { lock (_lock) return Choice()?.Owner; }
+    }
+
+    /// <summary>
     /// Sets (or with null, withdraws) the record BeagleTerm built itself for this terminal or chat. It is
     /// what restart and restore use while no program has reported a record of its own.
     /// </summary>
@@ -513,7 +541,7 @@ internal sealed class ProgramResumeTracker : IDisposable
 /// <summary>
 /// Where resume records live across a daemon restart: the daemon's transcript store, kind <see cref="Kind"/>,
 /// a header-only file keyed by the id the desktop's attachment row (or process row) carries — the
-/// <c>process.*</c> id of a terminal or a <c>/claude</c> chat, the session id of a Copilot or ACP chat. The
+/// <c>process.*</c> id of a terminal or a <c>/claude</c> chat, the session id of an ACP chat. The
 /// store is the daemon's durable per-process record on the host that runs the process (the same place a
 /// pipes process's ring and the console timeline go), and those ids are the ones the GUI already sends when
 /// restore asks that host which of its recorded work survived (<c>sm.listProcesses</c> / <c>sm.reconcile</c>
@@ -586,7 +614,7 @@ internal static class ProgramResumeStore
                 Model = header.Model,
                 Synthesized = header.Synthesized == true,
             };
-            return record.IsValid ? record : null;
+            return record.IsValid ? record.ForCurrentLaunch() : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -40,6 +40,16 @@ internal static class ActivityClassifier
     /// <summary>Quiet this long after output is "idle" for a program we have rules for.</summary>
     internal static readonly TimeSpan QuietBeforeIdle = TimeSpan.FromSeconds(4);
 
+    /// <summary>
+    /// Quiet this long before a WORKING agent that draws no busy marker is called idle — a ruleless one (opencode, goose,
+    /// aider …) whose state is only its silence. At <see cref="QuietBeforeIdle"/> every pause between two bursts of output
+    /// (a model thinking between tool calls) flipped it working → idle → working: a frame to every window and a
+    /// process.state event each way, and a "finished" Inbox row raised and retracted every few seconds. Entering working
+    /// stays immediate; leaving it waits for a real pause. An agent that says where it is (hooks, OSC 7501) is not read
+    /// this way at all.
+    /// </summary>
+    internal static readonly TimeSpan QuietBeforeIdleUnmarked = TimeSpan.FromSeconds(12);
+
     /// <summary>How much of the end of the screen is inspected. A prompt sits at the cursor.</summary>
     internal const int InspectedLines = 14;
 
@@ -120,7 +130,12 @@ internal static class ActivityClassifier
     }
 
     /// <summary>One task as an agent's hook reports it (Claude Code's <c>background_tasks</c> entry).</summary>
-    internal sealed record ReportedTask(string? Type, string? Status, string? Description, string? AgentType);
+    /// <param name="Id">The task's id as the agent names it (Claude Code's shell / agent ids), or null: what closes the
+    /// child status record the agent opened for it (<see cref="ProgramStatusSet.CloseEndedTasks"/>).</param>
+    internal sealed record ReportedTask(string? Type, string? Status, string? Description, string? AgentType, string? Id = null);
+
+    /// <summary>Whether a reported task's status says it is over (<see cref="EndedStatuses"/>).</summary>
+    internal static bool IsEndedStatus(string? status) => status is { Length: > 0 } s && EndedStatuses.Contains(s.Trim());
 
     /// <summary>The most tasks one report is read for; the rest are counted as other.</summary>
     internal const int MaxReportedTasks = 256;
@@ -148,7 +163,7 @@ internal static class ActivityClassifier
         var listed = new List<Subagent>();
         foreach (var t in tasks)
         {
-            if (t.Status is { Length: > 0 } status && EndedStatuses.Contains(status.Trim())) continue;
+            if (IsEndedStatus(t.Status)) continue;
             switch ((t.Type ?? "").Trim().ToLowerInvariant())
             {
                 case "subagent" or "agent" or "local_agent":
@@ -394,14 +409,19 @@ internal static class ActivityClassifier
             // numbered list whose first choice is "Yes".
             ["claude"] =
             [
-                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
                 // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
                 // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
                 // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
                 // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
                 // dialog is up — which is what lets the question be any line ending in "?".
-                new(R(@"(?m)^[ \t│|]*(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
+                // The indent is taken atomically: right-aligned chrome (a status line padded across a wide
+                // terminal) left hundreds of leading blanks that the indent, the gap and the question all could
+                // match, and the backtracking over every split cost ~10 ms a screen at 300 columns and ran past the
+                // 250 ms timeout on wider ones — a question no one saw, every tick of a busy agent. Only a question
+                // of one character would have needed a blank of the indent; there is none.
+                new(R(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
                     R(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b", RegexOptions.IgnoreCase),
                     Reach: 40),
             ],
@@ -409,14 +429,14 @@ internal static class ActivityClassifier
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
             ["codex"] =
             [
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
             ],
 
             // Gemini CLI: "Allow execution of: 'x'?" / "Apply this change?" with Allow once/always.
             ["gemini"] =
             [
                 new(R(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?"),
-                    R(@"\bAllow (?:once|always|for this session)\b|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                    R(@"\bAllow (?:once|always|for this session)\b|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
             ],
         };
 
@@ -428,6 +448,19 @@ internal static class ActivityClassifier
     private static readonly HashSet<string> RulelessAgents = new(StringComparer.OrdinalIgnoreCase)
         // agy: Google Antigravity's CLI. It reports its own state over OSC 7501, which outranks any screen reading.
         { "opencode", "copilot", "kimi", "goose", "aider", "amp", "crush", "cursor-agent", "qwen", "agy" };
+
+    /// <summary>The <see cref="Verdict.Source"/> of a verdict the program stated itself over OSC 7501 (or an alias).</summary>
+    internal const string OwnWordOsc = "osc";
+
+    /// <summary>
+    /// Whether <paramref name="verdict"/> is the agent's own statement — a lifecycle hook (<c>hook:…</c>) or its program
+    /// status (OSC 7501) — rather than a reading of its screen. Such an idle is the agent at its prompt even when this
+    /// daemon has no prompt rules for it (agy reports its state only this way): only a screen reading of a ruleless agent
+    /// is "merely quiet".
+    /// </summary>
+    internal static bool IsOwnWord(Verdict verdict) =>
+        verdict is { ReportedAt: not null, Source: { } source }
+        && (source == OwnWordOsc || source.StartsWith("hook:", StringComparison.Ordinal));
 
     /// <summary>Is this executable name an agent CLI this daemon can follow?</summary>
     internal static bool IsAgentProgram(string? name) =>
@@ -715,7 +748,9 @@ internal static class ActivityClassifier
 
         if (quiet < QuietBeforePrompt) return match.Generic ? Verdict.UnknownVerdict : match with { State = Working, Evidence = null };
         if (match.State == NeedsInput) return match;
-        // Idle keeps what the match found (the agent's last words) for the "finished" notice.
-        return quiet >= QuietBeforeIdle ? match : match with { State = Working, Evidence = null };
+        // Idle keeps what the match found (the agent's last words) for the "finished" notice. A working agent with no busy
+        // marker to settle it needs a real pause before it is idle (QuietBeforeIdleUnmarked): hysteresis, so it does not flap.
+        var settle = match is { State: Idle, Marked: false } && previous is { State: Working } ? QuietBeforeIdleUnmarked : QuietBeforeIdle;
+        return quiet >= settle ? match : match with { State = Working, Evidence = null };
     }
 }

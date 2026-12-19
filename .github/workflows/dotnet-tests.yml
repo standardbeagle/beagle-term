@@ -26,20 +26,9 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
+  # `labeled`: labelling a pull request merge-ready is what runs the Windows job for it (below).
   pull_request:
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "third_party/XTerm.NET/**"
-      - "scripts/**"
-      - "tools/lint/**"
-      - "Directory.Build.props"
-      - "Directory.Build.targets"
-      - "Directory.Packages.props"
-      - "global.json"
-      - "nuget.config"
-      - ".tman.kdl"
-      - ".github/workflows/dotnet-tests.yml"
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -53,11 +42,108 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
+  # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
+  # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
+  # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  #
+  # It also decides whether the Windows job runs at all. The self-hosted Windows runners are also
+  # the E2E boxes, and running them on every push of every pull request queued them for hours. So
+  # on a pull request it runs only when the pull request is labelled `merge-ready` (the merge loop
+  # adds it; a later push to a labelled pull request runs it again) or changes Windows-specific
+  # code (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
+  # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
+  # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
+  changes:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+      windows: ${{ steps.windows.outputs.windows }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                case "$f" in $p) relevant=true ;; esac
+              done
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "checks needed: $relevant"
+
+      - name: Windows rule (base commit)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/ci
+          path: base-rule
+          persist-credentials: false
+
+      - id: windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
+        run: |
+          rule=base-rule/scripts/ci/windows-checks-needed.sh
+          if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
+          elif [ -f "$rule" ]; then out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
+          else out=$'windows=true\nreason=the base commit has no Windows rule'
+          fi
+          windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
+          [ "$windows" = false ] || windows=true
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+
+  # `test` is a required check, and GitHub counts a SKIPPED required check as passed. So neither
+  # job below is ever skipped under the name `test`: GitHub does not evaluate a skipped job's
+  # expression name, it shows the expression's text. A deferred PR (relevant, but no merge-ready
+  # label and no Windows-specific change) therefore has no `test` check at all, which a required
+  # check reads as "Expected" (pending); a PR that touches nothing the suite checks gets `test`
+  # as a success from this no-op on Linux (it used to be a skipped `test`).
+  test-not-needed:
+    needs: changes
+    name: ${{ needs.changes.outputs.relevant == 'false' && 'test' || 'test (nothing to test)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: echo "This pull request touches nothing the .NET suite checks."
+
   test:
+    needs: changes
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (deferred until merge-ready)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
-    # A hang ceiling, not a speed limit: gate plus suite take ~10 minutes on an idle runner.
-    timeout-minutes: 60
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    # 60m for the work, 95m for the queue. The job's clock starts before the work does: a self-hosted
+    # runner's job-started hook ("Set up runner") first waits for room in the machine's shared build queue,
+    # up to 90m, then books anyway (it gives up at 95m). At 60m for both, a job that only waited ended
+    # "cancelled" with no step run and no log (run 49515024723, 2026-12-15); the longest wait recorded is 79m.
+    # A hang is bounded by the two test steps' own limits, which start when the work does.
+    timeout-minutes: 155
 
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +154,7 @@ jobs:
       # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
       - name: Short TEMP for Unix socket paths
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
@@ -89,7 +175,7 @@ jobs:
           restore-keys: nuget-${{ runner.os }}-
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
@@ -101,7 +187,7 @@ jobs:
       # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
       # budget overrun can be told apart from a busy runner. Never in the tests' way.
       - name: Start resource sampler
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $id = "gh-${{ github.run_id }}-test"
           "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
@@ -115,23 +201,26 @@ jobs:
       # one step here and the rest of the suite runs only after the gate passes.
       # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
       # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
+      # Slowest of ~55 runs: gate 20m, the rest 14m. --blame-hang-timeout names a hung test long before these.
       - name: Run fast gate
+        timeout-minutes: 30
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
-          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=gate-results.trx"
           --results-directory ${{ github.workspace }}/test-results
 
       - name: Run the rest of the suite
+        timeout-minutes: 25
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           --no-build
           -p:SkipFrontend=true
-          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Copilot.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
+          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=test-results.trx"
           --results-directory ${{ github.workspace }}/test-results
@@ -140,7 +229,7 @@ jobs:
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
         if: always()
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
@@ -151,6 +240,26 @@ jobs:
         with:
           name: dotnet-test-results
           path: ${{ github.workspace }}/test-results
+
+  # What the merge loop reads: success = the Windows job ran on this head and passed, or the change
+  # needs no .NET tests; skipped = deferred (not run yet); failure = it failed or timed out;
+  # cancelled = the run was superseded by a newer one (a push, or the merge-ready label).
+  windows-gate-dotnet:
+    name: windows-gate (dotnet)
+    needs: [changes, test]
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "changes=$CHANGES relevant=$RELEVANT test=$TEST"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$RELEVANT" != true ] || [ "$TEST" = success ]
 
   # psremote://…?transport=wsman against REAL WinRM. It needs a machine whose remoting
   # configuration may be changed, and a user that can authenticate to it with default
@@ -167,6 +276,10 @@ jobs:
   wsman-remoting:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 30
 
     steps:
@@ -184,12 +297,12 @@ jobs:
           restore-keys: nuget-hosted-${{ runner.os }}-
 
       - name: Set PowerShell SDK home
-        shell: pwsh
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
       - name: Enable WinRM loopback (throwaway VM)
-        shell: powershell
+        shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         run: ./scripts/ci/setup-wsman-loopback.ps1
 
       - name: Run WSMan remoting tests

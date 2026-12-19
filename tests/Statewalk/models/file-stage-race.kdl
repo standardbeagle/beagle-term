@@ -1,0 +1,102 @@
+// Two daemons writing one fleet file during a live upgrade (FleetLeaseFile, FleetResourceFile, FleetRunHistoryFile —
+// FleetFiles.StagePath). Each daemon serialises its own saves (a lock per file), and each save stages the whole new
+// file and renames it over the old one, so a crash leaves the old file or the new one. But for a moment the outgoing
+// daemon (d, the donor) and the incoming one (a, the adopter) are both running, and both write.
+//
+// Steps per save: open the stage (create, truncating whatever is there), finish writing it (flushed), rename it over the
+// file. Each writer has its own stage (named for its process): s_d and s_a. A rename publishes what the writer's stage
+// holds at that moment.
+//
+// Safety: the file is never a half-written stage (`file-never-torn`). With one shared name (`<file>.tmp`, as every build
+// before this one staged), the stage is one instance both writers open, and statewalk check finds: d opens, d finishes,
+// a opens (truncating d's), d renames — a's half-written stage is the file. A torn lease file is read back as no
+// leases; a torn run history is set aside and starts again empty.
+//
+// Check and TLC only: the two writers are two processes, which the in-process driver does not host.
+model "fleet-file-stage-race"
+
+actor "daemon" role="daemon"
+
+machine "Stage" {
+    state "Empty" initial=#true terminal=#true observe="no stage file"
+    state "Partial" observe="the stage is being written"
+    state "Whole" observe="the stage is written and flushed"
+    instance "s_d"
+    instance "s_a"
+}
+
+machine "File" {
+    state "Good" initial=#true terminal=#true observe="the file is a whole save"
+    state "Torn" terminal=#true observe="the file is a half-written stage"
+    instance "file"
+}
+
+machine "WriterD" {
+    state "Idle" initial=#true observe="the donor has a save to make"
+    state "Writing" observe="the donor is writing its stage"
+    state "Staged" observe="the donor's stage is whole and flushed"
+    state "Done" terminal=#true observe="the donor renamed its stage over the file"
+    instance "d"
+
+    action "dOpens" environment=#true description="the donor creates its stage (FileMode.Create truncates it)" {
+        move from="Idle" to="Writing"
+        roles "daemon"
+        effect instance="s_d" from="Empty" to="Partial"
+        effect instance="s_d" from="Whole" to="Partial"
+    }
+    action "dFinishes" environment=#true description="the donor writes and flushes its stage" {
+        move from="Writing" to="Staged"
+        roles "daemon"
+        effect instance="s_d" from="Partial" to="Whole"
+    }
+    action "dRenames" environment=#true description="the donor renames its stage, whole, over the file" {
+        move from="Staged" to="Done"
+        roles "daemon"
+        requires "s_d is Whole" bound=#true
+        effect instance="s_d" from="Whole" to="Empty"
+        effect instance="file" from="Torn" to="Good"
+    }
+    action "dRenamesPartial" environment=#true description="what the donor renames is a stage someone else is writing" {
+        move from="Staged" to="Done"
+        roles "daemon"
+        requires "s_d is Partial" bound=#true
+        effect instance="s_d" from="Partial" to="Empty"
+        effect instance="file" from="Good" to="Torn"
+    }
+}
+
+machine "WriterA" {
+    state "Idle" initial=#true observe="the adopter has a save to make"
+    state "Writing" observe="the adopter is writing its stage"
+    state "Staged" observe="the adopter's stage is whole and flushed"
+    state "Done" terminal=#true observe="the adopter renamed its stage over the file"
+    instance "a"
+
+    action "aOpens" environment=#true description="the adopter creates its stage (FileMode.Create truncates it)" {
+        move from="Idle" to="Writing"
+        roles "daemon"
+        effect instance="s_a" from="Empty" to="Partial"
+        effect instance="s_a" from="Whole" to="Partial"
+    }
+    action "aFinishes" environment=#true description="the adopter writes and flushes its stage" {
+        move from="Writing" to="Staged"
+        roles "daemon"
+        effect instance="s_a" from="Partial" to="Whole"
+    }
+    action "aRenames" environment=#true description="the adopter renames its stage, whole, over the file" {
+        move from="Staged" to="Done"
+        roles "daemon"
+        requires "s_a is Whole" bound=#true
+        effect instance="s_a" from="Whole" to="Empty"
+        effect instance="file" from="Torn" to="Good"
+    }
+    action "aRenamesPartial" environment=#true description="what the adopter renames is a stage someone else is writing" {
+        move from="Staged" to="Done"
+        roles "daemon"
+        requires "s_a is Partial" bound=#true
+        effect instance="s_a" from="Partial" to="Empty"
+        effect instance="file" from="Good" to="Torn"
+    }
+}
+
+invariant "file-never-torn" "file is Good"

@@ -233,14 +233,31 @@ public class OscSignalsTests
     [InlineData("777;nope;a;b")]                   // not 'notify'
     [InlineData("9;")]                             // empty text
     [InlineData("9;4;9;1")]                        // unknown progress state
-    [InlineData("9;9;\"C:\\Users\\me\\src\"")]        // ConEmu cwd report, sent on every prompt
-    [InlineData("9;9;/home/me/src")]
     [InlineData("9;1;500")]                        // ConEmu sleep
     [InlineData("9;12")]                           // ConEmu prompt start
     [InlineData("0;window title")]                 // not ours
     [InlineData("")]
     [InlineData(null)]
     public void NotOurs_IsIgnored(string? payload) => Assert.Null(OscSignals.Parse(payload));
+
+    [Theory]
+    [InlineData("9;9;\"C:\\Users\\me\\src\"", "C:\\Users\\me\\src", null)]   // ConEmu / Windows Terminal, quoted
+    [InlineData("9;9;/home/me/src", "/home/me/src", null)]
+    [InlineData("7;file://box/home/me/my%20src", "/home/me/my src", "box")]               // OSC 7, percent-decoded
+    [InlineData("7;file:///C:/Users/me/src", @"C:\Users\me\src", "")]                   // a drive path loses the URL's slash, takes Windows' separator
+    public void AWorkingDirectoryReport_IsACwdNeverANotification(string payload, string path, string? host)
+    {
+        var r = Assert.IsType<OscSignals.CwdReport>(OscSignals.Parse(payload));
+        Assert.Equal(path, r.Path);
+        Assert.Equal(host, r.Host);
+    }
+
+    [Theory]
+    [InlineData("7;http://box/home")]      // not a file URL
+    [InlineData("7;file://box")]           // no path
+    [InlineData("9;9;")]                   // nothing reported
+    [InlineData("9;9;\"/a\u0007b\"")]      // a control character
+    public void AMalformedWorkingDirectoryReport_IsIgnored(string payload) => Assert.Null(OscSignals.Parse(payload));
 
     [Fact]
     public void Text_IsBoundedAndStrippedOfControlCharacters()

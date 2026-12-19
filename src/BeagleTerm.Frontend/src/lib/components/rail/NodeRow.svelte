@@ -23,7 +23,7 @@
   import {
     IN_BACKGROUND_WORD,
     LEAF_TONE,
-    STALLED_WORD,
+    stalledWord,
     STATUS_WORD,
     isStalled,
     lastFailurePhrases,
@@ -33,16 +33,33 @@
     nodeSince,
     shortAge
   } from '$lib/utils/rail-nodes';
-  import { inBackgroundOf, lastOutputOf } from '$lib/stores/rail.svelte';
+  import { inBackgroundOf, quietOf } from '$lib/stores/rail.svelte';
   import StateOrb from './StateOrb.svelte';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
+  import ActivityBadges from '../ActivityBadges.svelte';
+  import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
-  import { daemonProjectName, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
+  import { daemonTerminalName } from '$lib/stores/process-title';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
+  import { settleHeight } from '$lib/actions/settle-height';
+  import CountMark from '../marks/CountMark.svelte';
+  import { markHoverRows } from '$lib/utils/dock-tile';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
+
+  /**
+   * How long a row keeps a line for the place the daemon has not named yet, while that place is still on its way (a
+   * host's listing for a PTY, the session's connect for a PowerShell tab). Past this, a row nothing named gives the
+   * line back (animated).
+   */
+  const PLACE_WAIT_MS = 5000;
 
   interface Props {
     node: RailNode;
@@ -94,6 +111,8 @@
     executing?: boolean;
     /** The desktop the row is under, for the details card. */
     desktopName?: string;
+    /** Status badges this terminal's program set (activity-badges.ts). Never attention. */
+    badges?: OwnedBadge[];
     /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
     actions?: Snippet;
   }
@@ -101,7 +120,7 @@
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
-    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, actions
+    onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -115,11 +134,43 @@
   // of its own: the daemon's project for where it started names it, with its command line below.
   const placeName = $derived(
     !who && process ? processRowName(process, chat)
-      : node.kind === 'terminal' && node.pty ? daemonProjectName(node.activityId)
+      // …unless the daemon has named it: then its title already is that name (rail-nodes).
+      : node.kind === 'terminal' && node.pty ? (node.activityId && processActivity.nameOf(node.activityId) ? null : daemonProjectName(node.activityId))
       : null
   );
-  const title = $derived(who ? who.lead : placeName ?? node.title);
-  const whoLine = $derived(who ? [who.branch, who.task].filter(Boolean).join(' · ') : '');
+  // An agent the daemon has named (docs/design/terminal-names.md) leads with that name — the one its pane header,
+  // Inbox card and phone card show — and its project and branch move to the line under it.
+  const daemonNamed = $derived(who && process ? daemonTerminalName(process) : undefined);
+  const title = $derived(daemonNamed ?? (who ? who.lead : placeName ?? node.title));
+  // Where a terminal that is not an agent works: project · branch, else its folder — what tells one shell from
+  // another, read by the daemon from where the terminal is now. An agent's who-line says the same for it.
+  const placeLine = $derived.by(() => {
+    if (who || !(node.kind === 'terminal' || node.kind === 'process')) return null;
+    const place = processActivity.placeOf(node.activityId);
+    if (!place) return null;
+    if (place.project) {
+      // `project ⎇ branch`, as the tile header writes it.
+      const name = place.project.name === title ? null : place.project.name;
+      const branch = place.project.branch ? `⎇ ${place.project.branch}` : null;
+      const parts = [name, branch].filter(Boolean);
+      // Moving to another project that has not held 5 s yet: the line already says where, the tree has not moved.
+      return parts.length ? `${place.moving ? '→ ' : ''}${parts.join(' ')}` : null;
+    }
+    return place.folder && place.folder !== title ? place.folder : null;
+  });
+  // A live terminal the daemon will describe: until its listing names where it works, the row keeps the line that
+  // place will fill, so the row is two lines from its first paint instead of growing when the place lands — every
+  // shell row growing on its own, a moment apart, was the rail's stutter.
+  let placeGrace = $state(true);
+  $effect(() => {
+    const t = setTimeout(() => { placeGrace = false; }, PLACE_WAIT_MS);
+    return () => clearTimeout(t);
+  });
+  const whoLine = $derived(
+    !who ? ''
+      : daemonNamed ? [who.lead, who.branch, who.task !== daemonNamed ? who.task : null].filter(Boolean).join(' · ')
+      : [who.branch, who.task].filter(Boolean).join(' · ')
+  );
 
   // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
   let rowEl = $state<HTMLElement | undefined>(undefined);
@@ -129,8 +180,10 @@
     if (dragOffset || renaming) hover.cancel();
   });
   const ringState = $derived(who && process ? processRingState(process, { chat, executing }) : 'ready');
+  /** Messages this terminal's agent has not read (the daemon's count). */
+  const unread = $derived(processMessages.unread('activityId' in node ? node.activityId : null));
   const hoverRows = $derived(
-    hover.open && who && process ? processHoverRows(process, { identity: who, state: ringState, chat, desktopName }) : []
+    hover.open && who && process ? [...processHoverRows(process, { identity: who, state: ringState, chat, desktopName }), ...markHoverRows({ unread })] : []
   );
   function onFocusIn(e: FocusEvent) {
     // Keyboard focus only (the tree's arrows): a click focuses the row too.
@@ -156,11 +209,12 @@
     onRenameDone?.();
   }
 
-  // Stalled is drawn, not stored (§2.4): the same rule and threshold as the tab ring.
-  const stalled = $derived(isStalled(node.status, lastOutputOf(node), now));
+  // Stalled is drawn, not stored (§2.4): the daemon decides it for a terminal (ActivityQuiet), the chat for itself.
+  const quiet = $derived(quietOf(node, now));
+  const stalled = $derived(isStalled(node.status, quiet));
   // Its turn is over and it waits on work it started: the calm orb, as the Inbox draws it.
   const inBackground = $derived(inBackgroundOf(node));
-  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, lastOutputOf(node), now));
+  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, quiet));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -171,24 +225,62 @@
   const age = $derived(since !== undefined ? shortAge(since, now) : null);
   const failure = $derived(lastFailurePhrases(node));
 
+  // A row whose terminal is not running — ended, lost with its daemon, its host down, or not
+  // verifiable — says where it ran, as its tile header does (`~/work/client/x`): its screen is gone
+  // or stale, and the directory is what tells one `cdsp -c` from another. From the row's record
+  // (processCwdDisplay), so it is there after a reload. A live row has its pane for that.
+  const notRunning = $derived(node.status === 'lost' || node.status === 'exited'
+    || node.status === 'disconnected' || node.status === 'unverified');
+  const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
+
+  const awaitsPlace = $derived.by(() => {
+    if (!placeGrace || notRunning || whoLine) return false;
+    // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
+    // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
+    // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
+    if (node.kind === 'terminal') { if (!node.pty || !processActivity.placesPending()) return false; }
+    else if (node.kind === 'process') {
+      if (node.tile) { if (!processActivity.placesPending()) return false; }
+      else if (processType !== 'powershell' || !process || process.sessionId) return false;
+    } else return false;
+    return !!node.activityId && processActivity.placeOf(node.activityId) === undefined;
+  });
+
+
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    const word = inBackground ? IN_BACKGROUND_WORD : stalled ? STALLED_WORD : STATUS_WORD[node.status];
-    if (word) out.push({ key: 'state', text: word, tone: LEAF_TONE[node.status] });
+    if (awaitsPlace) out.push({ key: 'place', text: '', skeleton: true });
+    // Where it works first (project · branch, or its folder), then its state: the row's own line says what it is about,
+    // and its host only when that is another computer than its desktop's (rail-nodes).
+    if (who && whoLine && !failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+    if (placeLine) out.push({ key: 'place', text: placeLine, title: placeLine, elide: true });
+    const word = inBackground ? IN_BACKGROUND_WORD : stalled && quiet ? stalledWord(quiet, now) : STATUS_WORD[node.status];
+    if (word) {
+      const state: MetaPhrase = { key: 'state', text: word, tone: LEAF_TONE[node.status], ...(stalled && quiet?.why ? { title: `${word}, and ${quiet.why}` } : {}) };
+      // The state word leads the line (core-state UI, Decision 7): the rail is narrow and the line drops phrases from
+      // its end, so the fact that matters most comes first — `needs you · beagle-term ⎇ fix/inbox-reconnect`. A
+      // quiet row (gone quiet while working) leads with its place instead.
+      if (stalled) out.push(state);
+      else out.unshift(state);
+    }
     const why = lostReason(node);
     if (why) out.push({ key: 'why', text: why });
     failure.forEach((text, i) => out.push({ key: `fail${i}`, text, tone: i === 0 ? 'err' : undefined }));
+    // Ahead of the command line: the line drops phrases from the end when the rail is narrow, and
+    // for a terminal that is not running the directory is shown nowhere else in the rail.
+    if (where) out.push({ key: 'cwd', text: where.text, title: where.raw, elide: true });
     if (who) {
-      if (whoLine) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
+      if (whoLine && failure.length) out.push({ key: 'who', text: whoLine, title: whoLine, elide: true });
     } else if (placeName) out.push({ key: 'detail', text: node.title, title: node.title, elide: true });
     else if (node.detail) out.push({ key: 'detail', text: node.detail, title: node.detail, elide: true });
     if (crumb) out.push({ key: 'crumb', text: crumb, title: crumb });
     return out;
   });
+  const badgeWords = $derived(badges.map((b) => `, ${badgeText(b)}`).join('') + (unread ? `, ${unreadWords(unread)}` : ''));
   // A quiet row with nothing to add is one line; a host tag or a failure earns the second.
-  // An ended row always says so: "exited" is the whole difference from a quiet one.
+  // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
-  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName);
+  const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName || !!placeLine || awaitsPlace);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
@@ -202,8 +294,8 @@
   aria-posinset={posinset}
   aria-setsize={setsize}
   aria-label={who
-    ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}`
-    : nodeAccessibleName(node, age)}
+    ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}${badgeWords}`
+    : `${nodeAccessibleName(node, age)}${badgeWords}`}
   aria-describedby={hover.open ? hover.id : undefined}
   bind:this={rowEl}
   data-agent={who?.agent}
@@ -223,7 +315,7 @@
   class:settling
   style:transform={dragOffset ? `translate(${dragOffset.x}px, ${dragOffset.y}px) scale(1.02)` : null}
   onpointerdown={(e) => { hover.cancel(); if (onPressDrag && !renaming) onPressDrag(e); }}
-  onpointerenter={who ? (e) => { if (e.pointerType !== 'touch' && !renaming) hover.enter('anchor'); } : undefined}
+  onpointerenter={who ? (e) => { if (!renaming) hover.pointerEnter(e); } : undefined}
   onpointerleave={who ? () => hover.leave('anchor') : undefined}
   onfocusin={who ? onFocusIn : undefined}
   onfocusout={who ? () => hover.leave('focus') : undefined}
@@ -243,7 +335,10 @@
       <span class="glyph"><RailIcon name={glyph} /></span>
     {/if}
   </span>
-  <span class="tx">
+  <!-- The text column settles to its new height once, after the details landing together have landed
+       (settle-height.ts), instead of stepping the rows below it once per detail. -->
+  <span class="tx" use:settleHeight>
+    <span class="txi">
     <span class="l1">
       {#if renaming}
         <!-- The one focusable descendant, and only while editing: the tree's keys stand aside for
@@ -265,11 +360,20 @@
       {:else}
         <span class="t" data-testid={who ? 'rail-lead' : undefined} title={node.title}>{title}</span>
       {/if}
+      {#if unread && 'activityId' in node && node.activityId}
+        {@const id = node.activityId}
+        <CountMark kind="message" size="small" inert count={unread} label={unreadWords(unread)}
+          onopen={(el) => { hover.cancel(); openMessages([id], title, el); }} />
+      {/if}
       {#if age}<span class="age">{age}</span>{/if}
     </span>
     {#if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
     {/if}
+    {#if badges.length > 0}
+      <ActivityBadges {badges} inert />
+    {/if}
+    </span>
   </span>
   {#if actions && !renaming}
     <span class="row-actions">{@render actions()}</span>
@@ -345,6 +449,12 @@
     background: var(--bg-hover, var(--bg-tertiary));
   }
 
+  /* Its meta line on that background: --text-subtle there measured 3.8:1 (axe, the UX gallery), under AA's 4.5:1
+     for text this small. Lifted toward the title colour, it stays the quieter line and passes. */
+  .node.foreground :global(.m) {
+    color: var(--rail-meta-front);
+  }
+
   .node {
     position: relative;
     display: flex;
@@ -361,8 +471,10 @@
     outline: none;
   }
 
-  .node.two {
-    min-height: 40px;
+  /* A two-line row's height is its text column's (below), so a row that gains its second line late grows inside
+     the settling box rather than past it. */
+  .node.two .txi {
+    min-height: 32px;
   }
 
   .node:hover {
@@ -427,6 +539,11 @@
   .tx {
     flex: 1;
     min-width: 0;
+    display: block;
+  }
+
+  .txi {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -454,4 +571,8 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+
+  /* At the line's end, before the age: the title gives way, and nothing else moves when it comes or goes. */
+  .l1 :global(.count-mark) { margin: -1px 0 -1px auto; }
+  .l1 :global(.count-mark + .age) { margin-left: 0; }
 </style>

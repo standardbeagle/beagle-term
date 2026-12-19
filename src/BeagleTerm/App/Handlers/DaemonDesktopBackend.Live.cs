@@ -43,6 +43,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     /// <summary>The hosts whose bridge is subscribed (tests and diagnostics).</summary>
     internal IReadOnlyCollection<string> LiveHosts { get { lock (_liveGate) return _live.Keys.ToArray(); } }
 
+    /// <inheritdoc />
+    public IReadOnlyCollection<string> ConnectedHosts { get { lock (_liveGate) return _live.Keys.Where(k => k != LocalKey).ToArray(); } }
+
     private static object? WithOrigin(object? args)
     {
         var origin = DesktopOrigin.RequestId.Value;
@@ -77,6 +80,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         EventHandler onClosed = (_, _) => DropLive(key, bridge);
         tracker.Track(() => bridge.NotificationReceived += onNotification, () => bridge.NotificationReceived -= onNotification);
         tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed);
+        // A bridge whose transport dropped is not live either (Closed comes only with its Dispose): a restore
+        // must not list — and so reconnect — a host that went down (ConnectedHosts).
+        EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => DropLive(key, bridge);
+        tracker.Track(() => bridge.Disconnected += onDisconnected, () => bridge.Disconnected -= onDisconnected);
         _ = SubscribeAsync(host, bridge);
     }
 
@@ -107,7 +114,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             });
             ScheduleDirectory();
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
-            if (host is null || host == LocalKey) await SubscribeFleetAsync(bridge).ConfigureAwait(false);
+            await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -173,7 +180,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     _ = RelayResolvedAsync("desktop:placeRequested", p.Clone(), host);
                     break;
                 case "desktop.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
-                    _ = PerformForwardAsync(bridge, p.Clone());
+                    _ = PerformForwardAsync(host, bridge, p.Clone());
                     break;
                 case "events.event" or "events.gap" when e.Params is { ValueKind: JsonValueKind.Object } p
                         && p.TryGetProperty("subscriptionId", out var sub) && sub.GetString() == UnplacedSubscriptionId:
@@ -345,7 +352,14 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
 
     // -- Forwarding -------------------------------------------------------------------------------
 
-    private async Task PerformForwardAsync(ISessionBridge from, JsonElement p)
+    /// <summary>
+    /// Shuts a desktop down for the daemon that owns it: (ok, reason, the records still running). Set by the
+    /// router to the window's own shutdown (<see cref="LayoutHandler.ShutdownForwardedAsync"/>), which ends
+    /// the work on every host the window reaches; null in a backend with no window behind it.
+    /// </summary>
+    internal Func<string, string?, Task<(bool Ok, string? Reason, object? Result)>>? ShutdownForwarded { get; set; }
+
+    private async Task PerformForwardAsync(string? host, ISessionBridge from, JsonElement p)
     {
         var forwardId = p.TryGetProperty("forwardId", out var f) ? f.GetString() : null;
         if (string.IsNullOrEmpty(forwardId)) return;
@@ -355,7 +369,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             // Not this window's edit, though this backend makes it: the echo must not read as one
             // (the frontend skips its own edits, and `self` with no request id means "ours").
             DesktopOrigin.RequestId.Value = "forward:" + forwardId;
-            answer = await ForwardAsync(p).ConfigureAwait(false);
+            answer = Str(p, "method") == "desktop.shutdown"
+                ? await ForwardShutdownAsync(host, p).ConfigureAwait(false)
+                : await ForwardAsync(p).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -487,6 +503,17 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         return all;
     }
 
+    /// <summary>Only the daemon that owns the desktop may have it shut down here, and only by its id.</summary>
+    private async Task<object> ForwardShutdownAsync(string? host, JsonElement p)
+    {
+        host = Normalize(host);
+        if (ShutdownForwarded is not { } shutdown) return new { ok = false, reason = "unsupported" };
+        if (Str(p, "desktop") is not { Length: > 0 } id || (await ListAsync(host).ConfigureAwait(false)).All(d => d.Id != id))
+            return new { ok = false, reason = "not-found" };
+        var (ok, reason, result) = await shutdown(id, host).ConfigureAwait(false);
+        return new { ok, reason, result };
+    }
+
     private sealed record ProcessAt(string? Host, DesktopSnapshot Desktop, ProcessSnapshot Process);
 
     private async Task<object> ForwardAsync(JsonElement p)
@@ -546,7 +573,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     {
         id = p.Id, name = p.Name, type = p.Type, command = p.Command, sourceKind = p.SourceKind, sourceUri = p.SourceUri,
         cwd = p.Cwd, state = p.State, daemonProcessId = p.DaemonProcessId, daemonInstanceId = p.DaemonInstanceId,
-        sessionKey = p.SessionKey, args = p.Args, nameSource = p.NameSource,
+        sessionKey = p.SessionKey, args = p.Args, nameSource = p.NameSource, place = p.Place,
     };
 
     public void Dispose()

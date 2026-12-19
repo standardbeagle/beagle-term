@@ -18,6 +18,9 @@ namespace BeagleTerm.Web.Push;
 /// a hash of the process id, so a newer push replaces an undelivered older one at the push service.</item>
 /// <item><b>10 s, cancelled by an answer.</b> An item that starts to need the user is pushed <see cref="Delay"/> later,
 /// and only if it still does then — a question answered at the computer within it is never pushed.</item>
+/// <item><b>Taken back when it is settled.</b> An item that WAS pushed and then stops needing the user (answered on
+/// any client, dismissed, its terminal gone) is sent a <see cref="ClearKind"/> push under the same tag, so the phone
+/// closes the notification instead of leaving a question that is already answered on its lock screen.</item>
 /// <item><b>Once per change.</b> An item already pushed is not pushed again until it changes or is answered and
 /// comes back. A host that drops and replays its state on reconnect does not re-notify what was already sent.</item>
 /// <item><b>Catch-up, not a burst.</b> When state arrives in bulk — the web host starting, a remote host coming
@@ -148,7 +151,11 @@ internal sealed class PushNotifier : IDisposable
                     return;
                 }
                 Fact? fact = null;
-                var name = NameOf(Str(p, "title"), Str(p, "agent"));
+                // The daemon's name for the terminal (TerminalNaming, docs/design/terminal-names.md) when it sent one:
+                // the name every window and phone surface shows. An older daemon's `name` is a spawn name: its title then.
+                var name = Str(p, "nameSource") is { Length: > 0 } && Str(p, "name") is { Length: > 0 } named
+                    ? NameOf(named, null)
+                    : NameOf(Str(p, "title"), Str(p, "agent"));
                 if (state == "needs-input") fact = new Fact("needs-input", "n", name);
                 else if (state != "working" && p.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object)
                 {
@@ -255,8 +262,11 @@ internal sealed class PushNotifier : IDisposable
 
         if (after is null)
         {
-            // Answered (or no longer needs anyone): nothing is pushed, and a later need is news again.
+            // Answered (or no longer needs anyone): nothing more is pushed, and a later need is news again. One that
+            // WAS pushed is taken back off the phone's lock screen — answered at the computer, in another window or
+            // on another phone — by a clear under the same tag (and Topic, so an undelivered push is replaced).
             Cancel(item);
+            if (item.Notified is not null) Clear(item);
             item.Notified = null;
             _items.Remove(key);
             return;
@@ -272,11 +282,21 @@ internal sealed class PushNotifier : IDisposable
             Set(item.Key, item.Ref, route, factKey, null);
     }
 
-    /// <summary>The terminal is gone: its item goes, pushed or not.</summary>
+    /// <summary>The terminal is gone: its item goes, pushed or not; a pushed one is cleared off the phone.</summary>
     private void Forget(string key)
     {
         if (!_items.Remove(key, out var item)) return;
         Cancel(item);
+        if (item.Notified is not null && item.Facts.Count > 0) Clear(item);
+    }
+
+    /// <summary>The kind of push that takes a shown notification back (the worker closes the item's tag).</summary>
+    internal const string ClearKind = "clear";
+
+    /// <summary>Takes an item's shown notification back on every device: a <see cref="ClearKind"/> push for its ref.</summary>
+    private void Clear(Item item)
+    {
+        Dispatch(ClearKind, item.Ref, null, PushSender.TopicFor(item.Key.Split('|', 2)[1]));
     }
 
     /// <summary>The item's kind and what it is about, or null when it needs nobody.</summary>

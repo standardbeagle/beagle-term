@@ -20,8 +20,9 @@ import { createAiChatSession, type AiChatInit, type AiChatSession } from './ai-c
 import { agentProcesses } from './agent-processes.svelte';
 import type { IframeRequestPayload } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
+import type { SourceKind } from '$lib/types/desktop';
 
-export type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+export type PtyCommandType = 'shell' | 'claude' | 'acp' | 'edit';
 
 /** Cached state for the file viewer overlay, keyed by filePath. */
 export interface ViewerCache {
@@ -95,6 +96,12 @@ export interface DesktopOverlayState {
   viewerFilePath: string | null;
   // The desktop process the viewer was opened from: its durable owner, resolved to a session at use
   viewerOwnerProcessId: string | null;
+  /**
+   * The host the viewer's file is on (the owner's host when it opened, or the folder's it was opened
+   * from). What it reads through when the owner is gone — never this machine for a remote file.
+   * Null: this machine, or not known. In memory: a reload re-derives it from the owner.
+   */
+  viewerHost: ViewerHost | null;
   // Viewer cached state (survives component remounts)
   viewerCache: ViewerCache | null;
   /**
@@ -122,7 +129,7 @@ export interface DesktopOverlayState {
   // Iframe overlay
   iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
-  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean } | undefined;
+  terminalRef: { focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined;
   /** Every open chat of a kind, in the order they were opened. */
   chatsOf(kind: AgentChatKind): readonly AgentChatSlot[];
   /**
@@ -171,8 +178,8 @@ export interface DesktopOverlayState {
    *
    * The closing teardown discards nothing, for all three providers: the stored transcript and
    * the desktop record of the chat being replaced survive the restart, and the reopened chat
-   * retires them (by `restartOf`) once its own agent exists — `acp:created` / `copilot:created`,
-   * or the CLI's init for /claude. A replacement that never starts (agent binary missing, bridge
+   * retires them (by `restartOf`) once its own agent exists — `acp:created`, or the CLI's init
+   * for /claude. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
    */
   restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
@@ -188,6 +195,11 @@ export interface DesktopOverlayState {
   releaseChats(): void;
 }
 
+/**
+ * `copilot` is LEGACY and read-only: a Copilot SDK chat recorded before BeagleTerm dropped the SDK,
+ * reopened over the transcript its host kept (LegacyCopilotChat). Nothing opens a new one — Copilot
+ * CLI runs as the ACP agent `copilot` (`/acp copilot`).
+ */
 export type AgentChatKind = 'acp' | 'copilot' | 'claude';
 export const AGENT_CHAT_KINDS: readonly AgentChatKind[] = ['acp', 'copilot', 'claude'];
 
@@ -218,13 +230,13 @@ export const AGENT_CHAT_KIND_NAME: Record<AgentChatKind, string> = {
 
 /**
  * A chat's short label: its position among its kind's chats plus its prompt, or failing that the
- * agent command (/acp) or model (/copilot), or the kind. It names the chat's agent process (its
+ * agent command (/acp), or the kind. It names the chat's agent process (its
  * tab and dock card) and the live shelf's stub, so a chat is called the same thing everywhere.
  */
 export function agentChatLabel(slot: AgentChatSlot, index: number): string {
   const init: Record<string, unknown> = slot.session.init ?? {};
   const prompt = typeof init.initialPrompt === 'string' ? init.initialPrompt.trim() : '';
-  const named = slot.kind === 'acp' ? init.command : slot.kind === 'copilot' ? init.model : undefined;
+  const named = slot.kind === 'acp' ? init.command : undefined;
   const base = prompt
     ? (prompt.length > 24 ? prompt.slice(0, 24) + '…' : prompt)
     : typeof named === 'string' && named ? named : AGENT_CHAT_KIND_NAME[slot.kind];
@@ -246,7 +258,10 @@ interface InternalSlot extends AgentChatSlot {
  * @param onBackground - Called when an AI session is backgrounded (e.g. to show the BG sidebar).
  */
 /** A viewer to go back to: the file or folder it showed, and through which process. */
-export interface ViewerReturn { path: string; ownerProcessId: string | null }
+export interface ViewerReturn { path: string; ownerProcessId: string | null; host?: ViewerHost | null }
+
+/** A viewer's host: a recorded process source (`DesktopProcess.viewerHost`). */
+export type ViewerHost = { kind: SourceKind; uri: string };
 
 export function createDesktopOverlayState(onBackground?: () => void): DesktopOverlayState {
   let _bashMode = $state(true);
@@ -259,13 +274,14 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _editorJump = $state<{ line: number; column?: number; seq: number } | null>(null);
   let _viewerFilePath = $state<string | null>(null);
   let _viewerOwnerProcessId = $state<string | null>(null);
+  let _viewerHost = $state<ViewerHost | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
   let viewerBinding = 0;
   let viewerBack: ViewerReturn[] = [];
   let editorReturnsTo: ViewerReturn[] | null = null;
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
-  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean } | undefined>(undefined);
+  let _terminalRef = $state<{ focusInput: () => void; jumpToLive?: () => boolean; movePaneFocusToward?: (arrowKey: string) => boolean; toggleZoom?: () => boolean; frontTerminal?: () => string | null; openMoveMenu?: (executionId?: string) => boolean } | undefined>(undefined);
 
   // `$state.raw`, replaced rather than mutated: a deep `$state` proxy would wrap each session
   // object, whose fields are accessors over their own signals.
@@ -426,6 +442,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set viewerFilePath(v) { _viewerFilePath = v; },
     get viewerOwnerProcessId() { return _viewerOwnerProcessId; },
     set viewerOwnerProcessId(v) { _viewerOwnerProcessId = v; },
+    get viewerHost() { return _viewerHost; },
+    set viewerHost(v) { _viewerHost = v; },
     get viewerCache() { return _viewerCache; },
     set viewerCache(v) { _viewerCache = v; },
     get viewerBinding() { return viewerBinding; },

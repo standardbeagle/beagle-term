@@ -160,7 +160,8 @@ public class PtyOutputRepaintOnAltScreenRestoreTests
 
         var frames = Frames(sink).Select(Encoding.UTF8.GetString).ToList();
         Assert.Equal(2, frames.Count); // the attach paint, then the live chunk — no second repaint
-        Assert.DoesNotContain(frames, f => f.StartsWith($"{Esc}c", StringComparison.Ordinal));
+        // The attach paint is the only reset: it starts from a clean terminal (PtyOutputResyncPaintTests).
+        Assert.StartsWith($"{Esc}c", frames[0]);
         Assert.Contains("A outer", frames[0]);
         Assert.DoesNotContain("B inner", frames[0]);
         Assert.Equal("more", frames[1]);

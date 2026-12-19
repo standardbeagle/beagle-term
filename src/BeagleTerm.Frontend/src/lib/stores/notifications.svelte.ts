@@ -2,7 +2,7 @@ import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import type {
   FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand,
-  NotificationOrigin, NotificationScope
+  NotificationOrigin, NotificationScope, NotificationPayload
 } from '$lib/types';
 import type { NotificationTarget } from '$lib/stores/notification-target';
 import {
@@ -42,6 +42,8 @@ export interface RaiseOptions {
   member?: CoalesceMember;
   /** Says the burst in one sentence from its members. Defaults to the title plus their names. */
   summarize?: CoalesceSummary;
+  /** Typed content the toast renders an action for (`serverReady` → Open), as a backend notification carries. */
+  payload?: NotificationPayload;
 }
 
 const MAX_NOTIFICATIONS = 200;
@@ -452,7 +454,8 @@ class NotificationStore {
       groupKey: opts.groupKey,
       ...(opts.dedupeKey ? { dedupeKey: opts.dedupeKey } : {}),
       ...(opts.scope ? { scope: opts.scope } : {}),
-      ...(opts.origin ? { origin: opts.origin } : {})
+      ...(opts.origin ? { origin: opts.origin } : {}),
+      ...(opts.payload ? { payload: opts.payload } : {})
     };
     return this.insert(notification);
   }

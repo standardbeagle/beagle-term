@@ -1,0 +1,256 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Store;
+using BeagleTerm.Telemetry;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Telemetry;
+
+/// <summary>
+/// The page's side of usage statistics and feedback. The page asks; this decides (through
+/// <see cref="TelemetryService"/>, which owns the rule) and answers. Requests carry their ids and are
+/// answered <c>{type}:result</c> / <c>{type}:error</c> (<c>lib/stores/rpc.ts</c>):
+/// <list type="bullet">
+///   <item><c>telemetry:status</c> — the mode (ask / on / off / disabled) and what the card and Settings show.</item>
+///   <item><c>telemetry:decide {allow}</c> — the first-run card's or Settings' answer.</item>
+///   <item><c>telemetry:preview</c> — today's batch exactly as it would be sent.</item>
+///   <item><c>telemetry:log</c> — the local log of what was sent.</item>
+///   <item><c>telemetry:delete</c> — "Delete my data". <c>telemetry:resetId</c> — a new install id.</item>
+///   <item><c>telemetry:note {key}</c> — fire-and-forget: the page saw a widget, a panel or a chat open.
+///   Only keys from the schema's feature list with a page-reportable prefix are counted.</item>
+///   <item><c>feedback:preview</c> / <c>feedback:send</c> — the feedback dialog.</item>
+/// </list>
+/// <c>telemetry:changed</c> is broadcast with the status whenever it changes.
+/// </summary>
+internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
+{
+    /// <summary>What a page may report: what only it can see. App start, crashes and sessions are the backend's.</summary>
+    internal static readonly string[] PageReportablePrefixes = ["widget.", "panel.", "agent."];
+
+    private readonly MessageSender _sender;
+    private readonly Func<TelemetryService> _service;
+    private readonly SessionStore? _store;
+    private readonly Func<CancellationToken, Task<TallySnapshot?>>? _daemonSource;
+    private readonly EventSubscriptionTracker _tracker = new();
+    private int _subscribed;
+
+    public TelemetryMessageHandler(MessageSender sender, Func<TelemetryService> service, SessionStore? store,
+        Func<CancellationToken, Task<TallySnapshot?>>? daemonSource)
+    {
+        _sender = sender;
+        _service = service;
+        _store = store;
+        _daemonSource = daemonSource;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        // Disk and network work runs off the transport's read thread.
+        register("telemetry:status", p => { Status(p); return Task.CompletedTask; });
+        register("telemetry:decide", p => Task.Run(() => Decide(p)));
+        register("telemetry:preview", p => Task.Run(() => PreviewAsync(p)));
+        register("telemetry:log", p => Task.Run(() => Log(p)));
+        register("telemetry:delete", p => Task.Run(() => DeleteAsync(p)));
+        register("telemetry:resetId", p => Task.Run(() => ResetId(p)));
+        register("telemetry:note", p => { Note(p); return Task.CompletedTask; });
+        register("telemetry:e2eReset", p => Task.Run(() => E2eReset(p)));
+        register("feedback:preview", p => Task.Run(() => FeedbackPreview(p)));
+        register("feedback:send", p => Task.Run(() => FeedbackSendAsync(p)));
+    }
+
+    /// <summary>The service, wired to this router on first use (the daemon source, the change broadcast).</summary>
+    private TelemetryService Service()
+    {
+        var service = _service();
+        if (Interlocked.Exchange(ref _subscribed, 1) == 0)
+        {
+            if (_daemonSource is not null) service.DaemonSource = _daemonSource;
+            _tracker.Track(() => service.StatusChanged += OnChanged, () => service.StatusChanged -= OnChanged);
+        }
+        return service;
+    }
+
+    private void OnChanged()
+    {
+        try { _sender.Send("telemetry:changed", Service().Status()); }
+        catch (Exception ex) { DiagnosticLog.Log($"[Telemetry] status broadcast failed ({ex.GetType().Name})"); }
+    }
+
+    private void Status(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var service = Service();
+        // The page asks for this as soon as it is up: process start to here is the startup time.
+        try { service.RecordStartupOnce(DateTime.Now - Process.GetCurrentProcess().StartTime); }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+        _sender.Reply("telemetry:status", ids, service.Status());
+    }
+
+    private void Decide(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        if (!payload.TryGetProperty("allow", out var a) || a.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            _sender.ReplyError("telemetry:decide", ids, "allow must be true or false");
+            return;
+        }
+        var service = Service();
+        service.Decide(a.GetBoolean());
+        _sender.Reply("telemetry:decide", ids, service.Status());
+    }
+
+    private async Task PreviewAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        try
+        {
+            var batch = await Service().PreviewAsync(CancellationToken.None).ConfigureAwait(false);
+            _sender.Reply("telemetry:preview", ids, new Dictionary<string, object?>
+            {
+                ["payload"] = batch,
+                ["json"] = batch.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[Telemetry] preview failed ({ex.GetType().Name})");
+            _sender.ReplyError("telemetry:preview", ids, "Could not build the preview.");
+        }
+    }
+
+    private void Log(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        _sender.Reply("telemetry:log", ids, new Dictionary<string, object?> { ["entries"] = new JsonArray(Service().Log().Select(e => (JsonNode)e).ToArray()) });
+    }
+
+    private async Task DeleteAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        try
+        {
+            var r = await Service().DeleteMyDataAsync(CancellationToken.None).ConfigureAwait(false);
+            _sender.Reply("telemetry:delete", ids, new Dictionary<string, object?>
+            {
+                ["ids"] = r.Ids, ["deleted"] = r.Deleted, ["failed"] = r.Failed, ["collectorContacted"] = r.CollectorContacted,
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[Telemetry] delete failed ({ex.GetType().Name})");
+            _sender.ReplyError("telemetry:delete", ids, "Could not delete the data.");
+        }
+    }
+
+    private void ResetId(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var service = Service();
+        service.ResetInstallId();
+        _sender.Reply("telemetry:resetId", ids, service.Status());
+    }
+
+    /// <summary>A fact from the page. Anything not on the list is dropped without a word: the page cannot widen what is counted.</summary>
+    internal void Note(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("key", out var k) || k.ValueKind != JsonValueKind.String) return;
+        var key = k.GetString();
+        if (key is null || key.Length > 64 || !PageReportablePrefixes.Any(p => key.StartsWith(p, StringComparison.Ordinal))) return;
+        Service().Count(key);   // the tally drops any key the schema does not list
+    }
+
+    private void E2eReset(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var service = Service();
+        if (!service.ResetForE2e())
+        {
+            _sender.ReplyError("telemetry:e2eReset", ids, "Not available in this build.");
+            return;
+        }
+        _sender.Reply("telemetry:e2eReset", ids, service.Status());
+    }
+
+    private FeedbackDraft BuildDraft(JsonElement payload)
+    {
+        string? Str(string name) => payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(name, out var e)
+            && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+        var diagnostics = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("includeDiagnostics", out var d)
+            && d.ValueKind == JsonValueKind.True;
+        var service = Service();
+        var mode = service.Status()["mode"] as string ?? "disabled";
+        // Bounded before anything is built from it: the text is cut to 4000 characters by the builder.
+        var text = Str("text");
+        if (text is { Length: > FeedbackBuilder.MaxTextChars * 4 }) text = text[..(FeedbackBuilder.MaxTextChars * 4)];
+        return FeedbackBuilder.Build(Str("kind"), text, diagnostics, service.App,
+            key => SafeSetting(key), mode, service.RecentErrors(), service.Schema);
+    }
+
+    private string? SafeSetting(string key)
+    {
+        try { return _store?.GetUiPreference(key); }
+        catch (Exception ex) { DiagnosticLog.Log($"[Telemetry] setting unreadable ({ex.GetType().Name})"); return null; }
+    }
+
+    private void FeedbackPreview(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        try
+        {
+            var draft = BuildDraft(payload);
+            _sender.Reply("feedback:preview", ids, new Dictionary<string, object?>
+            {
+                ["payload"] = draft.Payload,
+                ["json"] = draft.Payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
+                ["githubUrl"] = draft.GitHubUrl,
+                ["valid"] = draft.Problems.Count == 0,
+                ["collectorLive"] = Service().Collector is not null,
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[Telemetry] feedback preview failed ({ex.GetType().Name})");
+            _sender.ReplyError("feedback:preview", ids, "Could not build the feedback message.");
+        }
+    }
+
+    private async Task FeedbackSendAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        try
+        {
+            var draft = BuildDraft(payload);
+            if (draft.Problems.Count > 0 || ((string?)draft.Payload["text"])?.Length is null or 0)
+            {
+                _sender.ReplyError("feedback:send", ids, "Write a few words first.");
+                return;
+            }
+            var outcome = await Service().SendFeedbackAsync(draft.Payload, CancellationToken.None).ConfigureAwait(false);
+            switch (outcome)
+            {
+                case TelemetryService.FeedbackOutcome.Sent:
+                    _sender.Reply("feedback:send", ids, new Dictionary<string, object?> { ["sent"] = true });
+                    break;
+                case TelemetryService.FeedbackOutcome.NoCollector:
+                    _sender.ReplyError("feedback:send", ids, "The feedback service is not running yet. Open a GitHub issue instead.");
+                    break;
+                case TelemetryService.FeedbackOutcome.Rejected:
+                    _sender.ReplyError("feedback:send", ids, "The feedback service refused the message. Open a GitHub issue instead.");
+                    break;
+                default:
+                    _sender.ReplyError("feedback:send", ids, "The feedback service could not be reached. Try again later, or open a GitHub issue.");
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[Telemetry] feedback send failed ({ex.GetType().Name})");
+            _sender.ReplyError("feedback:send", ids, "Could not send the feedback.");
+        }
+    }
+
+    public void Dispose() => _tracker.Dispose();
+}

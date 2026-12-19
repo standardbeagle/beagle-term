@@ -4,19 +4,25 @@ using BeagleTerm.Store;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>One record a shutdown could not end. <c>Reason</c> is fixed text, safe to show.</summary>
-internal sealed record DesktopStopFailure(string Id, string Kind, string Reason);
+internal sealed record DesktopStopFailure(string Id, string Kind, string Reason)
+{
+    /// <summary>Not shown to be this host's, so only something that reaches the recorded host can end it.</summary>
+    public bool Elsewhere { get; init; }
+}
 
 /// <summary>
 /// What <see cref="DesktopWorkStop.StopAsync"/> did with a desktop's recorded work: which records
 /// ended (or were proven gone), which processes and shells the stop rule kept because something
 /// this desktop does not show still uses them, which records the caller said it had stopped on
-/// another host, and what could not be ended. Any failure keeps the desktop.
+/// another host, and what could not be ended. Any failure keeps the desktop. <c>Abandoned</c> is what
+/// could not be ended and the user had agreed to leave: named records only, never a blanket pass.
 /// </summary>
 internal sealed record DesktopStopVerdict(
     IReadOnlyList<string> Stopped,
     IReadOnlyList<string> KeptForOtherDesktops,
     IReadOnlyList<string> StoppedElsewhere,
-    IReadOnlyList<DesktopStopFailure> Failures)
+    IReadOnlyList<DesktopStopFailure> Failures,
+    IReadOnlyList<string> Abandoned)
 {
     public bool Complete => Failures.Count == 0;
 }
@@ -24,7 +30,7 @@ internal sealed record DesktopStopVerdict(
 /// <summary>
 /// The work half of <c>desktop.shutdown</c>: ends what a desktop's rows record on THIS host,
 /// through the same code the stop RPCs run (<see cref="SmRpcHandler.StopAsync"/> for terminals
-/// and shells, <c>acp.close</c> / <c>copilot.kill</c>'s teardown for chats), never a copy.
+/// and shells, <c>acp.close</c>'s teardown for chats), never a copy.
 ///
 /// <para>
 /// <b>What it names</b> is <see cref="DesktopStopNames"/>, the rule the GUI's shutdown shares: the
@@ -36,7 +42,7 @@ internal sealed record DesktopStopVerdict(
 /// <para>
 /// <b>What is this host's.</b> A desktop's rows can name work on another host (a tab connected to
 /// WSL on a desktop the Windows daemon owns). This daemon ends a record only when it can show the
-/// record is its own: the work is live here, the record carries this daemon's instance id, or —
+/// record is its own: the work is live here, <see cref="OwnHostProof"/> proves it, or —
 /// on the local daemon — the record names no remote host. Anything else is ended only if the
 /// caller says it ended it (<c>stopped</c>: the GUI, which reaches every host through its bridges,
 /// passes what it stopped there); otherwise it is a failure and the desktop is kept. A record this
@@ -52,9 +58,11 @@ internal sealed record DesktopStopVerdict(
 /// <c>beaglectl desktop shutdown</c> fail whenever the window is open.
 /// </para>
 /// </summary>
-internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, CopilotRpcHandler? copilot, bool localHost,
-    TranscriptStore? resumeStore = null)
+internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,
+    TranscriptStore? resumeStore = null, OwnHostProof? own = null)
 {
+    private readonly OwnHostProof _own = own ?? new OwnHostProof(null, resumeStore, byAddress: false);
+
     /// <summary>
     /// Shutting a desktop down is the user ending its work, so the resume records of what it stopped go
     /// with it (<see cref="ProgramResumeStore"/>) — including a casualty of an earlier daemon, whose
@@ -73,8 +81,12 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
     /// placed whose work is not live here is gone — this daemon holds all of its host's work — so it
     /// is stopped by its key here (which answers found:false) instead of counted as unplaceable.
     /// </param>
+    /// <param name="abandoned">
+    /// Records the user confirmed leaving behind (their host cannot be reached). Each is still tried — anything
+    /// live here is ended here — but one that cannot be ended does not keep the desktop.
+    /// </param>
     public async Task<DesktopStopVerdict> StopAsync(DesktopSnapshot desktop, IReadOnlySet<string> stoppedElsewhere,
-        CancellationToken ct, IReadOnlySet<string>? onOwnerHost = null)
+        CancellationToken ct, IReadOnlySet<string>? onOwnerHost = null, IReadOnlySet<string>? abandoned = null)
     {
         onOwnerHost ??= new HashSet<string>();
         var stopped = new List<string>();
@@ -94,25 +106,27 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 var owner = desktop.Processes.FirstOrDefault(p => p.Id == a.OwnerProcessId);
                 var (kind, uri) = a.SourceKind is not null || a.SourceUri is not null ? (a.SourceKind, a.SourceUri)
                     : owner is not null ? (owner.SourceKind, owner.SourceUri) : ("?", null);
+                // A Copilot SDK chat (legacy) has nothing running anywhere since the SDK was removed: the record is
+                // all there is, so it ends here without a stop. Its transcript stays on disk (core data).
+                if (a.Kind == DesktopAttachmentKinds.Copilot)
+                {
+                    ForgetResume(a.Id);
+                    stopped.Add(a.Id);
+                    continue;
+                }
                 var live = DesktopStopNames.IsProcessAttachment(a) ? sm.Holds(SmStopSelector.Process(a.Id))
-                    : a.Kind == DesktopAttachmentKinds.Acp ? acp?.Holds(a.Id) == true
-                    : copilot?.Holds(a.Id) == true;
-                if (!live && !onOwnerHost.Contains(a.Id) && !IsThisHost(kind, uri, a.DaemonInstanceId))
+                    : acp?.Holds(a.Id) == true;
+                if (!live && !onOwnerHost.Contains(a.Id) && !IsLocalTab(kind, uri) && !_own.Proves(a, owner))
                 {
                     Place(a.Id, a.Kind, stoppedElsewhere, elsewhere, failures);
                     continue;
                 }
                 if (DesktopStopNames.IsProcessAttachment(a))
                     await sm.StopAsync(SmStopSelector.Process(a.Id), stop, AnyHolder, ct);
-                else if (a.Kind == DesktopAttachmentKinds.Acp)
+                else
                 {
                     if (acp is null) throw new InvalidOperationException();
                     await acp.CloseIfHeldAsync(a.Id, ct);
-                }
-                else
-                {
-                    if (copilot is null) throw new InvalidOperationException();
-                    await copilot.KillIfHeldAsync(a.Id, ct);
                 }
                 ForgetResume(a.Id);
                 stopped.Add(a.Id);
@@ -128,8 +142,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
         {
             try
             {
-                // A browser tile is a page in the window: nothing on any host to stop.
-                if (DesktopStopNames.IsBrowser(p)) continue;
+                // A browser or viewer tile is a view in the window: nothing on any host to stop.
+                if (DesktopStopNames.IsWindowView(p)) continue;
                 if (p.Type is not ("powershell" or "pty"))
                 {
                     if (p.State != "exited")
@@ -140,7 +154,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
                 var hasDaemonProcess = p.Type == "pty" && !string.IsNullOrEmpty(p.DaemonProcessId);
                 var live = sm.Holds(SmStopSelector.Key(key))
                     || (hasDaemonProcess && sm.Holds(SmStopSelector.Process(p.DaemonProcessId!)));
-                if (!live && !onOwnerHost.Contains(p.Id) && !IsThisHost(p.SourceKind, p.SourceUri, p.DaemonInstanceId))
+                if (!live && !onOwnerHost.Contains(p.Id) && !IsLocalTab(p.SourceKind, p.SourceUri) && !_own.Proves(p))
                 {
                     Place(p.Id, p.Type, stoppedElsewhere, elsewhere, failures);
                     continue;
@@ -182,7 +196,9 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
             }
         }
 
-        return new DesktopStopVerdict(stopped, kept.Distinct(StringComparer.Ordinal).ToList(), elsewhere, failures);
+        var left = abandoned is null ? [] : failures.Where(f => abandoned.Contains(f.Id)).Select(f => f.Id).ToList();
+        return new DesktopStopVerdict(stopped, kept.Distinct(StringComparer.Ordinal).ToList(), elsewhere,
+            failures.Where(f => !left.Contains(f.Id)).ToList(), left);
     }
 
     /// <summary>A record this daemon cannot show is its own: ended by the caller, or a failure.</summary>
@@ -191,16 +207,12 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, Copil
     {
         if (stoppedElsewhere.Contains(id)) elsewhere.Add(id);
         else failures.Add(new DesktopStopFailure(id, kind,
-            "It runs on another host, or on one this host cannot verify; shut the desktop down from the window"));
+            "It runs on another host, or on one this host cannot verify, and only a BeagleTerm window can reach it") { Elsewhere = true });
     }
 
     /// <summary>
-    /// Whether a record is provably this host's without its work being live here. A recorded
-    /// instance id that is this daemon's is proof; on the local daemon so is a record naming no
-    /// remote host (a local tab). A remote daemon cannot tell its own URI from another host's of
-    /// the same kind, so for it only the instance id (or live work) proves anything.
+    /// On the local daemon, a record naming no remote host is a local tab. Every other record needs
+    /// proof (<see cref="OwnHostProof"/>).
     /// </summary>
-    private bool IsThisHost(string? kind, string? uri, string? daemonInstanceId)
-        => (daemonInstanceId is { Length: > 0 } && daemonInstanceId == SessionServer.InstanceId)
-           || (localHost && kind is (null or "local") && string.IsNullOrEmpty(uri));
+    private bool IsLocalTab(string? kind, string? uri) => localHost && kind is (null or "local") && string.IsNullOrEmpty(uri);
 }

@@ -13,11 +13,39 @@
 // "resumed the old conversation" from "started a new one" without a real transcript.
 const resumeIdx = process.argv.indexOf('--resume');
 const resumedId = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : null;
-const sessionId = resumedId || ('mock-' + Date.now() + '-' + process.pid);
+// A conversation id is a UUID, as the real CLI's is: BeagleTerm resumes (and hands over, D8) only a real one.
+const sessionId = resumedId || require('crypto').randomUUID();
 const model = 'mock-claude-test';
 
+// Interactive mode: started in a terminal with neither stream-json nor --print, as BeagleTerm's "Open in terminal"
+// (D8) starts `claude --resume <id>`. A line-mode stand-in for the TUI: it names the conversation, echoes each line
+// ("You said: ..."), answers /rewind, and exits on /exit (or end of input).
+const interactive = !process.argv.includes('--input-format') && !process.argv.includes('--print')
+  && !process.argv.includes('-p') && process.stdin.isTTY;
+if (interactive) {
+  process.stdout.write(`Mock Claude interactive, conversation ${sessionId}${resumedId ? ' (resumed)' : ''}\r\n> `);
+  let line = '';
+  process.stdin.setRawMode && process.stdin.setRawMode(false);
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    line += chunk;
+    let nl;
+    while ((nl = line.search(/[\r\n]/)) >= 0) {
+      const text = line.slice(0, nl).trim();
+      line = line.slice(nl + 1);
+      if (!text) continue;
+      if (text === '/exit' || text === '/quit') {
+        process.stdout.write('Bye.\r\n');
+        process.exit(0);
+      }
+      process.stdout.write((text === '/rewind' ? 'Rewound to the previous checkpoint.' : `You said: ${text}`) + '\r\n> ');
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
 // Emit system init
-process.stdout.write(JSON.stringify({
+if (!interactive) process.stdout.write(JSON.stringify({
   type: 'system',
   subtype: 'init',
   session_id: sessionId,
@@ -72,13 +100,17 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-if (resumedId) emitResponse(resumedId, 'Resumed session: ');
+if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 
 // --- The host control protocol (`--permission-prompt-tool stdio`), as the real CLI speaks it ---
 // Probes, sent as the user's message:
 //   /permission  asks to use Write and BLOCKS the turn on the answer -> "PERMISSION: allow|deny"
 //   /ask         asks a question (AskUserQuestion) and blocks       -> "ANSWER: <answer>|(dismissed)"
 //   /hang        starts a turn that never ends on its own (only an interrupt ends it)
+//   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
+//   /fail        a turn that ends at once with an error result (is_error: true)
+//   /stream <n> <ms>  the real CLI's subscription report (rate_limit_event, a window resetting in 5h), then n
+//                assistant paragraphs <ms> apart, then the result: a long answer arriving, as the perf specs need
 // An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
 // `control_cancel_request`, and ends the turn with a `result` -- the order the real CLI uses.
 const hostPrompts = process.argv.includes('--permission-prompt-tool');
@@ -97,8 +129,11 @@ function emitText(text, stopReason) {
   });
 }
 
+let slowTimer = null;
+
 function emitResult(text) {
   turnOpen = false;
+  if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
   emit({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 1,
     result: text, session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
 }
@@ -170,6 +205,28 @@ function onUserMessage(content) {
     child.stdin.end(spec.stdin || '');
   } else if (content === '/hang') {
     emitText('Working on it...', null);
+  } else if (content.startsWith('/slow ')) {
+    emitText('Slow: start', null);
+    slowTimer = setTimeout(() => { slowTimer = null; emitText('Slow: done'); emitResult('Slow: done'); },
+      Number(content.slice(6)) || 1000);
+  } else if (content.startsWith('/stream ')) {
+    const [n, ms] = content.slice(8).split(/\s+/).map(Number);
+    emit({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour',
+      resetsAt: Math.floor(Date.now() / 1000) + 5 * 3600, utilization: 0.42 }, session_id: sessionId });
+    let i = 0;
+    const next = () => {
+      if (!turnOpen) return;
+      if (i++ < (n || 10)) {
+        emitText(`Paragraph ${i}: **edited** \`src/checkout.ts\` and ran the tests; ${i * 3} passed.`, null);
+        slowTimer = setTimeout(next, ms || 200);
+      } else { slowTimer = null; emitText('Stream: done'); emitResult('Stream: done'); }
+    };
+    next();
+  } else if (content === '/fail') {
+    emitText('Failing...', null);
+    turnOpen = false;
+    emit({ type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 5, num_turns: 1,
+      session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
   } else {
     emitResponse(content || '(empty)');
     turnOpen = false;
@@ -210,6 +267,6 @@ if (hasStreamInput) {
 } else if (printPrompt) {
   emitResponse(printPrompt);
   process.exit(0);
-} else {
+} else if (!interactive) {
   process.exit(0);
 }

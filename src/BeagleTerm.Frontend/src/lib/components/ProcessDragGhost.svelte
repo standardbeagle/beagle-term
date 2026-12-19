@@ -20,7 +20,16 @@
     const id = drag?.desktop;
     return id ? desktopStore.desktops.find((d) => d.id === id)?.name ?? 'that desktop' : '';
   });
-  const hint = $derived(!drag ? '' : drag.overDock ? 'Release to dock' : drag.pane ? dropZoneHint(drag.pane.zone)
+  /** What a release over an extra zone does (the console's drop bar and list). */
+  const ZONE_HINTS: Record<string, string> = {
+    'bar:pane-right': 'Release: a pane right of the console',
+    'bar:pane-below': 'Release: a pane below the console',
+    'bar:dock': 'Release to dock',
+    'bar:new-desktop': 'Release: a new desktop holding just this',
+    'console-list': 'Release: back into this console'
+  };
+  const hint = $derived(!drag ? '' : drag.zone ? (drag.zone.refused ?? ZONE_HINTS[drag.zone.id] ?? 'Release here')
+    : drag.overDock ? 'Release to dock' : drag.pane ? dropZoneHint(drag.pane.zone)
     : drag.desktop ? `Release: move to ${desktopName}` : 'Drag to a pane, the dock or a desktop · Esc cancels');
   const name = $derived.by(() => {
     if (!drag) return '';

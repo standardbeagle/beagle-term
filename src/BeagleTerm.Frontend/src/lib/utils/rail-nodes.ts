@@ -14,7 +14,8 @@
  *   - an interruption overrides the status of the node it is about (by session id, else by owner
  *     process) — there is no casualty node.
  */
-import { hostLabelOf } from './host-name';
+import type { Quiet } from './activity-state';
+import { hostLabelOf, sameComputer } from './host-name';
 import type { DaemonActivity } from '$lib/stores/process-activity.svelte';
 import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
 import type {
@@ -26,7 +27,6 @@ import type {
 } from '$lib/stores/rail-cells';
 import type { DesktopCloseSummary } from '$lib/stores/desktop-shared';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
-import { STALL_AFTER_MS } from './activity-state';
 
 // --- State -------------------------------------------------------------------------------------
 
@@ -86,6 +86,12 @@ export interface RailNodeBase {
   /** The interruption that overrides this node, if any. */
   interruption?: InterruptionReason;
   blockedSince?: number;
+  /**
+   * A working terminal the daemon says has gone quiet (`ActivityQuiet.cs`): its last sign of life. Carried on the node
+   * so the desktop row can count it (`N quiet`, Decision 7) from the same fact the row's own orb is drawn from. Absent
+   * when it is not quiet, and on an agent chat (whose silence is judged in this page, against the clock: `quietOf`).
+   */
+  quiet?: Quiet;
   startedAt?: number;
   project: ProjectRef;
   activate: ActivateRef;
@@ -148,8 +154,13 @@ export interface DesktopNodeInput {
   turns: readonly TurnFacts[];
   chats: readonly ChatFacts[];
   hostOf(key: string): HostCell | undefined;
-  activityOf(activityId: string): { state: DaemonActivity; since: number } | undefined;
+  activityOf(activityId: string): { state: DaemonActivity; since: number; quiet?: Quiet | null } | undefined;
   lastFailureOf(processId: string): { exit?: number; reason: string } | undefined;
+  /**
+   * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md), by daemon process id: the
+   * title of a terminal's node, so the rail and the Inbox name it as every other surface does. Absent → the old names.
+   */
+  nameOf?(activityId: string): string | undefined;
 }
 
 const PTY_KEY = 'pty:';
@@ -221,11 +232,12 @@ export function buildDesktopNodes(
   const interruptions = input.interruptions?.items ?? [];
   const processes = structure.processes;
   const processIds = new Set(processes.map((p) => p.id));
-  const hostKeys = new Set(processes.map((p) => p.hostKey));
-  // §4.1: each child carries its host only when the desktop spans more than one.
-  const multiHost = hostKeys.size > 1;
+  // §4.1: a child carries its host only when it is not on the desktop's home machine (the daemon's stored fact,
+  // Decision 3), which its row already names. A desktop on one computer (under any number of keys for it) shows none,
+  // and a desktop that also holds a terminal on another computer names that one row's host, never every row's.
+  const home = structure.homeHostKey ?? processes[0]?.hostKey ?? 'local';
   const labelOf = (key: string, label: string | null): string | null =>
-    multiHost ? hostLabelOf(key, label) : null;
+    sameComputer(key, home) ? null : hostLabelOf(key, label);
   const hostLabelByKey = new Map(processes.map((p) => [p.hostKey, p.hostLabel]));
 
   const turnsByWorkKey = new Map<string, TurnFacts>();
@@ -260,11 +272,14 @@ export function buildDesktopNodes(
       desktopId,
       hostKey: ownerHostKey,
       hostLabel: labelOf(ownerHostKey, hostLabelByKey.get(ownerHostKey) ?? null),
-      title: t.command,
+      // The daemon's name for the terminal; the turn's command line only when the daemon has not named it.
+      title: (daemonId ? input.nameOf?.(daemonId) : undefined) || t.command,
+      ...(daemonId && input.nameOf?.(daemonId) && t.command ? { detail: t.command } : {}),
       status,
       facts,
       ...(interruption ? { interruption } : {}),
       ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+      ...(status === 'working' && activity?.quiet ? { quiet: activity.quiet } : {}),
       startedAt: t.startedAt,
       project: { repoPath: null },
       activate: { to: 'process', desktopId, processId: t.processId },
@@ -371,12 +386,13 @@ export function buildDesktopNodes(
         desktopId,
         hostKey: p.hostKey,
         hostLabel: labelOf(p.hostKey, p.hostLabel),
-        title: p.name,
+        title: (p.tile && p.daemonProcessId ? input.nameOf?.(p.daemonProcessId) : undefined) || p.name,
         ...(p.command && p.command !== p.name ? { detail: p.command } : {}),
         status,
         facts,
         ...(interruption ? { interruption } : {}),
         ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+        ...(status === 'working' && activity?.quiet ? { quiet: activity.quiet } : {}),
         ...(tileTurn ? { startedAt: tileTurn.startedAt } : {}),
         project: { repoPath: null },
         activate: { to: 'process', desktopId, processId: p.id },
@@ -463,20 +479,23 @@ export interface NodeAggregate {
   total: number;
   needs: number;
   working: number;
+  /** Working but gone quiet (the daemon's `quiet` fact on the node): counted here, not under `working`. */
+  quiet: number;
   failed: number;
   disconnected: number;
   unverified: number;
 }
 
 export const EMPTY_AGGREGATE: NodeAggregate = Object.freeze({
-  total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0
+  total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0
 });
 
 export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
   if (nodes.length === 0) return EMPTY_AGGREGATE;
-  const a = { total: nodes.length, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0 };
+  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 };
   for (const n of nodes) {
     if (n.status === 'needs') a.needs++;
+    else if (n.status === 'working' && n.quiet) a.quiet++;
     else if (n.status === 'working') a.working++;
     else if (n.status === 'failed' || n.status === 'lost') a.failed++;
     else if (n.status === 'disconnected') a.disconnected++;
@@ -486,7 +505,7 @@ export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
 }
 
 export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
-  return a.total === b.total && a.needs === b.needs && a.working === b.working
+  return a.total === b.total && a.needs === b.needs && a.working === b.working && a.quiet === b.quiet
     && a.failed === b.failed && a.disconnected === b.disconnected && a.unverified === b.unverified;
 }
 
@@ -518,29 +537,31 @@ export const LEAF_TONE: Partial<Record<LeafStatus, 'needs' | 'err' | 'warn' | 'o
   done: 'ok'
 };
 
+export type { Quiet };
+
 /**
- * Stalled is not a status (§2.4): a working leaf whose last output is older than
- * `STALL_AFTER_MS` is drawn stalled, by the same rule and threshold the tab ring and the chat ring
- * use (`resolveActivityState`). A leaf with no output time is not called stalled — there is no
- * evidence either way, and a command turn's output is not timed. The status itself, and so the
- * Working section and every count, stay as they are.
+ * Stalled is not a status (§2.4): a working leaf the daemon says has gone quiet is drawn stalled. The status itself,
+ * and so the Working section and every count, stay as they are.
  */
-export function isStalled(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): boolean {
-  return status === 'working' && typeof lastOutputAt === 'number' && now - lastOutputAt > STALL_AFTER_MS;
+export function isStalled(status: LeafStatus, quiet: Quiet | null | undefined): boolean {
+  return status === 'working' && !!quiet;
 }
 
-/** The state word a stalled leaf says instead of "working": the activity vocabulary's own label. */
-export const STALLED_WORD = 'no output for a while';
+/** The state word a stalled leaf says instead of "working": how long, from the daemon's last sign of life. */
+export function stalledWord(quiet: Quiet, now: number): string {
+  const age = shortAge(quiet.since, now);
+  return age === 'now' ? 'no output for a while' : `no output for ${age}`;
+}
 
 /**
  * The state word of an agent whose turn is over while work it started still runs (the daemon's
  * `phase: 'background'`): still working, never stalled — silence is expected — and never finished.
  */
-export const IN_BACKGROUND_WORD = 'working in background';
+export const IN_BACKGROUND_WORD = 'working';
 
 /** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
-export function liveLeafOrb(status: LeafStatus, lastOutputAt: number | null | undefined, now: number): OrbState | null {
-  return isStalled(status, lastOutputAt, now) ? 'stalled' : LEAF_ORB[status];
+export function liveLeafOrb(status: LeafStatus, quiet: Quiet | null | undefined): OrbState | null {
+  return isStalled(status, quiet) ? 'stalled' : LEAF_ORB[status];
 }
 
 /** Why a lost leaf is lost, said after the state word on every surface ("lost · daemon restarted", §4.1). */
@@ -555,9 +576,11 @@ export const STATUS_WORD: Record<LeafStatus, string> = {
   needs: 'needs you',
   working: 'working',
   quiet: '',
-  done: 'finished',
+  done: 'done',
   failed: 'failed',
-  exited: 'exited',
+  // "ended", as the tile's own badge says (ExecutionBlock): a row has no exit code to show, and an
+  // adopted terminal's end has none to know (exitCodeKnown: false) — "exited" read as a verdict.
+  exited: 'ended',
   lost: 'lost',
   unverified: "can't verify"
 };
@@ -667,7 +690,7 @@ const KIND_WORD: Record<RailNodeKind, string> = {
 /** "last command failed", then "exit 1" when the process said (a tile never carries this). */
 export function lastFailurePhrases(n: RailNode): string[] {
   if (n.kind !== 'process' || !n.lastFailure) return [];
-  return n.lastFailure.exit !== undefined ? ['last command failed', `exit ${n.lastFailure.exit}`] : ['last command failed'];
+  return n.lastFailure.exit !== undefined ? ['last command failed to run', `exit ${n.lastFailure.exit}`] : ['last command failed to run'];
 }
 
 /**
@@ -688,12 +711,19 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
 }
 
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
+/**
+ * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
+ * you, failed, quiet, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
+ * a desktop the window knows nothing about. Ended-successfully terminals are not counted.
+ */
 export function aggregatePhrases(a: NodeAggregate): string[] {
   const out: string[] = [];
-  if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
-  if (a.working > 0) out.push(`${a.working} working`);
-  if (a.failed > 0) out.push(`${a.failed} failed`);
   if (a.disconnected > 0) out.push(`${a.disconnected} disconnected`);
+  if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
+  if (a.failed > 0) out.push(`${a.failed} failed`);
+  if (a.quiet > 0) out.push(`${a.quiet} quiet`);
+  if (a.working > 0) out.push(`${a.working} working`);
   if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);
+  if (out.length === 0) out.push('idle');
   return out;
 }

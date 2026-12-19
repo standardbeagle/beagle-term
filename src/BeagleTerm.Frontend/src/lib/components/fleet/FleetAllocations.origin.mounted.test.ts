@@ -18,7 +18,7 @@ const NOW = Date.parse('2026-12-08T12:00:00Z');
 
 function run(id: string, extra: Partial<FleetAllocation>): FleetAllocation {
   return {
-    id, machine: 'build3', queue: 'default', kind: 'other', state: 'running', name: id, source: 'tman',
+    id, machine: 'buildhost3', queue: 'default', kind: 'other', state: 'running', name: id, source: 'tman',
     cores: 1, memMb: 1024, labels: {}, ...extra
   } as FleetAllocation;
 }
@@ -42,7 +42,7 @@ describe('FleetAllocations: started by', () => {
   it('marks every traced run with its project, agent and pane, and says how it was found', () => {
     const t = render([
       run('bookworm-r4n', {
-        origin: { method: 'ssh-socket', host: 'beagle-inspiron', processId: 'abc123', pane: '%6', agent: 'claude', project: 'story', hostKey: 'hub' }
+        origin: { method: 'ssh-socket', host: 'basehub', processId: 'abc123', pane: '%6', agent: 'claude', project: 'story', hostKey: 'hub' }
       }),
       run('labelled', { origin: { method: 'label', host: 'hub', processId: 'def456', name: 'pwsh' } }),
       run('lost', { origin: { method: 'unknown' } }),

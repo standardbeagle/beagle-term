@@ -1,14 +1,15 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind, holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel and fleet_overuse_reply MCP tools; beaglectl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, , when a shared box seems busy or broken by someone else's run, or to answer BeagleTerm's message that your run uses more than it booked (fleet overuse reply).
+description: Take turns on shared machines with other agents - beaglectl fleet lease waits for a named machine or the first free one of a kind, holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel and fleet_overuse_reply MCP tools; beaglectl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, when a shared box seems busy or broken by someone else's run, or to answer BeagleTerm's message that your run uses more than it booked (fleet overuse reply).
 ---
 
 # Fleet leases
 
 Some machines are shared by every agent: two runs of the Windows E2E suite on one box break each
-other. A lease is a turn. BeagleTerm keeps one table of them in the session server beside the
-window; from a WSL or SSH terminal your request goes through the window, so every host sees the same
-queue. The user sees the leases in the window's dock and can release one.
+other. A lease is a turn. BeagleTerm keeps one table of them in one session server: the fleet's hub
+(the machine `machines.kdl` marks `role "hub"`), else the one beside the window. On the hub your
+request needs no window at all; from any other host it goes through the window, so every host sees
+the same queue. The user sees the leases in the window's dock and can release one.
 
 A lease belongs to YOUR terminal, proven by its token. It ends when you release it, when your
 terminal exits, or when nobody renews it (2 minutes while waiting; `--hold` once held). Nobody else
@@ -28,17 +29,30 @@ nothing is free.
 
 ## Hold one across several commands
 
-    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine's name
-    beaglectl fleet renew                             # before the hold runs out
-    beaglectl fleet release                           # as soon as you are done
+    beaglectl fleet lease e2e-windows --hold 45m     # prints the machine, and the lease id on stderr
+    beaglectl fleet renew <lease-id>                  # before the hold runs out
+    beaglectl fleet release <lease-id>                # as soon as you are done
 
 Without `--`, the lease is printed and kept for `--hold` (default 30m). Renew it before then, and
 release it the moment you finish: others are waiting.
+
+Release BY ID. Your terminal is shared: every subagent of your session runs in it under the same
+token, so its leases may be other agents' too. A bare `beaglectl fleet release` ends the terminal's
+lease only when it holds exactly one; with several it is refused, releases nothing, and lists them
+(id, machine, reason) so you can name yours. `--all` ends every one of them - only when you know
+they are all yours.
 
 ## See who has what
 
     beaglectl fleet status
     beaglectl fleet status --json
+
+After the leases, `fleet status` lists every fleet machine with its free disk (the filesystem holding
+its home: `675 MB free of 467.9 GB on / [error]`, `unknown` where it could not be read) and the
+daemon's warnings (`error runner-a disk: / 675 MB free (0.1%)`). A machine under the floor (under
+10% or 20 GB free is a warning, under 3% or 5 GB an error) is no place for a build: pick another or
+free space first. `--json` is the lease table only; the disk figures are in `fleet top --json` /
+`fleet_allocation` (`machines[].volumes`, `machines[].alerts`).
 
 ## Machines
 
@@ -53,7 +67,8 @@ Only add or remove machines when the user asks.
 `fleet_lease` (target, reason, wait_seconds up to 600, hold_minutes; returns the held lease, or the
 queued one with its `lease_id` - call `fleet_lease` again with it within 2 minutes to keep your
 place), `fleet_renew`, `fleet_release` and `fleet_status`. An MCP lease is held for hold_minutes;
-renew it or release it.
+renew it or release it. Pass `fleet_release` the `lease_id` you got: without one it ends the
+terminal's only lease and is refused when there are several; `all: true` ends every one.
 
 ## What every machine is running: allocation
 
@@ -62,6 +77,9 @@ fleet inventory and shows one picture: the machines and their queues, every run 
 it, and the agents tree. Look before starting heavy work:
 
     beaglectl fleet top             # table; --watch to follow it, --json for the snapshot
+
+Its DISK column is each machine's free disk with the daemon's level (`[warning]`, `[error]`), and
+the daemon's alerts follow the machine table.
 
 An agent terminal (claude, codex, ...) started in BeagleTerm waits for a slot in its host's
 `agents` queue before the program starts; the tile says it is waiting and the user can cancel it.
@@ -109,8 +127,8 @@ for next time. MCP: `fleet_overuse_reply {incident, action, note}`.
 Every run and hold in `fleet top` and the Fleet panel says who started it ("started by <project> ·
 <agent> %N"). To ask about one run or process:
 
-    beaglectl provenance build3 8fa04d6258edba86     # a tman run id (or a unique 6+ prefix)
-    beaglectl provenance build3 41234 --json         # a pid on that machine
+    beaglectl provenance buildhost3 8fa04d6258edba86     # a tman run id (or a unique 6+ prefix)
+    beaglectl provenance buildhost3 41234 --json         # a pid on that machine
     beaglectl provenance . 41234                     # a pid on this machine
 
 It answers the terminal (host, process id, pane, agent, project, desktop), the host key to message it
@@ -119,7 +137,7 @@ by (`beaglectl msg send <hostKey>/<processId> ...`), how it was found and the ch
 - `label` - the run's own labels. Every BeagleTerm terminal sets `TMAN_LABELS=origin=<host>/<processId>`
   (and `BEAGLE_ORIGIN`), so a `tman run` or `fleet-run` from a terminal is labelled with no effort;
 - `ancestry` - the process's inherited environment on its host (`BEAGLE_ORIGIN`, `BEAGLE_PROCESS_ID`);
-- `ssh-socket` - it arrived over ssh (`ssh build3 'tman run ...'`, which carries no environment): its
+- `ssh-socket` - it arrived over ssh (`ssh buildhost3 'tman run ...'`, which carries no environment): its
   `SSH_CLIENT` names the client's address and port, and the BeagleTerm host owning that connection
   finds its ssh client and that client's terminal. ssh inside ssh is followed hop by hop;
 - `unknown` - none of these, with the chain read so far.
@@ -177,7 +195,11 @@ If the run stays over, the user is asked whether to cancel it, and their answer 
 - *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.
-- *no window is attached*: a WSL/SSH lease needs the BeagleTerm window open; there is no table
-  without it.
-- *No such lease*: it expired, or the window's session server restarted (leases are not kept across
-  a restart). `fleet lease -- cmd` takes the machine again by name and says so.
+- *no window is attached* / *did not answer in time*: you are on a host that is not the lease table's
+  home, and it reaches the table through the BeagleTerm window. A waiting `fleet lease` and its final
+  release ride out a short gap by themselves (until `--wait`); if the command still fails, the window
+  is gone: tell the user, do not loop on it. On the hub this does not happen.
+- *No such lease*: it expired (nobody renewed it), or the table's session server lost it. Leases are
+  kept across that server's restart, so this is rare. `fleet lease -- cmd` takes the machine again by
+  name and says so.
+- Killing a waiting `fleet lease` gives its place in line up within about half a minute.

@@ -67,7 +67,7 @@ public class AgentLifecycleTests
     private sealed record Rig(string Id, ProcessRpcHandler Handler, ManagedProcess Proc, FeedablePty Pty,
         ServerClient Client, MemoryStream Sink);
 
-    private static Rig Make()
+    private static Rig Make(string command = "claude", IReadOnlyList<AgentProcessDetector.ProcInfo>? table = null)
     {
         // A process id of its own: tokens are process-wide, and a shared "p1" is revoked by other suites.
         var id = "lc-" + Guid.NewGuid().ToString("N");
@@ -80,10 +80,10 @@ public class AgentLifecycleTests
         var pty = new FeedablePty();
         var model = new ProcessModel
         {
-            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
-        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
+        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => table ?? [] };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest(id, client.Id);
@@ -115,6 +115,56 @@ public class AgentLifecycleTests
         CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state, lifecycle = "hook:" + hook, evidence });
 
     private static DateTime Later(int seconds) => DateTime.UtcNow.AddSeconds(seconds);
+
+    private static AgentProcessDetector.ProcInfo P(int pid, int ppid, string name, params string[] args) => new(pid, ppid, name, args);
+
+    /// <summary>
+    /// The 2026-12-13 agy terminal: agy (typed into bash) ran <c>claude -p</c> as a tool. That Claude inherited the
+    /// terminal's identity and the beagleterm plugin, and its hooks reported for the terminal: SessionStart flipped a
+    /// working agy to idle, and Stop held idle for the rest of agy's turn. They are a Claude's that agy started, and
+    /// the terminal's agent is agy: nothing of them lands.
+    /// </summary>
+    [Fact]
+    public async Task AClaudeThatAgyStarted_DoesNotReportForAgysTerminal()
+    {
+        var rig = Make("bash", [P(1, 0, "bash"), P(10, 1, "agy", "--dangerously-skip-permissions"), P(20, 10, "claude", "-p", "review this")]);
+        rig.Pty.Feed("\u001b]7501;state=working:app=antigravity\u001b\\");
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until && rig.Proc.CurrentActivity(DateTime.UtcNow)?.State != ActivityClassifier.Working;)
+            await Task.Delay(10);
+        Assert.Equal("agy", rig.Proc.DetectedAgent);
+
+        foreach (var (hook, state) in new[] { ("SessionStart", ActivityClassifier.Idle), ("UserPromptSubmit", ActivityClassifier.Working), ("Stop", ActivityClassifier.Idle) })
+        {
+            var reply = await HookAsync(rig, hook, state);
+            Assert.Equal("nested-agent", reply.GetProperty("result").GetProperty("ignored").GetString());
+        }
+        Assert.Null(rig.Proc.LifecycleForTest);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+        // Its Stop hook's background report, which carries no state, is the nested Claude's too.
+        var background = await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude",
+            background = new { tasks = new[] { new { type = "shell", description = "x" } } } });
+        Assert.Equal("nested-agent", background.GetProperty("result").GetProperty("ignored").GetString());
+    }
+
+    [Fact]
+    public async Task AClaudeHook_ForATerminalSpawnedAsAgy_IsIgnored()
+    {
+        var rig = Make("agy");
+        var reply = await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+        Assert.Equal("nested-agent", reply.GetProperty("result").GetProperty("ignored").GetString());
+        Assert.Null(rig.Proc.LifecycleForTest);
+    }
+
+    /// <summary>A Claude typed into a shell is the terminal's agent: its hooks still decide, as always.</summary>
+    [Fact]
+    public async Task AClaudeInAShell_StillReportsForItsTerminal()
+    {
+        var rig = Make("bash", [P(1, 0, "bash"), P(10, 1, "claude"), P(20, 10, "agy", "-p", "a second opinion")]);
+        var reply = await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+        Assert.False(reply.GetProperty("result").TryGetProperty("ignored", out _));
+        Assert.Equal("hook:Stop", rig.Proc.LifecycleForTest?.Source);
+    }
 
     [Fact]
     public async Task AResumedSession_ReachesIdle_BySessionStart_WithNoFurtherOutput()
@@ -280,4 +330,294 @@ public class AgentLifecycleTests
     [InlineData("hook:a\u0007b", false)]
     public void TheWireSource_IsAHookName_BoundedAndPrintable(string source, bool accepted) =>
         Assert.Equal(accepted, AgentLifecycle.SourceOf(source) is not null);
+
+    // ---- quiet: silence is the last thing asked (ActivityQuiet) --------------------------------------------------
+
+    /// <summary>What <c>beaglectl activity hook</c> sends for an event that names a tool call or a subagent.</summary>
+    private static Task<JsonElement> EventAsync(Rig rig, string hook, string? state = null, string? toolUseId = null,
+        string? toolName = null, string? agentId = null, string? agentType = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state,
+            lifecycle = state is null ? null : "hook:" + hook, @event = hook, hook = "claude",
+            toolUseId, toolName, agentId, agentType,
+        });
+
+    /// <summary>
+    /// A Bash call running a test suite prints nothing through the agent for as long as it runs. The 2026-12 inbox said
+    /// "no output for a while" over every such call; the agent's own hooks say a tool is running, and that is not quiet.
+    /// When the tool's end is reported and the silence goes on, it is — and it says what was checked.
+    /// </summary>
+    [Fact]
+    public async Task ARunningTool_IsNeverQuiet_HoweverLongTheScreenIsSilent()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_1", toolName: "Bash");
+
+        var at = Later(20 * 60);
+        var v = rig.Proc.CurrentActivity(at)!;
+        Assert.Equal(ActivityClassifier.Working, v.State);
+        Assert.Null(rig.Proc.QuietOf(v, at));
+
+        await EventAsync(rig, "PostToolUse", "working", toolUseId: "toolu_1", toolName: "Bash");
+        at = Later(20 * 60);
+        v = rig.Proc.CurrentActivity(at)!;
+        var quiet = rig.Proc.QuietOf(v, at);
+        Assert.NotNull(quiet);
+        Assert.Contains("no tool or subagent is running", quiet!.Why);
+    }
+
+    /// <summary>A failed tool ends as surely as one that succeeded (PostToolUseFailure), or the terminal would read as running it forever.</summary>
+    [Fact]
+    public async Task AFailedTool_EndsTheToolCall()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_2", toolName: "Bash");
+        await EventAsync(rig, "PostToolUseFailure", "working", toolUseId: "toolu_2", toolName: "Bash");
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>A subagent works off screen: its start, and every hook of its, is the agent alive; its stop ends that.</summary>
+    [Fact]
+    public async Task ARunningSubagent_IsNeverQuiet_ItsStopEndsIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "SubagentStart", agentId: "a-1", agentType: "Explore");
+        var at = Later(20 * 60);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+
+        await EventAsync(rig, "SubagentStop", agentId: "a-1", agentType: "Explore");
+        at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>
+    /// An agent with no tool hooks (a codex running cargo build) is told apart from a stuck one by the process tree: a
+    /// process under the terminal using CPU is work. Only a tree that stays still for a while is quiet, and says so.
+    /// </summary>
+    [Fact]
+    public async Task ABusyProcessUnderTheTerminal_IsNotQuiet_AStillOneIs()
+    {
+        long cpu = 100;
+        var rig = Make();
+        rig.Proc.ProcessTable = () => [new(1, 0, "claude", [], 10), new(5, 1, "cargo", ["build"], cpu)];
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+
+        var t = DateTime.UtcNow.AddMinutes(10);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t)); // a first look: a baseline, no claim
+        cpu += 50;
+        t = t.AddSeconds(1);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t)); // it used CPU: busy
+        // Still for less than the hold: a build pausing on the network does not flip it.
+        t = t.AddSeconds(ManagedProcess.ChildBusyHold.TotalSeconds / 2);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t));
+        // Still for longer: quiet, and it says what it checked.
+        t = t.AddSeconds(ManagedProcess.ChildBusyHold.TotalSeconds);
+        rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t);
+        t = t.AddSeconds(1);
+        var quiet = rig.Proc.QuietOf(rig.Proc.CurrentActivity(t), t);
+        Assert.NotNull(quiet);
+        Assert.Contains("no process under it is using CPU", quiet!.Why);
+    }
+
+    /// <summary>Ctrl+Z: a suspended agent is waiting to be brought back, not stuck.</summary>
+    [Fact]
+    public async Task ASuspendedTerminal_IsNeverQuiet()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+        rig.Proc.UnderJobParent = true;
+        rig.Proc.StoppedProbe = _ => true;
+        rig.Proc.RefreshSuspended();
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Null(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>
+    /// The agent quit (SessionEnd): nothing it said is still true. Its working report used to hold until the next process
+    /// lookup — or, for an agent spawned as the terminal itself, for good — and the terminal read as working.
+    /// </summary>
+    [Fact]
+    public async Task SessionEnd_LeavesNoWorkingRecord()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        await EventAsync(rig, "PreToolUse", "working", toolUseId: "toolu_3", toolName: "Bash");
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+
+        await EventAsync(rig, "SessionEnd");
+        Assert.Null(rig.Proc.LifecycleForTest);
+        var v = rig.Proc.CurrentActivity(Later(30))!;
+        Assert.NotEqual(ActivityClassifier.Working, v.State);
+        Assert.False(ActivityClassifier.IsOwnWord(v));
+    }
+
+    /// <summary>An event is the terminal's own word: another terminal's token, or none, is refused and changes nothing.</summary>
+    [Fact]
+    public async Task AnEvent_IsTheTerminalsOwnWordOnly()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await EventAsync(rig, "UserPromptSubmit", "working");
+        var reply = await CallAsync(rig, new { processId = rig.Id, @event = "PreToolUse", toolUseId = "x", hook = "claude" });
+        Assert.True(reply.TryGetProperty("error", out _));
+        var at = Later(20 * 60);
+        Assert.NotNull(rig.Proc.QuietOf(rig.Proc.CurrentActivity(at), at));
+    }
+
+    /// <summary>A hook this build has never heard of is ignored, not refused: a newer agent's events cost nothing.</summary>
+    [Fact]
+    public async Task AnUnknownEvent_IsIgnored()
+    {
+        var rig = Make();
+        var reply = await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), @event = "SomeFutureHook", hook = "claude" });
+        Assert.False(reply.TryGetProperty("error", out _));
+    }
+
+    // ---- order: a hook that fired earlier never overwrites one that fired later --------------------------------------
+
+    /// <summary>A hook as beaglectl sends it, stamped with when it fired (<c>at</c>, unix ms).</summary>
+    private static Task<JsonElement> FiredAsync(Rig rig, string hook, string? state, DateTime fired, string? toolUseId = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state,
+            lifecycle = state is null ? null : "hook:" + hook, @event = hook, hook = "claude", toolUseId,
+            at = new DateTimeOffset(DateTime.SpecifyKind(fired, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
+        });
+
+    /// <summary>
+    /// Each hook is its own beaglectl on its own connection, and process.reportActivity is unordered: a PostToolUse
+    /// whose beaglectl was slow to dial lands after the Stop it preceded. Stamped on arrival, it was the newest word and
+    /// held the terminal "working" until the next turn's Stop. Ordered by when it fired, it is older news.
+    /// </summary>
+    [Fact]
+    public async Task ALateHook_NeverOverwritesOneThatFiredAfterIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "Stop", "idle", t.AddSeconds(3));
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(2), "toolu_1");
+        var v = rig.Proc.CurrentActivity(Later(1))!;
+        Assert.Equal((ActivityClassifier.Idle, "hook:Stop"), (v.State, v.Source));
+        // A hook that fired after the Stop is a new turn, and lands.
+        await FiredAsync(rig, "UserPromptSubmit", "working", t.AddSeconds(4));
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(1))!.State);
+    }
+
+    /// <summary>A tool's start that lands after its end — or after the turn's end — starts nothing.</summary>
+    [Fact]
+    public async Task ALateToolStart_StartsNothing()
+    {
+        var rig = Make();
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(2), "toolu_a");
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(1), "toolu_a");
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+
+        await FiredAsync(rig, "Stop", "idle", t.AddSeconds(4));
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(3), "toolu_b");
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+    }
+
+    /// <summary>Nothing the agent fired before its session ended lands after it: an exited agent leaves no working record.</summary>
+    [Fact]
+    public async Task NothingThatFiredBeforeSessionEnd_LandsAfterIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var t = DateTime.UtcNow.AddSeconds(-10);
+        await FiredAsync(rig, "UserPromptSubmit", "working", t);
+        await FiredAsync(rig, "SessionEnd", null, t.AddSeconds(5));
+        await FiredAsync(rig, "PostToolUse", "working", t.AddSeconds(4), "toolu_c");
+        await FiredAsync(rig, "PreToolUse", "working", t.AddSeconds(3), "toolu_d");
+        Assert.Null(rig.Proc.LifecycleForTest);
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+        Assert.NotEqual(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(30))!.State);
+    }
+
+    /// <summary>A hook's own clock may lie; it cannot place a report in the future, where nothing could overtake it.</summary>
+    [Fact]
+    public void AFiredTime_IsBoundedToTheRecentPast()
+    {
+        var now = DateTime.UtcNow;
+        JsonRpcRequest Req(long ms) => JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.reportActivity", new { at = ms }))!;
+        long Ms(DateTime d) => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+        Assert.Equal(now, ProcessRpcHandler.FiredAt(Req(Ms(now.AddHours(1))), now));
+        Assert.Equal(now - ProcessRpcHandler.FiredWindow, ProcessRpcHandler.FiredAt(Req(Ms(now.AddDays(-1))), now));
+        Assert.Equal(Ms(now.AddSeconds(-5)), Ms(ProcessRpcHandler.FiredAt(Req(Ms(now.AddSeconds(-5))), now)!.Value));
+        Assert.Null(ProcessRpcHandler.FiredAt(JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "x", new { }))!, now));
+    }
+
+    // ---- whose hook: a subagent's, or the agent's own (#7, #8 of the inbox review) -----------------------------------
+
+    private static Task<JsonElement> AgentScopedAsync(Rig rig, string hook, string agentId, string? toolUseId = null) =>
+        CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = hook,
+            agentState = "working", agentLifecycle = "hook:" + hook, agentId, toolUseId,
+        });
+
+    /// <summary>
+    /// A session started as <c>claude --agent reviewer</c> puts an agent_id on every hook of its own. Any agent_id used to
+    /// be taken for a subagent's, so such a session's tool calls never said it was working, nor that a tool ran.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentSessionsOwnHooks_AreItsTurn_ASubagentsAreNot()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", "idle");
+        await AgentScopedAsync(rig, "PreToolUse", "reviewer-main", "toolu_m");
+        Assert.Equal((ActivityClassifier.Working, "hook:PreToolUse"), (rig.Proc.CurrentActivity(Later(1))!.State, rig.Proc.CurrentActivity(Later(1))!.Source));
+        Assert.Equal(1, rig.Proc.AgentWorkForTest.Tools);
+
+        // The turn ends (its Stop, as the plugin sends it: with the event, which ends the turn's tool calls).
+        await EventAsync(rig, "Stop", "idle");
+        await EventAsync(rig, "SubagentStart", agentId: "sub-1", agentType: "Explore");
+        await AgentScopedAsync(rig, "PreToolUse", "sub-1", "toolu_s");
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(1))!.State);
+        Assert.Equal(0, rig.Proc.AgentWorkForTest.Tools);
+    }
+
+    /// <summary>
+    /// A subagent's SubagentStop carries the background list it saw. It replaced the main Stop's account, so "2 shells
+    /// still running" became nothing running when a subagent stopped, and the terminal read as finished while its shells ran.
+    /// </summary>
+    [Fact]
+    public async Task ASubagentStopsList_NeverReplacesTheStopsAccountOfTheTurn()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = "Stop",
+            state = "idle", lifecycle = "hook:Stop",
+            background = new { tasks = new object[] { new { id = "b1", type = "shell", status = "running" }, new { id = "b2", type = "shell", status = "running" } } },
+        });
+        var v = rig.Proc.CurrentActivity(Later(1))!;
+        Assert.True(v.InBackground);
+
+        await CallAsync(rig, new
+        {
+            processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), hook = "claude", @event = "SubagentStop", agentId = "sub-1",
+            background = new { tasks = Array.Empty<object>() },
+        });
+        v = rig.Proc.CurrentActivity(Later(2))!;
+        Assert.Equal((ActivityClassifier.Working, true), (v.State, v.InBackground));
+        Assert.Equal(2, v.Background?.Shells);
+    }
 }

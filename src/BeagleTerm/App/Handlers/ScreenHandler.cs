@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.App.Capabilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -19,11 +20,20 @@ namespace BeagleTerm.App.Handlers;
 /// daemon's device policy (<c>InputPolicy.RemoteUserKeys</c>) holds them to an agent's terminal unless Full
 /// terminal, refuses a secret prompt, refuses while someone has an unsent line at the computer, and writes a
 /// terminal another client holds only with that holder named in <c>force</c>.</item>
-/// <item><c>msg:send {processId, text, force?}</c> (respond) → <c>msg.send {mode: typed, whenReady: true, device:
-/// true}</c>: the compose box. Held until the agent is at its prompt with no unsent line of the user's, typed as the
-/// user's own words, its Enter confirmed; the reply says queued, sent, or not submitted.</item>
+/// <item><c>msg:send {processId, text, force?}</c> (respond) → <c>msg.send {mode: typed, interrupt: true, device:
+/// true}</c>: the compose box. Typed into the terminal NOW as the user's own words, whatever it is doing, its Enter
+/// confirmed; the reply says sent or not submitted. A terminal is never queued by BeagleTerm: a TUI that is busy
+/// (Claude Code mid-turn) queues typed input itself. BeagleTerm's prompt queue is the chat surfaces' (<c>/acp</c>,
+/// <c>/claude</c>), never a terminal's. An unsent line at the computer refuses it (<c>draft-present</c>).</item>
 /// </list>
 ///
+/// <para>
+/// <c>typeWhileHeld: true</c> is the WEB HOST's word, never a device's (the hub strips it from every frame and
+/// sets it only where the device's session already said "Type anyway" for this terminal — <c>HeldTerminalGrants</c>):
+/// a request that carries it and is refused because another window holds the terminal is sent once more naming that
+/// holder, exactly as "Type anyway" would. The holder keeps the terminal and shows every key; nothing else is lifted —
+/// the daemon still judges the secret prompt, the desktop draft and the agent rule on the resend.
+/// </para>
 /// <para>
 /// <c>device: true</c> only narrows: a window that relays a phone asks to be held to the device rules, which every
 /// remote window already is. Refusals pass on the daemon's fixed words and its <c>reason</c> as the code.
@@ -54,6 +64,26 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
     /// <summary>The daemon feature that says it applies the device input rules (<c>ProcessRpcHandler.DeviceInputFeature</c>).</summary>
     internal const string DeviceInputFeature = "input.device";
 
+    /// <summary>
+    /// The web host's mark on a device's typing request: this device session already allowed typing into this
+    /// terminal while another window holds it. Set only by the web host's hub (<c>HeldTerminalGrants</c>).
+    /// </summary>
+    internal const string TypeWhileHeldField = "typeWhileHeld";
+
+    /// <summary>The daemon's refusal reason for a terminal another client holds (<c>InputOutcome.Held</c>).</summary>
+    private const string HeldReason = "held";
+
+    private static bool TypeWhileHeld(JsonElement payload) =>
+        payload.TryGetProperty(TypeWhileHeldField, out var v) && v.ValueKind == JsonValueKind.True;
+
+    /// <summary>The holder a refusal names when it is "another window holds it", else null.</summary>
+    private static string? HeldBy(BridgeReply reply)
+    {
+        if (!reply.IsRefused) return null;
+        var reason = BridgeRefusals.DataString(reply.Refusal, "reason") ?? BridgeRefusals.DataString(reply.Refusal, "code");
+        return reason == HeldReason ? BridgeRefusals.HolderClientId(reply.Refusal) : null;
+    }
+
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
 
@@ -78,7 +108,116 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         register("screen:unwatch", HandleUnwatchAsync);
         register("screen:input", p => HandleInputAsync("screen:input", p, fullTerminal: false));
         register("screen:inputAny", p => HandleInputAsync("screen:inputAny", p, fullTerminal: true));
+        register("screen:resume", HandleResumeAsync);
         register("msg:send", HandleSendAsync);
+        register("screen:commands", HandleCommandsAsync);
+        register("prompt:get", HandlePromptGetAsync);
+        register("prompt:answer", HandlePromptAnswerAsync);
+    }
+
+    /// <summary>The fields one console prompt asks at most (<c>Get-Credential</c> is two; a mandatory-parameter prompt a few).</summary>
+    private const int MaxPromptFields = 32;
+    private const int MaxPromptChoices = 64;
+
+    /// <summary>
+    /// <c>prompt:get {promptId}</c> → <c>sm.promptGet</c>: what a console prompt asks (its message, fields, choices,
+    /// whether its answer is a secret), for the phone to draw beside the host notice that names it. Never an answer.
+    /// </summary>
+    private async Task HandlePromptGetAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("prompt:get", payload);
+        if (Id(payload, "promptId") is not { } promptId)
+        {
+            scope.Error("Missing 'promptId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.promptGet",
+            Window.Into(new Dictionary<string, object?> { ["promptId"] = promptId }), scope);
+        if (Refused(reply, scope, "sm.promptGet")) return;
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.promptGet"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["promptId"] = promptId,
+            ["sessionManagerId"] = sessionManagerId,
+            ["prompt"] = result.TryGetProperty("prompt", out var p) && p.ValueKind == JsonValueKind.Object ? p.Clone() : null,
+            ["ended"] = result.TryGetProperty("ended", out var e) && e.ValueKind == JsonValueKind.Object ? e.Clone() : null,
+        });
+    }
+
+    /// <summary>
+    /// <c>prompt:answer {promptId, values? | choices? | cancel?}</c> (the Full terminal scope: answering a shell's
+    /// prompt is typing into it) → <c>sm.promptAnswer</c> as the remote window. The daemon takes a plain answer or a
+    /// cancel; an answer that is a secret (a masked field, a credential) it refuses here (<c>verification-required</c>)
+    /// — that one comes through <c>/api/prompt/answer</c>, with a fresh WebAuthn assertion. Values are relayed as sent
+    /// and never logged; the reply carries none. A lost race is refused with where the prompt was answered
+    /// (<c>answered</c>, <c>on</c>).
+    /// </summary>
+    private async Task HandlePromptAnswerAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("prompt:answer", payload);
+        if (Id(payload, "promptId") is not { } promptId)
+        {
+            scope.Error("Missing 'promptId'", "bad-request");
+            return;
+        }
+        var args = Window.Into(new Dictionary<string, object?> { ["promptId"] = promptId, ["device"] = true });
+        if (payload.TryGetProperty("cancel", out var c) && c.ValueKind == JsonValueKind.True) args["cancel"] = true;
+        else if (PromptValues(payload) is not { } answer)
+        {
+            scope.Error("The answer is not one the prompt can take", "invalid");
+            return;
+        }
+        else
+        {
+            if (answer.Values is { } v) args["values"] = v;
+            if (answer.Choices is { } ch) args["choices"] = ch;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.promptAnswer", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            var refusal = reply.Refusal!;
+            var data = new Dictionary<string, object?>(StringComparer.Ordinal) { ["promptId"] = promptId };
+            if (BridgeRefusals.DataString(refusal, "on") is { } on) data["on"] = on;
+            scope.Error(refusal.Message ?? "sm.promptAnswer failed", BridgeRefusals.DataString(refusal, "reason"), data);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["promptId"] = promptId, ["answered"] = true });
+    }
+
+    /// <summary>
+    /// A console prompt answer's parts, as a device sent them: string values by field name, or choice indexes. Null when
+    /// either is malformed or over its bound (the daemon checks the answer against what was asked).
+    /// </summary>
+    internal static (Dictionary<string, string>? Values, List<int>? Choices)? PromptValues(JsonElement payload)
+    {
+        Dictionary<string, string>? values = null;
+        List<int>? choices = null;
+        if (payload.TryGetProperty("values", out var v) && v.ValueKind != JsonValueKind.Null)
+        {
+            if (v.ValueKind != JsonValueKind.Object) return null;
+            values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var p in v.EnumerateObject())
+            {
+                if (values.Count >= MaxPromptFields || p.Name.Length is 0 or > MaxIdChars || p.Value.ValueKind != JsonValueKind.String) return null;
+                values[p.Name] = p.Value.GetString()!;
+            }
+        }
+        if (payload.TryGetProperty("choices", out var c) && c.ValueKind != JsonValueKind.Null)
+        {
+            if (c.ValueKind != JsonValueKind.Array || c.GetArrayLength() > MaxPromptChoices) return null;
+            choices = [];
+            foreach (var e in c.EnumerateArray())
+            {
+                if (!e.TryGetInt32(out var i)) return null;
+                choices.Add(i);
+            }
+        }
+        return values is null && choices is null ? null : (values, choices);
     }
 
     private (string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)
@@ -118,6 +257,47 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         });
     }
 
+    /// <summary>
+    /// <c>screen:commands {processId}</c> → the slash commands the agent in that terminal offers, read on the
+    /// terminal's host (the daemon's <c>agentcmd.list</c>: its common built-ins, then its command and skill files'
+    /// names and one-line descriptions). The phone names the terminal only; the agent and the directory are the
+    /// daemon's records.
+    /// </summary>
+    private async Task HandleCommandsAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:commands", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        if (await _pipeline.AcquireAsync(sessionManagerId, scope) is not { } bridge) return;
+        AgentCommandsOutcome outcome;
+        try
+        {
+            outcome = await new AgentCommandsProxy(bridge).ListAsync(processId);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ScreenHandler] agentcmd.list failed on the bridge: {ex}");
+            scope.Error($"The session server did not answer: {ErrorSanitizer.ForClient(ex)}");
+            return;
+        }
+        if (outcome.Result is not { } listing)
+        {
+            scope.Error(outcome.Error ?? "The host could not list the commands", outcome.Code);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["agent"] = listing.Agent,
+            ["common"] = listing.Common,
+            ["available"] = listing.Available,
+            ["truncated"] = listing.Truncated,
+        });
+    }
+
     private async Task HandleUnwatchAsync(JsonElement payload)
     {
         var (sessionManagerId, scope) = Begin("screen:unwatch", payload);
@@ -131,6 +311,33 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         if (Refused(reply, scope, "process.unwatch")) return;
         var unwatched = reply.TryGetResult(out var r) && r.TryGetProperty("unwatched", out var u) && u.ValueKind == JsonValueKind.True;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["watchId"] = watchId, ["unwatched"] = unwatched });
+    }
+
+    /// <summary>
+    /// <c>screen:resume {processId}</c> → <c>process.resume</c>: continues a program Ctrl+Z stopped. The watch's
+    /// <c>state</c> says when one is (<c>suspended</c>) and when it runs again.
+    /// </summary>
+    private async Task HandleResumeAsync(JsonElement payload)
+    {
+        var (sessionManagerId, scope) = Begin("screen:resume", payload);
+        if (Id(payload, "processId") is not { } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resume",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId }), scope);
+        if (Refused(reply, scope, "process.resume", processId)) return;
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.resume"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["suspended"] = result.TryGetProperty("suspended", out var s) && s.ValueKind == JsonValueKind.True,
+        });
     }
 
     private async Task HandleInputAsync(string method, JsonElement payload, bool fullTerminal)
@@ -155,8 +362,18 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
 
         if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
+        var whileHeld = false;
+        if (!args.ContainsKey("force") && TypeWhileHeld(payload) && HeldBy(reply) is { } holder)
+        {
+            args["force"] = holder;
+            reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
+            whileHeld = true;
+        }
         if (Refused(reply, scope, "process.input", processId)) return;
-        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId, ["written"] = true });
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId, ["written"] = true, ["typedWhileHeld"] = whileHeld,
+        });
     }
 
     private async Task HandleSendAsync(JsonElement payload)
@@ -174,7 +391,8 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["to"] = processId,
             ["text"] = text,
             ["mode"] = "typed",
-            ["whenReady"] = true,
+            // Now, never when ready: the terminal's own program decides what a line typed mid-turn does.
+            ["interrupt"] = true,
             ["device"] = true,
             ["label"] = "phone",
         });
@@ -182,14 +400,20 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
 
         if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "msg.send", args, scope);
+        var whileHeld = false;
+        if (!args.ContainsKey("force") && TypeWhileHeld(payload)
+            && (HeldBy(reply) ?? HeldDelivery(reply)) is { } holder)
+        {
+            args["force"] = holder;
+            reply = await _pipeline.SendAsync(sessionManagerId, "msg.send", args, scope);
+            whileHeld = true;
+        }
         if (Refused(reply, scope, "msg.send", processId)) return;
-        if (!reply.TryGetResult(out var result) || !result.TryGetProperty("results", out var results)
-            || results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0)
+        if (FirstDelivery(reply) is not { } delivery || !reply.TryGetResult(out var result))
         {
             scope.Error(BridgeRefusals.NoResult("msg.send"));
             return;
         }
-        var delivery = results[0];
         // Only the outcome, in the daemon's own words: what became of it, and why not.
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -202,9 +426,19 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             ["queued"] = delivery.TryGetProperty("queued", out var q) && q.ValueKind == JsonValueKind.True,
             ["submitted"] = delivery.TryGetProperty("submitted", out var sub) && sub.ValueKind is JsonValueKind.True or JsonValueKind.False
                 ? sub.GetBoolean() : null,
+            ["typedWhileHeld"] = whileHeld,
         };
         scope.Result(fields);
     }
+
+    /// <summary>A <c>msg.send</c> reply's first delivery, or null.</summary>
+    private static JsonElement? FirstDelivery(BridgeReply reply) =>
+        reply.TryGetResult(out var result) && result.TryGetProperty("results", out var results)
+        && results.ValueKind == JsonValueKind.Array && results.GetArrayLength() > 0 ? results[0] : null;
+
+    /// <summary>The holder a <c>msg.send</c> delivery names when it was refused as held, else null.</summary>
+    private static string? HeldDelivery(BridgeReply reply) =>
+        FirstDelivery(reply) is { } d && Str(d, "reason") == HeldReason ? Str(d, "holderClientId") : null;
 
     /// <summary>
     /// Whether the daemon this request routes to applies the device input rules; when not, the request is answered

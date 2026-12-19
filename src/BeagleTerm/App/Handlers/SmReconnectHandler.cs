@@ -60,11 +60,14 @@ internal sealed class SmReconnectHandler : IMessageHandler
             return Task.CompletedTask;
         }
 
-        var connectionKey = SessionTransportRegistry.GetConnectionKey(config);
+        // The registry gives a local session no key (it is on no remote host); the local server is a manager like any
+        // other here, and a user whose local server could not be brought back pressed Reconnect and was refused.
+        var connectionKey = config is LocalTransportConfig
+            ? TransportConfig.LocalConnectionKey
+            : SessionTransportRegistry.GetConnectionKey(config);
         if (connectionKey is null)
         {
-            // Local transports have no connection key and do not reconnect.
-            scope.Error("A local session does not reconnect");
+            scope.Error("This session does not reconnect");
             return Task.CompletedTask;
         }
 

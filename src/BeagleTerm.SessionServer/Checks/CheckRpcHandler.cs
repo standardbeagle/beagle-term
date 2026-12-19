@@ -68,6 +68,7 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
             failed = run.Counts.Failed,
             skipped = run.Counts.Skipped,
             durationMs = run.DurationMs,
+            outcome = run.Outcome?.Wire(),
         });
         if (_subscribers.IsEmpty) return;
         var line = JsonRpcProtocol.SerializeNotification("check.changed", new

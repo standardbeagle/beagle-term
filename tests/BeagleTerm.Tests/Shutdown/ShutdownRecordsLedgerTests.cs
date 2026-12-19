@@ -70,6 +70,66 @@ public sealed class ShutdownRecordsLedgerTests
         }
     }
 
+    /// <summary>
+    /// The record keeps where the terminal's work WAS, and a restart that names it (<c>continueOf</c>) starts there — not
+    /// where the window recorded it starting. A shell that had <c>cd</c>'d into a project came back in its start
+    /// directory after an upgrade, so the <c>claude --continue</c> typed back into it resumed another directory's
+    /// conversation, or none.
+    /// </summary>
+    [SkippableFact]
+    public async Task TheRecord_KeepsWhereTheShellWas_AndItsRestartStartsThere()
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        server.KeepStateRootOnDisposeForTests = true;
+        var root = server.IsolatedStateRootForTests!;
+        var moved = Directory.CreateDirectory(Path.Combine(root, "work", "project")).FullName;
+        Daemon? next = null;
+        try
+        {
+            string processId;
+            await using (var client = await DaemonWireClient.ConnectAsync(server))
+            {
+                processId = await SpawnBashAsync(client);
+                var line = System.Text.Encoding.UTF8.GetBytes($"cd '{moved}'\n");
+                var input = await client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(line) });
+                Assert.False(input.TryGetProperty("error", out var e), $"process.input: {e}");
+                var processes = server.ProcessHandlerForTests;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (!(processes.TryGetLiveProcess(processId, out var m) && m.LiveCwd() == moved))
+                {
+                    if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException("the shell never reached the project directory");
+                    await Task.Delay(100);
+                }
+            }
+
+            await server.DisposeAsync();
+            Assert.Equal(moved, NextDaemonsView(root).Peek(processId)?.Cwd);
+
+            // The next daemon, over the same state root: a restart naming the record starts in it, whatever the window sends.
+            next = Daemon.CreateSuccessorForTests(server);
+            // In-process both daemons share the static instance id, and a daemon never acts on its own records.
+            next.ProcessHandlerForTests.Ledger = NextDaemonsView(root);
+            await using var after = await DaemonWireClient.ConnectAsync(next);
+            var sm = await after.RequestAsync("sm.connect", new { connectionKind = "local" });
+            var smId = sm.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            var restart = await after.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24,
+                cwd = Path.GetTempPath(), continueOf = processId,
+            });
+            Assert.False(restart.TryGetProperty("error", out var e3), $"process.spawn: {e3}");
+            Assert.Equal(moved, restart.GetProperty("result").GetProperty("cwd").GetString());
+            await after.RequestAsync("process.kill", new { processId = restart.GetProperty("result").GetProperty("processId").GetString() });
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+            try { Directory.Delete(root, recursive: true); } catch { /* a test's temp dir */ }
+        }
+    }
+
     /// <summary>The ledger as the NEXT daemon reads it (records cut by another instance than its own).</summary>
     private static ShutdownLedger NextDaemonsView(string root) =>
         new(Path.Combine(root, ShutdownLedger.FileName), instanceId: "the-next-daemon");

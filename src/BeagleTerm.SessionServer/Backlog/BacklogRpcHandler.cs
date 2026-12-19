@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
+/// <item><c>backlog.add {project?, cwd?, agent?, prompt?, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?}</c>,
@@ -169,12 +169,15 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleAdd(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        var prompt = request.GetStringParam("prompt");
-        if (string.IsNullOrWhiteSpace(prompt) || prompt.Length > MaxPromptChars || prompt.Contains('\0'))
+        // The prompt is optional: without one the agent opens at its own prompt, waiting for the user (a phone's
+        // "Start agent" with no task). Its title is then the default one (BacklogService.TitleFrom).
+        var prompt = request.GetStringParam("prompt") ?? "";
+        if (prompt.Length > MaxPromptChars || prompt.Contains('\0'))
         {
-            await RefuseAsync(client, request, $"A prompt of at most {MaxPromptChars} characters is required", "bad-request", ct);
+            await RefuseAsync(client, request, $"A prompt is at most {MaxPromptChars} characters", "bad-request", ct);
             return;
         }
+        if (string.IsNullOrWhiteSpace(prompt)) prompt = "";
         var agent = request.GetStringParam("agent") ?? BacklogAgents.Claude;
         if (!BacklogAgents.IsValid(agent))
         {

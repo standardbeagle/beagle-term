@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class ReplaceFlowEndTests
 {
-    private const string Host = "beagle@build3:22";
+    private const string Host = "beagle@buildhost3:22";
 
     private static HeldRequest Spawn() => new("process.spawn", "corr-1", "sm-1", "claude", "/home/u");
 

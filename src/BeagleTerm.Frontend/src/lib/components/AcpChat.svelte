@@ -1,24 +1,40 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
-  import ProviderModelSelect from './ProviderModelSelect.svelte';
+  import AcpSettingControls from './AcpSettingControls.svelte';
+  import AcpPermissionControl from './AcpPermissionControl.svelte';
+  import { acpPermissionFields, parseAcpPermission, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+  import { tryRequest } from '$lib/stores/rpc';
   import AcpActivity from './AcpActivity.svelte';
+  import AcpSignInCard from './AcpSignInCard.svelte';
+  import { readSignIn } from '$lib/utils/acp-sign-in';
+  import AcpQuestionCard from './AcpQuestionCard.svelte';
+  import { readElicitation } from '$lib/utils/acp-elicitation';
   import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
-  import { isTwoStageSetting } from '$lib/utils/provider-model';
-  import { continuedPrompt, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { contextRestored, continuedPrompt, freshConversationNotice, shouldAutoResume } from '$lib/utils/auto-resume';
+  import { acpMcpFacts } from '$lib/stores/acp-mcp-preferences.svelte';
+  import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
+  import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
-  import { summarizeToolArgs } from '$lib/utils/tools';
-  import { recordAcpUsage } from '$lib/utils/acp-usage';
+  import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
+  import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
+  import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
   import { parseResumeRecord } from '$lib/utils/process-resume';
-  import { chatRestart } from '$lib/stores/resume-records';
+  import { chatInitFromRecord, chatRestart } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
+  import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import type { ChatQueueOp } from '$lib/stores/chat-queue';
+  import { applyAttachedQueue, applyQueueNotification, runQueueOp } from '$lib/stores/chat-queue-state.svelte';
+  import { parseTurnFold, type ChatTurnFoldRow } from '$lib/stores/chat-turn-fold';
+  import type { AcpTerminalState } from '$lib/stores/acp-terminals.svelte';
+  import AcpTerminalBlock from './AcpTerminalBlock.svelte';
 
   interface Props {
     session: AiChatSession;
@@ -61,20 +77,60 @@
      * Honoured only by agents that advertise it; the daemon starts fresh otherwise.
      */
     resumeAgentSessionId?: string;
+    /**
+     * A permission level the opener asked for (`chat open --permission`). The host decides.
+     * `openedByCaller`: `chat open` opened it and the user was not asked, so the host never starts it at Allow all.
+     */
+    permission?: string;
+    openedByCaller?: boolean;
     /** Reopens this chat from the overlay stack with the init the one resume path built (or a fresh start). */
     onRestart?: (init: AiChatInit) => void;
+    /**
+     * Opens a `/claude` chat with this init beside this one. A recovered chat that was Claude through an ACP adapter
+     * (which BeagleTerm no longer starts) continues there: the daemon's resume record for it is a `/claude` one.
+     */
+    onContinueInClaude?: (init: AiChatInit) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
-        attachSessionId, resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+        attachSessionId, resumeAgentSessionId, permission, openedByCaller,
+        onRestart, onContinueInClaude, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
   // The shared shell resolves the agent's relative paths, and opens "Terminal here", against this.
   $effect(() => { if (cwd && !session.agentCwd) session.agentCwd = cwd; });
+
+  /*
+   * A reconnect's re-verify found this chat's agent only as a recovered transcript (overlay-manager
+   * applyAgentRestore): the daemon that ran it was replaced or restarted while this chat was open, and
+   * nothing else tells an open chat so. A chat that still claims a live agent re-attaches; the daemon
+   * answers `acp:attached {recovered}`, which marks it exited, takes down any permission prompt (an
+   * answer to it reaches no agent) and offers Resume. The replay rebuilds the transcript, so what the
+   * chat held is cleared first rather than doubled.
+   */
+  $effect(() => {
+    void session.recheckRequest;
+    if (!session.takeRecheck()) return;
+    untrack(() => {
+      const id = session.sessionId;
+      // Exited, recovered already, or never bound: it claims no live agent, so there is nothing to put right.
+      if (!id || !session.isConnected) return;
+      lifecycle.unbind();
+      session.renewCorrelationId();
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        session.isProcessing = false;
+        session.messages = [];
+        session.updateStatus('Reattaching...', session.lastResponse);
+      });
+      lifecycle.attach(id);
+    });
+  });
 
   // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
   // a user cannot otherwise tell — every ACP agent renders through this same panel.
@@ -106,33 +162,49 @@
   // Live view of the agent's work, built from the raw acp:update stream.
   const activity = kept.activity;
 
+  /** The running turn's fold, as the daemon last sent it: what the silence diagnostic names. */
+  const latestCall = $derived.by(() => {
+    const folds = Object.values(session.turnFolds);
+    const running = folds.filter((f) => f.state === 'running').sort((x, y) => y.ordinal - x.ordinal)[0];
+    return running?.latest ?? null;
+  });
+
   /**
-   * Puts a marker in the transcript the first time a batch produces a tool call, so the run
-   * renders where it happened — between the text before it and the text after.
-   *
-   * The position is approximate on purpose. Agents run tools concurrently, a backgrounded
-   * command lands whenever it lands, and a file read early in a turn can shape prose written
-   * much later; the protocol reports none of that. What it does report is order of arrival, and
-   * "the tools that ran between these two passages" is a general timeline rather than a claim
-   * about causality.
+   * The commands the agent runs as BeagleTerm terminals (ACP client terminals), shown as live
+   * terminal blocks in their tool calls. A running one is the chat working, turn or no turn.
    */
-  // Batches already marked, so a long turn does not scan the whole transcript per update.
-  const placedBatches = kept.placedBatches;
+  const terminals = kept.terminals;
+  $effect(() => {
+    session.backgroundWork = terminals.runningCount;
+  });
 
-  function placeBatchMarker(sess: AiChatSession) {
-    const batchId = activity.currentBatchId;
-    if (!batchId) return;
-    if (placedBatches.has(batchId)) return;
-    if (sess.messages.some((m) => m.toolBatchId === batchId)) { placedBatches.add(batchId); return; }
-    placedBatches.add(batchId);
+  /** The terminals of ours a call names. Any other id is the agent's own, with no process here to show. */
+  function terminalsOf(row: ChatTurnFoldRow): AcpTerminalState[] {
+    return (row.terminals ?? []).map((id) => terminals.get(id)).filter((t): t is AcpTerminalState => !!t);
+  }
 
-    sess.messages = [...sess.messages, {
-      id: crypto.randomUUID(),
-      role: 'tools',
-      content: '',
-      timestamp: new Date(),
-      toolBatchId: batchId
-    }];
+  /** The last `acp:update` was a `user_message_chunk`: the next one continues that message. */
+  let lastUpdateWasUserChunk = false;
+
+  /**
+   * Asks the host for a new permission level. What the header shows changes only when the host says so
+   * (`acp:permissionLevel`, or this reply); a refusal is said in the chat, where the user is looking.
+   */
+  async function setPermission(level: AcpPermissionLevel) {
+    if (!session.sessionId) return;
+    const outcome = await tryRequest<{ level?: string }>('acp:setPermission', {
+      sessionId: session.sessionId, level, sessionManagerId
+    });
+    flushSync(() => {
+      if (outcome.ok) {
+        kept.permission = parseAcpPermission(outcome.value.level) ?? kept.permission;
+      } else {
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: `Permissions not changed: ${outcome.error.message}`
+        }];
+      }
+    });
   }
 
   function setConfigOption(optionId: string, value: string) {
@@ -152,9 +224,41 @@
   // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
   // both read it (`session.blockedOnUser`). One write, here, so every path that sets or clears
   // the prompt is covered.
+  //
+  // A signed-out agent (D9) is blocked on the user just the same: nothing happens until they sign
+  // in and press Retry, so the ring reads needs-input rather than ready.
   $effect(() => {
-    session.providerNeedsInput = kept.pendingPermission !== null;
+    session.providerNeedsInput = kept.pendingPermission !== null || kept.signedOut !== null;
   });
+
+  /**
+   * The level a chat started in this one's place carries: the one this chat last had, so a Retry or Start over never
+   * goes back to the flag its command was typed with. Allow all was the user's here, so only a lower level still
+   * says a caller opened the chat.
+   */
+  function carriedPermission(): { permission?: string; openedByCaller?: boolean } {
+    const level = kept.permission ?? permission;
+    return {
+      ...(level ? { permission: level } : {}),
+      ...(openedByCaller && kept.permission !== 'allow-all' ? { openedByCaller: true } : {})
+    };
+  }
+
+  /**
+   * The signed-out card's Retry (D9): re-creates the session — a fresh agent process that reads the
+   * login the user just made — through the overlay's restart, the same close-and-reopen a recovered
+   * chat's Restart uses. The signed-out session is retired only once the new one exists. The prompt the
+   * chat was opened with goes again: a signed-out agent never received it.
+   */
+  const retrySignIn = $derived(onRestart ? () => {
+    lifecycle.requestRestart();
+    onRestart({
+      ...(command ? { command } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(initialPrompt ? { initialPrompt } : {}),
+      ...carriedPermission()
+    });
+  } : undefined);
 
   /**
    * Asks the agent to cancel its turn. Returns the request's correlation id, on whose silence the
@@ -173,8 +277,6 @@
     kept.answeredPermission = null;
     kept.reasoningContent = '';
     activity.noteUserResponded();
-    // Settled without the agent: what it left running will not report again.
-    activity.noteTurnEnded();
   }
 
   /**
@@ -187,7 +289,48 @@
     kept.answeredPermission = null;
   }
 
-  function respondPermission(optionId: string | null) {
+  /** The user's answer to the agent's question (elicitation): rides the permission answer path. */
+  function answerQuestion(action: 'accept' | 'decline', content?: Record<string, unknown>) {
+    respondPermission(null, { action, ...(content ? { content } : {}) });
+  }
+
+  /** The standing answer being saved, so its button cannot be pressed twice. */
+  let remembering = $state(false);
+
+  /**
+   * "Always allow this in this project" / "Always ask": the host makes the rule from the request it holds. Always allow
+   * also answers the question, and only once the rule is saved — an answer that says "always" and was not kept would ask
+   * again next time with no word about why.
+   */
+  async function remember(requestId: string, answer: 'allow' | 'ask') {
+    if (!session.sessionId || remembering) return;
+    remembering = true;
+    const outcome = await tryRequest('acp:reviewRule', {
+      // Not `requestId`: the request layer writes its own id under that name.
+      sessionId: session.sessionId, permissionId: requestId, answer, sessionManagerId
+    });
+    flushSync(() => {
+      remembering = false;
+      if (!outcome.ok) {
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(), content: `Not remembered: ${outcome.error.message}`
+        }];
+        return;
+      }
+      if (answer === 'ask') {
+        if (kept.lastAllowed?.requestId === requestId) kept.lastAllowed = null;
+        session.messages = [...session.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: 'BeagleTerm will always ask about this in this project. Change it in Settings › Shell.'
+        }];
+      }
+    });
+    if (!outcome.ok || answer !== 'allow' || kept.pendingPermission?.requestId !== requestId) return;
+    const allow = kept.pendingPermission.options.find((o) => o.kind === 'allow_once') ?? kept.pendingPermission.options.find((o) => /^allow/.test(o.optionId));
+    if (allow) respondPermission(allow.optionId);
+  }
+
+  function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {
     if (!kept.pendingPermission) return;
     if (!session.sessionId) {
       // Nothing to deliver it to. Say so on the card instead of leaving a dead button.
@@ -196,9 +339,11 @@
     }
     const { failure: _previous, ...prompt } = kept.pendingPermission;
     kept.answeredPermission = prompt;
-    send('acp:permissionResponse', optionId
-      ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
-      : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
+    send('acp:permissionResponse', answer
+      ? { sessionId: session.sessionId, requestId: prompt.requestId, answer }
+      : optionId
+        ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
+        : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
     kept.pendingPermission = null;
     // The agent is unblocked as of now, so its silence clock starts here — not back when it
     // asked. Without this the wait the user just spent deciding would be reported as the
@@ -266,6 +411,21 @@
    * the user's message it stands for, so the answer below it reads as an answer to something.
    */
   function showContinued(sess: AiChatSession, payload: unknown) {
+    // A resume the agent could not honour: say so before anything else, since the transcript above reads like
+    // context the agent shares and it does not. The daemon never sends a continuation in this case.
+    const toolsNotice = mcpWithheldNotice(payload);
+    if (toolsNotice) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'system', content: toolsNotice, timestamp: new Date() }];
+      });
+    }
+    if (contextRestored(payload) === false) {
+      flushSync(() => {
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(), role: 'system', content: freshConversationNotice('the agent'), timestamp: new Date()
+        }];
+      });
+    }
     const text = continuedPrompt(payload);
     if (!text) return;
     flushSync(() => {
@@ -289,9 +449,16 @@
     attachSilenceMs: ATTACH_SILENCE_MS,
     sendCreate() {
       reattachFailure = null;
+      // A restart of a recovered chat takes over that chat's prompt queue (the daemon moves it).
+      const adoptQueueOf = typeof session.init?.restartOf === 'string' && session.init.restartOf
+        ? session.init.restartOf : undefined;
       send('acp:create', {
         command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
-        resumeAgentSessionId
+        resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
+        ...(resumeAgentSessionId ? autoContinueFields() : {}),
+        ...acpPermissionFields(permission, openedByCaller),
+        // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
+        mcp: acpMcpFacts()
       });
       return session.correlationId;
     },
@@ -347,13 +514,15 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     // The session whose turn state a close forgets. Plain: a teardown reads pre-batch signals.
     let boundTurnKey: string | null = sess.sessionId ?? null;
-    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string }>('acp:created', (payload) => {
+    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string; continued?: string; queues?: boolean; permission?: string }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
       // restores both.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      kept.permission = parseAcpPermission(payload.permission);
+      if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
       showContinued(sess, payload);
     });
@@ -404,8 +573,9 @@
       });
     }
 
-    const unsubDelta = lifecycle.on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
+    const unsubDelta = lifecycle.on<{ sessionId: string; content: string; segKey?: string | null }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      lastUpdateWasUserChunk = false;
       // The user stopped this turn and was told so: its late output must not revive it.
       if (sess.turnAbandoned) return;
       activity.noteActivity();
@@ -416,17 +586,24 @@
         sess.isProcessing = true;
         helpers.setActiveTool(null);
         sess.updateStatus('Responding...', sess.lastResponse);
+        // The daemon names the turn's text segment the prose belongs to (`segKey`): a new segment —
+        // prose after a tool call — is a new message, which the turn's fold can fold or leave in front.
+        const segKey = typeof payload.segKey === 'string' ? payload.segKey : undefined;
         const existingIdx = sess.messages.findIndex(m => m.role === 'assistant' && m.isStreaming);
-        if (existingIdx >= 0) {
+        if (existingIdx >= 0 && sess.messages[existingIdx].segKey === segKey) {
           sess.messages[existingIdx].content += payload.content;
         } else {
-          sess.messages.push({
-            id: crypto.randomUUID(),
-            role: 'assistant',
-            content: payload.content,
-            timestamp: new Date(),
-            isStreaming: true
-          });
+          sess.messages = [
+            ...sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+            {
+              id: crypto.randomUUID(),
+              role: 'assistant',
+              content: payload.content,
+              timestamp: new Date(),
+              isStreaming: true,
+              ...(segKey ? { segKey } : {})
+            }
+          ];
         }
       });
     });
@@ -460,13 +637,11 @@
       flushSync(() => {
         sess.isProcessing = false;
         helpers.setActiveTool(null);
-        // Nothing the finished turn asked can be answered now (the same rule as Copilot's idle).
+        // Nothing the finished turn asked can be answered now.
         kept.pendingPermission = null;
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.
         activity.noteUserResponded();
-        // Tool calls the finished turn left open stop their clocks (and the 1s tick) here.
-        activity.noteTurnEnded();
         kept.reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
@@ -497,8 +672,6 @@
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       kept.pendingPermission = null;
       kept.answeredPermission = null;
-      // No agent left to finish what it was running.
-      activity.noteTurnEnded();
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -524,9 +697,26 @@
       resume?: unknown;
       turnState?: unknown;
       continuable?: unknown;
+      permission?: string | null;
+      queue?: unknown;
+      turnFold?: unknown;
+      terminals?: unknown;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
+      // The level now, after the replay (whose acp:permissionLevel lines are history).
+      // An ended chat has no level now; the last one replayed is what a Start over carries.
+      kept.permission = parseAcpPermission(payload.permission)
+        ?? (payload.recovered || payload.exited ? kept.permission : null);
+      // The running turn's fold as it stands now; the ended turns' folds were in the replay.
+      const runningFold = parseTurnFold(payload.turnFold);
+      if (runningFold) sess.applyTurnFold(runningFold);
+      // The prompt queue as the daemon holds it now. A host that sends none has none (an older daemon).
+      applyAttachedQueue(kept.queueState, payload.queue);
+      // Which of the agent's terminals are open now; one the replay left running that is not, ended unseen.
+      // An agent that is gone (exited, or ended with a previous daemon) holds none.
+      if (payload.terminals !== undefined || payload.exited || payload.recovered)
+        flushSync(() => terminals.applySnapshot(payload.exited || payload.recovered ? [] : payload.terminals));
       // The attach's snapshot (B11), after the replay. None (a recovered conversation, an older
       // daemon): the turn is unresolved.
       agentTurns.apply(payload.sessionId, 'snapshot', readTurnState(payload) ?? null);
@@ -539,7 +729,25 @@
           // offer the restart from the chat's resume record (kind `acp`: the agent's own session id,
           // which `session/load` resumes where the agent supports it — the daemon starts fresh
           // otherwise). No record (the agent had exited on its own) is Start over.
-          const restart = chatRestart('acp', parseResumeRecord(payload.resume), {
+          const record = parseResumeRecord(payload.resume);
+          // Claude that ran through an ACP adapter: the daemon no longer starts those, and its record is the
+          // `/claude` chat that resumes the same conversation. The transcript here stays, read-only.
+          const inClaude = chatInitFromRecord('claude', record, {
+            ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
+          });
+          if (inClaude) {
+            recoveredNotice = {
+              message: 'Recovered transcript — this Claude chat ran through an ACP adapter, which BeagleTerm no longer '
+                + 'starts. Continue in /claude resumes the same conversation in a /claude chat.',
+              ...(onContinueInClaude ? {
+                onRestart: () => onContinueInClaude(inClaude),
+                restartLabel: 'Continue in /claude'
+              } : {})
+            };
+            markExited(sess, helpers, false);
+            return;
+          }
+          const restart = chatRestart('acp', record, {
             ...((payload.command ?? command) ? { command: payload.command ?? command } : {}),
             ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
           });
@@ -551,7 +759,7 @@
             ...(onRestart ? {
               onRestart: () => {
                 lifecycle.requestRestart();
-                onRestart(restart.init);
+                onRestart({ ...restart.init, ...carriedPermission() });
               },
               restartLabel: restart.label
             } : {})
@@ -566,8 +774,6 @@
         }
         sess.isProcessing = !!payload.busy;
         sess.messages = sess.messages.map(m => m.isStreaming && !payload.busy ? { ...m, isStreaming: false } : m);
-        // No turn running NOW: a replayed call left open is history that will never close.
-        if (!payload.busy) activity.noteTurnEnded();
         if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
           kept.pendingPermission = live;
           sess.updateStatus('Permission requested...', sess.lastResponse);
@@ -575,18 +781,104 @@
         } else {
           kept.pendingPermission = null;
           activity.noteUserResponded();
-          sess.updateStatus(payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
+          sess.updateStatus(kept.signedOut ? 'Signed out' : payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
       });
     });
 
-    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
+    // The level changed — here, on the phone, or in another window. Replayed ones are history; acp:attached restates.
+    const unsubPermissionLevel = lifecycle.on<{ sessionId: string; level?: string }>('acp:permissionLevel', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      flushSync(() => { kept.permission = parseAcpPermission(payload.level) ?? kept.permission; });
+    });
+
+    // A request the host approved at this chat's level. Recorded in the transcript — live and replayed alike, since
+    // the host journals it — so an approval nobody clicked can still be read. If its prompt was on screen (the level
+    // was raised while it waited), the prompt is answered: take it down.
+    const unsubAutoApproved = lifecycle.on<{
+      sessionId: string; requestId?: string; title?: string | null; optionName?: string | null; optionId?: string; level?: string;
+      reason?: string | null; subject?: string | null;
+    }>('acp:permissionAutoApproved', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const level = parseAcpPermission(payload.level);
+      const what = payload.title?.trim() || 'a tool call';
+      flushSync(() => {
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(), role: 'system', timestamp: new Date(),
+          content: level === 'review' && payload.reason
+            ? `Allowed by BeagleTerm: ${payload.reason} — ${payload.subject?.trim() || what}`
+            : `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): ${what}`
+            + (payload.optionName ? ` — “${payload.optionName}”` : '')
+        }];
+        if (level === 'review' && payload.reason && payload.requestId && !lifecycle.replaying)
+          kept.lastAllowed = { requestId: payload.requestId, reason: payload.reason, subject: payload.subject ?? null };
+        if (kept.pendingPermission && kept.pendingPermission.requestId === payload.requestId) {
+          kept.pendingPermission = null;
+          activity.noteUserResponded();
+          if (sess.isProcessing) sess.updateStatus('Responding...', sess.lastResponse);
+        }
+        if (kept.lastReplayedPermission?.requestId === payload.requestId) kept.lastReplayedPermission = null;
+      });
+    });
+
+    // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just handed to the agent:
+    // shown here as the user's message, the same moment a typed one would be.
+    const unsubQueue = lifecycle.on<{ sessionId: string; queue?: unknown; sent?: unknown }>('acp:queue', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const announced = applyQueueNotification(kept.queueState, payload);
+      const sent = lifecycle.replaying ? null : announced;
+      if (sent) {
+        sess.beginTurn();
+        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+      }
+      // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
+    });
+
+    // A turn's work fold, reduced by the daemon (design §4.6): while it runs, on every call that starts or
+    // changes; once more when it ends. A running one replayed is stale — acp:attached states the current one.
+    const unsubTurnFold = lifecycle.on<{ sessionId: string; fold?: unknown }>('acp:turnFold', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const fold = parseTurnFold(payload.fold);
+      if (!fold || (fold.state === 'running' && (lifecycle.replaying || sess.turnAbandoned))) return;
+      sess.applyTurnFold(fold);
+      // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
+    });
+
+    // One of the agent's terminals started or ended (live, or replayed by an attach: its history is
+    // what lets a block whose command ended while nobody watched say how it ended).
+    const unsubTerminal = lifecycle.on<{ sessionId: string; terminalId?: string }>('acp:terminal', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // flushSync: $state mutated in a WS handler — paint now.
+      flushSync(() => terminals.apply(payload));
+    });
+
+    // D9: the daemon decided the agent is signed out (AcpSignIn) and named what to run. Replayed or
+    // live alike — a signed-out session stays signed out, so the card is as true after a reload.
+    const unsubSignedOut = lifecycle.on<{ sessionId: string }>('acp:signedOut', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      const signIn = readSignIn(payload);
+      if (!signIn) return;
+      // flushSync: the card and status are $state mutated from a WS handler — paint now.
+      flushSync(() => {
+        kept.signedOut = signIn;
+        sess.isProcessing = false;
+        helpers.setActiveTool(null);
+        sess.updateStatus('Signed out', sess.lastResponse);
+      });
+    });
+
+    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[]; skipsQuestions?: string | null }>(
       'acp:configOptions',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: the picker is built from $state mutated in a WS handler — paint now.
         flushSync(() => {
           kept.configOptions = payload.options ?? [];
+          kept.skipsQuestions = typeof payload.skipsQuestions === 'string' ? payload.skipsQuestions : null;
         });
       }
     );
@@ -597,6 +889,21 @@
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
+        const continuesUserMessage = lastUpdateWasUserChunk;
+        lastUpdateWasUserChunk = payload.kind === 'user_message_chunk';
+        // The user's side of the conversation: replayed by the agent on session/load, and by the
+        // host's transcript on a reattach. History, so it says nothing about a turn — but it ends
+        // the reply before it, or every turn's reply ran into one message with no prompts between.
+        if (payload.kind === 'user_message_chunk') {
+          const text = userChunkText(payload.update);
+          if (!text) return;
+          activity.noteActivity();
+          // flushSync: transcript mutated from a WS handler — paint now.
+          flushSync(() => {
+            sess.messages = withUserChunk(sess.messages, text, continuesUserMessage);
+          });
+          return;
+        }
         // The agent's own account of the context window and the session's cost (ACP
         // `usage_update`): the stats strip's numbers, never a sign of work.
         if (payload.kind === 'usage_update') {
@@ -604,6 +911,22 @@
           flushSync();
           return;
         }
+        // One turn's token counts, from the agent's session/prompt result (the daemon forwards it
+        // under this name: AcpService.TurnUsageKind). Added to the stats strip's totals.
+        if (payload.kind === '_turn_usage') {
+          recordAcpTurnUsage(sess, payload.update ?? {});
+          flushSync();
+          return;
+        }
+        // The agent compacting its context: one line in the transcript, started and then settled
+        // (chat-compaction.ts). Not a sign of a turn — an agent may compact between turns.
+        if (payload.kind === 'compaction_update') {
+          const report = readAcpCompaction(payload.update ?? {});
+          if (report) flushSync(() => noteCompaction(sess, report));
+          return;
+        }
+        // The summary itself is the agent's working memory, not part of the conversation.
+        if (payload.kind === 'compaction_summary_chunk') return;
         // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
         if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
         // Streamed tool output is output: the session's own silence clock (what the state ring
@@ -619,7 +942,6 @@
           // good. The mock sends nothing at startup, which is why only real agents showed it.
           if (TURN_UPDATE_KINDS.has(payload.kind)) sess.isProcessing = true;
           activity.apply(payload.kind, payload.update ?? {});
-          placeBatchMarker(sess);
         });
       }
     );
@@ -643,6 +965,34 @@
           content: DISPLACED_MESSAGE,
           timestamp: new Date()
         }];
+      });
+    });
+
+    /*
+     * The same chat on the user's phone (acp.watch): its prompt shows here as the user's message, and a question it
+     * answered is put away here. Only a prompt with a promptId came from another window's composer: this chat's own
+     * prompts carry none, and it has already shown them.
+     */
+    const unsubPrompted = lifecycle.on<{ sessionId: string; content?: string; promptId?: string | null }>('acp:prompted', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.promptId || typeof payload.content !== 'string') return;
+      if (sess.messages.some((m) => m.id === payload.promptId)) return;
+      flushSync(() => {
+        sess.isProcessing = true;
+        sess.updateStatus('Thinking...', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: payload.promptId!, role: 'user' as const, content: payload.content!, timestamp: new Date()
+        }];
+      });
+    });
+    const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
+      if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      if (kept.pendingPermission?.requestId !== payload.requestId) return;
+      flushSync(() => {
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
+        activity.noteUserResponded();
+        sess.isProcessing = true;
+        sess.updateStatus('Responding...', sess.lastResponse);
       });
     });
 
@@ -702,8 +1052,8 @@
       sess.stats.recordToolStart(payload.toolName, payload.toolCallId);
       if (sess.turnAbandoned) { flushSync(); return; }
       // flushSync: tool-activity status mutated from a WS handler — paint now.
+      // The running call is shown by the turn's fold (the daemon's latest call), not a line of its own.
       flushSync(() => {
-        helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
         sess.updateStatus(`Running ${payload.toolName}...`, sess.lastResponse);
       });
     });
@@ -722,6 +1072,9 @@
       if (payload.sessionId !== sess.sessionId) return;
       let req: {
         requestId?: string;
+        kind?: string;
+        elicitation?: unknown;
+        review?: { reason?: unknown; risky?: unknown; canRemember?: unknown; subject?: unknown };
         options?: AcpPermissionOption[];
         toolCall?: { title?: string; kind?: string } | null;
       };
@@ -744,10 +1097,18 @@
         });
         return;
       }
+      // The agent asking a question (elicitation) arrives on this same path: it blocks the turn
+      // the way a permission does, and is journaled, restated and released the same way.
+      const elicitation = readElicitation(req);
       const prompt = {
         requestId: req.requestId,
-        title: req.toolCall?.title ?? 'The agent requests permission',
+        title: req.toolCall?.title ?? (elicitation ? elicitation.message : 'The agent requests permission'),
         options: req.options ?? [],
+        ...(elicitation ? { elicitation } : {}),
+        ...(typeof req.review?.reason === 'string' ? { review: {
+          reason: req.review.reason, risky: req.review.risky === true, canRemember: req.review.canRemember === true,
+          subject: typeof req.review.subject === 'string' ? req.review.subject : null
+        } } : {}),
       };
       // History: answered long ago, or released. The host says at the end of the replay whether
       // the last one is still open — see acp:attached.
@@ -766,7 +1127,7 @@
         // flushSync: permission prompt + status mutated from a WS handler — paint now.
         flushSync(() => {
           kept.pendingPermission = prompt;
-          sess.updateStatus('Permission requested...', sess.lastResponse);
+          sess.updateStatus(elicitation ? 'The agent is asking...' : 'Permission requested...', sess.lastResponse);
           // Stop the silence clock: from here the agent is waiting on the human, and anything
           // it "fails" to produce is the prompt's fault, not the agent's.
           activity.noteAwaitingUser();
@@ -823,12 +1184,20 @@
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
+      unsubPermissionLevel();
+      unsubAutoApproved();
+      unsubQueue();
+      unsubTurnFold();
+      unsubTerminal();
+      unsubSignedOut();
       unsubDelta();
       unsubReasoning();
       unsubIdle();
       unsubExited();
       unsubError();
       unsubDisplaced();
+      unsubPrompted();
+      unsubResolved();
       unsubUpdate();
       unsubToolStart();
       unsubToolComplete();
@@ -848,9 +1217,34 @@
   function handleSendMessage(sess: AiChatSession, content: string) {
     send('acp:input', { sessionId: sess.sessionId, content });
   }
+
+  /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
+  async function queueOp(op: ChatQueueOp): Promise<boolean> {
+    const sessionId = session.sessionId;
+    if (!sessionId) return false;
+    return runQueueOp(kept.queueState, { kind: 'acp', sessionId }, op,
+      () => session.sessionId ? { kind: 'acp', sessionId: session.sessionId } : null);
+  }
+
+  /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
+  async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
+    const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
+    if (!ok && !sess.inputValue) sess.inputValue = content;
+  }
 </script>
 
+{#snippet foldRowTerminals(row: ChatTurnFoldRow)}
+  {#each terminalsOf(row) as terminal (terminal.terminalId)}
+    <AcpTerminalBlock {terminal} chatSessionId={session.sessionId} {sessionManagerId} />
+  {/each}
+{/snippet}
+
 <AiChat
+  foldRowDetail={{
+    has: (row) => terminalsOf(row).length > 0,
+    live: (row) => terminalsOf(row).some((t) => t.state === 'running'),
+    view: foldRowTerminals
+  }}
   slashCommands={activity.commands}
   {reattachFailure}
   {recoveredNotice}
@@ -859,64 +1253,61 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  onQueueMessage={kept.queueSupported ? handleQueueMessage : undefined}
+  queuedCount={kept.queue.items.length}
   onAbortRequest={abortResponse}
   {onStopSettled}
   {onClose}
   {onBackground}
   {onInsertCommand}
 >
+  {#snippet headerExtra()}
+    {#if activity.title}
+      <!-- The agent's name for the conversation (session_info_update). -->
+      <span class="acp-session-title" data-testid="acp-session-title" title={activity.title}>{activity.title}</span>
+    {/if}
+  {/snippet}
+
   {#snippet headerRightExtra()}
-    <!--
-      Agent settings come from the agent itself, in the session/new result — there is no
-      config file the app reads. Rendering them generically means whatever an agent exposes
-      (opencode: model / mode / effort) appears without this component knowing the names.
-    -->
-    {#each kept.configOptions as opt (opt.id)}
-      {#if opt.options?.length}
-        {#if isTwoStageSetting(opt.options)}
-          <!--
-            provider/model values, or simply too many to scan. A <select> forces the user to read
-            a flat list whose left half repeats and whose right half is the part they came for.
-          -->
-          <!-- History is namespaced by AGENT and setting: opencode's models are not gemini's,
-               and its model list is not its mode list. `agentLabel` is the CLI the pipe is
-               attached to, which is what makes two agents' catalogues distinct. -->
-          <ProviderModelSelect
-            label={opt.name ?? opt.id}
-            choices={opt.options}
-            value={opt.currentValue ?? ''}
-            disabled={!session.isConnected}
-            historyKey={`acp:${agentLabel || 'default'}/${opt.id}`}
-            onselect={(value) => setConfigOption(opt.id, value)}
-          />
-        {:else}
-          <label class="acp-config" title={opt.name ?? opt.id}>
-            <span class="acp-config-label">{opt.name ?? opt.id}</span>
-            <select
-              value={opt.currentValue ?? ''}
-              disabled={!session.isConnected}
-              onchange={(e) => setConfigOption(opt.id, (e.currentTarget as HTMLSelectElement).value)}
-            >
-              {#each opt.options as choice (choice.value)}
-                <option value={choice.value}>{choice.name ?? choice.value}</option>
-              {/each}
-            </select>
-          </label>
-        {/if}
-      {/if}
-    {/each}
+    <!-- How much the agent may do without asking: the host's level, Allow all badged while it holds. -->
+    <AcpPermissionControl
+      level={kept.permission}
+      disabled={!session.isConnected}
+      onchange={(level) => void setPermission(level)}
+    />
+    {#if kept.skipsQuestions}
+      <!-- The level promises questions this mode of the agent's own does not ask. Said, because the level would mislead. -->
+      <span class="acp-mode-warning" data-testid="acp-mode-warning"
+        title="The agent is in its own mode “{kept.skipsQuestions}”, in which it acts without asking. BeagleTerm cannot ask about what the agent does not. Change Mode to have it ask.">
+        Mode “{kept.skipsQuestions}” may not ask
+      </span>
+    {/if}
+
+    <!-- The agent's own settings (model, mode, thinking, approval preset), as it reports them. -->
+    <AcpSettingControls
+      options={kept.configOptions}
+      {agentLabel}
+      disabled={!session.isConnected}
+      onchange={setConfigOption}
+    />
 
     <!-- Stop is the shell's (AiChat), with its confirmation deadline — see onAbortRequest. -->
   {/snippet}
 
-  {#snippet toolBatch(batchId: string)}
-    <AcpActivity {activity} {batchId} processing={session.isProcessing} />
-  {/snippet}
-
   {#snippet belowMessages()}
-    <!-- Session-level only: the plan and the silence warning. The tool calls themselves are
-         inline in the transcript above, beside the text they produced. -->
-    <AcpActivity {activity} processing={session.isProcessing} />
+    <!-- Session-level only: the plan and the silence warning. The tool calls are the turn's work
+         fold, in the transcript above. -->
+    <AcpActivity {activity} processing={session.isProcessing} {latestCall} />
+
+    <ChatQueue queue={kept.queue} error={kept.queueError} onOp={(op) => { void queueOp(op); }} />
+
+    {#if kept.lastAllowed && kept.permission === 'review'}
+      <div class="acp-last-allowed" data-testid="acp-last-allowed">
+        <span>Allowed by BeagleTerm: {kept.lastAllowed.reason}{kept.lastAllowed.subject ? ` — ${kept.lastAllowed.subject}` : ''}</span>
+        <button type="button" class="acp-option-btn" data-testid="acp-review-always-ask" disabled={remembering}
+          onclick={() => void remember(kept.lastAllowed!.requestId, 'ask')}>Always ask about this</button>
+      </div>
+    {/if}
 
     {#if kept.reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>
@@ -932,10 +1323,30 @@
   {/snippet}
 
   {#snippet overlays()}
-    {#if kept.pendingPermission}
+    {#if kept.signedOut}
+      <AcpSignInCard signIn={kept.signedOut} onRetry={retrySignIn} />
+    {/if}
+    {#if kept.pendingPermission?.elicitation}
+      <div class="acp-permission">
+        {#key kept.pendingPermission.requestId}
+          <AcpQuestionCard
+            elicitation={kept.pendingPermission.elicitation}
+            failure={kept.pendingPermission.failure}
+            onAnswer={answerQuestion}
+            onCancel={() => respondPermission(null)}
+            onDismiss={dismissPermission}
+          />
+        {/key}
+      </div>
+    {:else if kept.pendingPermission}
       <div class="acp-permission">
         <div class="acp-permission-card">
-          <div class="acp-permission-title">{kept.pendingPermission.title}</div>
+          <div class="acp-permission-title">{kept.pendingPermission.review?.subject ?? kept.pendingPermission.title}</div>
+          {#if kept.pendingPermission.review}
+            <div class="acp-review-reason" class:risky={kept.pendingPermission.review.risky} data-testid="acp-review-reason">
+              BeagleTerm asks because: <strong>{kept.pendingPermission.review.reason}</strong>
+            </div>
+          {/if}
           {#if kept.pendingPermission.failure}
             <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
             <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
@@ -948,6 +1359,11 @@
                 {opt.name ?? opt.optionId}
               </button>
             {/each}
+            {#if kept.pendingPermission.review?.canRemember}
+              <button type="button" class="acp-option-btn" data-testid="acp-review-always" disabled={remembering}
+                title="Allow exactly this, in this project, without asking again"
+                onclick={() => void remember(kept.pendingPermission!.requestId, 'allow')}>Always allow in this project</button>
+            {/if}
             <button type="button" class="acp-option-btn cancel" onclick={() => respondPermission(null)}>
               Cancel
             </button>
@@ -968,6 +1384,16 @@
 </AiChat>
 
 <style>
+  .acp-session-title {
+    min-width: 0;
+    max-width: 24ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-muted);
+    font-size: 0.85em;
+  }
+
   .reasoning-toggle {
     padding: 4px 12px;
     margin: 0 var(--spacing-md);
@@ -997,6 +1423,7 @@
     font-style: italic;
   }
 
+  .acp-mode-warning { font-size: 0.75rem; color: var(--intent-warning); white-space: nowrap; }
   .acp-permission {
     display: flex;
     justify-content: center;
@@ -1005,7 +1432,8 @@
     border-top: 1px solid var(--intent-warning);
   }
   .acp-permission-card { display: flex; flex-direction: column; gap: var(--spacing-sm); width: 100%; }
-  .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); }
+  /* A terminal's question names its folder and variables on lines of their own, and all of it is readable. */
+  .acp-permission-title { font-size: 0.85em; color: var(--fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
   .acp-permission-options { display: flex; flex-wrap: wrap; gap: var(--spacing-sm); }
   .acp-option-btn {
     padding: 6px 14px;
@@ -1019,32 +1447,11 @@
   }
   .acp-option-btn.cancel,
   .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
+  .acp-review-reason { font-size: 0.85em; padding: 0.35rem 0.5rem; border-left: 3px solid var(--border-color); background: var(--bg-tertiary); }
+  .acp-review-reason.risky { border-left-color: var(--intent-warning); }
+  .acp-last-allowed { display: flex; align-items: center; gap: var(--spacing-sm); font-size: 0.8em; color: var(--fg-secondary); padding: 0 var(--spacing-sm); }
+  .acp-last-allowed span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
   .acp-option-btn:hover { filter: brightness(1.1); }
 
-  .acp-config {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-  }
-
-  .acp-config-label {
-    opacity: 0.7;
-  }
-
-  .acp-config select {
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    padding: 0.1rem 0.2rem;
-    font-size: 0.75rem;
-    max-width: 12rem;
-  }
-
-  .acp-config select:disabled {
-    opacity: 0.5;
-  }
 </style>

@@ -1,6 +1,6 @@
 ---
 name: beagleterm-interview
-description: Interview the user in a page beside your BeagleTerm terminal - rounds of questions with your recommendation on each, shown as option cards, side-by-side mockups, sliders and rankings, with the answers coming straight back to you (no copy and paste, from any WSL/SSH host) - then a summary they confirm or correct, with the interview_ask, interview_summary and interview_done MCP tools or beaglectl interview. Use when a status update or report needs the user to decide anything (several decisions - one card each), when a task has open decisions only the user can make, before writing a plan or spec, when choosing between designs or UI variants, or when the user says grill me, interview me or ask me questions.
+description: Ask the user several questions at once in a page beside your BeagleTerm terminal - one card per decision with your recommendation on each, shown as option cards, side-by-side mockups, sliders, rankings, buckets, a statechart or chart to check, or a sketch - with the answers coming straight back to you from any WSL/SSH host, then a summary they confirm or correct, with the interview_ask, interview_summary and interview_done MCP tools or beaglectl interview. Use when you have open questions before you start, when "here's the plan" or a report needs the user to decide two or more things, when asking whether to do A, B or C, before writing a plan or spec, when choosing between designs or UI variants, or when the user says grill me, interview me or ask me questions - instead of a numbered list of questions in your reply.
 ---
 
 # Interview the user
@@ -9,6 +9,16 @@ A page beside your terminal holds the conversation: you post a round of question
 in the page, and the answers come back to the call that is waiting for them. Each round updates the
 same page, and the decision log (every earlier question and answer) stays on it. It works the same
 from a WSL or SSH host as locally, because the page travels through BeagleTerm, not a server you run.
+
+## Instead of printing
+
+Before: a reply ending "A few questions: 1. Postgres or SQLite? 2. Keep 7 days of logs? 3. Anything
+it must never store?" - the user types "pg, yes, secrets" and you parse it.
+
+After: `interview_ask` with three cards (`choice` with the recommended option marked, `scale`
+recommended 7, `text`); each answer comes back typed, with any note the user added. One decision
+alone is a `notice_post` question (beagleterm-notices); a document to approve is `surface_ask`
+(beagleterm-surfaces).
 
 ## How to ask well
 
@@ -41,21 +51,9 @@ from a WSL or SSH host as locally, because the page travels through BeagleTerm, 
 
 When the news you are about to post needs the user to decide two or more things, do not write them
 into a notice body as a "Decide" list - ask them as one round, one card per decision, and post the
-findings separately as a plain update (beagleterm-notices). A yes/no decision is a `confirm` card:
-the title is the question (under ~80 characters), `recommended` is the answer you would give, and
-`why` is one line on what it buys or costs.
-
-    interview_ask {title: "fleet-run placement", intro: "The placement fix is on fix/placement, gate green.",
-      questions: [
-        {id: "deploy", kind: "confirm", title: "Merge and deploy the fleet-run placement fix?",
-         recommended: "yes", why: "Runs land on the runner they booked, and the gate is green."},
-        {id: "unset", kind: "confirm", title: "Add UnsetEnvironment=TMAN_LABELS to the worktrack unit?",
-         recommended: "yes", why: "The unit leaked its labels into every run it started; this stops it at the source."},
-        {id: "sweep", kind: "confirm", title: "Add a self-pruning /tmp sweep on the runners?",
-         recommended: "no", why: "Nice to have: nothing has failed on space yet, and a sweep is one more unit to own."}]}
-
-Not: one card titled "Placement fixed on a branch: merge and deploy? The leak was the worktrack unit"
-with forty lines of bold headings and a numbered list the user must answer by typing "yes, yes, no".
+findings separately as a plain update (beagleterm-notices has the worked example). A yes/no decision
+is a `confirm` card: the title is the question (under ~80 characters), `recommended` is the answer
+you would give, and `why` is one line on what it buys or costs.
 
 ## The tools
 
@@ -117,11 +115,8 @@ Four kinds ask the user to react to something you drew rather than pick from a l
   a `transcriptionNote` saying where the audio is, and `text` for anything typed. Read the PNG with
   your image tool. Ask for a sketch when a layout or a picture in their head is the question.
 
-Transcription runs, in order: `BEAGLE_TRANSCRIBE` (a command line; `{audio}`, `{wav}`, `{outdir}` are
-filled in, else the audio path is appended; `off` disables it), whisper.cpp (`whisper-cli` or
-`whisper-cpp` with `BEAGLE_WHISPER_MODEL` naming a ggml model, and `ffmpeg`), then
-`whisper-ctranslate2` (faster-whisper) or `whisper` (openai-whisper) on the PATH.
-`BEAGLE_WHISPER_LANGUAGE` and `BEAGLE_TRANSCRIBE_TIMEOUT` (seconds, default 300) apply to all.
+Transcription uses `BEAGLE_TRANSCRIBE` (a command line; `off` disables it), else whisper.cpp
+(`BEAGLE_WHISPER_MODEL`) or `whisper-ctranslate2` / `whisper` on the PATH.
 
 In the BeagleTerm window the questions are drawn natively (its theme, touch, drag to rank); other
 clients show the same round as a page. Both answer identically, so write for neither.

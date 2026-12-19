@@ -46,7 +46,7 @@ public class CommandTerminalTests
     public async Task ALineFeed_ReachesTheScreenAsCarriageReturnLineFeed()
     {
         // A program writes "\n"; a terminal's line discipline (onlcr) makes it CR LF. Without it every line
-        // starts where the last one ended - a staircase, which is what `devkey list` drew.
+        // starts where the last one ended - a staircase, which is what `acmectl list` drew.
         Skip.IfNot(OperatingSystem.IsLinux() && CommandTerminal.SetsidPath is not null, "a command terminal is Linux only");
         using var terminal = CommandTerminal.TryOpen(80, 24)!;
         var screen = Drain(terminal);

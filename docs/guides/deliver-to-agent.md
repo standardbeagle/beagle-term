@@ -17,13 +17,13 @@ proven.
 | an OS pid (`4242`) | the terminal whose process tree holds that pid: the agent's own pid, or its shell's |
 | a processId or `%N` | that terminal |
 | a name | the one terminal with that title or name (ambiguous names are refused, with the candidates) |
-| `host/target` | any of the above but `self` on another host the BeagleTerm window is connected to (`build3/4242`, `me@build3:22/%3`) |
+| `host/target` | any of the above but `self` on another host the BeagleTerm window is connected to (`buildhost3/4242`, `me@buildhost3:22/%3`) |
 
 Text `-` reads standard input. The message is at most 16 KB.
 
 It prints one line: `<messageId> queued <address>`, or `delivered` for an older target that took it
 typed, or, on standard error, `<messageId> failed: <why>` with exit code 1. `--json` prints
-`{"messageId", "status", "to", "results"}`. A cross-host id looks like `me@build3:22/m40`.
+`{"messageId", "status", "to", "results"}`. A cross-host id looks like `me@buildhost3:22/m40`.
 
 Then ask what became of it:
 

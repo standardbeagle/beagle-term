@@ -2,7 +2,7 @@
  * What a chat can do about where it sits, now that it is a desktop process (an `agent` process,
  * agent-processes.svelte.ts). Handed to the shared chat shell (AiChat) by the OverlayStack slot that
  * mounts it (ChatPaneSlot) rather than threaded as props through each provider (ClaudeChat,
- * CopilotChat, AcpChat), which have nothing to add to it. Each control is the one a terminal
+ * AcpChat, LegacyCopilotChat), which have nothing to add to it. Each control is the one a terminal
  * process has — the split toggle, Dock, and leaving for the process beside it — reached from the
  * chat's own header and keyboard.
  */
@@ -32,8 +32,13 @@ export interface ChatPaneControls {
   readonly cwd: string | null;
   /** Open a file (absolute on the agent's host) in the viewer, whose Edit button switches to the editor. */
   openPath(path: string): void;
-  /** Open a shell on the agent's host, in {@link cwd}, split beside the chat. */
-  openTerminalBeside(): void;
+  /**
+   * Open a shell on the agent's host, split beside the chat: in `cwd` when given (a directory on that host the daemon
+   * named — the chat's place), else in {@link cwd}.
+   */
+  openTerminalBeside(cwd?: string): void;
+  /** Open the git status panel for a working tree on the agent's host (the chat's place's root). */
+  openGitPanel(root: string): void;
 }
 
 const KEY = Symbol('chat-pane-controls');

@@ -35,8 +35,8 @@ describe('unplacedLabel names an agent the way the rail does', () => {
   const claude = { title: null, name: 'claude --dangerously-skip-permissions -c', command: 'claude', args: ['--dangerously-skip-permissions', '-c'] };
 
   it('by its project, then its session title, before its command line', () => {
-    expect(unplacedLabel({ ...claude, agent: 'claude', project: { key: 'k', name: 'beagle-term-private' }, programTitle: '✳ Fix labels' }))
-      .toBe('beagle-term-private');
+    expect(unplacedLabel({ ...claude, agent: 'claude', project: { key: 'k', name: 'my-project' }, programTitle: '✳ Fix labels' }))
+      .toBe('my-project');
     expect(unplacedLabel({ ...claude, agent: 'claude', programTitle: '✳ Fix labels' })).toBe('Fix labels');
     // Nothing richer known: the command line, once.
     expect(unplacedLabel({ ...claude, agent: 'claude', programTitle: 'claude' })).toBe('claude --dangerously-skip-permissions -c');

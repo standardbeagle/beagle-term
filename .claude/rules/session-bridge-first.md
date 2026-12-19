@@ -21,8 +21,8 @@ paths:
 
 - 成：讀寫檔、視檔供、git 操作、傳輸、PTY 會話、**桌布局**（`Services/Layout/LayoutService.cs`
   ＋ `App/Handlers/LayoutHandler.cs`；`DesktopHandler` 已刪）、**執行史**（`SmRpcHandler.sm.getHistory`）。
-- 成（2026-08-18）：ACP 談、Copilot 談 — 本地亦經橋。
-  `AcpMessageHandler.ResolveChannel` 與 `AiChatMessageHandler.ResolveRemoteContext` 皆不復驗 local。
+- 成（2026-08-18）：ACP 談 — 本地亦經橋。`AcpMessageHandler.ResolveChannel` 不復驗 local。
+  （Copilot SDK 之談已刪。Copilot CLI 今經 `/acp copilot`。）
 - 未：無。
 
 ### 前次「此遷已竟」之誤（戒）

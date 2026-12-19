@@ -63,13 +63,28 @@ export function resolveActivityState(input: ActivityStateInput): ActivityState {
   return input.now - input.lastActivityAt > STALL_AFTER_MS ? 'stalled' : 'working';
 }
 
-/** Short human labels — tooltips, aria-labels, status lines. */
+/**
+ * A working thing that has gone quiet, as the daemon decided it (`process:activity {quiet}`, ActivityQuiet.cs): when it
+ * last showed a sign of life (output, or a hook of its agent's) and what was checked and found idle ("no tool or
+ * subagent is running"). A window never decides this for a terminal from an output timestamp: the one it holds is as
+ * of the last frame, frames are sent on change, and a hook-reported tool call or a busy build under the terminal is
+ * silent by design. An agent chat, whose session lives in the page, is judged by `resolveActivityState` itself.
+ */
+export interface Quiet {
+  since: number;
+  why?: string;
+}
+
+/**
+ * Short human labels — tooltips, aria-labels, status lines. One vocabulary everywhere (core-state UI, Decision 4):
+ * `needs you` is the one phrase for blocked-on-the-user (never "needs input", "Waiting for you", "Action needed").
+ */
 export const ACTIVITY_STATE_LABEL: Record<ActivityState, string> = {
   disconnected: 'Disconnected',
-  'needs-input': 'Waiting for you',
-  stalled: 'No output for a while',
+  'needs-input': 'Needs you',
+  stalled: 'Quiet',
   working: 'Working',
-  ready: 'Ready'
+  ready: 'Idle'
 };
 
 /**

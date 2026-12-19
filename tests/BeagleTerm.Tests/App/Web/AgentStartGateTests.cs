@@ -1,0 +1,95 @@
+using System.Text.Json;
+using BeagleTerm.Web;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// "Start agent" from a phone (docs/design/web-client/DESIGN.md): reading a host's backlog is an observe read, and
+/// queueing an agent session (<c>backlog:add</c>) is the Start agents scope's alone — off until the user turns it on
+/// for the device — on this computer and on a remote host alike. The device names a project KEY and nothing that
+/// would choose a place or a desktop; every other backlog write stays off every list.
+/// </summary>
+public sealed class AgentStartGateTests
+{
+    private static readonly string[] Phone = [DeviceGate.Observe, DeviceGate.Respond];
+    private static readonly string[] Starter = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Agents];
+    private static readonly string[] Everything = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents];
+    private const string Route = "host:me@box:22";
+    private static JsonElement P(object o) => JsonSerializer.SerializeToElement(o);
+
+    [Fact]
+    public void StartingAnAgent_IsTheStartAgentsScopesAlone_HereAndOnARemoteHost()
+    {
+        var local = P(new { project = "repo:/w/web", agent = "claude", prompt = "fix it", priority = "urgent" });
+        var remote = P(new { project = "origin:github.com/acme/web", agent = "agy", sessionManagerId = Route });
+        foreach (var payload in new[] { local, remote })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "backlog:add", payload));
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, "backlog:add", payload));
+            // Full terminal is not Start agents: each is granted on its own.
+            Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal, DeviceGate.Approve], "backlog:add", payload));
+            Assert.Null(DeviceGate.Refuse(Starter, "backlog:add", payload));
+        }
+        Assert.True(WebHost.Gate.Allows("backlog:add"));
+        Assert.True(DeviceGate.MaySend("backlog:add:result"));
+        Assert.True(DeviceGate.MaySend("backlog:add:error"));
+        Assert.Equal(["backlog:add"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void TheQueue_IsAnObserveRead_AndItsPushesReachTheDevice()
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], "backlog:list", P(new { project = "repo:/w/web", sessionManagerId = Route })));
+        Assert.True(DeviceGate.MaySend("backlog:list:result"));
+        foreach (var push in new[] { "backlog:changed", "backlog:removed", "backlog:state" })
+        {
+            Assert.True(DeviceGate.Pushes.Contains(push));
+            Assert.True(DeviceGate.MaySend(push));
+        }
+    }
+
+    /// <summary>
+    /// A path would make the session server record a new project wherever it points, and a name may be another
+    /// project's: the device names the key <c>project:list</c> gave it. No folder, desktop, estimate or source.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"agent":"claude"}""")]
+    [InlineData("""{"project":"/etc","agent":"claude"}""")]
+    [InlineData("""{"project":"C:\\Windows","agent":"claude"}""")]
+    [InlineData("""{"project":"~/src","agent":"claude"}""")]
+    [InlineData("""{"project":"web","agent":"claude"}""")]
+    [InlineData("""{"project":42}""")]
+    [InlineData("""{"project":"repo:/w/web","cwd":"/tmp"}""")]
+    [InlineData("""{"project":"repo:/w/web","desktop":"Desktop 1"}""")]
+    [InlineData("""{"project":"repo:/w/web","estimate":{"cores":64}}""")]
+    [InlineData("""{"project":"repo:/w/web","source":{"kind":"worktrack"}}""")]
+    public void AStartThatNamesMoreThanAProjectKey_IsRefused(string json)
+    {
+        Assert.Equal("agents", DeviceGate.Refuse(Starter, "backlog:add", JsonDocument.Parse(json).RootElement));
+    }
+
+    [Theory]
+    [InlineData("backlog:remove")]
+    [InlineData("backlog:retry")]
+    [InlineData("backlog:reorder")]
+    [InlineData("backlog:update")]
+    [InlineData("backlog:pause")]
+    [InlineData("backlog:resume")]
+    [InlineData("backlog:clear")]
+    [InlineData("backlog:listSources")]
+    [InlineData("backlog:addSource")]
+    [InlineData("backlog:removeSource")]
+    [InlineData("backlog:sources")]
+    public void EveryOtherBacklogWrite_IsOnNoList(string type)
+    {
+        Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { id = "bl_1", project = "repo:/w/web" })));
+        Assert.False(WebHost.Gate.Allows(type));
+    }
+
+    [Fact]
+    public void TheScope_IsKnown_SoADeviceRowKeepsIt()
+    {
+        Assert.Equal([DeviceGate.Observe, DeviceGate.Agents], DeviceGate.Known([DeviceGate.Observe, DeviceGate.Agents, "bogus"]));
+    }
+}

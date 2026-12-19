@@ -138,3 +138,51 @@ describe('MessageBridge', () => {
     });
   });
 });
+
+// The page's link to Photino's native bridge. MessageBridge is constructed once at import, so each
+// case builds a fresh one (the class is not exported) against a stubbed window.
+describe('MessageBridge on Photino', () => {
+  const Bridge = (messageBridge as any).constructor as new () => any;
+  let savedWindow: unknown;
+
+  beforeEach(() => {
+    savedWindow = (globalThis as any).window;
+  });
+  afterEach(() => {
+    (globalThis as any).window = savedWindow;
+  });
+
+  it('WebKit (Linux, macOS): registers through external.receiveMessage, and replies reach handlers', () => {
+    // Photino.Native's own script on WebKit: receiveMessage pushes the callback, the native side calls them.
+    const callbacks: Array<(m: string) => void> = [];
+    (globalThis as any).window = {
+      external: { sendMessage: vi.fn(), receiveMessage: (cb: (m: string) => void) => callbacks.push(cb) },
+      location: { reload: vi.fn() },
+    };
+    const bridge = new Bridge();
+    const handler = vi.fn();
+    bridge.on('test:reply', handler);
+
+    expect(callbacks).toHaveLength(1);
+    callbacks.forEach((cb) => cb(JSON.stringify({ type: 'test:reply', payload: { ok: true } })));
+    expect(handler).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it('WebView2 (Windows): listens on chrome.webview once, not through receiveMessage as well', () => {
+    const listeners: Array<(e: { data: string }) => void> = [];
+    const receiveMessage = vi.fn();
+    (globalThis as any).window = {
+      external: { sendMessage: vi.fn(), receiveMessage },
+      chrome: { webview: { addEventListener: (_: string, l: (e: { data: string }) => void) => listeners.push(l) } },
+      location: { reload: vi.fn() },
+    };
+    const bridge = new Bridge();
+    const handler = vi.fn();
+    bridge.on('test:reply', handler);
+
+    expect(receiveMessage).not.toHaveBeenCalled();
+    expect(listeners).toHaveLength(1);
+    listeners[0]({ data: JSON.stringify({ type: 'test:reply', payload: 1 }) });
+    expect(handler).toHaveBeenCalledOnce();
+  });
+});

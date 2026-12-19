@@ -5,8 +5,13 @@ import {
   dismissible,
   parseActivity,
   clearAnswersAgent,
+  hasPlaceFacts,
   postIsDone,
   postNeedsYou,
+  postIsNotice,
+  projectMessageRows,
+  splitMessageRows,
+  unreadNotices,
   terminalName,
   ago,
   DONE_LIMIT,
@@ -112,13 +117,15 @@ describe('buildMobileInbox', () => {
     expect(inbox.idle).toEqual([]);
   });
 
-  it('lists working terminals, marking one silent past the stall bound (but never background work)', () => {
+  it('lists working terminals, marking the ones the daemon says went quiet (never by a timer, never background work)', () => {
     const live = act({ processId: 'p-live', state: 'working', lastOutputAt: NOW - 1_000 });
-    const quiet = act({ processId: 'p-quiet', state: 'working', lastOutputAt: NOW - 60_000 });
+    const quiet = act({ processId: 'p-quiet', state: 'working', lastOutputAt: NOW - 60_000, quiet: { since: NOW - 60_000 } });
+    // Old output with no quiet from the daemon is work in progress (a tool call, a build under it), never a stall.
+    const silentButBusy = act({ processId: 'p-busy', state: 'working', lastOutputAt: NOW - 60 * 60_000 });
     const bg = act({ processId: 'p-bg', state: 'working', background: true, lastOutputAt: NOW - 600_000 });
-    const rows = build([], [live, quiet, bg]).working;
+    const rows = build([], [live, quiet, silentButBusy, bg]).working;
     const stalled = Object.fromEntries(rows.map((r) => [r.key, r.kind === 'terminal' && r.stalled]));
-    expect(stalled).toEqual({ 'term:p-live': false, 'term:p-quiet': true, 'term:p-bg': false });
+    expect(stalled).toEqual({ 'term:p-live': false, 'term:p-quiet': true, 'term:p-busy': false, 'term:p-bg': false });
   });
 
   it('lists an idle agent but not an idle shell', () => {
@@ -163,6 +170,16 @@ describe('postNeedsYou / postIsDone', () => {
     expect(postNeedsYou(post({ kind: 'action' }))).toBe(true);
     expect(postNeedsYou(post({ kind: 'action', readAt: iso(1) }))).toBe(false);
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
+  });
+
+  it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
+    const prompt = {
+      kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
+      from: { processId: null, name: 'BeagleTerm', agent: null }
+    };
+    expect(postNeedsYou(post(prompt))).toBe(true);
+    expect(postNeedsYou(post({ ...prompt, resolved: { reason: 'answered', at: iso(1) } }))).toBe(false);
+    expect(postNeedsYou(post({ ...prompt, dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
   });
 
   it('a question nobody can answer any more is not asking (its poster is gone, or it was dismissed)', () => {
@@ -251,9 +268,58 @@ describe('clearing rows', () => {
 
   it('a listed terminal names its project; a push keeps what the listing said', () => {
     const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'repo:/w/demo', name: 'demo' } }, NOW);
-    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(listed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     const pushed = parseActivity({ processId: 'p-1', state: 'working' }, NOW, listed!);
-    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo' });
+    expect(pushed?.project).toEqual({ key: 'repo:/w/demo', name: 'demo', branch: null });
     expect(parseActivity({ processId: 'p-2', state: 'idle', project: { name: 'no key' } }, NOW)?.project).toBeNull();
+  });
+
+  it('a push names the project but not its branch: the listing\'s branch is kept', () => {
+    const listed = parseActivity({ processId: 'p-1', state: 'idle', project: { key: 'k', name: 'web', branch: 'main' } }, NOW);
+    const pushed = parseActivity({ processId: 'p-1', state: 'working', project: { key: 'k', name: 'web' } }, NOW, listed!);
+    expect(pushed?.project).toEqual({ key: 'k', name: 'web', branch: 'main' });
+    expect(hasPlaceFacts(pushed!)).toBe(true);
+  });
+});
+
+describe('a project’s messages (the project sheet)', () => {
+  const status = (id: string, over: Record<string, unknown> = {}) => post({ id, title: `Status ${id}`, ...over });
+
+  it('lists the project’s notices read and unread, as the desktop’s project queue does', () => {
+    const unread = status('s1', { updatedAt: iso(10_000) });
+    const read = status('s2', { readAt: iso(5_000), updatedAt: iso(20_000) });
+    const act = post({ id: 'a1', kind: 'action', title: 'Sign in' });
+    const actRead = post({ id: 'a2', kind: 'action', readAt: iso(1_000) });
+    const elsewhere = status('s3', { projectKey: 'repo:other' });
+    const dismissed = status('s4', { dismissedAt: iso(1_000) });
+    const all = [unread, read, act, actRead, elsewhere, dismissed];
+    expect(all.map(postIsNotice)).toEqual([true, true, false, true, true, false]);
+
+    const inbox = buildMobileInbox({ posts: all, activity: [], hosts: [], now: NOW });
+    const rows = projectMessageRows(inbox, all, 'repo:demo', 'local');
+    // Needs first (the unread call to act), then the notices newest first.
+    expect(rows.map((r) => `${r.section}:${r.key}`)).toEqual(['needs:post:a1', 'notice:post:s1', 'notice:post:s2', 'notice:post:a2']);
+    // Only the unread notices are what looking at it reads: never a call to act (its "Got it" is the user's).
+    expect(unreadNotices(rows).map((p) => p.id)).toEqual(['s1']);
+  });
+
+  it('lists what is unread or needs the user; read posts are Earlier, but not from under the reader', () => {
+    const all = [status('s1'), status('s2', { readAt: iso(5_000) }), post({ id: 'a2', kind: 'action', readAt: iso(1_000) })];
+    const rows = projectMessageRows(buildMobileInbox({ posts: all, activity: [], hosts: [], now: NOW }), all, 'repo:demo', 'local');
+    const split = (held: string[]) => {
+      const s = splitMessageRows(rows, new Set(held));
+      return [s.current.map((r) => r.key).sort(), s.earlier.map((r) => r.key)];
+    };
+    expect(split([])).toEqual([['post:a2', 'post:s1'], ['post:s2']]);
+    expect(split(['post:s2'])).toEqual([['post:a2', 'post:s1', 'post:s2'], []]);
+  });
+
+  it('a notice read anywhere is read here: its row follows readAt, nothing else', () => {
+    const before = [status('s1')];
+    const after = [status('s1', { readAt: iso(0) })];
+    const rowsOf = (posts: Post[]) => projectMessageRows(buildMobileInbox({ posts, activity: [], hosts: [], now: NOW }), posts, 'repo:demo', 'local');
+    expect(unreadNotices(rowsOf(before))).toHaveLength(1);
+    expect(rowsOf(after).map((r) => r.section)).toEqual(['notice']);
+    expect(unreadNotices(rowsOf(after))).toHaveLength(0);
   });
 });
