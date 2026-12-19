@@ -85,6 +85,8 @@ interface SmExecStartedPayload {
   sessionId: string;
   executionId: string;
   clientExecutionId?: string;
+  /** The line a bash history reference expanded to (`!!` → `git status`): what ran, shown as bash echoes it. */
+  expandedCommand?: string | null;
 }
 
 /**
@@ -100,6 +102,22 @@ interface SmExecRoutedPayload {
   resolvedCommand?: string | null;
   /** What to start, expanded by the host (aliases, `~`, `$VAR`, globs); null from an older daemon or a line that needs a shell. */
   argv?: string[] | null;
+  /** The line a bash history reference expanded to: the terminal runs it, not the `!!` typed. */
+  expandedCommand?: string | null;
+}
+
+/**
+ * A bash history reference the daemon expanded (`!!`, `!$`, …): the history the bar recalls from holds what ran, not
+ * the reference, as bash's does — the newest entry that is the typed line becomes the expanded one.
+ */
+function recordExpansion(state: { history: { command: string }[] }, typed: string | undefined, expanded: string) {
+  if (!typed) return;
+  for (let i = state.history.length - 1; i >= 0; i--) {
+    if (state.history[i].command === typed) {
+      state.history[i] = { ...state.history[i], command: expanded };
+      return;
+    }
+  }
 }
 
 interface SmExecErrorPayload {
@@ -1227,6 +1245,11 @@ export function createExecutionActions(ctx: DesktopContext) {
                 state.executions = state.executions.filter((e) => e !== pendingExec);
                 turnIndex.dropped(pendingId);
               } else {
+                // `!!` and the like: the block shows the line that ran.
+                if (typeof payload.expandedCommand === 'string' && payload.expandedCommand) {
+                  recordExpansion(state, pendingExec.command, payload.expandedCommand);
+                  pendingExec.command = payload.expandedCommand;
+                }
                 pendingExec.id = executionId;
                 pendingExec.submittedAt = pendingExec.startTime;
                 pendingExec.startTime = new Date();
@@ -1274,6 +1297,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         const pendingId = payload.clientExecutionId ?? payload.executionId;
         if (!pendingId) return;
         perfCommandRouted();
+        const typed = pendingExecRequests.get(pendingId)?.command;
+        const expanded = typeof payload.expandedCommand === 'string' && payload.expandedCommand ? payload.expandedCommand : null;
         const spawn = ptyRouteHandlers.get(pendingId);
         ptyRouteHandlers.delete(pendingId);
         pendingExecRequests.delete(pendingId);
@@ -1298,10 +1323,11 @@ export function createExecutionActions(ctx: DesktopContext) {
             return;
           }
           if (index >= 0) state.executions.splice(index, 1);
+          if (expanded) recordExpansion(state, typed ?? pending?.command, expanded);
         });
         if (!stopped) ctx.deleteExecutionProcess(pendingId);
 
-        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null, payload.argv ?? null);
+        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? expanded, payload.argv ?? null);
         // The same turn, now shown by the PTY block; a route with nothing spawned leaves no turn.
         if (ptyId) turnIndex.replaced(pendingId, ptyId);
         else if (!stopped) turnIndex.dropped(pendingId);

@@ -51,6 +51,15 @@ internal sealed class SessionManagerInstance : IDisposable
     /// must not be written with (SPEC §7.2).
     /// </summary>
     internal bool RecordsHistory { get; init; } = true;
+
+    /// <summary>
+    /// This session's command history: the history file read once, then every line it runs (<see cref="SessionCommandHistory"/>).
+    /// What <c>!!</c>, Up-with-text, Ctrl+R and the <c>history</c> builtin all read.
+    /// </summary>
+    internal SessionCommandHistory CommandHistory { get; } = new();
+
+    /// <summary>Whether the runspace's <c>history</c> builtin has been given <see cref="CommandHistory"/>'s list.</summary>
+    private bool _historyListBound;
     private readonly BeagleJobManager _jobManager;
     private readonly object _cwdLock = new();
     private readonly SessionEnvironment _env;
@@ -688,7 +697,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? syncCwd = null,
         Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null,
         string? executionId = null,
-        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null)
+        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null,
+        string? historyLine = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -742,6 +752,7 @@ internal sealed class SessionManagerInstance : IDisposable
             }
             // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
             ApplyPendingSelection();
+            BindHistoryList();
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
@@ -771,11 +782,28 @@ internal sealed class SessionManagerInstance : IDisposable
             // what you typed, not only what succeeded. Never let a history-file problem surface
             // as a command failure.
             // A line carrying a held secret's value is never written (SPEC §7.2).
-            try { if (RecordsHistory && !Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
+            // The line the user ran (`historyLine`: typed, or history-expanded), never what bash mode transpiled it to:
+            // ↑ after a reload read `Invoke-BashLs …` back from the file.
+            var recorded = historyLine ?? command;
+            try { if (RecordsHistory && !Secrets.SecretText.ContainsHeldValue(recorded)) PowerShellHost.AppendToHistoryFile(recorded); }
             catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
 
             _execGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Gives the runspace's ps-bash <c>history</c> builtin this session's list (<see cref="BashHistoryList.VariableName"/>),
+    /// so <c>history</c>, <c>history 5</c>, <c>history | grep x</c> list what <c>!!</c> and ↑ recall. Once, on the
+    /// command's own turn (the exec gate is held). Only a runspace in this process can share the list object: a remote
+    /// runspace would get a serialized copy, and a hosted one lives in another process; theirs keep ps-bash's own list.
+    /// </summary>
+    private void BindHistoryList()
+    {
+        if (_historyListBound || _remote is not null) return;
+        _historyListBound = true;
+        try { _host.SetVariable(PsBash.Core.BashHistoryList.VariableName, CommandHistory.List); }
+        catch (Exception ex) { ServerLog.Log($"history list bind failed for {Id}: {ex.GetType().Name}"); }
     }
 
     /// <summary>

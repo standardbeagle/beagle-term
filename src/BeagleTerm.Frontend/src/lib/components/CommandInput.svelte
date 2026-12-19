@@ -33,7 +33,9 @@
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
-  import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
+  import { targetHistory } from '$lib/utils/console-history';
+  import { createHistoryKeys, type ReverseSearchView } from '$lib/utils/command-history-keys';
+  import { searchHistory } from '$lib/stores/history-search';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { groupCompletions } from '$lib/utils/completion-groups';
   import { onSmartCdJump, cdLineFor, retargetForJump, type SmartCdJump } from '$lib/stores/smart-cd-jumps';
@@ -82,8 +84,41 @@
   const targetCommands = $derived(isCli && effectiveMachine && !effectiveMachine.home && cli
     ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey) : null);
   let targetHistoryIndex = $state(-1);
-  // Ctrl+R: every machine's commands, marked with their machine; choosing one from another machine inserts `@machine …`.
-  let historySearch = $state<{ items: { command: string; machine: string; hostKey: string }[] } | null>(null);
+
+  // Shell-style history keys (command-history-keys.ts): ↑/↓ with text typed, Ctrl+R, Ctrl+C / Esc on a typed line.
+  // The entries come from the session's host (sm:history-search): the history `!!` expands against and `history` prints.
+  let searchView = $state<ReverseSearchView | null>(null);
+  function plainRecall(direction: 'up' | 'down') {
+    const list = targetCommands;
+    if (!list) {
+      desktopStore.navigateHistory(direction);
+      return;
+    }
+    // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
+    if (list.length === 0) return;
+    let i = targetHistoryIndex < 0 ? list.length : targetHistoryIndex;
+    i = direction === 'up' ? Math.max(0, i - 1) : Math.min(list.length, i + 1);
+    targetHistoryIndex = i;
+    desktopStore.setInput(i >= list.length ? '' : list[i]);
+  }
+  function setLineAtEnd(line: string) {
+    desktopStore.setInput(line);
+    void tick().then(() => {
+      if (!inputElement || inputElement.value !== line) return;
+      inputElement.setSelectionRange(line.length, line.length);
+      syncOverlayScroll();
+    });
+  }
+  const historyKeys = createHistoryKeys({
+    getLine: () => desktopStore.inputBuffer,
+    setLine: setLineAtEnd,
+    search: (step, signal) => searchHistory(promptSmId, step, signal),
+    plainUp: () => plainRecall('up'),
+    plainDown: () => plainRecall('down'),
+    resetPlain: () => { targetHistoryIndex = -1; desktopStore.resetHistoryNavigation(); },
+    run: (line) => { void handleExecute(line); },
+    onSearchChange: (view) => { searchView = view; },
+  });
   const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
   const promptSm = $derived(
     promptSmId
@@ -217,6 +252,8 @@
 
     // Clear input immediately for instant feedback — don't wait for async resolution
     desktopStore.setInput('');
+    historyKeys.reset();
+    targetHistoryIndex = -1;
 
     // Check if there's an execute handler that wants to intercept this command
     if (executeHandler) {
@@ -239,13 +276,6 @@
     if (target) {
       desktopStore.executeOn(target, command, bashMode, submittedAt, ptyRouteFor?.(command, target));
     }
-  }
-
-  function chooseHistory(item: { command: string; machine: string; hostKey: string }) {
-    historySearch = null;
-    const target = effectiveMachine;
-    desktopStore.setInput(target && item.hostKey !== target.hostKey ? `@${/\s/.test(item.machine) ? `"${item.machine}"` : item.machine} ${item.command}` : item.command);
-    inputElement?.focus();
   }
 
   /**
@@ -821,6 +851,15 @@
   }
 
   function handleKeyDown(event: KeyboardEvent) {
+    // The reverse search (Ctrl+R) takes every key while it is open; Ctrl+R opens it.
+    if (searchView || (event.key.toLowerCase() === 'r' && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey)) {
+      if (searchView) clearCompletions();
+      if (historyKeys.handleKey(event) === 'handled') {
+        event.preventDefault();
+        return;
+      }
+    }
+
     // Tab completion handling
     if (event.key === 'Tab') {
       event.preventDefault(); // Always prevent browser tab navigation
@@ -879,6 +918,11 @@
         return;
       }
       if (event.defaultPrevented) return;
+      // Nothing open to close: Esc clears the typed line (kept as the line in progress for ↑).
+      if (historyKeys.handleKey(event) === 'handled') {
+        event.preventDefault();
+        return;
+      }
     }
 
     // Ctrl+Shift+F: the command on the line as a form, prefilled with what is typed.
@@ -900,27 +944,6 @@
         const line = inputElement?.value ?? desktopStore.inputBuffer;
         desktopStore.setInput('');
         void runInPane(line);
-        return;
-      }
-      if (event.key === 'r' && event.ctrlKey && !event.altKey && !event.shiftKey) {
-        event.preventDefault();
-        const items = historyAcrossMachines(desktopStore.executionsForDesktop(desktopId ?? ''), cliMachines, desktopStore.inputBuffer);
-        historySearch = { items: items.slice(0, 12) };
-        return;
-      }
-      if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && targetCommands && !showDropdown && !event.altKey) {
-        event.preventDefault();
-        const list = targetCommands;
-        if (list.length === 0) return;
-        let i = targetHistoryIndex < 0 ? list.length : targetHistoryIndex;
-        i = event.key === 'ArrowUp' ? Math.max(0, i - 1) : Math.min(list.length, i + 1);
-        targetHistoryIndex = i;
-        desktopStore.setInput(i >= list.length ? '' : list[i]);
-        return;
-      }
-      if (event.key === 'Escape' && historySearch) {
-        event.preventDefault();
-        historySearch = null;
         return;
       }
     }
@@ -979,28 +1002,20 @@
         break;
 
       case 'ArrowUp':
+      case 'ArrowDown':
         // Alt+Up leaves the input for the history blocks (Terminal.svelte), it is not recall.
         if (!showDropdown && !event.altKey) {
-          // Only navigate history when cursor is on the first line
-          const upPos = inputElement?.selectionStart ?? 0;
-          const textBeforeCursorUp = desktopStore.inputBuffer.slice(0, upPos);
-          if (!textBeforeCursorUp.includes('\n')) {
+          // ↑ recalls from the first line of the input only, ↓ from the last. With text typed they search for
+          // entries starting with it; with an empty line they are plain recall (command-history-keys.ts).
+          const caret = inputElement?.selectionStart ?? 0;
+          const line = inputElement?.value ?? desktopStore.inputBuffer;
+          const outcome = historyKeys.handleKey(event, {
+            caretOnFirstLine: !line.slice(0, caret).includes('\n'),
+            caretOnLastLine: !line.slice(caret).includes('\n'),
+          });
+          if (outcome === 'handled') {
             event.preventDefault();
             clearCompletions();
-            desktopStore.navigateHistory('up');
-          }
-        }
-        break;
-
-      case 'ArrowDown':
-        if (!showDropdown && !event.altKey) {
-          // Only navigate history when cursor is on the last line
-          const downPos = inputElement?.selectionStart ?? 0;
-          const textAfterCursorDown = desktopStore.inputBuffer.slice(downPos);
-          if (!textAfterCursorDown.includes('\n')) {
-            event.preventDefault();
-            clearCompletions();
-            desktopStore.navigateHistory('down');
           }
         }
         break;
@@ -1016,8 +1031,14 @@
 
       case 'c':
         // cancel() says whether there was anything to stop, a command still waiting to start
-        // included; otherwise Ctrl+C is left to copy.
+        // included. Otherwise Ctrl+C copies a selection, or clears a typed line as a shell does.
         if (event.ctrlKey && desktopStore.cancel()) event.preventDefault();
+        else if (event.ctrlKey && historyKeys.handleKey(event, {
+          hasSelection: (inputElement?.selectionStart ?? 0) !== (inputElement?.selectionEnd ?? 0),
+        }) === 'handled') {
+          event.preventDefault();
+          clearCompletions();
+        }
         break;
     }
   }
@@ -1087,6 +1108,7 @@
     const target = event.target as HTMLTextAreaElement;
     const value = target.value;
     desktopStore.setInput(value);
+    historyKeys.noteInput(value);
     syncOverlayScroll();
 
     // The list on screen no longer matches the input: make it inert at once, but leave it painted
@@ -1191,6 +1213,17 @@
     inputElement?.focus();
   }
 
+  /** Runs `line` as if typed and submitted here: a block's Rerun goes the same way as Enter. */
+  export function runLine(line: string) {
+    if (!line.trim()) return;
+    inputElement?.focus();
+    // A line being typed is not the user's to lose to a Rerun: it is back once the rerun is sent.
+    const draft = desktopStore.inputBuffer;
+    void handleExecute(line).then(() => {
+      if (draft && !desktopStore.inputBuffer) desktopStore.setInput(draft);
+    });
+  }
+
   /**
    * The failed restore connect for the tab in front, if there is one. Scoped to the foreground
    * process: another tab's failure is another tab's Retry.
@@ -1249,17 +1282,6 @@
   </button>
   {/if}
   <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
-  {#if historySearch}
-    <div class="history-search" role="listbox" aria-label="Commands on every machine" data-testid="console-history-search">
-      {#each historySearch.items as item (item.command + item.hostKey)}
-        <button type="button" role="option" aria-selected="false" onclick={() => chooseHistory(item)}>
-          <span class="hs-cmd">{item.command}</span><span class="hs-machine">{item.machine}</span>
-        </button>
-      {:else}
-        <span class="hs-empty">No matching commands</span>
-      {/each}
-    </div>
-  {/if}
   {#if entryQuestion}
     <div class="entry-question" role="alert" data-testid="console-entry-question">
       <span>{entryQuestion.text}</span>
@@ -1299,6 +1321,12 @@
     {/if}
     <span class="prompt" aria-hidden="true">❯</span>
   {/if}
+  {#if searchView}
+    <!-- bash's (reverse-i-search)`query': the match itself is on the line. -->
+    <span class="reverse-search" class:failed={searchView.failed} data-testid="reverse-search" role="status" aria-live="polite">
+      {searchView.failed ? '(failed reverse-i-search)' : '(reverse-i-search)'}`<span class="rs-query" data-testid="reverse-search-query">{searchView.query}</span>':
+    </span>
+  {/if}
   <div class="input-wrapper">
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
@@ -1309,6 +1337,10 @@
       rows="1"
       value={desktopStore.inputBuffer}
       oninput={handleInput}
+      onpaste={(e) => {
+        const text = e.clipboardData?.getData('text/plain') ?? '';
+        if (text && historyKeys.pasteIntoSearch(text)) e.preventDefault();
+      }}
       onscroll={syncOverlayScroll}
       onkeydown={handleKeyDown}
       onmouseup={syncPhantomToCaret}
@@ -1527,42 +1559,17 @@
     white-space: nowrap;
   }
 
-  .history-search {
-    position: absolute;
-    left: var(--spacing-md);
-    bottom: calc(100% + 4px);
-    z-index: 40;
-    display: flex;
-    flex-direction: column;
-    min-width: 360px;
-    max-height: 320px;
-    overflow: auto;
-    background: var(--bg-elevated, #202124);
-    border: 1px solid var(--border, #3c4043);
-    border-radius: 4px;
-    font-size: 12px;
-  }
-
-  .history-search button {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 4px 8px;
-    background: transparent;
-    border: 0;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .hs-cmd {
+  .reverse-search {
+    flex: none;
+    align-self: center;
+    margin-right: 6px;
     font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+    color: var(--text-secondary, #9aa);
+    white-space: nowrap;
   }
-
-  .hs-machine,
-  .hs-empty {
-    color: var(--fg-muted, #9aa0a6);
-  }
+  .reverse-search.failed { color: var(--error-color, #e06c75); }
+  .rs-query { color: var(--text-primary, #ddd); }
 
   .entry-question {
     position: absolute;

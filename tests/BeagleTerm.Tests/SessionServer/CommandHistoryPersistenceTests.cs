@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
@@ -90,7 +91,119 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
         Assert.DoesNotContain(lines, l => string.IsNullOrWhiteSpace(l));
     }
 
+    [Fact]
+    public async Task BashMode_BangBang_RunsThePreviousLine_ReportsIt_AndRecordsWhatRan()
+    {
+        var smId = await ConnectAsync();
+        await ExecAsync(smId, "echo bang-probe-one", bashMode: true);
+
+        var exec = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command = "!!", bashMode = true });
+        Assert.False(exec.IsError, $"sm.exec failed: {exec.Error?.Message}");
+        Assert.Equal("echo bang-probe-one", exec.Result!.Value.GetProperty("expandedCommand").GetString());
+
+        // The file holds the line as typed or expanded, never the reference and never the transpiled PowerShell.
+        await WaitUntilAsync(() => ReadHistoryLines().Count(l => l == "echo bang-probe-one") == 2, TestTimeouts.Hang);
+        Assert.DoesNotContain("!!", ReadHistoryLines());
+        Assert.DoesNotContain(ReadHistoryLines(), l => l.Contains("Invoke-Bash", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BashMode_BangReferenceToNothing_RunsNothing_WithBashsMessage()
+    {
+        var smId = await ConnectAsync();
+        var exec = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command = "!no-such-command-xyz", bashMode = true });
+        Assert.True(exec.IsError);
+        Assert.Equal("bash: !no-such-command-xyz: event not found", exec.Error!.Message);
+    }
+
+    [Fact]
+    public async Task PowerShellMode_LeavesBangsAlone()
+    {
+        var smId = await ConnectAsync();
+        await ExecAsync(smId, "Write-Output 'ps-probe'", bashMode: false);
+        var exec = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command = "Write-Output '!!'", bashMode = false });
+        Assert.False(exec.IsError);
+        Assert.Equal(JsonValueKind.Null, exec.Result!.Value.GetProperty("expandedCommand").ValueKind);
+    }
+
+    [Fact]
+    public async Task HistorySearch_FindsBySessionHistory_PrefixAndReverse()
+    {
+        var smId = await ConnectAsync();
+        await ExecAsync(smId, "echo search-alpha", bashMode: true);
+        await ExecAsync(smId, "echo search-beta", bashMode: true);
+
+        var prefix = await _bridge.SendRequestAsync("sm.historySearch",
+            new { sessionId = smId, mode = "prefix", query = "echo search-", shown = "echo search-" });
+        Assert.False(prefix.IsError, prefix.Error?.Message);
+        var first = prefix.Result!.Value.GetProperty("match");
+        Assert.Equal("echo search-beta", first.GetProperty("command").GetString());
+
+        var older = await _bridge.SendRequestAsync("sm.historySearch",
+            new { sessionId = smId, mode = "prefix", query = "echo search-", from = first.GetProperty("index").GetInt32(), shown = "echo search-beta" });
+        Assert.Equal("echo search-alpha", older.Result!.Value.GetProperty("match").GetProperty("command").GetString());
+
+        var reverse = await _bridge.SendRequestAsync("sm.historySearch",
+            new { sessionId = smId, mode = "reverse", query = "alph" });
+        var match = reverse.Result!.Value.GetProperty("match");
+        Assert.Equal("echo search-alpha", match.GetProperty("command").GetString());
+        Assert.Equal(12, match.GetProperty("matchStart").GetInt32());
+    }
+
+    [Fact]
+    public async Task BashMode_HistoryBuiltin_ListsTheSessionsHistory()
+    {
+        var smId = await ConnectAsync();
+        await ExecAsync(smId, "echo listed-probe", bashMode: true);
+
+        // Frames by execution id: one may be read before the reply naming its id is.
+        var frames = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>>();
+        var completed = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Params is not { } p || !p.TryGetProperty("executionId", out var idEl) || idEl.GetString() is not { } id) return;
+            frames.GetOrAdd(id, _ => new()).Enqueue(p.GetRawText());
+            if (e.Method == "sm.complete") completed[id] = true;
+        }
+        _bridge.NotificationReceived += OnNotification;
+        string executionId;
+        try
+        {
+            var exec = await _bridge.SendRequestAsync("sm.exec",
+                new { sessionManagerId = smId, sessionId = smId, command = "history 3", bashMode = true });
+            Assert.False(exec.IsError, exec.Error?.Message);
+            executionId = exec.Result!.Value.GetProperty("executionId").GetString()!;
+            await WaitUntilAsync(() => completed.ContainsKey(executionId), TestTimeouts.Hang);
+        }
+        finally
+        {
+            _bridge.NotificationReceived -= OnNotification;
+        }
+        var text = string.Join("\n", frames.TryGetValue(executionId, out var q) ? q : []);
+        Assert.Contains("echo listed-probe", text);
+        Assert.Contains("history 3", text);
+    }
+
     // ---- helpers -----------------------------------------------------------
+
+    private async Task<string> ConnectAsync()
+    {
+        var connect = await _bridge.SendRequestAsync("sm.connect", new { connectionKind = "local" });
+        Assert.False(connect.IsError, $"sm.connect failed: {connect.Error?.Message}");
+        return connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+    }
+
+    /// <summary>Runs a command and waits for it to land in the history file (so it has run before the next one).</summary>
+    private async Task ExecAsync(string smId, string command, bool bashMode)
+    {
+        var exec = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command, bashMode });
+        Assert.False(exec.IsError, $"sm.exec failed: {exec.Error?.Message}");
+        await WaitUntilAsync(() => ReadHistoryLines().Contains(command), TestTimeouts.Hang);
+    }
 
     // Read as the app's own reader does (HistoryFileReader): sharing write and delete. The daemon
     // appends with File.AppendAllText while the test polls, and on Windows File.ReadAllText (FileShare.Read)

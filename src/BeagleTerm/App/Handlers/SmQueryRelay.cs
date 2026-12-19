@@ -43,6 +43,8 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:form-read", p => RelayGridAsync(p, "sm:form-read", "sm.form.read", "command", "line", "positional"));
         register("sm:form-build", p => RelayGridAsync(p, "sm:form-build", "sm.form.build", "command", "set", "values"));
         register("sm:form-explain", p => RelayGridAsync(p, "sm:form-explain", "sm.form.explain", "line"));
+        // One step of the command bar's history search (Up with text typed, Ctrl+R), decided on the session's host.
+        register("sm:history-search", p => RelayGridAsync(p, "sm:history-search", "sm.historySearch", "mode", "query", "from", "direction", "shown"));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
