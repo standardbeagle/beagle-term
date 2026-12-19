@@ -374,6 +374,9 @@ internal static class DispatchOrdering
         // A chat's place (ChatPlaces): reads the journaled cwd or a process's directory and runs a bounded git status
         // in that tree. No stream, no per-client state — and never queued behind a turn, a create or a replay.
         Add(Unordered, "acp.place", "process.place");
+        // What bare /acp offers in a project (D10): a read of the registry and the last-agent store, which locks for
+        // itself. It names no conversation, so it must never queue behind one.
+        Add(Unordered, "acp.agents");
         Add(Conversation("ai"), "ai.create", "ai.input", "ai.close", "ai.list", "ai.attach", "ai.detach");
         // The legacy Copilot SDK transcript reader: one read-only file load, no stream of its own.
         Add(Unordered, "copilot.transcript");

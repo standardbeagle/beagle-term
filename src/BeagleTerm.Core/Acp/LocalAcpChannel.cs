@@ -186,6 +186,13 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     }
 
     /// <summary>
+    /// The picker for the no-daemon fallback: this process's <c>BEAGLE_ACP_COMMAND</c> and the registry, with no last
+    /// agent — that record is a daemon's, and this channel is the path that has none.
+    /// </summary>
+    public Task<AcpAgentMenu> ListAgentsAsync(SessionScope scope, CancellationToken ct = default)
+        => Task.FromResult(AcpAgentChoice.Menu(lastAgentId: null, AcpAgentChoice.EnvCommand()));
+
+    /// <summary>
     /// Rebinds a session this process still owns to a new correlation id and re-announces it.
     /// <para>
     /// There is no transcript to replay here: an in-process channel forwards events as the

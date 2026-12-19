@@ -23,6 +23,12 @@ public interface ISessionAgents
     /// <summary>The ACP sessions the host holds, attached or detached (the raw <c>acp.list</c> result).</summary>
     Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default);
 
+    /// <summary>
+    /// What bare <c>/acp</c> does in <paramref name="cwd"/>'s project on the host (the raw <c>acp.agents</c> result):
+    /// start <c>BEAGLE_ACP_COMMAND</c>, or the agents to offer with the project's last one preselected (D10).
+    /// </summary>
+    Task<JsonElement?> ListAcpAgentsAsync(string? cwd, CancellationToken ct = default);
+
     /// <summary>Reclaims a surviving ACP session and replays what it produced while detached.</summary>
     Task AttachAcpSessionAsync(
         string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null);

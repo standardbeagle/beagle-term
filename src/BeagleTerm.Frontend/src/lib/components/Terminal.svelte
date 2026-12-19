@@ -82,6 +82,9 @@
   import { pickLocalPaths, type PickKind } from '$lib/utils/pick-local-paths';
   import { classifyUnknownSlashCommand, slashHelpText } from '$lib/utils/ai-commands';
   import { parseCommandLine, stripShellPrefix } from '$lib/utils/command-line';
+  import { parseAcpCommand, readAcpAgentMenu, type AcpAgentMenu } from '$lib/utils/acp-command';
+  import { tryRequest } from '$lib/stores/rpc';
+  import AcpAgentPicker from './AcpAgentPicker.svelte';
   import { launchArgv, type SpawnedLaunch } from '$lib/stores/launch';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import { parseTaskCommand, type TaskCommand } from '$lib/utils/task-command';
@@ -170,23 +173,20 @@ import type { Execution } from '$lib/types';
       };
     }
 
-    // /acp command - Agent Client Protocol agent.
-    // Everything after /acp is the CLI to attach the ACP pipe to: `/acp opencode` runs
-    // opencode. The backend supplies that CLI's ACP activation flags from AcpAgentRegistry
-    // (copilot -> `--acp --stdio`, agy -> `acp`, opencode -> `acp`, codex -> `codex-acp`, cursor -> `agent acp`) and honours any the user types
-    // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent (opencode).
-    if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
-      // `/acp --cwd <path> [agent]`: the agent starts there instead of the session's directory (§6.3).
-      const opt = takeCwdOption(trimmed.startsWith('/acp ') ? trimmed.slice(5) : '');
-      const agentSpec = opt.rest;
-      const parts = agentSpec ? parseCommandLine(agentSpec) : [];
+    // /acp <name> - an Agent Client Protocol agent named on the line (acp-command.ts). The host resolves the name
+    // through its agent registry (copilot -> `--acp --stdio`, cursor -> `agent acp`, …) and runs an unknown name as
+    // that CLI; arguments typed after it pass through verbatim. `/acp --cwd <path> <name>` starts it there instead
+    // of the session's directory (§6.3). Bare `/acp` never gets here: it asks the host first (startBareAcp) and
+    // opens the picker.
+    const acp = parseAcpCommand(trimmed);
+    if (acp?.kind === 'named') {
       return {
         type: 'acp',
-        command: agentSpec || undefined,
-        args: parts.slice(1),
-        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent',
-        ...(opt.cwd ? { cwd: opt.cwd } : {}),
-        ...(opt.error ? { cwdError: opt.error } : {})
+        command: acp.command,
+        args: acp.args,
+        label: acp.label,
+        ...(acp.cwd ? { cwd: acp.cwd } : {}),
+        ...(acp.cwdError ? { cwdError: acp.cwdError } : {})
       };
     }
 
@@ -793,6 +793,13 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    const bareAcp = parseAcpCommand(command);
+    if (bareAcp?.kind === 'bare') {
+      if (bareAcp.cwdError) alert(`${bareAcp.cwdError}\nUsage: /acp --cwd <directory> [agent]`);
+      else void startBareAcp(bareAcp.cwd);
+      return true;
+    }
+
     // The ssh and docker clients, on this tab's host: the argv names the far end, so it cannot be lost.
     const remote = remoteTerminalCommand(command);
     if (remote) {
@@ -834,6 +841,73 @@ import type { Execution } from '$lib/types';
     // A bare /x: the tab's default shell, inline.
     createInlinePtyExecution(command, parsed);
     return true;
+  }
+
+  /** The open `/acp` agent picker, and the tab it was asked from (D10). */
+  let acpPicker = $state<{ menu: AcpAgentMenu; target: ExecutionTarget | null; cwd?: string } | null>(null);
+
+  /**
+   * Bare `/acp`: ask the session's host what it means here (`acp:agents`). With `BEAGLE_ACP_COMMAND` set the host
+   * starts that, no picker; otherwise the picker opens with this project's last agent preselected. The tab is
+   * captured before asking, so the chat opens where `/acp` was typed. A host that cannot answer gets a bare create,
+   * which it resolves the same way (env, else last agent, else its default).
+   */
+  async function startBareAcp(typedCwd?: string): Promise<void> {
+    const target = desktopStore.captureExecutionTarget();
+    const { sessionManagerId } = getContextFor(target);
+    // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
+    // agent the picker preselects.
+    let cwd: string | undefined;
+    if (typedCwd) {
+      const dir = await resolveAgentStartDir(sessionManagerId, typedCwd);
+      if (!dir.ok) {
+        alert(dir.error);
+        return;
+      }
+      cwd = dir.cwd;
+    }
+    const outcome = await tryRequest('acp:agents', { sessionManagerId, ...(cwd ? { cwd } : {}) }, { timeoutMs: 15_000 });
+    const menu = outcome.ok ? readAcpAgentMenu(outcome.value) : null;
+    if (!menu || menu.useEnvCommand || menu.agents.length === 0) {
+      launchAcpAt(target, undefined, cwd);
+      return;
+    }
+    flushSync(() => { acpPicker = { menu, target, cwd }; });
+  }
+
+  /**
+   * Opens an `/acp` chat on the captured tab's session: `agentId` from the picker, or none (the host's choice), in
+   * `cwd` when `--cwd` named one (already resolved by the host).
+   */
+  function launchAcpAt(target: ExecutionTarget | null, agentId: string | undefined, cwd?: string): void {
+    const ctx = getContextFor(target);
+    dispatchPtyRequest({
+      type: 'acp',
+      command: agentId,
+      args: [],
+      label: agentId ? `ACP: ${agentId}` : 'ACP Agent',
+      host: ctx.host,
+      psSessionId: ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId,
+      ...(cwd ? { cwd } : {})
+    });
+  }
+
+  /**
+   * The picker's choice: start it on the tab `/acp` was typed in. The target is read BEFORE the picker is cleared —
+   * a `{@const}` in the markup is a derived of `acpPicker`, so a handler that cleared it and then read the const got
+   * null and threw, and Enter closed the picker without starting anything.
+   */
+  function pickAcpAgent(agentId: string): void {
+    const open = acpPicker;
+    if (!open) return;
+    acpPicker = null;
+    launchAcpAt(open.target, agentId, open.cwd);
+  }
+
+  function closeAcpPicker(): void {
+    acpPicker = null;
+    commandInputRef?.focus();
   }
 
   /**
@@ -2305,7 +2379,8 @@ import type { Execution } from '$lib/types';
       desktopStore.clear();
     }
 
-    // Ctrl+H - Quick agent help (an /acp chat, default agent) with current command input as context
+    // Ctrl+H - Quick agent help (an /acp chat naming no agent: the host starts BEAGLE_ACP_COMMAND, else this
+    // project's last agent, else its default) with current command input as context
     if (event.ctrlKey && event.key === 'h') {
       event.preventDefault();
       const currentInput = desktopStore.inputBuffer;
@@ -2821,6 +2896,15 @@ import type { Execution } from '$lib/types';
       <span><kbd>Esc</kbd> input</span>
       <span><kbd>?</kbd> help</span>
     </div>
+  {/if}
+
+  {#if acpPicker}
+    {@const picking = acpPicker}
+    <AcpAgentPicker
+      menu={picking.menu}
+      onPick={pickAcpAgent}
+      onCancel={closeAcpPicker}
+    />
   {/if}
 
   {#if doctorHost}

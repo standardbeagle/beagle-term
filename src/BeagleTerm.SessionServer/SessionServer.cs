@@ -347,6 +347,18 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// temp root, or in memory for a seeded local test daemon with no root — fed by every repository
     /// identity the daemon reads and every program it starts.
     /// </summary>
+    /// <summary>
+    /// The agent each project last started on this host (D10): <c>acp-agents.db</c> beside <c>projects.db</c> (a test
+    /// daemon's in its temp root), keyed by the project registry's key for a chat's directory.
+    /// </summary>
+    private void WireAcpLastAgents()
+    {
+        var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
+        _acpHandler.LastAgents = new AcpLastAgentStore(Path.Combine(dir, "acp-agents.db"));
+        var repos = _smHandler.Repos;
+        _acpHandler.ProjectKeyOf = cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd);
+    }
+
     private static (Projects.ProjectRpcHandler Projects, Posts.PostRpcHandler Notices) OpenProjects(string? isolatedStateRoot,
         Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
     {
@@ -594,6 +606,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
@@ -717,6 +730,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,

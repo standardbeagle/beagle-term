@@ -56,14 +56,23 @@ adds the flags that put each into ACP mode:
 |----------|------|-------|
 | `/acp copilot` | `copilot --acp --stdio` | GitHub Copilot CLI |
 | `/acp agy` | `agy acp` | Google Antigravity CLI |
-| `/acp opencode` | `opencode acp` | opencode (also what a bare `/acp` runs) |
+| `/acp opencode` | `opencode acp` | opencode (the picker's default choice) |
 | `/acp codex` | `codex-acp` | Codex, through the official ACP adapter (install: `npm install -g @agentclientprotocol/codex-acp`) |
 | `/acp cursor` | `agent acp` | Cursor CLI (install: `curl https://cursor.com/install -fsS \| bash`; it also ships with the Cursor app) |
 
 Any other agent runs as you typed it, and flags you type are passed verbatim and never added
-to (`/acp my-agent --serve`). A bare `/acp` uses the `BEAGLE_ACP_COMMAND` environment variable,
-then the default agent (opencode). Each agent uses its own sign-in; there is no API key or model
+to (`/acp my-agent --serve`). Each agent uses its own sign-in; there is no API key or model
 setting in BeagleTerm. Gemini CLI is end-of-life and replaced by Antigravity: use `/acp agy`.
+
+**Bare `/acp` opens a picker.** It lists the built-in agents with their install hints, and the
+agent this project last started on this host is already selected, so **Enter** starts it again.
+Type to filter, use **Up**/**Down** to choose, **Esc** to cancel. The host that runs the session
+remembers each project's last agent (`acp-agents.db` in its data directory), so every window and
+`beaglectl` on that host see the same choice; a project with no history preselects opencode.
+`/acp --cwd <dir>` with no agent opens the picker for that directory's project and starts the
+chosen agent there. `/acp <name>` skips the picker. If the host has `BEAGLE_ACP_COMMAND` set, bare `/acp` starts that
+command without asking. `beaglectl chat open --kind acp` without `--agent` starts the same agent
+the picker would preselect.
 
 Claude is not an `/acp` agent. It runs through its own CLI only: the `/claude` chat, or `claude`
 in a terminal. `/acp claude`, `/acp claude-agent-acp` and `/acp claude-code-acp` (by name, path,
@@ -168,7 +177,7 @@ Agent behaviour is configured with environment variables, not a config file:
 
 | Variable | Effect |
 |----------|--------|
-| `BEAGLE_ACP_COMMAND` | Agent CLI used by a bare `/acp` |
+| `BEAGLE_ACP_COMMAND` | Agent CLI a bare `/acp` starts without opening the picker |
 | `BEAGLE_AGENT_PLUGIN=off` | No `beaglectl mcp` server for ACP agents (and no agent plugin for terminals) |
 
 ## Troubleshooting
