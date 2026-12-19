@@ -1139,7 +1139,21 @@ describe('docking an inline terminal', () => {
  * its late process to nothing, and a shut-down desktop kept every route and terminal binding.
  */
 describe('retiring what the page holds for removed blocks', () => {
-  it('a block cleared while its spawn is out abandons the spawn: the late process is killed', () => {
+  it('a block closed while its spawn is out abandons the spawn: the late process is killed', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.closeTerminalBlock(executionId);
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+  });
+
+  it('a clear while the spawn is out keeps the block: the late process binds to it', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
     desktopStore.registerInlineSpawn(executionId, 'corr-1');
@@ -1148,9 +1162,8 @@ describe('retiring what the page holds for removed blocks', () => {
     mockSend.mockClear();
     emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
 
-    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
-    expect(sent('desktop:recordAttachment')).toEqual([]);
-    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(sent('process:kill')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:late');
   });
 
   it('shutting a desktop down retires its processes\' terminal bindings and transcripts', async () => {

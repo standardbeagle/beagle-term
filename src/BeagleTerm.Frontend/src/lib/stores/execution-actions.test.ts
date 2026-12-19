@@ -775,9 +775,19 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
     actions.execute('Get-Process');
     expect(actions.pendingExecRequestCountForTest()).toBe(1);
 
-    emit('terminal:clear', { sessionId: 'sess-1' });
+    // Removing the block (closing it) — a clear no longer removes anything, it folds.
+    actions.removeExecutions(processId, () => false);
 
     expect(actions.pendingExecRequestCountForTest()).toBe(0);
+  });
+
+  it('a clear keeps the retry request of a command that has not started: it still runs', () => {
+    const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    actions.execute('Get-Process');
+
+    emit('terminal:clear', { sessionId: 'sess-1' });
+
+    expect(actions.pendingExecRequestCountForTest()).toBe(1);
   });
 });
 
