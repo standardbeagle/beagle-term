@@ -111,9 +111,10 @@
   /** Every desktop's processes: a viewer's owner terminal may have moved to another desktop. */
   const allProcesses = $derived(desktopStore.desktops.flatMap((d) => d.processes));
   // A viewer asks for its file once, through its owner's session: after a reload it waits for
-  // that session rather than asking without one (viewer-owner.ts).
-  const viewerOwner = $derived(viewerOwnerState(
-    desktopStore.desktops.find((d) => d.id === desktopId)?.processes, overlay.viewerOwnerProcessId, liveViewerHosts));
+  // that session rather than asking without one (viewer-owner.ts). The owner is looked for on every
+  // desktop (a terminal moves), and with no owner the viewer reads on the host its file is on —
+  // looking only on this desktop, with no host, read a remote file's path on this machine.
+  const viewerOwner = $derived(viewerOwnerState(allProcesses, overlay.viewerOwnerProcessId, liveViewerHosts, overlay.viewerHost));
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
   const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -721,10 +722,11 @@
         <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeViewer(overlay)}>Close</button>
       </div>
     {:else}
-    {#key `${overlay.viewerOwnerProcessId}:${overlay.viewerFilePath}`}
+    {#key `${overlay.viewerOwnerProcessId}:${viewerOwner.sessionId ?? ''}:${overlay.viewerFilePath}`}
     <ViewerOverlay
       filePath={overlay.viewerFilePath}
       sessionId={viewerOwner.sessionId}
+      host={overlay.viewerHost}
       binding={overlay.viewerBinding}
       cache={overlay.viewerCache}
       onCacheChange={(cache, binding) => { if (binding === overlay.viewerBinding) overlay.viewerCache = cache; }}
@@ -732,13 +734,15 @@
       onClose={() => overlayManager.closeViewer(overlay)}
       onResolvedPath={(path) => overlayManager.pinViewerPath(overlay, path)}
       onOpenUrl={(url) => { if (desktopId) void browserPanelStore.open(desktopId, url).catch(() => {}); }}
-      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, fromViewer: true })}
+      onOpenFile={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
+      onOpenFromFolder={(path) => overlayManager.openViewer(overlay, path, { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true })}
       onEdit={(path) => overlayManager.switchViewerToEditor(overlay, path)}
       onPanel={(path) => {
-        // The same file as a pane beside the terminal it came from; the overlay goes.
+        // The same file as a pane beside the terminal it came from, bound as the overlay was (owner
+        // and host); the overlay goes.
         if (!desktopId) return;
         const owner = overlay.viewerOwnerProcessId ?? null;
-        viewerPanels.open(desktopId, path, { owner, ...(owner ? { beside: owner } : {}) });
+        viewerPanels.open(desktopId, path, { owner, host: overlay.viewerHost, ...(owner ? { beside: owner } : {}) });
         overlayManager.closeViewer(overlay, { all: true });
       }}
     />
@@ -907,7 +911,7 @@
           onClose={() => desktopStore.killProcess(desktopId!, vp.id)}
           onResolvedPath={(path) => viewerPanels.pin(vp.id, path)}
           onOpenUrl={(url) => { void browserPanelStore.open(desktopId!, url).catch(() => {}); }}
-          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, beside: vp.id })}
+          onOpenFile={(path) => viewerPanels.open(desktopId!, path, { owner: vp.viewerOwnerProcessId ?? null, host: vp.viewerHost ?? null, beside: vp.id })}
           onOpenFromFolder={(path) => viewerPanels.openFromFolder(desktopId!, vp.id, path)}
           onEdit={(path) => overlayManager.openEditor(overlay, path, { ownerProcessId: vp.viewerOwnerProcessId ?? null })}
         />

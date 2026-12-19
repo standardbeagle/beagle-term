@@ -9,10 +9,12 @@ import { telemetryStore } from './telemetry.svelte';
 import { getContext, setContext, tick } from 'svelte';
 import {
   AGENT_CHAT_KINDS, agentChatLabel, createDesktopOverlayState,
-  type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState
+  type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState,
+  type ViewerHost
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
+import { viewerSourceOf } from './viewer-host-lookup';
 import { centerFocus } from './center-focus.svelte';
 import { on, send } from './messages';
 import { hostKeyOfSessionManager } from './host-recovery.svelte';
@@ -144,6 +146,12 @@ export interface OverlayManager {
     overlay: DesktopOverlayState, filePath: string,
     opts?: {
       ownerProcessId?: string | null; returnFocus?: Element | null;
+      /**
+       * The host the file is on, when the caller knows it (the viewer it was opened from, the host
+       * an agent's call came from). Absent: the owner's host. Null for a remote file is never "this
+       * machine" while either is known.
+       */
+      host?: ViewerHost | null;
       /** Opened from inside the viewer (its folder view, a document's link): closing goes back to what it showed. */
       fromViewer?: boolean;
       /** False when nobody at the keyboard asked (a restore, an agent): the viewer does not take focus. */
@@ -705,7 +713,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         // showViewer, not openViewer: the viewer's own focus return (the row it was first opened
         // from) was kept while the editor was up, and must not be overwritten now
         overlay.viewerBack = returnsTo.slice(0, -1);
-        showViewer(overlay, back.path, back.ownerProcessId);
+        showViewer(overlay, back.path, back.ownerProcessId, back.host);
       }
       return;
     }
@@ -718,11 +726,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const back = overlay.viewerBack.at(-1);
     if (back) {
       overlay.viewerBack = overlay.viewerBack.slice(0, -1);
-      showViewer(overlay, back.path, back.ownerProcessId);
+      showViewer(overlay, back.path, back.ownerProcessId, back.host);
       return;
     }
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
+    overlay.viewerHost = null;
     overlay.viewerCache = null;
     overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
@@ -738,6 +747,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.viewerBack = [];
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
+    overlay.viewerHost = null;
     overlay.viewerCache = null;
     overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
@@ -772,10 +782,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // From a viewer's folder view: the viewer gives way to the editor and comes back when it closes.
     if (opts.fromViewer && overlay.viewerFilePath !== null) {
       // the viewer's focus return is KEPT: the viewer comes back when the editor closes
-      const back = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+      const back = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost }];
       overlay.viewerBack = [];
       overlay.viewerFilePath = null;
       overlay.viewerOwnerProcessId = null;
+      overlay.viewerHost = null;
       overlay.viewerCache = null;
       overlay.viewerBinding += 1;
       const vd = desktopIdFor(overlay);
@@ -842,7 +853,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openViewer(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; fromViewer?: boolean; focus?: boolean } = {}
+    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; host?: ViewerHost | null; fromViewer?: boolean; focus?: boolean } = {}
   ): void {
     noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
     centerFocus.noteOpen(desktopIdFor(overlay), 'viewer', opts.focus !== false);
@@ -853,19 +864,32 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
     if (overlay.viewerFilePath === null) overlay.viewerBack = [];
     else if (opts.fromViewer && (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId)) {
-      overlay.viewerBack = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+      overlay.viewerBack = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost }];
     } else if (!opts.fromViewer) overlay.viewerBack = [];
-    showViewer(overlay, filePath, ownerProcessId);
+    showViewer(overlay, filePath, ownerProcessId, opts.host);
   }
 
   /** Point the open viewer at a file, keeping its focus return and back stack as they are. */
-  function showViewer(overlay: DesktopOverlayState, filePath: string, ownerProcessId: string | null): void {
+  function showViewer(
+    overlay: DesktopOverlayState, filePath: string, ownerProcessId: string | null, host?: ViewerHost | null
+  ): void {
     const desktopId = desktopIdFor(overlay);
+    // The file's host: the one the caller named, else the owner's (on any desktop: a terminal moves),
+    // else — the same owner as now — the host already known. What the viewer reads through when its
+    // owner is gone or has not connected (viewer-owner.ts), never this machine for a remote file.
+    const owner = ownerProcessId
+      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId)
+      : undefined;
+    const named = host?.uri && host.kind !== 'local' ? { kind: host.kind, uri: host.uri } : undefined;
+    const fromOwner = viewerSourceOf(owner);
+    const nextHost = named ?? (fromOwner?.uri ? { kind: fromOwner.kind, uri: fromOwner.uri } : undefined)
+      ?? (ownerProcessId && ownerProcessId === overlay.viewerOwnerProcessId ? overlay.viewerHost : null);
     if (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId) {
       overlay.viewerCache = null;
       // A save from the viewer being torn down for this is about the previous file.
       overlay.viewerBinding += 1;
     }
+    overlay.viewerHost = nextHost ?? null;
     overlay.viewerOwnerProcessId = ownerProcessId;
     overlay.viewerFilePath = filePath;
     if (desktopId) recordOverlay(desktopId, 'viewer', filePath);
