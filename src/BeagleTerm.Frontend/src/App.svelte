@@ -677,14 +677,15 @@
       if (did) {
         autoSessionDone = true;
         if (!autoSessionUri) {
-          // One console per desktop (docs/features/cli.md): a desktop that has its console uses it — brought to the
-          // front — instead of growing a second shell beside it. Only a desktop with no console gets one.
+          // One console per desktop (docs/features/cli.md): a desktop that has its console uses it instead of growing
+          // a second shell beside it. Only a desktop with no console gets one.
           // With `?auto-session` the layout is not restored (no reconnects), so the console is connected here.
           const cli = cliOf(desktopStore.desktops.find((d) => d.id === did));
           if (!cli) {
             desktopStore.createPowerShellProcess(did);
           } else {
-            desktopStore.foregroundProcess(did, cli.id);
+            // The front stays where the page left it (a reload keeps the tab the user had in front); the console is
+            // only connected, so it is ready whenever it is in front.
             if (!cli.sessionManagerId) {
               void desktopStore.rebindProcess(cli.id).then((sm) => {
                 // It could not be connected: a fresh console shell, as a desktop without one gets.
