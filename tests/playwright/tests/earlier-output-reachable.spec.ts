@@ -48,13 +48,12 @@ function launcher(dir: string, name: string, args: string): string {
 /** Whether `text` (a whole printed line) is inside its scroller and nothing is drawn over it. */
 /**
  * The console's list folds finished output away (docs/features/cli.md, Decision 2): a finished row collapses once a
- * newer command starts, and the oldest go under "N earlier commands". These cases are about reaching output by
- * scrolling, so the reader opens the rows first — as a user does — and then scrolls.
+ * newer command starts, and the oldest go under "N earlier commands". The reader opens the fold (print() keeps its
+ * own block open) and then scrolls.
  */
 async function openRows(page: Page): Promise<void> {
   await page.evaluate((sel) => {
     for (const fold of document.querySelectorAll<HTMLElement>(`${sel} [data-testid="earlier-fold"]`)) fold.click();
-    for (const t of document.querySelectorAll<HTMLElement>(`${sel} .execution-block .collapse-toggle[aria-expanded="false"]`)) t.click();
   }, active);
 }
 
@@ -124,7 +123,23 @@ async function open(page: Page, height = 820) {
   await waitForSession(page, '/?auto-session');
 }
 
-const print = (page: Page, word: string, n: number) => runCommand(page, `1..${n} | ForEach-Object { "${word}-$_" }`);
+/**
+ * Prints n lines as one command, and keeps its block open: the console's list collapses a finished row once a newer
+ * command starts (docs/features/cli.md, Decision 2), unless the reader opened it. These cases are about reaching
+ * output by scrolling, so the reader opens it — the toggle twice: closed, then open by choice.
+ */
+async function print(page: Page, word: string, n: number): Promise<void> {
+  await runCommand(page, `1..${n} | ForEach-Object { "${word}-$_" }`);
+  const printed = page.locator(`${active} .execution-block`).filter({ hasText: `${word}-${n}` }).last();
+  await expect(printed).toContainText(`${word}-${n}`, { timeout: 30_000 });
+  // By its id: collapsed by hand, the block's output is unmounted and its text no longer finds it.
+  const id = await printed.getAttribute('data-execution-id');
+  const toggle = page.locator(`${active} .execution-block[data-execution-id="${id}"] .collapse-toggle`).first();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
 
 test.describe('output above a terminal stays reachable', () => {
   test.setTimeout(150_000);
