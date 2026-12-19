@@ -12,8 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { paneTerminalProject, processListName, processProjectName, processRowName } from './process-identity';
-import { terminalPlaces } from './terminal-places.svelte';
+import { processListName, processProjectName, processRowName } from './process-identity';
 import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -86,23 +85,5 @@ describe('an alias-launched agent (`cdsp -c`, which runs claude) is named by its
     // A push says nothing about the project and does not take it away.
     processActivity.apply({ processId: 'p-old', state: 'idle', agent: 'claude' });
     expect(processRowName(old)).toBe('acme-2020');
-  });
-});
-
-describe('paneTerminalProject (a shell pane titled by the terminal in front of it)', () => {
-  it("names the inline terminal's own project and branch, as its daemon placed it, when it is not the shell's", () => {
-    terminalPlaces.note('dp-agent', { project: { key: 'origin:github.com/acme/tool', name: 'tool', branch: 'fix/deploy' }, folder: null });
-    expect(paneTerminalProject('dp-agent', 'site')).toBe('tool · fix/deploy');
-    terminalPlaces.forget('dp-agent');
-  });
-
-  it("leaves the shell's title alone when the terminal is in the shell's project, in none, or not placed yet", () => {
-    terminalPlaces.note('dp-same', { project: { key: 'origin:github.com/acme/site', name: 'site', branch: 'main' }, folder: null });
-    expect(paneTerminalProject('dp-same', 'site')).toBeNull();
-    terminalPlaces.note('dp-folder', { project: null, folder: 'tmp/scratch' });
-    expect(paneTerminalProject('dp-folder', 'site')).toBeNull();
-    expect(paneTerminalProject('dp-unknown', 'site')).toBeNull();
-    expect(paneTerminalProject(undefined, 'site')).toBeNull();
-    terminalPlaces.clear();
   });
 });

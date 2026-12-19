@@ -21,9 +21,14 @@
     /** The terminal's own host, for the card's machine line. */
     hostLine?: string | null;
     testId?: string;
+    /**
+     * Text in place of the path (a tile title's project or folder piece, which carries the place card when the title
+     * shows no directory): a click then opens the card instead of copying a path nobody sees.
+     */
+    label?: string;
   }
 
-  let { place, desktopId = null, ownerProcessId = null, hostLine = null, testId = 'pty-cwd' }: Props = $props();
+  let { place, desktopId = null, ownerProcessId = null, hostLine = null, testId = 'pty-cwd', label }: Props = $props();
 
   let el: HTMLElement | undefined = $state();
   /** The room the slot has (it takes what the row leaves); only the text itself is the press target. */
@@ -68,7 +73,9 @@
   function onclick(e: MouseEvent) {
     e.stopPropagation();
     // A tap opened the card (pointerdown); only a fine pointer's click copies — a tap never copies blind.
-    if ((e as PointerEvent).pointerType === 'touch' || !slot.hasPath) return;
+    if ((e as PointerEvent).pointerType === 'touch') return;
+    if (label !== undefined) { pinned = !pinned; return; }
+    if (!slot.hasPath) return;
     void copy();
   }
 
@@ -92,10 +99,11 @@
 
 <!-- The slot takes the room the row leaves and is measured; only the path's own text is pressable, so the rest of
      the slot stays the header's (its drag, its double-click). -->
-<span class="place-slot" bind:this={slotEl}><span
+<span class="place-slot" class:labelled={label !== undefined} bind:this={slotEl}><span
   bind:this={el}
   class="place-cwd"
-  class:faint={slot.faint}
+  class:labelled={label !== undefined}
+  class:faint={slot.faint && label === undefined}
   data-testid={testId}
   data-source={place.source ?? undefined}
   role="button"
@@ -104,14 +112,14 @@
   aria-expanded={open}
   aria-describedby={open ? hover.id : undefined}
   data-path={place.cwd ?? undefined}
-  aria-label={slot.hasPath ? `Directory ${place.cwd}` : slot.title}
-  title={slot.hasPath ? undefined : slot.title}
+  aria-label={label !== undefined ? `${label}${place.cwd ? `, directory ${place.cwd}` : ''}` : slot.hasPath ? `Directory ${place.cwd}` : slot.title}
+  title={label !== undefined || slot.hasPath ? undefined : slot.title}
   onpointerenter={(e) => hover.pointerEnter(e)}
   onpointerleave={() => hover.leave('anchor')}
   {onpointerdown}
   {onclick}
   {onkeydown}
-><bdi>{slot.text}</bdi></span></span>
+><bdi>{label ?? slot.text}</bdi></span></span>
 {#if open && el}
   <PlaceCard {place} anchor={el} id={hover.id} {hostLine} {desktopId} {ownerProcessId}
     onCopy={copy}
@@ -140,6 +148,8 @@
     text-align: left;
     border-radius: 3px;
   }
+  .place-slot.labelled { flex: 0 1 auto; min-width: 0; }
+  .place-cwd.labelled { font: inherit; color: inherit; text-overflow: ellipsis; }
   .place-cwd.faint { color: var(--fg-faint, var(--text-subtle)); opacity: 0.8; }
   .place-cwd:hover { color: var(--fg-primary); }
   .place-cwd:focus-visible { outline: 1px solid var(--border-focus, #6e7681); outline-offset: 1px; }

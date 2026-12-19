@@ -37,6 +37,12 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { activeSessionId: 'ACTIVE-TAB-SESSION' }
 }));
 
+// Where a viewer looked, as a person names the host: the session it read through, else its recorded host.
+vi.mock('$lib/stores/viewer-host-lookup', () => ({
+  viewerHostLabel: (sessionId: string | null, host?: { uri: string } | null) =>
+    sessionId === 'owner-sm' ? 'buildhub' : host?.uri === 'workspace://me@buildhub' ? 'buildhub (recorded)' : 'tablet'
+}));
+
 import ViewerOverlay from './ViewerOverlay.svelte';
 import TreeViewer from './TreeViewer.svelte';
 import { HANG_MS } from '../../../test-setup/test-timeouts';
@@ -345,7 +351,7 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: 'nope.md', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
     expect(onResolvedPath).not.toHaveBeenCalled();
   });
 
@@ -357,7 +363,31 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: '/srv/gone.txt', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('File not found');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
+  });
+
+  it('a not-found names the host it looked on: this machine for no session, else the recorded host', async () => {
+    // The bug this pins: a file opened from a remote folder was read on the window's own machine
+    // and said only "File not found", which a missing file says too.
+    let el = mountIn(ViewerOverlay as never, {
+      filePath: '/home/u/shot.png', sessionId: null, cache: null, onCacheChange, onClose
+    });
+    await settle();
+    let { correlationId } = sentRequest('view:open');
+    deliver('view:info', { path: '/home/u/shot.png', exists: false, error: 'File not found', correlationId });
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Not found on tablet');
+    destroy(); host.remove(); mockSend.mockReset();
+
+    el = mountIn(ViewerOverlay as never, {
+      filePath: '/home/u/shot.png', sessionId: 'not-live', host: { kind: 'workspace', uri: 'workspace://me@buildhub' },
+      cache: null, onCacheChange, onClose
+    });
+    await settle();
+    ({ correlationId } = sentRequest('view:open'));
+    deliver('view:info', { path: '/home/u/shot.png', exists: false, error: 'Permission denied', correlationId });
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Permission denied (on buildhub (recorded))');
   });
 });
 

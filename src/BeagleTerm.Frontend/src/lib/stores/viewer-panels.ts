@@ -12,7 +12,7 @@
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
 import { baseName } from '$lib/utils/path-display';
-import type { DesktopProcess } from '$lib/types/desktop';
+import type { DesktopProcess, ProcessSource } from '$lib/types/desktop';
 
 export interface ViewerPanelOptions {
   /** The desktop process whose session reads the file (its host). Absent: this machine. */
@@ -21,11 +21,17 @@ export interface ViewerPanelOptions {
   beside?: string;
   /** A viewer panel to point at this path instead of adding one (a folder panel's file panel). */
   reuse?: string | null;
+  /**
+   * The host the file is on, when the caller knows it: the folder panel it was opened from (whose
+   * owner may be gone, or not connected yet), the host a `viewer open --panel` came from. Recorded
+   * on the panel so it never falls back to this machine. Absent: taken from the owner.
+   */
+  host?: ProcessSource | null;
 }
 
 export interface ViewerPanelHost {
   desktopsNow(): readonly { id: string; processes: readonly DesktopProcess[] }[];
-  add(desktopId: string, viewer: { path: string; name: string; owner?: string | null }, opts: { beside?: string }): string | null;
+  add(desktopId: string, viewer: { path: string; name: string; owner?: string | null; host?: ProcessSource | null }, opts: { beside?: string }): string | null;
   update(processId: string, change: { path: string; name?: string }): void;
   /** Puts a panel the desktop already has back on screen (off the dock, beside what is in front), keyboard left alone. */
   reveal(desktopId: string, processId: string): void;
@@ -36,9 +42,9 @@ export function viewerPanelName(path: string): string {
   return baseName(path.replace(/[\\/]+$/, '')) || path;
 }
 
-export function createViewerPanels(host: ViewerPanelHost) {
+export function createViewerPanels(panelHost: ViewerPanelHost) {
   function viewersOn(desktopId: string): DesktopProcess[] {
-    return host.desktopsNow().find((d) => d.id === desktopId)?.processes.filter((p) => p.type === 'viewer') ?? [];
+    return panelHost.desktopsNow().find((d) => d.id === desktopId)?.processes.filter((p) => p.type === 'viewer') ?? [];
   }
 
   /** Opens `path` in a viewer panel on `desktopId`. Returns the panel's process id, or null. */
@@ -46,18 +52,24 @@ export function createViewerPanels(host: ViewerPanelHost) {
     const target = path.trim();
     if (!target) return null;
     const owner = opts.owner ?? null;
+    const host = opts.host?.uri && opts.host.kind !== 'local' ? { kind: opts.host.kind, uri: opts.host.uri } : null;
     const viewers = viewersOn(desktopId);
-    const same = viewers.find((p) => p.command === target && (p.viewerOwnerProcessId ?? null) === owner);
+    // Same binding: same owner, and — when the caller names one — the same host (a panel that names
+    // none would read this machine once its owner is gone, so it is not the same binding).
+    const bound = (p: DesktopProcess) => (p.viewerOwnerProcessId ?? null) === owner
+      && (!host || (p.viewerHost?.kind === host.kind && p.viewerHost?.uri === host.uri));
+    const same = viewers.find((p) => p.command === target && bound(p));
     if (same) {
-      host.reveal(desktopId, same.id);
+      panelHost.reveal(desktopId, same.id);
       return same.id;
     }
     const reused = opts.reuse ? viewers.find((p) => p.id === opts.reuse) : undefined;
-    if (reused && (reused.viewerOwnerProcessId ?? null) === owner) {
-      host.update(reused.id, { path: target, name: viewerPanelName(target) });
+    if (reused && bound(reused)) {
+      panelHost.update(reused.id, { path: target, name: viewerPanelName(target) });
       return reused.id;
     }
-    return host.add(desktopId, { path: target, name: viewerPanelName(target), owner }, opts.beside ? { beside: opts.beside } : {});
+    return panelHost.add(desktopId, { path: target, name: viewerPanelName(target), owner, ...(host ? { host } : {}) },
+      opts.beside ? { beside: opts.beside } : {});
   }
 
   /** Per folder panel: the panel the files clicked in it open in. In memory: a reload starts afresh. */
@@ -65,7 +77,10 @@ export function createViewerPanels(host: ViewerPanelHost) {
 
   /**
    * A file's View in a folder panel's listing: opened beside the folder, in the one panel that
-   * folder opens its files in, read through the folder panel's owner.
+   * folder opens its files in, bound exactly as the folder panel is — its owner AND its host. The
+   * host is carried, not re-derived from the owner: a folder opened by an agent on another host, or
+   * one whose owner terminal has gone, lists through a session on its host, and a file opened from it
+   * that took its host from a missing owner read the same path on this machine ("File not found").
    */
   function openFromFolder(desktopId: string, folderPanelId: string, path: string): string | null {
     const folder = viewersOn(desktopId).find((p) => p.id === folderPanelId);
@@ -73,6 +88,7 @@ export function createViewerPanels(host: ViewerPanelHost) {
     const previous = fileOfFolder.get(folderPanelId);
     const id = open(desktopId, path, {
       owner: folder.viewerOwnerProcessId ?? null,
+      host: folder.viewerHost ?? null,
       beside: folderPanelId,
       reuse: previous && previous !== folderPanelId ? previous : null
     });
@@ -82,7 +98,7 @@ export function createViewerPanels(host: ViewerPanelHost) {
 
   /** A panel's path as the host resolved it (relative → absolute), so a reload reads the same file. */
   function pin(processId: string, path: string): void {
-    if (path) host.update(processId, { path, name: viewerPanelName(path) });
+    if (path) panelHost.update(processId, { path, name: viewerPanelName(path) });
   }
 
   return { open, openFromFolder, pin };
