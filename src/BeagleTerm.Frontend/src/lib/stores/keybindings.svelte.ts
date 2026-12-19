@@ -55,6 +55,7 @@ export type KeybindingAction =
   | 'questions:open'
   | 'shelf:jump'
   | 'console:target'
+  | 'console:undo-move'
   | `console:machine-${number}`
   | 'pane:split'
   | 'desktop:kill-all'
@@ -224,6 +225,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+Z', action: 'console:undo-move', description: 'Undo the last move out of the console (for 10 s)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+H', action: 'console:target', description: 'Change the machine or shell the next command runs on', context: 'global', tier: 3 },
   ...Array.from({ length: 9 }, (_, i) => ({
     keys: `Ctrl+Alt+${i + 1}`,
@@ -232,7 +234,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
     context: 'global' as KeyContext,
     tier: 3 as const
   })),
-  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: 'Jump to what is still running out of view (the live shelf)', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: "Focus the console's live strip (the live shelf in other panes)", context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
 

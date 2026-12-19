@@ -117,6 +117,10 @@
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
+  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -424,11 +428,51 @@
   // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
   consoleUi.setConnectOther(() => { showConnectionPopup = true; });
 
+  /**
+   * New process (Shift+Alt+N, prefix C) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
+   * beside the CLI, running pwsh on the CLI's target machine — never a second console. False when the desktop has no
+   * CLI yet (the Connection picker opens, as before).
+   */
+  function openTerminalPane(): boolean {
+    const desktop = desktopStore.activeDesktop;
+    const cli = cliOf(desktop);
+    if (!desktop || !cli) return false;
+    const target = consoleStore.targetOf(cli);
+    const smId = consoleStore.sessionManagerOf(target, cli);
+    const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    desktopStore.createPtyProcess(desktop.id, 'pwsh', [], undefined, {
+      name: 'pwsh', ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+    });
+    return true;
+  }
+
+  /**
+   * Ctrl+T / Ctrl+Shift+N (docs/features/cli.md, Decision 7): the desktop is made at once, its CLI starts on this
+   * computer with its default shell, and a prompt asks only for a name. No machine question: the user retargets
+   * from the CLI afterwards.
+   */
+  let namePrompt = $state<{ desktopId: string; defaultName: string } | null>(null);
+  function newDesktopNow(): void {
+    const id = desktopStore.createDesktop();
+    desktopStore.createPowerShellProcess(id);
+    const name = desktopStore.desktops.find((d) => d.id === id)?.name ?? 'Desktop';
+    namePrompt = { desktopId: id, defaultName: name };
+  }
+  function finishNamePrompt(name: string | null): void {
+    const asked = namePrompt;
+    namePrompt = null;
+    if (!asked) return;
+    if (name && name !== asked.defaultName) desktopStore.renameDesktop(asked.desktopId, name);
+    // The keyboard goes to the new CLI's entry either way: a skipped prompt costs one key.
+    void tick().then(() => terminalRef?.focusInput());
+  }
+
   // --- Keybinding dispatch ---
   function handleKeybindingAction(action: string) {
     const desktop = desktopStore.activeDesktop;
     switch (action) {
-      case 'desktop:new': desktopStore.createDesktop(); break;
+      case 'desktop:new': newDesktopNow(); break;
       case 'app:settings': settingsDialog.open(); break;
       case 'desktop:close':
         if (desktop) {
@@ -444,7 +488,7 @@
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
-      case 'process:new': showConnectionPopup = true; break;
+      case 'process:new': if (!openTerminalPane()) showConnectionPopup = true; break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': void jumpToBlocked(); break;
@@ -452,6 +496,9 @@
         if (!terminalRef?.jumpToLive?.()) {
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
+        break;
+      case 'console:undo-move':
+        if (!consoleMoves.undoLast()) notificationStore.showToast('Nothing to undo', 'The last move can be undone for 10 seconds.', 'info');
         break;
       case 'console:target':
         if (!consoleUi.openTarget()) {
@@ -1285,6 +1332,10 @@
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
+  {/if}
+  {#if namePrompt}
+    <NewDesktopPrompt defaultName={namePrompt.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
+      onDone={finishNamePrompt} />
   {/if}
   {#if showConnectionPopup && !isEmptyDesktop}
     <ConnectionAutocomplete

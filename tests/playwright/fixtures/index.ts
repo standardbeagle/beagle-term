@@ -1960,3 +1960,17 @@ export async function toggleShell(page: Page): Promise<void> {
   await dialog.getByTestId('console-target-apply').click();
   await expect(dialog).toHaveCount(0);
 }
+
+/**
+ * A second shell on the active desktop, in front. With one console per desktop (docs/features/cli.md) New process opens a
+ * terminal pane, never a second shell; a second shell is now a migration state (an "extra shell" pane with its own
+ * entry). Specs about focus or panes across two shells make one directly, through the store's own path.
+ */
+export async function addShellProcess(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createPowerShellProcess(desktopId: string): void };
+    };
+    if (m.desktopStore.activeDesktopId) m.desktopStore.createPowerShellProcess(m.desktopStore.activeDesktopId);
+  });
+}

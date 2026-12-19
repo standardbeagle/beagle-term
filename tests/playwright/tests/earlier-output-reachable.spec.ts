@@ -15,7 +15,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addShellProcess } from '../fixtures';
 import { blockProblems, DOCK_COLUMNS, expectBlocksReachable } from '../fixtures/blocks';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -46,7 +46,19 @@ function launcher(dir: string, name: string, args: string): string {
 }
 
 /** Whether `text` (a whole printed line) is inside its scroller and nothing is drawn over it. */
-function seen(page: Page, text: string): Promise<boolean> {
+/**
+ * The console's list folds finished output away (docs/features/cli.md, Decision 2): a finished row collapses once a
+ * newer command starts, and the oldest go under "N earlier commands". The reader opens the fold (print() keeps its
+ * own block open) and then scrolls.
+ */
+async function openRows(page: Page): Promise<void> {
+  await page.evaluate((sel) => {
+    for (const fold of document.querySelectorAll<HTMLElement>(`${sel} [data-testid="earlier-fold"]`)) fold.click();
+  }, active);
+}
+
+async function seen(page: Page, text: string): Promise<boolean> {
+  await openRows(page);
   return page.evaluate(({ sel, text }) => {
     for (const root of document.querySelectorAll(`${sel} .output-container`)) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -111,7 +123,23 @@ async function open(page: Page, height = 820) {
   await waitForSession(page, '/?auto-session');
 }
 
-const print = (page: Page, word: string, n: number) => runCommand(page, `1..${n} | ForEach-Object { "${word}-$_" }`);
+/**
+ * Prints n lines as one command, and keeps its block open: the console's list collapses a finished row once a newer
+ * command starts (docs/features/cli.md, Decision 2), unless the reader opened it. These cases are about reaching
+ * output by scrolling, so the reader opens it — the toggle twice: closed, then open by choice.
+ */
+async function print(page: Page, word: string, n: number): Promise<void> {
+  await runCommand(page, `1..${n} | ForEach-Object { "${word}-$_" }`);
+  const printed = page.locator(`${active} .execution-block`).filter({ hasText: `${word}-${n}` }).last();
+  await expect(printed).toContainText(`${word}-${n}`, { timeout: 30_000 });
+  // By its id: collapsed by hand, the block's output is unmounted and its text no longer finds it.
+  const id = await printed.getAttribute('data-execution-id');
+  const toggle = page.locator(`${active} .execution-block[data-execution-id="${id}"] .collapse-toggle`).first();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
 
 test.describe('output above a terminal stays reachable', () => {
   test.setTimeout(150_000);
@@ -134,16 +162,16 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await seen(page, 'early-200'), 'the output above the agent cannot be scrolled to').toBe(true);
     await wheelOver(page, scroller(page), -20_000);
     await expect.poll(() => seen(page, 'early-1'), { message: 'the first line cannot be reached' }).toBe(true);
-    // Out of view, the agent has a stub on the live shelf, which takes height from the pane. Longer than the
-    // terminal's own resize delay: the program must not have been resized by it.
-    const stub = page.locator(`${active} [data-testid="live-shelf-stub"]`);
+    // The agent has a chip in the console's live strip (docs/features/cli.md, Decision 3; it replaced the shelf
+    // there). Longer than the terminal's own resize delay: scrolling must not have resized the program.
+    const stub = page.locator(`${active} [data-testid="live-strip"] [data-chip]`).first();
     await expect(stub).toHaveCount(1);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page)), 'scrolling resized the terminal').toBe(before);
     await shoot(page, 'agent-scrolled-to-top');
 
     await stub.click();
-    await expect.poll(() => offView(agentBlock(page)), { message: 'the shelf did not bring the agent back' }).toBeLessThanOrEqual(2);
+    await expect.poll(() => offView(agentBlock(page)), { message: 'the strip did not bring the agent back' }).toBeLessThanOrEqual(2);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page))).toBe(before);
 
@@ -306,6 +334,7 @@ test.describe('output above a terminal stays reachable', () => {
         await new Promise((done) => setTimeout(done, 2));
       }
     });
+    await openRows(page);
     await expect(page.locator(`${active} .execution-block`)).toHaveCount(500, { timeout: 30_000 });
     await scrollUp(page);
     await textarea(page).fill(slowly('late', 60));
@@ -337,11 +366,7 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page);
     await page.setViewportSize({ width: 1900, height: 820 });
     await print(page, 'left', 200);
-    await page.keyboard.press('Shift+Alt+N');
-    const auto = page.locator('.autocomplete-input');
-    await expect(auto).toBeVisible({ timeout: 5_000 });
-    await auto.fill('local');
-    await auto.press('Enter');
+    await addShellProcess(page);
     await expect(page.locator(`${active} .execution-block`)).toHaveCount(0, { timeout: 30_000 });
     await print(page, 'right', 200);
     await page.keyboard.press('Control+Alt+s');

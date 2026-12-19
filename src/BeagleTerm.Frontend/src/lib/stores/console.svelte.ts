@@ -183,6 +183,16 @@ function createConsoleStore() {
       return shells.get(machine.processId)?.sessionManagerId;
     },
 
+    /** A machine shell's CLI, machine and session manager, by its row id. */
+    shellInfo(processId: string): { cliId: string; hostKey: string; sessionManagerId?: string } | undefined {
+      const shell = shells.get(processId);
+      if (!shell) return undefined;
+      for (const [cliId, s] of settings) {
+        if (s.hosts.some((h) => h.processId === processId)) return { cliId, hostKey: shell.hostKey, sessionManagerId: shell.sessionManagerId };
+      }
+      return undefined;
+    },
+
     /** Called with a machine shell's row id when it becomes ready or fails (the waiting rows' dispatcher). */
     onShellSettled(fn: (processId: string) => void): () => void {
       readyListeners.add(fn);
