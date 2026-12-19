@@ -15,7 +15,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { closeAllSessions, isWindows, runCommand, textarea, waitForSession, addShellProcess } from '../fixtures';
 import { blockProblems, DOCK_COLUMNS, expectBlocksReachable } from '../fixtures/blocks';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -366,11 +366,7 @@ test.describe('output above a terminal stays reachable', () => {
     await open(page);
     await page.setViewportSize({ width: 1900, height: 820 });
     await print(page, 'left', 200);
-    await page.keyboard.press('Shift+Alt+N');
-    const auto = page.locator('.autocomplete-input');
-    await expect(auto).toBeVisible({ timeout: 5_000 });
-    await auto.fill('local');
-    await auto.press('Enter');
+    await addShellProcess(page);
     await expect(page.locator(`${active} .execution-block`)).toHaveCount(0, { timeout: 30_000 });
     await print(page, 'right', 200);
     await page.keyboard.press('Control+Alt+s');

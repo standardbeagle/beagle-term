@@ -351,6 +351,9 @@ import type { Execution } from '$lib/types';
         // toast and a retry when it fails, and a disconnect if the tab is gone by the time it
         // lands. The hand-rolled connect this replaced had none of the three — `/wsl NoSuchDistro`
         // cleared the input and did nothing.
+        // One CLI per desktop (docs/features/cli.md): the machine joins the CLI and becomes its target. A daemon
+        // without console ops keeps the old tab.
+        if (addMachineToCli(command, { kind: 'wsl', uri, label: distro ?? 'WSL', detail: 'WSL' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL');
         return true;
       }
@@ -377,6 +380,7 @@ import type { Execution } from '$lib/types';
         // `workspace://`, not `ssh://`: only the workspace scheme has a session server behind it
         // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
         // every time — and with no failure handler, silently. See the /wsl case above.
+        if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${rest}`, label: rest, detail: 'SSH' })) return true;
         desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest);
         return true;
       }
@@ -1647,6 +1651,18 @@ import type { Execution } from '$lib/types';
   }
 
   // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
+  /** `/wsl`, `/workspace`: adds the machine to the desktop's CLI and targets it. False when the CLI cannot (an older daemon). */
+  function addMachineToCli(command: string, other: { kind: 'wsl' | 'ssh'; uri: string; label: string; detail: string }): boolean {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
+    const cli = cliOf(desktop);
+    if (!cli || consoleStore.isUnsupported(cli.id) || !consoleStore.settingsOf(cli.id)) return false;
+    void consoleStore.addMachine(cli, other).then((r) => {
+      if ('message' in r) desktopStore.addSystemError(command, r.message);
+      else desktopStore.addSystemInfo(command, `Next command runs on ${other.label}. It connects in the background.`);
+    });
+    return true;
+  }
+
   /**
    * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): a stub at the item's place in the
    * list, its chip in the strip, and Undo for 10 s. Captured BEFORE the move, which takes the block out of the list.

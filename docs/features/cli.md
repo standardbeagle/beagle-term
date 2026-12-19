@@ -161,3 +161,22 @@ trail:
    existing merge (`mergeTile`): it works while the terminal is on this desktop and the CLI holds its session.
 2. Its chip stays in the strip with its new place.
 3. `Undo` in the strip for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
+
+## One CLI per desktop in the window
+
+- The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
+  tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
+  resized.
+- **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
+  CLI's target machine — never a second console. With no CLI yet it opens the Connection picker, as before.
+- `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
+  Against a daemon without console ops they open a tab, as before.
+- Extra shells from before the migration stay as panes with their own minimal entry (see above).
+
+## A new desktop asks only for a name
+
+`Ctrl+T` and `Ctrl+Shift+N` make the desktop at once — the tab appears and is active, and its CLI starts on this
+computer with its default shell — then a small prompt asks for a name, with the default (`Desktop 5`) as the
+placeholder. Enter names it (trimmed, at most 60 characters; a name another desktop uses is accepted). Empty, Esc or
+a click elsewhere keeps the default. Either way the keyboard then goes to the new CLI's entry, so nothing typed into
+the prompt can become a command. The wire is the existing `desktop:create` followed by `desktop:rename`.
