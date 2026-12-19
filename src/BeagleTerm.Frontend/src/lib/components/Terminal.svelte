@@ -94,6 +94,7 @@ import type { Execution } from '$lib/types';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { addToActiveConsole } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -1737,10 +1738,9 @@ import type { Execution } from '$lib/types';
   // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
   /** `/wsl`, `/workspace`: adds the machine to the desktop's CLI and targets it. False when the CLI cannot (an older daemon). */
   function addMachineToCli(command: string, other: { kind: 'wsl' | 'ssh'; uri: string; label: string; detail: string }): boolean {
-    const desktop = desktopStore.desktops.find((d) => d.id === desktopStore.activeDesktopId);
-    const cli = cliOf(desktop);
-    if (!cli || consoleStore.isUnsupported(cli.id) || !consoleStore.settingsOf(cli.id)) return false;
-    void consoleStore.addMachine(cli, other).then((r) => {
+    const added = addToActiveConsole(other);
+    if (!added) return false;
+    void added.then((r) => {
       if ('message' in r) desktopStore.addSystemError(command, r.message);
       else desktopStore.addSystemInfo(command, `Next command runs on ${other.label}. It connects in the background.`);
     });

@@ -235,9 +235,23 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   join the console's list marked `order approximate`; nothing restarts — disabled with its reason when the console
   already has a shell on that machine, and **Close this shell…** (asks when it still runs something).
 - **The rail's `+`** makes a desktop at once with the name prompt, like `Ctrl+T`. The connection picker it used to
-  open is reached from the target dialog's `Connect to another machine…`. A host chosen in the picker still opens a
-  desktop on it (as `New desktop on …` does); adding it to the current console instead is not done yet — the target
-  dialog's *Other machines* rows and `/wsl`, `/workspace` do that.
+  open is reached from the target dialog's `Connect to another machine…`.
+- **The Connection picker adds to the current console.** A host typed into the Host box, a saved SSH or WSL profile, a
+  suggested host or a Recent entry joins the current desktop's console as a machine (`desktop:addMachineShell`, the
+  path `/wsl`, `/workspace` and *Other machines* take — `console-add.ts`) and becomes its target; Enter on the empty
+  box targets this computer. A profile connects through the profile (`profile:connect {into: "console"}` validates it
+  and records it under Recent; the reply opens no tab). No desktop and no tab are made. A profile with no session
+  server behind it (Docker, PowerShell remoting), or a desktop whose daemon has no console ops, keeps the old path: a
+  desktop with a connected tab.
+- **Connecting, failed, cancelled** are the machine's states, shown where the console's machines are: the target
+  button (turning arc, `⊘`) and the machine's row in the target dialog — `connecting… · will start in ~ · Cancel`,
+  `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). Cancel asks
+  the transport to stop (`workspace:cancel`) and settles the row at once, so its waiting commands fail and nothing runs
+  later or elsewhere; a connect that lands after a Cancel is ended, not kept. A connect that fails on its own also
+  raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). Cancel on
+  a profile in the picker cancels the console machine connecting there too. Re-adding a failed machine connects it
+  again. Programmatic paths that name a desktop on a host — `?auto-session=wsl://…`, `beaglectl desktop new --host`,
+  a host row's `New desktop on …` — still make that desktop.
 
 A page opened with a local `?auto-session` uses (and connects) the desktop's console when the desktop has one,
 leaving in front whatever was in front; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` still opens a tab on that

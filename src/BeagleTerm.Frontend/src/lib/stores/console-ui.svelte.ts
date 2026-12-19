@@ -23,6 +23,7 @@ export interface WaitingRow {
 function createConsoleUi() {
   let entry: EntryHandlers | null = null;
   let connectOtherHandler: (() => void) | null = null;
+  let diagnoseHandler: ((uri: string) => void) | null = null;
   const waiting = new SvelteMap<string, WaitingRow[]>();
 
   return {
@@ -53,6 +54,20 @@ function createConsoleUi() {
 
     connectOther(): void {
       connectOtherHandler?.();
+    },
+
+    /** What a failed machine's `Test connection` opens (the connection test, on its URI). */
+    setDiagnose(handler: ((uri: string) => void) | null): void {
+      diagnoseHandler = handler;
+    },
+
+    /** False when nothing can open the connection test (it is then not offered). */
+    canDiagnose(): boolean {
+      return diagnoseHandler !== null;
+    },
+
+    diagnose(uri: string): void {
+      diagnoseHandler?.(uri);
     },
 
     waitingOf(cliId: string): WaitingRow[] {

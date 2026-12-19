@@ -226,6 +226,24 @@ function createSessionStore() {
     return outcome;
   }
 
+  /**
+   * Connects a saved profile INTO the current desktop's console (docs/features/cli.md, Decision 7): the backend
+   * validates it, records it under Recent and answers its URI exactly as for a tab, but the reply says `into:
+   * console`, so the subscription below opens no tab — the caller adds the machine to the console instead. Null
+   * when it was refused (the toast says why, as for a tab).
+   */
+  async function connectProfileIntoConsole(id: string): Promise<ProfileConnectingPayload | null> {
+    const outcome = await tryRequest<ProfileConnectingPayload>('profile:connect', { id, into: 'console' }, {
+      resultTypes: ['profile:connecting'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (outcome.ok) return outcome.value;
+    const name = profiles.find((p) => p.id === id)?.name;
+    notificationStore.showToast('Connection failed', connectFailureMessage(name, outcome.error), 'error',
+      { demand: 'Decide', groupKey: 'connection:failed' });
+    return null;
+  }
+
   async function loadRecentConnections(limit?: number): Promise<void> {
     const outcome = await tryRequest<HistoryRecentResultPayload>(
       'history:recent',
@@ -298,6 +316,8 @@ function createSessionStore() {
 
     unsubscribes.push(
       on<ProfileConnectingPayload>('profile:connecting', (payload) => {
+        // A connect into the console: its caller adds the machine to the console (connectProfileIntoConsole).
+        if (payload.into === 'console') return;
         const targetDesktopId = payload.desktopId ?? desktopStore.activeDesktopId;
         if (!targetDesktopId) return;
 
@@ -353,6 +373,7 @@ function createSessionStore() {
     detectWsl,
     detectDockerContainers,
     connectProfile,
+    connectProfileIntoConsole,
     recordTypedHost,
     loadRecentConnections,
     clearHistory,

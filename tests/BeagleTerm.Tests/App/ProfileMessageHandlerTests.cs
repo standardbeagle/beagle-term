@@ -534,6 +534,29 @@ public class ProfileMessageHandlerTests : IDisposable
         var history = _store.GetRecentHistory(10);
         Assert.Single(history);
         Assert.Equal(created.Id, history[0].ConnectionProfileId);
+        Assert.False(msg.Payload.TryGetProperty("into", out _));
+    }
+
+    /// <summary>
+    /// A connect into the console (docs/features/cli.md, Decision 7) is validated and recorded exactly as a tab's,
+    /// and its reply says <c>into: console</c> so the window opens no tab for it.
+    /// </summary>
+    [Fact]
+    public async Task ProfileConnect_IntoConsole_EchoesIt_AndStillRecordsHistory()
+    {
+        var created = _profileService.Create(MakeSshProfile("IntoConsole"));
+
+        await InvokeHandler("profile:connect", $"{{ \"id\": \"{created.Id}\", \"into\": \"console\" }}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:connecting", msg.Type);
+        Assert.Equal("console", msg.Payload.GetProperty("into").GetString());
+        Assert.StartsWith("workspace://", msg.Payload.GetProperty("host").GetString());
+        Assert.Single(_store.GetRecentHistory(10));
+
+        // Anything else is not echoed: the window would read it as a tab.
+        await InvokeHandler("profile:connect", $"{{ \"id\": \"{created.Id}\", \"into\": \"elsewhere\" }}");
+        Assert.False(GetLastMessage().Payload.TryGetProperty("into", out _));
     }
 
     // -- Connection History ---------------------------------------------------

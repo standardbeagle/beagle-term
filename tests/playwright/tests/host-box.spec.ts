@@ -14,16 +14,27 @@ import {
   checkWorkspaceServer,
   waitForSession,
   tabs,
+  clickNewDesktop,
+  removeConsoleMachines,
 } from '../fixtures';
 
-// The "+ New" picker's Host box: one field for a host someone knows only by name or address.
+// The Connection picker's Host box: one field for a host someone knows only by name or address.
 // The backend reads the text as it is typed (connections:resolve) and the box says who it logs in
-// as, on which port, and through which ~/.ssh/config Host — then Enter connects to exactly that.
+// as, on which port, and through which ~/.ssh/config Host — then Enter connects to exactly that, as a
+// machine of the current desktop's console (docs/features/cli.md, Decision 7): the console's target
+// button names it and says when it is connected, and the next command runs there.
 
 test.describe.configure({ mode: 'serial' });
 
 const hostBox = (page: Page) => page.locator('[data-testid="host-box"]');
 const resolved = (page: Page) => page.locator('[data-testid="host-resolved"]');
+const target = (page: Page) => page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+
+/** The machine `label` is the console's target and its shell is up: a connect the Host box made has landed. */
+async function expectTargetConnected(page: Page, label: string): Promise<void> {
+  await expect(target(page), `the Host box did not add ${label} to the console`).toContainText(label, { timeout: 10_000 });
+  await expect(target(page), `${label} never connected`).toHaveAttribute('data-status', 'ready', { timeout: 180_000 });
+}
 
 async function openPicker(page: Page): Promise<void> {
   await openConnectionPicker(page);
@@ -50,14 +61,18 @@ test.describe('Host box reads what is typed', () => {
 
   test.afterEach(async ({ localPage }) => {
     await closePicker(localPage);
+    await removeConsoleMachines(localPage);
   });
 
-  test('+ New always offers the Host box, and Enter on it empty opens a local terminal', async ({ localPage: page }) => {
+  test('the Host box is offered, and Enter on it empty runs the next command on this computer', async ({ localPage: page }) => {
     const before = await tabs(page).count();
     await openPicker(page);
     await hostBox(page).press('Enter');
     await expect(page.locator('.picker-popover')).toHaveCount(0, { timeout: 5_000 });
-    await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
+    // This computer is the console's home here: it stays the target, and no desktop or tab is made.
+    await expect(target(page)).toHaveAttribute('data-status', 'ready', { timeout: 10_000 });
+    await expect(target(page)).not.toHaveClass(/\bother\b/);
+    await expect(tabs(page)).toHaveCount(before);
   });
 
   test('an address with a user and port is shown as what it will connect to', async ({ localPage: page }) => {
@@ -103,8 +118,7 @@ test.describe('Host box reads what is typed', () => {
   });
 
   test('the empty desktop offers to connect to a typed address instead of running it', async ({ localPage: page }) => {
-    await openPicker(page);
-    await hostBox(page).press('Enter');
+    await clickNewDesktop(page);
     const input = page.locator('.autocomplete-input');
     if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) {
       test.skip(true, 'the new desktop restored a session, so it has no empty-desktop box');
@@ -145,7 +159,8 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
       await page.locator('.credential-input').fill('testpass');
       await page.locator('.submit-btn').click();
 
-      await expect(page.locator('.connection-badge').first()).toBeVisible({ timeout: 180_000 });
+      // The host joined this desktop's console as its target, and the next command runs there.
+      await expectTargetConnected(page, 'beagle-test-ssh-password');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
       await runCommand(page, 'Get-Location');
       await expect(executionOutput(page).last()).toContainText('/', { timeout: 15_000 });
@@ -160,6 +175,7 @@ test.describe('Host box connects to a password-only host (beagle-test-ssh-passwo
       await shot(page, 'recent-save');
       await closePicker(page);
     } finally {
+      await removeConsoleMachines(page);
       await context.close();
       // The desktop on the password host is restored, and reconnected, by every page that loads
       // after it, asking for the password again: remove it, and bring the worker page back up.
@@ -212,6 +228,7 @@ test.describe('Connection test and a typed host’s first key', () => {
   // The first test leaves a desktop on the typed host, which every later page would restore and
   // reconnect: remove it, and bring the worker page back up as its fixture did.
   test.afterAll(async ({ localPage }) => {
+    await removeConsoleMachines(localPage);
     await closeAllSessions();
     await waitForSession(localPage, '/?auto-session');
   });
@@ -337,9 +354,10 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
       await remember.check();
       await page.locator('.auth-card').screenshot({ path: 'test-results/host-box/remember-password.png' }).catch(() => {});
       await page.locator('.submit-btn').click();
-      await expect(page.locator('.connection-badge').first()).toBeVisible({ timeout: 180_000 });
+      await expectTargetConnected(page, 'beagle-test-ssh-password');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
     } finally {
+      await removeConsoleMachines(page);
       await first.close();
     }
 
@@ -358,7 +376,7 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
       await hostBox(again).fill('testuser@127.0.0.1:2223');
       await expect(resolved(again)).toContainText('Host beagle-test-ssh-password', { timeout: 5_000 });
       await hostBox(again).press('Enter');
-      await expect(again.locator('.connection-badge').first()).toBeVisible({ timeout: 180_000 });
+      await expectTargetConnected(again, 'beagle-test-ssh-password');
       await expect(again.locator('.auth-card')).toHaveCount(0);
       await expect(textarea(again)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
 
@@ -370,6 +388,7 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
       const login = again.locator('[data-testid="rail-doctor"] .check-row', { has: again.locator('.check-stage', { hasText: 'Log in' }) });
       await expect(login).toHaveClass(/check-ok/, { timeout: 60_000 });
     } finally {
+      await removeConsoleMachines(again);
       await second.close();
       for (const name of await rememberedPasswords(localPage)) await rpc(localPage, 'secret:delete', { name });
       await closeAllSessions();

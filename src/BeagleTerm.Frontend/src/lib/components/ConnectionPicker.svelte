@@ -21,6 +21,9 @@
   } from '$lib/stores/connection.svelte';
   import type { ConnectionProfile, ConnectionHistoryEntry } from '$lib/types';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { activeConsoleCli, addToActiveConsole } from '$lib/stores/console-add';
+  import { consoleStore, type OtherMachine } from '$lib/stores/console.svelte';
 
   interface Props {
     anchorRect: DOMRect;
@@ -127,13 +130,42 @@
     return h.source === 'known_hosts' ? 'known host' : 'ssh config';
   }
 
-  /** Opens a new desktop on a URI that is not a saved profile, recording it once it connected. */
-  function connectUri(kind: string, uri: string, name: string) {
-    const desktopId = desktopStore.createDesktop();
-    desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, {
-      onConnected: () => { void sessionStore.recordTypedHost(uri); },
-      onFailed: kind === 'workspace' && onDiagnose ? () => onDiagnose(uri) : undefined
+  /**
+   * Adds a machine to the CURRENT desktop's console and targets it (docs/features/cli.md, Decision 7): the picker
+   * no longer opens a desktop per host. The machine connects in the background; its connecting, failed and
+   * cancelled states are on the console's target button and in the target dialog's row (with Cancel and Retry).
+   * False when the console cannot take it (an older daemon, a host kind with no session server): the caller then
+   * keeps the old path, a desktop with a connected tab.
+   */
+  function addToConsole(other: OtherMachine, hooks: { onFailed?: () => void; onConnected?: () => void } = {}): boolean {
+    const added = addToActiveConsole(other, hooks);
+    if (!added) return false;
+    void added.then((r) => {
+      if ('message' in r) {
+        notificationStore.showToast('Could not add the machine', `${other.label}: ${r.message}`, 'error',
+          { demand: 'Decide', groupKey: 'connection:failed' });
+      }
     });
+    return true;
+  }
+
+  /** A host that runs a BeagleTerm session server, so it can be a console machine. */
+  function consoleKind(kind: string | null | undefined): 'wsl' | 'ssh' | null {
+    const k = connectionKindFromString(kind ?? 'workspace');
+    return k === 'wsl' || k === 'ssh' ? k : null;
+  }
+
+  /** Connects to a URI that is not a saved profile: into the console, else (an older daemon) a new desktop. */
+  function connectUri(kind: string, uri: string, name: string) {
+    const onFailed = kind === 'workspace' && onDiagnose ? () => onDiagnose(uri) : undefined;
+    const onConnected = () => { void sessionStore.recordTypedHost(uri); };
+    const machineKind = consoleKind(kind);
+    if (machineKind && addToConsole({ kind: machineKind, uri, label: name, detail: machineKind === 'wsl' ? 'WSL' : 'SSH' }, { onFailed, onConnected })) {
+      onClose();
+      return;
+    }
+    const desktopId = desktopStore.createDesktop();
+    desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, { onConnected, onFailed });
     onClose();
   }
 
@@ -157,9 +189,9 @@
   }
 
   /**
-   * Enter in the Host box: nothing typed opens a local terminal (so "+ New, Enter" is the quick
-   * path it always was); a saved profile's exact name opens that profile; anything else opens the
-   * host the box resolved, asking once more if the answer for this text has not arrived yet.
+   * Enter in the Host box: nothing typed targets this computer in the current console; a saved profile's exact name
+   * adds that profile's machine; anything else adds the host the box resolved, asking once more if the answer for
+   * this text has not arrived yet.
    */
   async function handleHostKeydown(e: KeyboardEvent) {
     if (e.key !== 'Enter') return;
@@ -224,7 +256,27 @@
     return `${days}d ago`;
   }
 
+  /**
+   * A saved profile: into the current console when it is a host with a session server (its connect goes through the
+   * profile — auth method, identity files, alias), else (an older daemon, Docker, PowerShell remoting) a desktop
+   * with a connected tab, as before.
+   */
   function connectAndCreate(profileId: string) {
+    const profile = sessionStore.profiles.find((p) => p.id === profileId);
+    const machineKind = profile?.uri && profile.connectionKey ? consoleKind(profile.transportKind) : null;
+    if (profile && machineKind && activeConsoleCli()) {
+      onClose();
+      void sessionStore.connectProfileIntoConsole(profileId).then((reply) => {
+        if (!reply) return;
+        if (!addToConsole({
+          kind: machineKind, uri: reply.host, label: reply.name, detail: machineKind === 'wsl' ? 'WSL' : 'SSH',
+          profileId, ...(profile.connectionKey ? { hostKey: profile.connectionKey } : {})
+        })) {
+          desktopStore.createAndConnectProcess(desktopStore.createDesktop(), machineKind, reply.host, reply.name, { profileId });
+        }
+      });
+      return;
+    }
     const newDesktopId = desktopStore.createDesktop();
     sessionStore.connectProfile(profileId, newDesktopId);
     onClose();
@@ -246,7 +298,10 @@
   function cancelProfileConnect(profile: ConnectionProfile, e: MouseEvent) {
     e.stopPropagation();
     const key = profileConnectionKey(profile);
-    if (key) connectionStore.cancelConnect(key);
+    if (!key) return;
+    connectionStore.cancelConnect(key);
+    // A console machine connecting there is cancelled with it (its row says cancelled; its waiting commands fail).
+    consoleStore.cancelledOn(key);
   }
 
   /**
@@ -262,8 +317,12 @@
     }
   }
 
+  /**
+   * Enter on the empty Host box: this computer, into the current console (added if it is not one of its machines,
+   * and targeted). With no console that can take it, a local desktop as before.
+   */
   function createLocalDesktop() {
-    desktopStore.createDesktop();
+    if (!addToConsole({ kind: 'local', uri: '', label: 'This computer', detail: 'this computer' })) desktopStore.createDesktop();
     onClose();
   }
 
@@ -334,12 +393,12 @@
           <div class="host-error" role="status" data-testid="host-error">{current.error}</div>
         {/if}
       {:else if !typed}
-        <div class="host-hint">Enter alone opens a local terminal</div>
+        <div class="host-hint">Enter alone runs the next command on this computer</div>
       {/if}
     </div>
 
-    <button class="picker-item" onclick={createLocalDesktop}>
-      <span class="picker-item-name">Local Terminal</span>
+    <button class="picker-item" data-testid="picker-this-computer" onclick={createLocalDesktop}>
+      <span class="picker-item-name">This computer</span>
     </button>
 
     {#each filteredByKind() as group}

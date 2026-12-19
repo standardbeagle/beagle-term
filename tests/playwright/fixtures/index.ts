@@ -224,6 +224,34 @@ export async function openConnectionPicker(page: Page): Promise<void> {
 
 
 /**
+ * Closes every machine a test added to a console (the Connection picker adds a picked host to the current console,
+ * docs/features/cli.md) and puts each console's target back on its home machine. Cleanup only: what a spec asserts
+ * about adding, cancelling or closing a machine it drives through the target dialog. Desktop 1 outlives every spec,
+ * so a machine left in its console would change what the next spec's target button and dialog show.
+ */
+export async function removeConsoleMachines(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const d = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as { desktopStore: { desktops: { processes: unknown[] }[] } };
+    const c = (await import("/src/lib/stores/console.svelte.ts" as string)) as {
+      cliOf(desktop: unknown): unknown;
+      consoleStore: {
+        machinesOf(cli: unknown): { hostKey: string; home: boolean }[];
+        closeMachine(cli: unknown, hostKey: string): Promise<unknown>;
+        setTarget(cli: unknown, hostKey: string | null, shell: null): Promise<unknown>;
+      };
+    };
+    for (const desktop of d.desktopStore.desktops) {
+      const cli = c.cliOf(desktop);
+      if (!cli) continue;
+      const machines = c.consoleStore.machinesOf(cli);
+      for (const m of machines) if (!m.home) await c.consoleStore.closeMachine(cli, m.hostKey);
+      const home = machines.find((m) => m.home);
+      if (home && machines.length > 1) await c.consoleStore.setTarget(cli, home.hostKey, null);
+    }
+  }).catch(() => {});
+}
+
+/**
  * Opens a new desktop and connects it, for a local session (no uri) or a connection uri.
  *
  * The "+" button has two behaviours: with no profiles it creates a desktop outright; with any

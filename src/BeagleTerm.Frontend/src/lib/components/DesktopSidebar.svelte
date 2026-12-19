@@ -284,7 +284,7 @@
    * "+ New" always opens the picker: its Host box is where someone with no saved profile — and no
    * ~/.ssh/config — connects to a host by name or address. It used to create a local desktop at
    * once whenever no profile was saved, so exactly those people never saw a way to connect.
-   * Enter on the empty box still opens a local terminal.
+   * Enter on the empty box targets this computer in the current console.
    */
   // The rail's + makes a desktop at once and asks only for its name (docs/features/cli.md, Decision 7). The connection
   // picker it opened is reached from the console's target dialog (Connect to another machine…).
@@ -294,7 +294,8 @@
   // The console's target dialog (Connect to another machine…) opens this picker, anchored here.
   $effect(() => {
     consoleUi.setConnectOther(() => { pickerOpen = true; });
-    return () => consoleUi.setConnectOther(null);
+    consoleUi.setDiagnose((uri) => { doctorUri = uri; });
+    return () => { consoleUi.setConnectOther(null); consoleUi.setDiagnose(null); };
   });
 
   // Any connected session manager — local included, despite the name (today's behaviour). A plain
