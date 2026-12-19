@@ -92,8 +92,9 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await runCommand(page, 'Write-Output "ssh-desktop-marker"');
 
       await expect(tabs(page)).toHaveCount(2);
-      // Both desktops are in the backend's layout (was a 1s "debounced save" sleep).
-      await waitForLayoutPersisted(page, (desktops) => desktops.filter((d) => !d.detachedAt).length >= 2);
+      // Both desktops are in the backend's layout (was a 1s "debounced save" sleep). The SSH desktop is its host's
+      // (addDesktop makes it there): it is listed when the SSH host is named.
+      await waitForLayoutPersisted(page, (desktops) => desktops.filter((d) => !d.detachedAt).length >= 2, undefined, [SSH_URI]);
 
       await reloadIntoRestore(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 60_000 });
