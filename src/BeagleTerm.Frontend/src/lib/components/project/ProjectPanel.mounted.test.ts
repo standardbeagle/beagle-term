@@ -95,9 +95,9 @@ describe('ProjectDockLines', () => {
     expect(lines[1].dataset.state).toBe('ready');
     expect(lines[0].querySelector('.host')?.textContent).toContain('Ubuntu');
     expect([...lines[0].querySelectorAll<HTMLElement>('[data-badge]')].map((b) => b.dataset.badge))
-      .toEqual(['waiting', 'notices', 'agents', 'running', 'failed', 'terminals']);
+      .toEqual(['waiting', 'notices', 'agents', 'running', 'failed']);
     expect(lines[0].querySelectorAll('[data-testid="project-run-sparkline"] rect')).toHaveLength(4);
-    expect(lines[0].getAttribute('aria-label')).toContain('Waiting for you');
+    expect(lines[0].getAttribute('aria-label')).toContain('Needs you');
     lines[0].click();
     expect(onOpen).toHaveBeenCalledWith('origin:github.com/acme/web');
   });

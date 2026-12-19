@@ -100,7 +100,10 @@
   /** Every mark in words: the accessible name, and the menu's lines for a touch screen, which has no hover. */
   const words = $derived([...(asks ? [asksWords(asks)] : []), ...(unread ? [unreadWords(unread)] : []), ...badges.map((b) => b.title), ...figures.map((b) => b.title)]);
 
-  const caption = $derived(status?.label ?? (identity.leadKind === 'project' ? identity.lead : name));
+  // The label is always its name, so two waiting agents stay told apart (Decision 8); its state goes on the line
+  // under it, in place of CPU and memory (which the hover card keeps).
+  const caption = $derived(identity.leadKind === 'project' ? identity.lead : name);
+  const needsYou = $derived(status?.key === 'needs-input');
   const accessibleName = $derived(
     `${name}${identity.leadKind === 'project' && identity.lead !== name ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
     + (words.length ? `; ${words.join(', ')}` : '')
@@ -190,12 +193,16 @@
       <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge" aria-hidden="true">{b.text}</span>
     {/each}
   </span>
-  <span class="icon-caption" data-testid="dock-icon-caption" class:status={!!status}>{caption}</span>
-  <!-- Its line is always there, so a figure arriving moves nothing. -->
+  <span class="icon-caption" data-testid="dock-icon-caption" class:needs={needsYou}>{caption}</span>
+  <!-- Its line is always there, so a figure arriving moves nothing. A state that has a word takes it. -->
   <span class="icon-figures" data-testid="dock-icon-figures" aria-hidden="true">
-    {#each figures as f (f.kind)}
-      <span class="figure" data-kind={f.kind}><MarkIcon kind={f.kind === 'cpu' ? 'cpu' : 'memory'} size={11} />{f.text}</span>
-    {/each}
+    {#if status}
+      <span class="figure state-line" class:needs={needsYou} data-testid="dock-icon-state">{status.label}</span>
+    {:else}
+      {#each figures as f (f.kind)}
+        <span class="figure" data-kind={f.kind}><MarkIcon kind={f.kind === 'cpu' ? 'cpu' : 'memory'} size={11} />{f.text}</span>
+      {/each}
+    {/if}
   </span>
   <span class="sr-only" role="status">{name}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
@@ -359,7 +366,10 @@
     text-align: center;
   }
 
-  .icon-caption.status { color: var(--text-primary, inherit); }
+  /* Needs-you: the name turns amber and bold, and the line under it says so (Decision 8). */
+  .icon-caption.needs { color: var(--state-needs); font-weight: 600; }
+  .state-line { color: var(--fg-muted); }
+  .state-line.needs { color: var(--state-needs); }
 
   .sr-only {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;

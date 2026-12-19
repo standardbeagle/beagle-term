@@ -942,7 +942,3 @@ export function nextEligible(lists: InboxLists, cursorKey: string | null): Inbox
   return all[(at + 1) % all.length];
 }
 
-/** "3 need you" — the pulse's first phrase. */
-export function needsCountText(n: number): string {
-  return `${n} ${n === 1 ? 'needs' : 'need'} you`;
-}

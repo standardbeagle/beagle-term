@@ -347,7 +347,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
     const row = rail().querySelector<HTMLElement>('[data-notice="n1"]')!;
     expect(row.classList.contains('action')).toBe(true);
-    expect(row.textContent).toContain('Action needed');
+    expect(row.textContent).toContain('Needs you');
     const open = row.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!;
     expect(open.textContent).toContain('Act');
     open.click();

@@ -19,7 +19,6 @@
   import { appFilterSources } from '$lib/stores/rail-filter-sources';
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
   import InboxLens from './rail/InboxLens.svelte';
-  import PulseBar from './rail/PulseBar.svelte';
   import ProjectsLens from './rail/ProjectsLens.svelte';
   import BacklogLens from './rail/BacklogLens.svelte';
   import FleetLens from './fleet/FleetLens.svelte';
@@ -481,9 +480,8 @@
     {#if !collapsed && !introSeen}
       <p class="lens-intro" data-testid="rail-lens-intro">Your desktops live here. Inbox collects what needs you.</p>
     {/if}
-    {#if !collapsed && lens !== 'inbox' && !results}
-      <PulseBar onNext={() => void goNextNeeding()} />
-    {/if}
+    <!-- No "needs you" banner here (core-state UI, Decision 7): the Inbox tab's badge and the status bar's one count
+         carry it, and the Inbox lens is its home. Ctrl+Alt+J still goes to the next (goNextNeeding). -->
     <div class="panel-wrap">
     <!--
       Pinned top-right of the list, outside the scroller (§5.2): it sits over the first section

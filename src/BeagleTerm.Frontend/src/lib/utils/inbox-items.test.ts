@@ -585,7 +585,7 @@ describe('ended turns in To review', () => {
     expect(lists.review).toEqual([]);
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
-    expect(row.phrases).toEqual(['working in background', 'waiting on 2 subagents, 1 shell']);
+    expect(row.phrases).toEqual(['working', 'waiting on 2 subagents, 1 shell']);
     // The calm orb: not the live turn's spinning one, and nothing for the pulse.
     expect(row.orb).toBe('running');
     expect(row.subagents).toEqual(subagents);

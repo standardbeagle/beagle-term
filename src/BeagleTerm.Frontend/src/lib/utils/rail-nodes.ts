@@ -563,7 +563,7 @@ export function stalledWord(quiet: Quiet, now: number): string {
  * The state word of an agent whose turn is over while work it started still runs (the daemon's
  * `phase: 'background'`): still working, never stalled — silence is expected — and never finished.
  */
-export const IN_BACKGROUND_WORD = 'working in background';
+export const IN_BACKGROUND_WORD = 'working';
 
 /** A leaf's orb with stalled applied: the one function the row and the Inbox both draw. */
 export function liveLeafOrb(status: LeafStatus, quiet: Quiet | null | undefined): OrbState | null {
@@ -582,7 +582,7 @@ export const STATUS_WORD: Record<LeafStatus, string> = {
   needs: 'needs you',
   working: 'working',
   quiet: '',
-  done: 'finished',
+  done: 'done',
   failed: 'failed',
   // "ended", as the tile's own badge says (ExecutionBlock): a row has no exit code to show, and an
   // adopted terminal's end has none to know (exitCodeKnown: false) — "exited" read as a verdict.
@@ -717,12 +717,18 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
 }
 
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
+/**
+ * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
+ * you, failed, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
+ * a desktop the window knows nothing about. Ended-successfully terminals are not counted.
+ */
 export function aggregatePhrases(a: NodeAggregate): string[] {
   const out: string[] = [];
-  if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
-  if (a.working > 0) out.push(`${a.working} working`);
-  if (a.failed > 0) out.push(`${a.failed} failed`);
   if (a.disconnected > 0) out.push(`${a.disconnected} disconnected`);
+  if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
+  if (a.failed > 0) out.push(`${a.failed} failed`);
+  if (a.working > 0) out.push(`${a.working} working`);
   if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);
+  if (out.length === 0) out.push('idle');
   return out;
 }
