@@ -231,11 +231,13 @@ export function createProcessDrag(deps: ProcessDragDeps) {
   /** Released (`commit`) or cancelled. What the drop did: docked, placed on a pane, moved, or nothing. */
   function end(commit: boolean): ProcessDropResult {
     const d = current;
+    // Taken BEFORE the drag ends: a zone drawn only while dragging (the console's drop bar) unregisters as soon as
+    // `current` clears, and its drop must still run.
+    const z = d?.zone ? [...extraZones].find((x) => x.id === d.zone!.id) : undefined;
     current = null;
     flushSync();
     if (!d || !commit) return null;
     if (d.zone) {
-      const z = [...extraZones].find((x) => x.id === d.zone!.id);
       if (!z || d.zone.refused) return null;
       return z.drop(d.desktopId, d.processId) ? z.result : null;
     }
