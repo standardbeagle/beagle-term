@@ -223,8 +223,12 @@ export async function showDesktop(page, id, {timeout = 30_000} = {}) {
  * violation that read as "no picker" — nothing was picked and the bar never said "Enter command".
  */
 async function pickLocalTarget(page, {timeout = 5000} = {}) {
+  // A desktop made by today's + already has its console starting on this computer (its target button
+  // shows): nothing to pick, and waiting out the picker's timeout would hold the take for nothing.
   const ac = page.locator(`${ACTIVE}.autocomplete-input`);
-  if (!(await ac.waitFor({state: 'visible', timeout}).then(() => true, () => false))) return;
+  const target = page.locator(`${ACTIVE}[data-testid="console-target"]`);
+  await ac.or(target).first().waitFor({state: 'visible', timeout}).catch(() => {});
+  if (!(await ac.isVisible().catch(() => false))) return;
   const local = page.locator(`${ACTIVE}.autocomplete-item`, {hasText: 'Local PowerShell'}).first();
   if (await local.waitFor({state: 'visible', timeout}).then(() => true, () => false)) {
     await clickOn(page, local);
@@ -235,10 +239,10 @@ async function pickLocalTarget(page, {timeout = 5000} = {}) {
 }
 
 /**
- * "+ New" a local desktop (choosing Local Terminal when profiles open a picker), switch the view to
- * it, check the store says it is active, and wait for its session. Resolves to its id.
+ * "+ New" a local desktop (naming it `name`, else keeping the default name the prompt offers), switch
+ * the view to it, check the store says it is active, and wait for its session. Resolves to its id.
  */
-export async function newDesktop(page, {timeout = 60_000} = {}) {
+export async function newDesktop(page, {timeout = 60_000, name} = {}) {
   // After a load the + is up before the restore has filled the store: a snapshot taken then misses
   // the restored desktops, and the first of them was taken for the new one (exited ran on Desktop 1
   // while the desktop it made sat empty). Wait until the store's desktops have stopped changing.
@@ -254,8 +258,21 @@ export async function newDesktop(page, {timeout = 60_000} = {}) {
   }
   const before = new Set((await desktopState(page)).ids);
   await clickOn(page, sel.newDesktop);
+  // The rail's + makes the desktop at once (its console starting on this computer) and asks only for
+  // its name: type `name` and Enter, or Esc to keep the default. Older builds opened a picker instead.
+  const prompt = page.getByTestId('new-desktop-prompt');
   const popover = page.locator('.picker-popover');
-  if (await popover.isVisible({timeout: 1200}).catch(() => false)) {
+  await prompt.or(popover).first().waitFor({state: 'visible', timeout: 3000}).catch(() => {});
+  if (await prompt.isVisible().catch(() => false)) {
+    if (name) {
+      await typeSlow(page, name, {delay: 45});
+      await page.waitForTimeout(300);
+      await page.keyboard.press('Enter');
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await prompt.waitFor({state: 'hidden', timeout: 5000}).catch(() => {});
+  } else if (await popover.isVisible().catch(() => false)) {
     await clickOn(page, popover.locator('.picker-item', {hasText: 'Local Terminal'}).first());
   }
   let id;
