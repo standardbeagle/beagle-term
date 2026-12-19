@@ -36,6 +36,8 @@
   import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { groupCompletions } from '$lib/utils/completion-groups';
+  import { onSmartCdJump, cdLineFor, retargetForJump, type SmartCdJump } from '$lib/stores/smart-cd-jumps';
+  import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
@@ -241,6 +243,28 @@
       name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
+
+  /**
+   * The smart cd decided a place on another host (smart-cd-jumps.ts): this console retargets to that host — adding it,
+   * through its saved connection when there is one, and connecting it in the background when it is not one of the
+   * console's machines — and runs the cd there. A command for a machine still connecting waits for it (dispatch).
+   */
+  async function performSmartCdJump(processId: string, jump: SmartCdJump) {
+    const cliRow = cli;
+    if (!cliRow || (consoleStore.shellInfo(processId)?.cliId ?? processId) !== cliRow.id) return;
+    const line = cdLineFor(jump.path);
+    const outcome = await retargetForJump(cliRow, jump, {
+      machinesOf: (c) => consoleStore.machinesOf(c),
+      setTarget: (c, hostKey) => consoleStore.setTarget(c, hostKey, null),
+      addMachine: (c, other) => consoleStore.addMachine(c, other),
+      profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
+    });
+    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }
+    const target = desktopStore.captureExecutionTarget();
+    if (!target) return;
+    await dispatch(target, outcome.machine, line, performance.now());
+  }
+  $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
 
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);

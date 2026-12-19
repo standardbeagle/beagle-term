@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Projects;
 using System.Threading.Channels;
 
 namespace BeagleTerm.SessionServer.SmartCd;
@@ -132,17 +133,26 @@ internal sealed class SmartCdEngine : IDisposable
         return Mode == SmartCdMode.On ? _store.Query(keywords, cwd, limit) : [];
     }
 
-    /// <summary>The projects this host's daemon knows (<see cref="Projects.ProjectRegistry.List"/>); null for none.</summary>
-    internal Func<IReadOnlyList<Projects.ProjectEntry>>? Projects { get; set; }
+    /// <summary>The projects this host's daemon knows (<see cref="ProjectRegistry.List"/>); null for none.</summary>
+    internal Func<IReadOnlyList<ProjectEntry>>? Projects { get; set; }
+
+    /// <summary>
+    /// Every other host's records for some words (<see cref="SmartCdRpcHandler.ForwardLookupAsync"/>, through the
+    /// window); null when this daemon has no window to ask.
+    /// </summary>
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<SmartCdRemoteHost>>>? OtherHosts { get; set; }
 
     /// <summary>
     /// What <paramref name="words"/> mean from <paramref name="cwd"/> (<see cref="SmartCdResolver"/>), gathered from this
-    /// host's frecency database and project registry. The shell has already found that the words are not a directory.
+    /// host's frecency database and project registry, and from every other host the window reaches. The shell has
+    /// already found that the words are not a directory.
     /// </summary>
     public async Task<SmartCdResolution> ResolveAsync(IReadOnlyList<string> words, string? cwd, bool interactive,
         CancellationToken ct)
     {
         if (!Enabled) return SmartCdResolution.Nothing;
+        // Asked at once, beside this host's own lookup: a host that is slow costs its own budget, not this one's.
+        var others = AskOtherHostsAsync(words, ct);
         var zoxide = Zoxide is not null;
         var matches = await CandidatesAsync(words, cwd, interactive ? SmartCdResolver.MaxChoices : 20, ct).ConfigureAwait(false);
         var frecency = matches
@@ -151,14 +161,77 @@ internal sealed class SmartCdEngine : IDisposable
         var known = new Dictionary<string, double>(FrecencyStore.PathComparer);
         foreach (var m in matches) known.TryAdd(m.Path.TrimEnd('/', '\\'), m.Score);
         var here = FrecencyStore.Normalize(cwd);
-        IReadOnlyList<Projects.ProjectEntry> projects;
-        try { projects = Projects?.Invoke() ?? []; }
-        catch (Exception ex) { ServerLog.Log($"smart cd: projects could not be listed: {ex.GetType().Name}"); projects = []; }
+
+        var projects = LocalProjects().Select(p => (p, (SmartCdHost?)null)).ToList();
+        var remoteScores = new Dictionary<(string, string), double>();
+        var remoteFrecency = new List<SmartCdCandidate>();
+        foreach (var remote in await others.ConfigureAwait(false))
+        {
+            var host = new SmartCdHost(remote.HostKey, remote.Kind, remote.Uri, remote.Label);
+            foreach (var (entry, scores) in remote.Projects)
+            {
+                projects.Add((entry, host));
+                foreach (var (path, score) in scores) remoteScores[(host.Key, path)] = score;
+            }
+            remoteFrecency.AddRange(remote.Places.Select(p => new SmartCdCandidate(p.Path, SmartCdSources.Frecency, p.Score, Host: host)));
+        }
+
         return SmartCdResolver.Decide(words, frecency,
-            c => c.IsLocal ? (known.TryGetValue(c.Path.TrimEnd('/', '\\'), out var s) ? s : _store.ScoreOfPath(c.Path)) : 0,
-            projects.Select(p => (p, (string?)null, (string?)null)).ToList(),
+            c => c.Host is { } h
+                ? remoteScores.GetValueOrDefault((h.Key, c.Path))
+                : known.TryGetValue(c.Path.TrimEnd('/', '\\'), out var s) ? s : _store.ScoreOfPath(c.Path),
+            projects,
             interactive,
-            c => !c.IsLocal || (_directoryExists(c.Path) && (here is null || !FrecencyStore.PathComparer.Equals(FrecencyStore.Normalize(c.Path), here))));
+            c => !c.IsLocal || (_directoryExists(c.Path) && (here is null || !FrecencyStore.PathComparer.Equals(FrecencyStore.Normalize(c.Path), here))),
+            remoteFrecency);
+    }
+
+    private async Task<IReadOnlyList<SmartCdRemoteHost>> AskOtherHostsAsync(IReadOnlyList<string> words, CancellationToken ct)
+    {
+        if (OtherHosts is not { } ask || words.Count == 0) return [];
+        try { return await ask(words, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return []; }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"smart cd: other hosts could not be asked: {ex.GetType().Name}");
+            return [];
+        }
+    }
+
+    private IReadOnlyList<ProjectEntry> LocalProjects()
+    {
+        try { return Projects?.Invoke() ?? []; }
+        catch (Exception ex) { ServerLog.Log($"smart cd: projects could not be listed: {ex.GetType().Name}"); return []; }
+    }
+
+    /// <summary>
+    /// What THIS host's records say <paramref name="words"/> could mean, for a <c>cd</c> typed on another host
+    /// (<c>smartcd.lookup</c>): its projects whose name or checkouts match — each existing checkout with this host's
+    /// score for it — and its frecency matches. Nothing when the smart cd is off here.
+    /// </summary>
+    internal async Task<object> LookupForOtherHostAsync(IReadOnlyList<string> words, CancellationToken ct)
+    {
+        if (!Enabled || words.Count == 0) return new { projects = Array.Empty<object>(), places = Array.Empty<object>() };
+        var matches = await CandidatesAsync(words, null, SmartCdResolver.MaxChoices, ct).ConfigureAwait(false);
+        var lowered = words.Select(w => w.ToLowerInvariant()).ToArray();
+        var projects = LocalProjects()
+            .Where(p => lowered.All(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase))
+                || p.Checkouts.Any(c => FrecencyStore.Matches(c.Root, lowered)))
+            .Take(SmartCdRpcHandler.MaxProjects)
+            .Select(p => new
+            {
+                name = p.Name,
+                key = p.Key,
+                roots = p.Checkouts.Where(c => _directoryExists(c.Root)).Take(ProjectRegistry.MaxCheckouts).Select(c => new
+                {
+                    path = c.Root,
+                    score = matches.FirstOrDefault(m => FrecencyStore.PathComparer.Equals(m.Path, c.Root))?.Score ?? _store.ScoreOfPath(c.Root),
+                    lastActive = c.LastActive,
+                }).ToList(),
+            })
+            .Where(p => p.roots.Count > 0)
+            .ToList();
+        return new { projects, places = matches.Select(m => new { path = m.Path, score = m.Score }).ToList() };
     }
 
     private async Task DrainAsync()

@@ -195,6 +195,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 case "provenance.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformProvenanceForwardAsync(host, bridge, p.Clone());
                     break;
+                case "smartcd.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _ = PerformSmartCdForwardAsync(host, bridge, p.Clone());
+                    break;
                 case "fleet.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformFleetForwardAsync(host, bridge, p.Clone());
                     break;

@@ -7,9 +7,12 @@ namespace BeagleTerm.SessionServer.SmartCd;
 public sealed class SmartCdChoice
 {
     public required string Path { get; init; }
-    /// <summary>The host the directory is on; null for the session's own.</summary>
+    /// <summary>The host the directory is on, as the window's connection key; null for the session's own.</summary>
     public string? Host { get; init; }
     public string? HostLabel { get; init; }
+    /// <summary>The other host's transport kind and URI: what the window connects the console to.</summary>
+    public string? HostKind { get; init; }
+    public string? HostUri { get; init; }
     public required string Source { get; init; }
     public string? Project { get; init; }
     /// <summary>What the user is shown: the path with home as <c>~</c>, prefixed by the host when it is another one.</summary>
@@ -81,11 +84,13 @@ public sealed class SmartCdPowerShellService
     private SmartCdChoice ToChoice(SmartCdCandidate c) => new()
     {
         Path = c.Path,
-        Host = c.Host,
-        HostLabel = c.HostLabel,
+        Host = c.Host?.Key,
+        HostLabel = c.Host?.Label,
+        HostKind = c.Host?.Kind,
+        HostUri = c.Host?.Uri,
         Source = c.Source,
         Project = c.Project,
-        Label = c.IsLocal ? Display(c.Path) : $"{c.HostLabel ?? c.Host}:{c.Path}",
+        Label = c.Host is { } host ? $"{host.Label}:{c.Path}" : Display(c.Path),
         Detail = DetailOf(c),
     };
 
@@ -93,7 +98,7 @@ public sealed class SmartCdPowerShellService
     {
         var parts = new List<string>();
         if (c.Project is { } p) parts.Add($"project {p}");
-        if (!c.IsLocal) parts.Add($"on {c.HostLabel ?? c.Host}");
+        if (c.Host is { } host) parts.Add($"on {host.Label}");
         parts.Add(c.Source);
         if (c.Score > 0) parts.Add(c.Score.ToString("0.#", CultureInfo.InvariantCulture));
         return string.Join(" · ", parts);

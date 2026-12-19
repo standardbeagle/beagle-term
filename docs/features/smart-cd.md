@@ -25,12 +25,40 @@ The shell function passes only the words and the current directory. The daemon o
 2. **A project named exactly that word.** The project registry (`ProjectRegistry`) knows every checkout of a
    project: the main tree and each worktree. If there is one checkout, or one you visit clearly more than the rest
    (at least twice the score), `cd` goes there. If several are near-equal, `cd` shows the picker and does not guess.
-   An exact project name beats a fuzzy frecency match.
+   An exact project name beats a fuzzy frecency match. The projects are every host's the window reaches (see
+   *Other hosts*), each checkout scored by its own host's frecency.
 3. **The best frecency match on this host**, as `z` would pick it.
 4. **A project whose name or checkout path matches the words.** One match is gone to; several are offered.
-5. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
+5. **Another host's frecency match.** One clearly ahead is gone to; otherwise they are offered.
+6. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
 
 `zi` and `cd -i` always offer everything that matched, best first, up to nine.
+
+## Other hosts
+
+`cd agnt` typed on one host can land on another. For example, you are on a laptop and `agnt` is checked out at
+`~/work/core/agnt` on a build machine. The daemon cannot reach other hosts' daemons, but the window can. So
+the daemon hands its lookup to one window (`smartcd.forwardRequested {forwardId, words}`, through
+`WindowRequests`).
+
+1. The window asks every other host it holds a live bridge to (`smartcd.lookup`) at the same time, with a
+   3-second budget. A host that is slow or refuses is left out.
+2. Each host answers with its matching projects and the existing checkouts of each, with its own score for
+   them, plus its frecency matches.
+3. The window labels each answer with how its console reaches that host (connection key, kind, URI, label) and
+   answers `smartcd.forwardResult`.
+4. The asking daemon decides over its own records and those (`SmartCdResolver`).
+
+When the winner is on another host, the shell function cannot go there itself. It writes a
+`BeagleTerm.SmartCdJump` row instead. The page shows that row as one line, `→ devbox:/home/me/work/core/agnt`,
+and hands the jump to the console that owns the process (`smart-cd-jumps.ts`):
+
+- If the host is already one of the console's machines, the console targets it (`desktop:setConsoleTarget`).
+- Otherwise the console adds it, through the saved connection for that key when there is one
+  (`desktop:addMachineShell`). Adding it also targets it and connects it in the background.
+
+The console then runs `cd <path>` there. If the machine is still connecting, the command waits for it, like any
+command for a connecting machine. With no window, `cd` only uses this host's records.
 
 ## The database: zoxide when installed, else BeagleTerm's own
 

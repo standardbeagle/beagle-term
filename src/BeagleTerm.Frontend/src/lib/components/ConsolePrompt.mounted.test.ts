@@ -128,7 +128,7 @@ describe('ConsolePrompt', () => {
       choices: [
         { label: '&1 ~/work/core/agnt', helpMessage: 'project agnt · frecency 12' },
         { label: '&2 ~/work/core/agnt-wt', helpMessage: 'project agnt · frecency 10' },
-        { label: '&3 hub:/home/u/agnt', helpMessage: 'project agnt · on hub' },
+        { label: '&3 devbox:/home/u/agnt', helpMessage: 'project agnt · on devbox' },
         { label: '&4 ~/old/agnt', helpMessage: 'frecency 1' }
       ],
       defaultChoices: [0]
@@ -138,9 +138,9 @@ describe('ConsolePrompt', () => {
     expect(list.getAttribute('role')).toBe('listbox');
     const rows = el.querySelectorAll<HTMLButtonElement>('[data-testid="console-prompt-choice"]');
     expect([...rows].map((r) => r.querySelector('.choice-label')?.textContent)).toEqual([
-      '1 ~/work/core/agnt', '2 ~/work/core/agnt-wt', '3 hub:/home/u/agnt', '4 ~/old/agnt'
+      '1 ~/work/core/agnt', '2 ~/work/core/agnt-wt', '3 devbox:/home/u/agnt', '4 ~/old/agnt'
     ]);
-    expect(rows[2].querySelector('.choice-help')?.textContent).toBe('project agnt · on hub');
+    expect(rows[2].querySelector('.choice-help')?.textContent).toBe('project agnt · on devbox');
     expect(document.activeElement).toBe(rows[0]);
     key(rows[0], 'ArrowDown');
     expect(document.activeElement).toBe(rows[1]);

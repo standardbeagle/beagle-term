@@ -22,6 +22,7 @@ import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
+import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
@@ -949,6 +950,16 @@ export function createExecutionActions(ctx: DesktopContext) {
    *
    * So `git status`, `cd ../other`, `git status` yields two panels, not one that changed meaning.
    */
+  /**
+   * A row as the block shows it. The smart cd's jump to another host (smart-cd-jumps.ts) is handed to the console that
+   * owns the process — which retargets it and runs the cd there — and shown as the one line saying where it went.
+   */
+  function rowOrJump(processId: string, data: ObjectData): TerminalOutput {
+    const jump = jumpOf(data);
+    if (!jump || !requestSmartCdJump(processId, data)) return { type: 'object', data };
+    return { type: 'text', block: { content: `\u2192 ${jump.display}`, stream: 'stdout', timestamp: new Date().toISOString() } };
+  }
+
   function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData): void {
     const kind = object.widget;
     if (!kind) return;
@@ -1302,9 +1313,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
-        bufferOutput(processId, payload.executionId, [
-          { type: 'object', data: payload.data }
-        ]);
+        bufferOutput(processId, payload.executionId, [rowOrJump(processId, payload.data)]);
         spawnWidgetPanel(payload.sessionId, processId, payload.data);
       })
     );
@@ -1321,7 +1330,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
         const rows = expandObjectsBatch(payload);
-        bufferOutput(processId, payload.executionId, rows.map((data) => ({ type: 'object' as const, data })));
+        bufferOutput(processId, payload.executionId, rows.map((data) => rowOrJump(processId, data)));
         for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
       })
     );

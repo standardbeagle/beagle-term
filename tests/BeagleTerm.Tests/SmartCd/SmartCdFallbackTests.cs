@@ -145,4 +145,28 @@ public sealed class SmartCdFallbackTests : IDisposable
         Assert.Equal("Invoke-BeagleCdAlias", output[0]);
         Assert.Equal(_host.PsBashModuleLoaded ? "Invoke-BashCd" : "Set-Location", output[1]);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CrossHost_ADirectoryOnAnotherHost_IsHandedToTheWindow_AndStaysPut(bool bash)
+    {
+        _engine.OtherHosts = (_, _) => Task.FromResult<IReadOnlyList<SmartCdRemoteHost>>([new SmartCdRemoteHost(
+            "me@devbox:22", "workspace", "workspace://me@devbox", "devbox",
+            [(new BeagleTerm.SessionServer.Projects.ProjectEntry("origin:x/remote-only", "git", "remote-only", null, null, null,
+                [new BeagleTerm.SessionServer.Projects.ProjectCheckout("/home/me/remote-only", null, null, false, false, DateTime.UtcNow)],
+                DateTime.UtcNow, DateTime.UtcNow, false), new Dictionary<string, double>())],
+            [])]);
+        await SetLocation(_base);
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+        var command = bash ? PowerShellHost.TranspileBashStatic("cd remote-only") ?? "cd remote-only" : "cd remote-only";
+        await _host.ExecuteAsync(command, _ => { }, objects.Add, errors.Add).WaitAsync(TestTimeouts.Hang);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var jump = Assert.Single(objects, o => o.TypeName == "BeagleTerm.SmartCdJump");
+        Assert.Equal("me@devbox:22", jump.Properties["Host"]?.ToString());
+        Assert.Equal("workspace", jump.Properties["HostKind"]?.ToString());
+        Assert.Equal("/home/me/remote-only", jump.Properties["Path"]?.ToString());
+        Assert.Equal(_base, Here());
+    }
 }

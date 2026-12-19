@@ -59,9 +59,23 @@ function Test-BeagleCdTarget {
     catch { return $true }
 }
 
-# Goes to a chosen directory with the mode's own cd, then says where it went.
+# Goes to a chosen directory with the mode's own cd, then says where it went. A directory on ANOTHER host cannot be
+# entered from this runspace: the jump is handed to the window as a BeagleTerm.SmartCdJump row, and the window
+# retargets its console to that host (connecting it if needed) and runs the cd there.
 function Enter-BeagleSmartCdTarget {
     param($Choice, [scriptblock]$Jump)
+    if ($Choice.Host) {
+        [PSCustomObject]@{
+            PSTypeName = 'BeagleTerm.SmartCdJump'
+            Host       = $Choice.Host
+            HostKind   = $Choice.HostKind
+            HostUri    = $Choice.HostUri
+            HostLabel  = $Choice.HostLabel
+            Path       = $Choice.Path
+            Label      = $Choice.Label
+        }
+        return
+    }
     $__bcdBefore = (Get-Location).Path
     $env:__BEAGLE_CD_DEST = $Choice.Path
     try { & $Jump }
