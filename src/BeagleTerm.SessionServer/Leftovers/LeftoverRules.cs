@@ -10,9 +10,14 @@ namespace BeagleTerm.SessionServer.Leftovers;
 /// <param name="StartTicks">Field 22 of <c>/proc/&lt;pid&gt;/stat</c>: with the pid, the process's identity.</param>
 /// <param name="Cgroup">The process's cgroup path (<c>0::/…</c>), or null.</param>
 /// <param name="Env">The listed markers the process's own environment carries.</param>
+/// <param name="Session">Field 6 of <c>stat</c>, the process's session id; 0 when unknown.</param>
+/// <param name="EnvReadable">
+/// False when the environment could not be read: another user's process, or one that made itself non-dumpable (codex
+/// does, so even its own user gets EACCES on <c>environ</c>). An empty <paramref name="Env"/> then proves nothing.
+/// </param>
 internal sealed record ProcFacts(
     int Pid, int ParentPid, uint Uid, ulong StartTicks, string Name, IReadOnlyList<string> Args,
-    string? Cgroup, IReadOnlyDictionary<string, string> Env)
+    string? Cgroup, IReadOnlyDictionary<string, string> Env, int Session = 0, bool EnvReadable = true)
 {
     public string? Get(string key) => Env.TryGetValue(key, out var v) && v.Length > 0 ? v : null;
 
@@ -44,6 +49,9 @@ internal sealed class LeftoverContext
 
     /// <summary>A process of the snapshot by pid, or null when it is gone.</summary>
     public required Func<int, ProcFacts?> Lookup { get; init; }
+
+    /// <summary>Verdicts already reached against this table: a parent is judged once however many children ask.</summary>
+    internal Dictionary<int, LeftoverVerdict> Judged { get; } = [];
 }
 
 internal enum LeftoverKind
@@ -62,7 +70,11 @@ internal enum LeftoverKind
 }
 
 /// <summary>One verdict, with the reason a person reads and the owner it names.</summary>
-internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string? Terminal = null, string? AgentSession = null)
+/// <param name="Root">
+/// For a leftover: the topmost leftover of its subtree (itself when its parent is not one). The watch reports, keeps
+/// and cleans up a subtree by its root, never per short-lived pid.
+/// </param>
+internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string? Terminal = null, string? AgentSession = null, int? Root = null)
 {
     public bool IsLeftover => Kind is LeftoverKind.Clear or LeftoverKind.Uncertain;
 }
@@ -91,6 +103,18 @@ internal sealed record LeftoverVerdict(LeftoverKind Kind, string Reason, string?
 /// things that exist to feed a reader, whose reader is gone. Anything else whose owner ended — a server, a build — might
 /// have been started to outlive it, so it is <see cref="LeftoverKind.Uncertain"/>: reported, reaped only by a person.
 /// </para>
+/// <para>
+/// <b>A process belongs to the parent that holds it.</b> The markers are inherited, so a long job an agent detached
+/// (<c>nohup</c>/<c>setsid codex exec …</c>, reparented to init) keeps the dead agent's <c>CLAUDE_PID</c>, and so does
+/// every helper that job spawns long after the agent ended. Judged by its own environment, each of those helpers read
+/// as "its agent has ended" — the hub's live <c>codex exec</c> jobs had their <c>codex-code-mode-host</c> children
+/// offered for Clean up once a minute, and cleaning up broke the jobs. So a leftover verdict is checked against the
+/// living parent: one that HOLDS the process (shares its session, or cannot be shown to be an adopter — codex is
+/// non-dumpable, so its environment is unreadable) and is not itself a leftover makes the process its live work. A
+/// parent that is a leftover makes the process part of that parent's subtree (<see cref="LeftoverVerdict.Root"/>).
+/// Only an ADOPTER — init, a subreaper, a process outside BeagleTerm's terminals in another session — leaves the process
+/// to be judged on its own, which is how an orphaned <c>tail -F</c> still reads as a follower.
+/// </para>
 /// </summary>
 internal static class LeftoverRules
 {
@@ -110,7 +134,55 @@ internal static class LeftoverRules
     private static readonly HashSet<string> Followers = new(StringComparer.Ordinal)
         { "tail", "ugrep", "grep", "rg", "sleep", "cat", "stdbuf", "tee" };
 
-    public static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx)
+    /// <summary>Init and the subreapers that adopt orphans: a process they hold was not started by them.</summary>
+    private static readonly HashSet<string> Adopters = new(StringComparer.Ordinal)
+        { "init", "systemd", "tini", "dumb-init", "docker-init", "catatonit", "s6-svscan", "runsvdir" };
+
+    private const int MaxDepth = 64;
+
+    public static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx) => Judge(p, ctx, 0);
+
+    private static LeftoverVerdict Judge(ProcFacts p, LeftoverContext ctx, int depth)
+    {
+        if (ctx.Judged.TryGetValue(p.Pid, out var known)) return known;
+        var own = JudgeOwn(p, ctx);
+        var verdict = own.IsLeftover ? ByParent(p, own, ctx, depth) : own;
+        ctx.Judged[p.Pid] = verdict;
+        return verdict;
+    }
+
+    /// <summary>
+    /// A leftover by its own markers, checked against the parent that holds it: that parent's live work when the parent
+    /// is not a leftover, part of the parent's subtree when it is, its own root when its parent only adopted it.
+    /// </summary>
+    private static LeftoverVerdict ByParent(ProcFacts p, LeftoverVerdict own, LeftoverContext ctx, int depth)
+    {
+        if (depth >= MaxDepth || p.ParentPid <= 1 || ctx.Lookup(p.ParentPid) is not { } parent || IsAdopter(parent, p))
+            return own with { Root = p.Pid };
+        var held = Judge(parent, ctx, depth + 1);
+        if (held.IsLeftover) return own with { Root = held.Root ?? parent.Pid };
+        return new(LeftoverKind.Live,
+            $"its parent (pid {parent.Pid} {Path.GetFileName(parent.Name)}) is running and is not a leftover: it is that process's work",
+            own.Terminal, own.AgentSession);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="parent"/> only adopted <paramref name="child"/> (init, a subreaper) rather than started it.
+    /// A parent in the child's session started it. A parent whose environment is readable and does not carry the
+    /// child's terminal marker (none, or another terminal's — a subreaper someone ran in another terminal) did not
+    /// start it: a child inherits its parent's environment, markers included. A parent
+    /// whose environment is unreadable cannot be shown to be an adopter, so it holds the child: the safe side, since
+    /// what it holds is then never ended.
+    /// </summary>
+    internal static bool IsAdopter(ProcFacts parent, ProcFacts child)
+    {
+        if (parent.Pid <= 1 || Adopters.Contains(Path.GetFileName(parent.Name))) return true;
+        if (parent.StartTicks > child.StartTicks) return true; // younger than the child: it can only have adopted it
+        if (parent.Session != 0 && parent.Session == child.Session) return false;
+        return parent.EnvReadable && !string.Equals(parent.Get(TerminalVar), child.Get(TerminalVar), StringComparison.Ordinal);
+    }
+
+    private static LeftoverVerdict JudgeOwn(ProcFacts p, LeftoverContext ctx)
     {
         if (p.Uid != ctx.Uid) return new(LeftoverKind.NotOurs, "another user's process");
         if (p.Get(TerminalVar) is not { } terminal) return new(LeftoverKind.NotOurs, "not started in a BeagleTerm terminal");

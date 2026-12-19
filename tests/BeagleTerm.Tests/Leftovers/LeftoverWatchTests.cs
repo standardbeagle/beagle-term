@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Leftovers;
+using BeagleTerm.SessionServer.Posts;
 using Microsoft.Extensions.Time.Testing;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -224,6 +225,166 @@ public class LeftoverWatchTests
         host.Add(Tail(200, "t1", agentPid: 5000));
         await watch.SweepAsync(CancellationToken.None);
         Assert.Equal(first + 1, host.Reads);
+    }
+
+    // ---- live detached work, subtrees, one notice ------------------------------------------------------------------
+
+    private static readonly Dictionary<string, string> DeadAgent = new()
+    {
+        ["BEAGLE_PROCESS_ID"] = "t1", ["BEAGLETERM_INSTANCE"] = "default", ["CLAUDE_PID"] = "3642362",
+    };
+
+    private static ProcFacts Proc(int pid, int ppid, string name, int session, ulong start, bool envReadable = true,
+        Dictionary<string, string>? env = null) =>
+        new(pid, ppid, 1000, start, name, [], null, env ?? DeadAgent, session, envReadable);
+
+    private static (LeftoverWatch Watch, FakeHost Host, FakeTimeProvider Time, PostStore Store) MakeWithNotices(
+        string? settingsPath = null, string? env = null)
+    {
+        var host = new FakeHost();
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero));
+        var store = new PostStore(null, time);
+        var watch = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default",
+            settingsPath: settingsPath, time: time, envMode: env) { Notices = new HostNotices(store, time, "box") };
+        return (watch, host, time, store);
+    }
+
+    private static List<Post> FoundNotices(PostStore store) =>
+        store.List(Post.HostProjectKey).Where(p => p.Key == HostNotices.LeftoversFoundKey && p.InQueue).ToList();
+
+    [Fact]
+    public async Task ALiveDetachedJob_SpawningHelpersAfterItsAgentEnded_IsNeitherReportedNorEnded()
+    {
+        // The hub's codex exec: detached, non-dumpable, reparented to init; its agent is gone. Its helpers come and go.
+        var (watch, host, time, store) = MakeWithNotices();
+        host.Add(Proc(1183588, 1, "codex", session: 1183581, start: 1000, envReadable: false, env: []));
+        for (var round = 0; round < 6; round++)
+        {
+            host.Table.Remove(2000 + round - 1);
+            host.Add(Proc(2000 + round, 1183588, "codex-code-mode-host", session: 1183581, start: 1100 + (ulong)round));
+            await watch.SweepAsync(CancellationToken.None);
+            time.Advance(LeftoverWatch.Interval);
+        }
+        await watch.ChooseAsync(HostNotices.ActReapLeftovers); // even a stray Clean up finds nothing of it to end
+        Assert.Empty(host.Signals);
+        Assert.Empty(watch.List());
+        Assert.Empty(FoundNotices(store));
+    }
+
+    [Fact]
+    public async Task ARealFollower_AdoptedBySystemd_IsStillEnded()
+    {
+        var (watch, host, time, store) = MakeWithNotices();
+        host.Add(Proc(1758, 1, "/usr/lib/systemd/systemd", session: 1758, start: 1, envReadable: false, env: []));
+        host.Add(Proc(70, 1758, "tail", session: 70, start: 60));
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace);
+        Assert.Equal(70, Assert.Single(await watch.SweepAsync(CancellationToken.None)).Pid);
+        Assert.Empty(FoundNotices(store));
+    }
+
+    [Fact]
+    public async Task AFollowerUnderALeftoverServer_IsNeverEndedBySweep()
+    {
+        var (watch, host, time, _) = MakeWithNotices();
+        host.Add(Proc(90, 1, "node", session: 90, start: 60));
+        host.Add(Proc(92, 90, "tail", session: 90, start: 62));
+        await watch.SweepAsync(CancellationToken.None);
+        time.Advance(LeftoverWatch.Grace * 5);
+        Assert.Empty(await watch.SweepAsync(CancellationToken.None));
+        Assert.Empty(host.Signals);
+        Assert.All(watch.List(), e => Assert.Equal(("uncertain", 90), (e.Kind, e.Root)));
+    }
+
+    [Fact]
+    public async Task OneNoticePerHost_PerSubtree_RaisedOnceAndUpdatedInPlace()
+    {
+        var (watch, host, time, store) = MakeWithNotices();
+        // A server an agent left, whose helpers churn under it every minute.
+        host.Add(Proc(90, 1, "node", session: 90, start: 60));
+        host.Add(Proc(91, 90, "node", session: 90, start: 61));
+        await watch.SweepAsync(CancellationToken.None);
+        var first = Assert.Single(FoundNotices(store));
+        Assert.Contains("1 leftover process on box", first.Title);
+        Assert.Contains("and 1 process under it", first.Body);
+        store.MarkRead([first.Id], null);
+
+        for (var round = 0; round < 5; round++)
+        {
+            host.Table.Remove(round == 0 ? 91 : 300 + round - 1);
+            host.Add(Proc(300 + round, 90, "node", session: 90, start: 100 + (ulong)round));
+            time.Advance(LeftoverWatch.Interval);
+            await watch.SweepAsync(CancellationToken.None);
+        }
+        var same = Assert.Single(FoundNotices(store));
+        Assert.Equal(first.Id, same.Id);
+        Assert.NotNull(same.ReadAt); // never re-raised for a helper of a root it already asked about
+
+        // A new root is a new question: the same notice, raised again, listing both.
+        host.Add(Proc(95, 1, "python3", session: 95, start: 200));
+        time.Advance(LeftoverWatch.Interval);
+        await watch.SweepAsync(CancellationToken.None);
+        var both = Assert.Single(FoundNotices(store));
+        Assert.Equal(first.Id, both.Id);
+        Assert.Null(both.ReadAt);
+        Assert.Contains("2 leftover processes on box", both.Title);
+        store.MarkRead([both.Id], null);
+
+        // A root that goes is taken out quietly.
+        host.Table.Remove(95);
+        time.Advance(LeftoverWatch.Interval);
+        await watch.SweepAsync(CancellationToken.None);
+        var fewer = Assert.Single(FoundNotices(store));
+        Assert.Contains("1 leftover process on box", fewer.Title);
+        Assert.NotNull(fewer.ReadAt);
+    }
+
+    [Fact]
+    public async Task Keep_CoversTheRootsFutureChildren_AndSurvivesARestart()
+    {
+        var dir = Directory.CreateTempSubdirectory("leftover-keep-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "leftovers.json");
+            var (watch, host, time, store) = MakeWithNotices(path);
+            host.Add(Proc(90, 1, "node", session: 90, start: 60));
+            await watch.SweepAsync(CancellationToken.None);
+            Assert.Single(FoundNotices(store));
+
+            await watch.ChooseAsync(HostNotices.ActKeepLeftovers);
+            Assert.Empty(FoundNotices(store));
+            host.Add(Proc(91, 90, "node", session: 90, start: 70));
+            time.Advance(LeftoverWatch.Interval);
+            await watch.SweepAsync(CancellationToken.None);
+            Assert.Empty(watch.List());
+            Assert.Empty(FoundNotices(store));
+
+            // A restarted server reads the kept root back, and the default mode is not pinned by having saved it.
+            for (var i = 0; i < 50 && !File.Exists(path); i++) await Task.Delay(20);
+            var again = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default",
+                settingsPath: path, time: time);
+            host.Add(Proc(92, 90, "node", session: 90, start: 80));
+            Assert.Empty(again.List());
+            Assert.DoesNotContain("\"mode\"", await File.ReadAllTextAsync(path));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task CleanUp_EndsOnlyWhatTheNoticeShowed()
+    {
+        var (watch, host, _, store) = MakeWithNotices();
+        host.Add(Proc(90, 1, "node", session: 90, start: 60));
+        host.Add(Proc(91, 90, "node", session: 90, start: 61));
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Single(FoundNotices(store));
+
+        // Appeared after the notice was raised: the person never saw it.
+        host.Add(Proc(95, 1, "python3", session: 95, start: 200));
+        await watch.ChooseAsync(HostNotices.ActReapLeftovers);
+
+        Assert.Equal([90, 91], host.Signals.Select(s => s.Pid).Order());
+        Assert.True(host.Table.ContainsKey(95));
     }
 
     [Fact]
