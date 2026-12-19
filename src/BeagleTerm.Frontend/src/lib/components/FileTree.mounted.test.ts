@@ -252,11 +252,44 @@ describe('FileTreeNode folder menu', () => {
     expect(document.querySelector('[data-testid="filetree-serve"]')).toBeNull();
   });
 
-  it('a file has no folder menu', async () => {
+  it('a page file offers Serve ▸ from its own menu, which lists the static server its host found', async () => {
+    const page: FileTreeEntry = { name: 'index.html', path: `${ROOT}/index.html`, kind: 'file', size: 10, mtime: '' };
+    serveStore.invalidate(SM, page.path);
+    serveAnswers.set(page.path, {
+      path: page.path, directory: ROOT, isDirectory: false, notes: [], commands: [],
+      static: { id: 'static', label: 'static', command: 'python3', args: ['-m', 'http.server', '8123'], display: 'python3 -m http.server 8123',
+        title: 'Static server', port: 8123, url: 'http://127.0.0.1:8123/index.html', running: null }
+    });
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: page, level: 0 });
+    await settle();
+    const row = host!.querySelector('.row') as HTMLButtonElement;
+    expect(row.disabled).toBe(false);
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    expect(document.querySelector('.context-menu[aria-label="File actions"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+    const serve = document.querySelector('[data-testid="filetree-serve"]') as HTMLButtonElement | null;
+    expect(serve?.textContent).toContain('Serve ▸');
+    serve!.click();
+    await settle();
+    expect(document.querySelector('.context-menu[aria-label="Serve"]')).not.toBeNull();
+  });
+
+  it('Enter on a focused file row opens its menu at the row (a file has no other action)', async () => {
     mountInto(FileTreeNode, { sessionManagerId: SM, entry: fileA, level: 0 });
     await settle();
-    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    const row = host!.querySelector('.row') as HTMLButtonElement;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    // A keyboard activation is a click with no pointer position.
+    row.click();
     await settle();
-    expect(document.querySelector('[data-testid="filetree-download-folder"]')).toBeNull();
+    const item = document.querySelector('[data-testid="filetree-download-file"]') as HTMLButtonElement | null;
+    expect(item?.textContent).toContain('Download file');
+    expect(document.querySelector('[data-testid="filetree-serve"]')).toBeNull();
+    item!.click();
+    await settle();
+    expect(sends('transfer:download')).toEqual([expect.objectContaining({ path: fileA.path, sessionManagerId: SM })]);
   });
 });

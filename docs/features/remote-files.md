@@ -32,14 +32,22 @@ as a panel beside the terminal instead. A video keeps playing while you type.
 - **Shift+click** (or middle-click) a file path a program printed. The file opens in a panel next to
   that terminal.
 - **Right-click** a file path and choose **Open in panel beside**, or **Open its folder in panel**.
-- In the viewer, choose **Open in panel** on a video, image, PDF or folder.
+- In the viewer, choose **Open in panel** on a video, image, PDF or folder. A video or audio
+  carries on from the moment it was at, still playing if it was playing.
 
 A folder panel lists the folder. Open a file in it (click it, or use its View action) and the file opens in a panel beside the
 folder. Each file you open from that folder replaces the one before it, so a folder of videos
-does not fill the screen with panels.
+does not fill the screen with panels. The folder remembers that panel after you reload the window,
+so the next file still opens in it.
 
 A panel is a pane like any terminal: you can resize it, dock it, move it to another desktop or close
 it. It stays open when you reload the window. It shows the file again from the same host.
+Splitting, unsplitting or docking a panel does not reload it: a PDF stays on its page, a video keeps
+playing and a folder keeps its scroll position. Moving it to another desktop opens it again there.
+
+If the terminal a viewer reads through reconnects (its host dropped, or the window reloaded), the
+viewer says it is waiting for that host, then reads the file again once the host is back. This is
+true of a panel and of the viewer over the desktop.
 
 A video or audio panel has a **Copy time** button. It copies the file name and the time now playing,
 for example `take1.mp4 @ 1:23`, so you can paste it into a comment to an agent.

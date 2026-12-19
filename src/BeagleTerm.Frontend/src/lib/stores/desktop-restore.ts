@@ -37,6 +37,7 @@ import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
 import { agentDetail } from './agent-detail.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
+import { viewerFolderLinks } from './viewer-folder-links';
 import { restoreResults } from '$lib/stores/restore-results.svelte';
 import { turnIndex, commandWorkKey, ptyWorkKey } from '$lib/stores/turn-index.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
@@ -812,6 +813,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       // The agent detail view's choices (carousel collapsed, terminals left un-stretched): a binding too.
       agentDetail.restore(d.id, attachments);
+
+      // Which panel each folder panel opens its files in: a binding over two viewer processes.
+      viewerFolderLinks.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
 
        // Editors carry a durable owner as well as the path and draft. They queue immediately;
        // the editor waits for that process's session instead of using whichever tab is focused.

@@ -102,8 +102,9 @@
     if (isDir && !expanded && isAncestorOrSelf(entry.path, request.path)) void toggle();
   });
 
-  // A folder's context menu (right-click, Shift+F10 or the Menu key on a focused row). "Serve ▸" opens the Serve
-  // submenu where this one was. (A file row is inert here — it has no menu; a page is served from a listing.)
+  // A row's context menu (right-click, Shift+F10 or the Menu key on a focused row), the same for a folder and a
+  // file: "Serve ▸" joins it once the host answers that the row can be served (a web-app folder, a page file — the
+  // host decides, the tree keeps no list of extensions) and opens the Serve submenu where this one was.
   let menu = $state<{ x: number; y: number } | null>(null);
   let serveAt = $state<{ x: number; y: number } | null>(null);
   const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
@@ -112,18 +113,31 @@
       ? [{ label: 'Serve ▸', title: 'Start a server for this in a new terminal', testId: 'filetree-serve', keepOpen: true,
           action: () => { serveAt = menu; menu = null; } }]
       : []),
-    { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
-      action: downloadFolder }
+    isDir
+      ? { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
+          action: downloadFolder }
+      : { label: 'Download file', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-file',
+          action: downloadFile }
   ]);
 
   function openMenu(e: MouseEvent) {
-    if (!isDir) return;
     e.preventDefault();
-    // Asked as the menu opens; "Serve ▸" joins it once the host answers that the folder can be served.
+    // Asked as the menu opens; "Serve ▸" joins it once the host answers that the row can be served.
     void serveStore.ensure(sessionManagerId, entry.path);
     const rect = rowEl?.getBoundingClientRect();
     // A keyboard-raised contextmenu has no pointer position: open it at the row.
     menu = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
+  }
+
+  /** A row's click or Enter: a folder opens or closes; a file has no other action, so its menu opens at the row. */
+  function activate(e: MouseEvent) {
+    if (isDir) { void toggle(); return; }
+    openMenu(e);
+  }
+
+  function downloadFile() {
+    menu = null;
+    void transferStore.run('transfer:download', { path: entry.path, sessionManagerId });
   }
 
   function downloadFolder() {
@@ -149,7 +163,8 @@
 </script>
 
 <div class="node" style="padding-left: {level * 14}px">
-  <button class="row" class:dir={isDir} class:revealed onclick={toggle} disabled={!isDir && !revealed} type="button"
+  <button class="row" class:dir={isDir} class:revealed onclick={activate} type="button"
+    aria-haspopup={isDir ? undefined : 'menu'}
     bind:this={rowEl} data-path={entry.path} data-testid="filetree-row" oncontextmenu={openMenu}>
     {#if isDir}
       <span class="twisty" class:open={expanded}>▶</span>
@@ -163,7 +178,7 @@
 </div>
 
 {#if menu}
-  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label="Folder actions" onClose={() => (menu = null)} />
+  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
 {/if}
 {#if serveAt}
   <!-- The tree is the window's, not a desktop's: the terminal goes on the active desktop, beside what is in front. -->
@@ -211,14 +226,6 @@
     font-family: inherit;
     text-align: left;
     cursor: pointer;
-  }
-
-  .row.dir {
-    cursor: pointer;
-  }
-
-  .row:not(.dir) {
-    cursor: default;
   }
 
   .row:hover {

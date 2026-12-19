@@ -149,3 +149,55 @@ describe('a restored viewer panel rebinds to its owner\'s live session', () => {
     expect(mockSend.mock.calls.some((c) => c[0] === 'filetree:stat')).toBe(false);
   });
 });
+
+/**
+ * The modal overlay is drawn through the same body, so it rebinds by the same rule while it is open:
+ * it used to resolve its session once and keep reading through an id a reconnect had retired.
+ */
+describe('the viewer overlay rebinds while it is open', () => {
+  function mountOverlay(processes: { id: string; type: 'powershell'; name: string; sessionManagerId?: string }[]) {
+    const onClose = vi.fn();
+    const props = $state({ process: { ...viewer, id: 'viewer:d1' }, processes, lookup, onClose, overlay: true, cache: null, binding: 3, onPanel: vi.fn() });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(ViewerPanelBody, { target: host, props }) as Record<string, unknown>;
+    return { el: host, props, onClose };
+  }
+
+  it('is drawn as the overlay (not a panel), and asks again through the owner\'s new session after a reconnect', async () => {
+    live.managers = { 'wsl-sm-2': 'connected' };
+    const { el, props } = mountOverlay([{ id: 'ps', type: 'powershell', name: 'PowerShell', sessionManagerId: 'wsl-sm-2' }]);
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-panel"]')).toBeNull();
+    expect(viewOpens()).toHaveLength(1);
+    expect(viewOpens()[0].sessionId).toBe('wsl-sm-2');
+
+    live.managers = { 'wsl-sm-2': 'reconnecting' };
+    flushSync();
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-waiting"]')?.textContent).toContain('Waiting for Ubuntu');
+
+    live.managers = { 'wsl-sm-3': 'connected' };
+    props.processes = [{ id: 'ps', type: 'powershell', name: 'PowerShell', sessionManagerId: 'wsl-sm-3' }];
+    flushSync();
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-waiting"]')).toBeNull();
+    expect(viewOpens()).toHaveLength(2);
+    expect(viewOpens()[1]).toMatchObject({ path: viewer.command, sessionId: 'wsl-sm-3' });
+  });
+
+  it('while it waits it still offers Close, since it covers the terminal', async () => {
+    const { el, onClose } = mountOverlay([{ id: 'ps', type: 'powershell', name: 'PowerShell', sessionManagerId: 'dead' }]);
+    await settle();
+    const close = el.querySelector('[data-testid="viewer-waiting"] button') as HTMLButtonElement;
+    expect(close?.textContent).toBe('Close');
+    close.click();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a panel waiting offers no Close of its own (its pane controls close it)', async () => {
+    const { el } = mountPanel([{ id: 'ps', type: 'powershell', name: 'PowerShell', sessionManagerId: 'dead' }]);
+    await settle();
+    expect(el.querySelector('[data-testid="viewer-waiting"] button')).toBeNull();
+  });
+});

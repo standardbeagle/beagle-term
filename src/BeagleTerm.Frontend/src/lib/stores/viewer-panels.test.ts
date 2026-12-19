@@ -3,8 +3,11 @@ import { describe, it, expect, vi } from 'vitest';
 // The real stores are not needed: the panels speak to the layout through the host they are given.
 vi.mock('./desktop.svelte', () => ({ desktopStore: {} }));
 vi.mock('./dock.svelte', () => ({ dockStore: {} }));
+vi.mock('./messages', () => ({ send: vi.fn(), on: () => () => {}, onConnectionChange: () => () => {}, discardQueued: () => {} }));
+vi.mock('./layout-commands', () => ({ sendLayoutCommand: vi.fn() }));
 
 import { createViewerPanels, viewerPanelName, type ViewerPanelHost } from './viewer-panels';
+import { createViewerFolderLinks, FOLDER_FILE_KIND, type FolderLinkWriter } from './viewer-folder-links';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 function setup() {
@@ -30,7 +33,9 @@ function setup() {
     }),
     reveal: vi.fn()
   };
-  return { host, processes, panels: createViewerPanels(host) };
+  const writer: FolderLinkWriter = { record: vi.fn(), forget: vi.fn() };
+  const links = createViewerFolderLinks(writer);
+  return { host, processes, writer, links, panels: createViewerPanels(host, links) };
 }
 
 describe('viewer panels', () => {
@@ -92,6 +97,41 @@ describe('viewer panels', () => {
     processes.splice(processes.findIndex((p) => p.id === first), 1);
     expect(panels.openFromFolder('d1', folder, '/srv/clips/take2.mp4')).not.toBe(first);
     expect(host.add).toHaveBeenCalledTimes(3);
+  });
+
+  it('records which panel a folder opens its files in, once per change', () => {
+    const { panels, writer } = setup();
+    const folder = panels.open('d1', '/srv/clips', { owner: 'term' })!;
+    const file = panels.openFromFolder('d1', folder, '/srv/clips/take1.mp4')!;
+    panels.openFromFolder('d1', folder, '/srv/clips/take2.mp4');
+    expect(writer.record).toHaveBeenCalledTimes(1);
+    expect(writer.record).toHaveBeenCalledWith('d1', folder, file);
+  });
+
+  it('after a reload a folder panel still opens the next file in the panel it opened the last one in', () => {
+    // The panels come back from the layout; the link comes back from the folder panel's attachment.
+    const { host, panels, processes, links } = setup();
+    processes.push(
+      { id: 'folder', type: 'viewer', name: 'clips', command: '/srv/clips', state: 'running', startedAt: '', viewerOwnerProcessId: 'term' } as DesktopProcess,
+      { id: 'file', type: 'viewer', name: 'take1.mp4', command: '/srv/clips/take1.mp4', state: 'running', startedAt: '', viewerOwnerProcessId: 'term' } as DesktopProcess
+    );
+    links.restore('d1', [{ kind: FOLDER_FILE_KIND, payload: { folder: 'folder', file: 'file' } }], processes);
+    expect(panels.openFromFolder('d1', 'folder', '/srv/clips/take2.mp4')).toBe('file');
+    expect(host.add).not.toHaveBeenCalled();
+    expect(processes.find((p) => p.id === 'file')?.command).toBe('/srv/clips/take2.mp4');
+  });
+
+  it('a recorded link whose file panel did not come back is forgotten, and the next file opens a panel afresh', () => {
+    const { host, panels, processes, links, writer } = setup();
+    processes.push({ id: 'folder', type: 'viewer', name: 'clips', command: '/srv/clips', state: 'running', startedAt: '', viewerOwnerProcessId: 'term' } as DesktopProcess);
+    links.restore('d1', [
+      { kind: FOLDER_FILE_KIND, payload: { folder: 'folder', file: 'closed-panel' } },
+      { kind: 'viewer', payload: { path: '/x' } }
+    ], processes);
+    expect(writer.forget).toHaveBeenCalledWith('folder');
+    expect(writer.forget).toHaveBeenCalledTimes(1);
+    expect(panels.openFromFolder('d1', 'folder', '/srv/clips/take2.mp4')).toBe('viewer-1');
+    expect(host.add).toHaveBeenCalledTimes(1);
   });
 
   it('pins a panel to the path the host resolved', () => {

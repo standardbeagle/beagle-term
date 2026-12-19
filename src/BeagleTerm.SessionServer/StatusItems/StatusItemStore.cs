@@ -126,8 +126,20 @@ internal sealed class StatusItemStore
         bool changed;
         lock (_gate)
         {
-            changed = !_items.TryGetValue(item.Id, out var prior) || !prior.ShowsSameAs(item);
+            changed = !_items.TryGetValue(item.Id, out var prior) || !prior.ShowsSameAs(item) || prior.Order != item.Order;
             _items[item.Id] = item;
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>Gives a configured item a new place (the user reordered the commands); nothing else about it changes.</summary>
+    public void MoveConfigured(string id, long order)
+    {
+        bool changed;
+        lock (_gate)
+        {
+            changed = _items.TryGetValue(id, out var prior) && prior.Order != order;
+            if (changed) _items[id] = prior! with { Order = order };
         }
         if (changed) Changed?.Invoke();
     }

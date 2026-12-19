@@ -57,6 +57,11 @@ The list is stored in the settings the app already keeps (the `ui:pref` key `sta
 there after a reload. A configured item's id stays the same when you edit it, so an edit replaces the item where it
 is on the bar.
 
+The bar shows configured items in the order of the list. To change it, drag a command by its handle, or use its
+**↑** / **↓** buttons (or Alt+↑ / Alt+↓ while focus is anywhere in its row). The new order is saved with the list. The
+host takes each item's place from the list it is sent, so reordering moves the items without running any command
+again.
+
 The host's session server runs the command:
 
 - **No shell profile.** The command runs with `/bin/sh -c`, or `cmd.exe /d /s /c` on Windows. Stdin is closed, the

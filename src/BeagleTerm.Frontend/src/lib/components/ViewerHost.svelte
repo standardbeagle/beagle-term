@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
-   * The pane a `viewer` desktop process shows: an empty element offered to the process's viewer,
-   * which OverlayStack moves in while this is mounted — the AgentHost pattern, through the same host
-   * registry (agent-processes.svelte.ts). The viewer stays mounted in OverlayStack, so a split, an
-   * unsplit or a dock does not restart a video or re-read a folder.
+   * The pane a `viewer` desktop process shows: an empty element registered in the host registry
+   * (agent-processes.svelte.ts), whose box OverlayStack lays the process's viewer over — the
+   * BrowserHost pattern. The viewer stays mounted in OverlayStack and is never moved into this
+   * element, so a split, an unsplit or a dock does not restart a video, re-read a folder, or reload
+   * a PDF (an iframe reloads when it is moved in the DOM).
    */
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
 

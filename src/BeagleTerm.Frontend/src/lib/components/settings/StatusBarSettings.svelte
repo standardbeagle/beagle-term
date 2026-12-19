@@ -87,6 +87,14 @@
     return statusCommands.save(list) ? null : 'The list is too long to save.';
   }
 
+  /** The bar shows them in this order (each host's daemon takes its place from the list), so the user sets it. */
+  async function reorder(from: number, to: number): Promise<string | null> {
+    const list = [...commands];
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    return statusCommands.save(list) ? null : 'Could not save the new order.';
+  }
+
   async function remove(item: StatusCommandSetting): Promise<string | null> {
     return statusCommands.save(commands.filter((c) => c !== item)) ? null : 'Could not save the list.';
   }
@@ -154,7 +162,7 @@
 {/snippet}
 
 <SettingGroup title="Status-bar commands"
-  description="Each runs on its host's session server and shows the last line it printed. A failed run shows in the warning colour, with its error output in the tooltip. Click an item to run it again.">
+  description="Each runs on its host's session server and shows the last line it printed. A failed run shows in the warning colour, with its error output in the tooltip. Click an item to run it again. The bar shows them in this order: drag a command, or use its arrows, to move it.">
   <CollectionEditor
     items={commands}
     getKey={(c) => c.id}
@@ -167,6 +175,7 @@
     {validate}
     {save}
     {remove}
+    {reorder}
     removeWarning={() => 'Its item leaves the status bar.'}
     row={commandRow}
     editor={commandEditor}

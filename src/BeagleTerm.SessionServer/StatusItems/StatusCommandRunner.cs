@@ -41,7 +41,8 @@ internal sealed class StatusCommandRunner : IDisposable
     private sealed class Entry(StatusCommandSpec spec, long order)
     {
         public StatusCommandSpec Spec { get; } = spec;
-        public long Order { get; } = order;
+        /// <summary>Its place among the configured items: its index in the list the last window configured.</summary>
+        public long Order { get; set; } = order;
         public HashSet<string> Holders { get; } = new(StringComparer.Ordinal);
         public CancellationTokenSource Cts { get; } = new();
         public int Running;
@@ -52,7 +53,6 @@ internal sealed class StatusCommandRunner : IDisposable
     private readonly StatusItemStore _store;
     private readonly TimeProvider _time;
     private readonly Func<StatusCommandSpec, CancellationToken, Task<StatusCommandResult>> _run;
-    private long _order;
     private bool _disposed;
 
     public StatusCommandRunner(StatusItemStore store, TimeProvider? time = null,
@@ -71,12 +71,15 @@ internal sealed class StatusCommandRunner : IDisposable
 
     /// <summary>
     /// <paramref name="clientId"/>'s configured commands are now exactly <paramref name="specs"/>: new ones start, changed ones
-    /// restart, and ones it no longer lists stop unless another window still holds them.
+    /// restart, and ones it no longer lists stop unless another window still holds them. The list's order is the bar's:
+    /// each command takes its index as its place, so reordering them in Settings reorders the items without rerunning
+    /// anything.
     /// </summary>
     public void Configure(string clientId, IReadOnlyList<StatusCommandSpec> specs)
     {
         var start = new List<Entry>();
         var stop = new List<(Entry Entry, bool RemoveItem)>();
+        var moved = new List<Entry>();
         lock (_gate)
         {
             if (_disposed) return;
@@ -87,15 +90,21 @@ internal sealed class StatusCommandRunner : IDisposable
                 _entries.Remove(id);
                 stop.Add((entry, true));
             }
-            foreach (var spec in specs)
+            for (var place = 0; place < specs.Count; place++)
             {
+                var spec = specs[place];
                 if (_entries.TryGetValue(spec.Id, out var existing) && existing.Spec == spec)
                 {
                     existing.Holders.Add(clientId);
+                    if (existing.Order != place)
+                    {
+                        existing.Order = place;
+                        moved.Add(existing);
+                    }
                     continue;
                 }
-                // New, or edited: an edit replaces it for every window holding it (one user's settings), in its place.
-                var entry = new Entry(spec, existing?.Order ?? ++_order);
+                // New, or edited: an edit replaces it for every window holding it (one user's settings), at its index.
+                var entry = new Entry(spec, place);
                 if (existing is not null)
                 {
                     foreach (var h in existing.Holders) entry.Holders.Add(h);
@@ -108,6 +117,7 @@ internal sealed class StatusCommandRunner : IDisposable
         }
         foreach (var (e, remove) in stop) Stop(e, remove);
         foreach (var e in start) Start(e);
+        foreach (var e in moved) _store.MoveConfigured(StatusItemStore.ConfiguredId(e.Spec.Id), e.Order);
     }
 
     /// <summary>A window left: what only it configured stops, and its item goes.</summary>
