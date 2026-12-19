@@ -1969,6 +1969,19 @@ import type { Execution } from '$lib/types';
       if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
+  // With the console in front the live strip replaces the main pane's shelf (docs/features/cli.md, Decision 3). The
+  // shelf is unmounted then without telling its last height, and what it took would stay in `--shelf-took`: the
+  // full-pane agent card was drawn that much taller than its pane, so no scroll could bring its bottom into view.
+  // Its height is forgotten when the strip takes over (the strip does not change with scrolling, so it takes nothing).
+  $effect(() => {
+    if (!cliInFront || splitActive) return;
+    untrack(() => {
+      shelfHeight[MAIN] = 0;
+      shelfAtEnd[MAIN] = 0;
+      if (shelfTook[MAIN]) shelfTook[MAIN] = 0;
+    });
+  });
+
   // The shelf runs only while this terminal is on screen. A background desktop is mounted with
   // `display: none` and a covered terminal is `visibility: hidden`: listing their blocks would poll
   // previews and hold the clock for stubs nobody can see, and Ctrl+Alt+L would scroll a terminal

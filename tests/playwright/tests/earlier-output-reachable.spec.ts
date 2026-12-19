@@ -184,6 +184,18 @@ test.describe('output above a terminal stays reachable', () => {
     await page.keyboard.press('PageUp');
     await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop), { message: 'PageUp does not scroll the pane' }).toBeLessThan(top - 100);
 
+    // PageUp scrolls smoothly: the poll above returns as soon as it has moved, while the browser is still animating it.
+    // A wheel sent then is lost to the animation, which ends ~190 px further up. (Main passed only because its live
+    // shelf, losing the agent's stub as the wheel brought it into view, re-pinned the pane to the end.) Wait for it to
+    // settle, as a person between two gestures does, then wheel back down.
+    let last = -1;
+    await expect.poll(async () => {
+      const now = await scroller(page).evaluate((el) => el.scrollTop);
+      const settled = now === last;
+      last = now;
+      return settled;
+    }, { intervals: [100, 100, 150, 200, 250] }).toBe(true);
+
     // The keyboard alone, from inside the terminal: out of it, into the history, up.
     await wheelOver(page, scroller(page), 20_000);
     await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
