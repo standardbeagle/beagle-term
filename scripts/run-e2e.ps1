@@ -493,7 +493,9 @@ function Reset-DistroDaemonData([string]$RunId) {
     $distro = $env:BEAGLE_E2E_WSL_DISTRO
     if (-not $distro -or $distro -eq 'default') { return }
     $keep = if ($env:BEAGLE_E2E_DISTRO_DATA_KEEP) { [int]$env:BEAGLE_E2E_DISTRO_DATA_KEEP } else { 5 }
-    # One line: a script piped to wsl.exe from PowerShell arrives with CRLF line ends.
+    # Sent base64-encoded through --exec: `wsl.exe -- <args>` runs them through the distro's login shell, which
+    # re-parsed this script's quotes and $ before sh saw them (`mkdir: cannot create directory ''`), and a script
+    # piped to wsl.exe from PowerShell arrives with CRLF line ends.
     $sh = 'set -e; root="$HOME/.local/share/bt-e2e-runs"; dir="$root/' + $RunId + '"; ' +
         'conf="$HOME/.config/beagleterm/paths.conf"; mkdir -p "$dir" "$(dirname "$conf")"; ' +
         '{ grep -v "^[[:space:]]*data[[:space:]]*=" "$conf" 2>/dev/null || true; printf "data = %s
@@ -501,7 +503,8 @@ function Reset-DistroDaemonData([string]$RunId) {
         "pkill -f '[.]beagle-term-e2e[^/]*/workspace-server --daemon' 2>/dev/null || true; " +
         "pkill -f '[.]beagle-term-e2e[^/]*/BeagleTerm[.]SessionServer[.]dll --daemon' 2>/dev/null || true; " +
         'ls -1dt "$root"/*/ 2>/dev/null | tail -n +' + ($keep + 1) + ' | while read -r old; do rm -rf "$old"; done; echo "$dir"'
-    $out = (& wsl.exe -d $distro -- sh -c $sh 2>&1 | Out-String).Trim()
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sh))
+    $out = (& wsl.exe -d $distro --exec sh -c "echo $b64 | base64 -d | sh" 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -eq 0) {
         Write-Host "[e2e] the '$distro' daemon's data for this run: $out (paths.conf data; older runs kept: $keep)" -ForegroundColor DarkGray
     } else {
