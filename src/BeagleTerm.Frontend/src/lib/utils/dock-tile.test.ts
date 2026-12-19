@@ -102,3 +102,11 @@ describe('dockOrb (Decision 8: the dock speaks the same shapes)', () => {
     expect(orbSaysStatus('suspended')).toBe(false);
   });
 });
+
+describe('dockOrb — background work behind a finished turn', () => {
+  it('is the calm orb, as on the rail, and never the live-turn spinner', () => {
+    expect(dockOrb({ state: 'working', exited: false, agent: true, background: true })).toBe('running');
+    expect(dockOrb({ state: 'working', exited: false, agent: true })).toBe('working');
+    expect(dockOrb({ state: 'needs-input', exited: false, agent: true, background: true })).toBe('needs');
+  });
+});

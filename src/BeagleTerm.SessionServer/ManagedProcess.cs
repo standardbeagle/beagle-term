@@ -860,6 +860,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _turnOverSinceReport = false;
             if (tasks is not null)
             {
+                AnnounceReportedSubagentsLocked(tasks);
                 var states = tasks.Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, !ActivityClassifier.IsEndedStatus(t.Status))).ToList();
                 _runningTaskIds = states.Where(t => t.Running && t.Id is not null).Select(t => t.Id!).ToHashSet(StringComparer.Ordinal);
                 if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(states, apps))
@@ -883,6 +884,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var closed = false;
         lock (_activityLock)
         {
+            AnnounceReportedSubagentsLocked(tasks);
             var ended = tasks.Where(t => t.Id is not null && ActivityClassifier.IsEndedStatus(t.Status))
                 .Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, false)).ToList();
             if (ended.Count == 0) return;
@@ -896,6 +898,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
         }
         if (closed) NudgeActivity();
+    }
+
+    /// <summary>
+    /// A subagent the agent's own report lists (its <c>background_tasks</c>, running or ended) is a subagent, whether or not
+    /// this daemon saw its SubagentStart: its tool calls are not the terminal's turn. The hook may predate the plugin, or
+    /// the SubagentStart a previous daemon heard before a live upgrade. Under <c>_activityLock</c>.
+    /// </summary>
+    private void AnnounceReportedSubagentsLocked(IReadOnlyList<ActivityClassifier.ReportedTask> tasks)
+    {
+        foreach (var t in tasks)
+            if (t.Id is { Length: > 0 } id && ActivityClassifier.IsSubagentTask(t.Type)) _work.Announce(id);
     }
 
     // The ids of the tasks the agent's last background report said still run: the records it opened for them are
@@ -2458,6 +2471,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 LastHookAt = _work.LastHeardAt,
                 TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
                 SessionEndedAt = _sessionEndedAt,
+                Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -2477,7 +2491,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
                 _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired);
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
-                state.LastHookAt, state.TurnEndedAt);
+                state.LastHookAt, state.TurnEndedAt, state.Announced);
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
             if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
             _hasReportedBackground = state.HasReportedBackground;

@@ -137,6 +137,11 @@ internal static class ActivityClassifier
     /// <summary>Whether a reported task's status says it is over (<see cref="EndedStatuses"/>).</summary>
     internal static bool IsEndedStatus(string? status) => status is { Length: > 0 } s && EndedStatuses.Contains(s.Trim());
 
+    /// <summary>Whether a reported task's type is a subagent's (Claude Code's <c>subagent</c>, and older spellings): its id is
+    /// the agent_id that subagent's own hooks carry.</summary>
+    internal static bool IsSubagentTask(string? type) =>
+        (type ?? "").Trim().ToLowerInvariant() is "subagent" or "agent" or "local_agent";
+
     /// <summary>The most tasks one report is read for; the rest are counted as other.</summary>
     internal const int MaxReportedTasks = 256;
 
@@ -164,16 +169,18 @@ internal static class ActivityClassifier
         foreach (var t in tasks)
         {
             if (IsEndedStatus(t.Status)) continue;
+            if (IsSubagentTask(t.Type))
+            {
+                agents++;
+                if (listed.Count < MaxSubagents)
+                    listed.Add(new Subagent(
+                        OscSignals.Clean(t.AgentType, 64) is { Length: > 0 } kind ? kind : "subagent",
+                        OscSignals.Clean(t.Description, OscSignals.MaxTextChars) is { Length: > 0 } d ? d : null,
+                        null));
+                continue;
+            }
             switch ((t.Type ?? "").Trim().ToLowerInvariant())
             {
-                case "subagent" or "agent" or "local_agent":
-                    agents++;
-                    if (listed.Count < MaxSubagents)
-                        listed.Add(new Subagent(
-                            OscSignals.Clean(t.AgentType, 64) is { Length: > 0 } kind ? kind : "subagent",
-                            OscSignals.Clean(t.Description, OscSignals.MaxTextChars) is { Length: > 0 } d ? d : null,
-                            null));
-                    break;
                 case "shell" or "bash" or "local_bash":
                     shells++;
                     break;

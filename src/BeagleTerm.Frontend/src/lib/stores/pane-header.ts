@@ -12,7 +12,7 @@
 import type { DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { AgentChatSlot } from './desktop-overlay.svelte';
-import { terminalPlace, type PlaceView } from './process-identity';
+import { processInBackground, terminalPlace, type PlaceView } from './process-identity';
 import { processConnectionKey } from './connection.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
@@ -59,7 +59,7 @@ export function paneHeaderFacts(f: {
   // The console wrapper has its own template, whose default shows no place (its prompt line does); an agent chat or a
   // tile's pane is a terminal's own identity. Either way the pane's place is its OWN process's, never a terminal's.
   const shell = p.type === 'powershell';
-  const state = paneTileState(f.state, p.type === 'agent' || !!f.fronted ? 'agent' : 'shell');
+  const state = paneTileState(f.state, p.type === 'agent' || !!f.fronted ? 'agent' : 'shell', processInBackground(p));
   const host = hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
   const machine = machineLabel({ host, hostTitle: hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
   const known = place.source ? place : null;
