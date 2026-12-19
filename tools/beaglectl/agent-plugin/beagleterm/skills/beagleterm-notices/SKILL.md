@@ -259,6 +259,7 @@ A notice is a promise like a status record: the user acts on what it says. Keep 
     beaglectl notice list                      # this project: when, kind, title, from, read/unread
     beaglectl notice list --all --unread --json
     beaglectl notice withdraw --key build      # or --id; only your own notices
+                                               # --key finds it in this project or the host's queue
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a
