@@ -122,7 +122,12 @@ test('rail rows do not move while their place, project and activity load', async
     await expandAll(page);
     const rows = desktopSidebar(page).locator('[role="treeitem"]');
     const shellRows = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"][data-kind="terminal"]');
-    await expect.poll(() => shellRows.count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(SHELLS);
+    await expect.poll(() => shellRows.count(), { timeout: 30_000, message: 'the second window never listed the shells' })
+      .toBeGreaterThanOrEqual(SHELLS)
+      .catch(async (e) => {
+        console.log(`[rail-stability] second window rail: ${JSON.stringify(await railRowTexts(page))}; held ${held.length} frames`);
+        throw e;
+      });
     // First paint is done when the rail has stopped adding rows.
     let last = -1;
     await expect.poll(async () => { const n = await rows.count(); const same = n === last; last = n; return same; },
