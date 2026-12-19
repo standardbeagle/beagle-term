@@ -482,22 +482,25 @@ export interface NodeAggregate {
   /** Working but gone quiet (the daemon's `quiet` fact on the node): counted here, not under `working`. */
   quiet: number;
   failed: number;
+  /** Lost with a daemon that went away (`lost`): its own word, never "failed" — nothing it ran failed. */
+  lost: number;
   disconnected: number;
   unverified: number;
 }
 
 export const EMPTY_AGGREGATE: NodeAggregate = Object.freeze({
-  total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0
+  total: 0, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0
 });
 
 export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
   if (nodes.length === 0) return EMPTY_AGGREGATE;
-  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 };
+  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 };
   for (const n of nodes) {
     if (n.status === 'needs') a.needs++;
     else if (n.status === 'working' && n.quiet) a.quiet++;
     else if (n.status === 'working') a.working++;
-    else if (n.status === 'failed' || n.status === 'lost') a.failed++;
+    else if (n.status === 'failed') a.failed++;
+    else if (n.status === 'lost') a.lost++;
     else if (n.status === 'disconnected') a.disconnected++;
     else if (n.status === 'unverified') a.unverified++;
   }
@@ -506,7 +509,7 @@ export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
 
 export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
   return a.total === b.total && a.needs === b.needs && a.working === b.working && a.quiet === b.quiet
-    && a.failed === b.failed && a.disconnected === b.disconnected && a.unverified === b.unverified;
+    && a.failed === b.failed && a.lost === b.lost && a.disconnected === b.disconnected && a.unverified === b.unverified;
 }
 
 /**
@@ -713,7 +716,7 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
 /**
  * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
- * you, failed, quiet, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
+ * you, failed, lost, quiet, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
  * a desktop the window knows nothing about. Ended-successfully terminals are not counted.
  */
 export function aggregatePhrases(a: NodeAggregate): string[] {
@@ -721,6 +724,9 @@ export function aggregatePhrases(a: NodeAggregate): string[] {
   if (a.disconnected > 0) out.push(`${a.disconnected} disconnected`);
   if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
   if (a.failed > 0) out.push(`${a.failed} failed`);
+  // A terminal whose daemon went away: said as the loss it is ("lost · daemon restarted" on its own row), never as a
+  // failure — the tablet's rail read "1 failed" for an inline claude a SIGTERM had taken, which named nothing.
+  if (a.lost > 0) out.push(`${a.lost} lost`);
   if (a.quiet > 0) out.push(`${a.quiet} quiet`);
   if (a.working > 0) out.push(`${a.working} working`);
   if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);

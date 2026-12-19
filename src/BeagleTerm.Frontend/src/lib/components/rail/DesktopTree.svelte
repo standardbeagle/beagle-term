@@ -59,6 +59,7 @@
   import type { ContextMenuItem } from '../ContextMenu.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { desktopProjectLead, type ProjectLead } from '$lib/utils/desktop-project-lead';
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
   import EndedTileActions from '../EndedTileActions.svelte';
@@ -522,6 +523,18 @@
    * something remote keeps the tag of that remote host, as before: the tag is what says a remote connection is up.
    * Otherwise this computer is named in plain text, never as a connection badge (a local desktop has none).
    */
+  /**
+   * The project the desktop's row leads with (desktop-project-lead.ts): from the daemon's place of each of its terminals,
+   * the foreground first. The host is never offered as one — it is named after the counts, by the host tag.
+   */
+  function projectLeadOf(desktop: Desktop, alreadySaid: readonly (string | undefined)[]): ProjectLead | null {
+    const terminals = graph.nodesOf(desktop.id).flatMap((n) =>
+      (n.kind === 'process' || n.kind === 'terminal') && n.activityId
+        ? [{ place: processActivity.placeOf(n.activityId), foreground: n.kind === 'process' && n.processId === desktop.foregroundProcessId }]
+        : []);
+    return desktopProjectLead(terminals, alreadySaid);
+  }
+
   function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; home?: { label: string; title: string }; color?: string; key?: string } {
     const homeKey = desktopHomeHostKey(desktop);
     const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
@@ -750,6 +763,7 @@
     {@const urgency = attentionStore.urgencyFor(desktop.id)}
     {@const connInfo = connectionInfo(desktop)}
     {@const connection = desktopConnectionIndicator(hasRemote, worstState)}
+    {@const projectLead = projectLeadOf(desktop, [connInfo.host?.label, connInfo.home?.label, desktop.name])}
     {@const fgProc = isActive ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId) : null}
     {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
     {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
@@ -795,6 +809,7 @@
       renameRequested={renamingDesktopId === desktop.id}
       tabStop={tabStop === desktopRowKey(desktop.id)}
       aggregate={graph.aggregateOf(desktop.id)}
+      project={projectLead ?? undefined}
       badges={desktop.processes.length === 1 && !kids ? badgesOf(desktop.processes) : []}
       mailIds={mailIdsOf(desktop)}
       expanded={!!kids}
