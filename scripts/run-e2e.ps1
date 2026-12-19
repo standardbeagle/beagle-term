@@ -479,6 +479,36 @@ function Clear-OrphanedDeployLocks {
     }
 }
 
+# The dedicated distro's session daemon keeps its databases (desktops.db and the rest) and transcripts in its
+# data directory, and that used to outlive the run: every commit any agent tested on the box migrated the same
+# ~/.config/beagleterm/instances/e2e/desktops.db. A build whose migrations were numbered differently (a branch)
+# left it with a column its version number says it lacks, and from then on every daemon start on that box died in
+# the migration (`SQLite Error 1: 'duplicate column name: always_show'`), so every WSL spec failed as "active tab
+# never bound to wsl://beagle-e2e" (beagle-ab2-win, 2026-12-19). The Windows side already gets a fresh data
+# directory per run (bt-e2e); this gives the distro's daemon the same: `data` in the distro's paths.conf names a
+# directory of this run, the e2e instances' daemons are stopped so the next connect starts one that reads it, and
+# all but the newest few run directories are removed. Only the dedicated distro, which this runner owns (never a
+# default one): paths.conf there is the e2e user's, and only e2e instances run in it.
+function Reset-DistroDaemonData([string]$RunId) {
+    $distro = $env:BEAGLE_E2E_WSL_DISTRO
+    if (-not $distro -or $distro -eq 'default') { return }
+    $keep = if ($env:BEAGLE_E2E_DISTRO_DATA_KEEP) { [int]$env:BEAGLE_E2E_DISTRO_DATA_KEEP } else { 5 }
+    # One line: a script piped to wsl.exe from PowerShell arrives with CRLF line ends.
+    $sh = 'set -e; root="$HOME/.local/share/bt-e2e-runs"; dir="$root/' + $RunId + '"; ' +
+        'conf="$HOME/.config/beagleterm/paths.conf"; mkdir -p "$dir" "$(dirname "$conf")"; ' +
+        '{ grep -v "^[[:space:]]*data[[:space:]]*=" "$conf" 2>/dev/null || true; printf "data = %s
+" "$dir"; } > "$conf.tmp"; mv "$conf.tmp" "$conf"; ' +
+        "pkill -f '[.]beagle-term-e2e[^/]*/workspace-server --daemon' 2>/dev/null || true; " +
+        "pkill -f '[.]beagle-term-e2e[^/]*/BeagleTerm[.]SessionServer[.]dll --daemon' 2>/dev/null || true; " +
+        'ls -1dt "$root"/*/ 2>/dev/null | tail -n +' + ($keep + 1) + ' | while read -r old; do rm -rf "$old"; done; echo "$dir"'
+    $out = (& wsl.exe -d $distro -- sh -c $sh 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[e2e] the '$distro' daemon's data for this run: $out (paths.conf data; older runs kept: $keep)" -ForegroundColor DarkGray
+    } else {
+        Write-Host "[e2e] could not give the '$distro' daemon fresh data for this run (exit $LASTEXITCODE): $out" -ForegroundColor Yellow
+    }
+}
+
 function Get-RestartReason($Cap) {
     if ($null -eq $Cap) { return 'health endpoint unreachable' }
     if ($Cap.status -ne 'ok') { return "status=$($Cap.status)" }
@@ -1171,6 +1201,7 @@ function Get-TestTimings($Suite, [string]$File) {
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
+Reset-DistroDaemonData $run.runId
 Write-Host "[e2e] run $($run.runId)$(if ($run.shard) { " (shard $($run.shard.index)/$($run.shard.count))" }): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
 if ($lanes -gt 1) {
     $parallelBatches = @($plan | Where-Object { $_.workers -gt 1 })
