@@ -775,7 +775,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (desktops.All(d => d.Processes.All(p => p.Id != processId))) throw new Invalid("Unknown process");
         if (target.Processes.Count >= MaxProcessesPerDesktop && target.Processes.All(p => p.Id != processId))
             throw new Invalid("Process limit reached");
-        var from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process");
+        string from;
+        try { from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process"); }
+        catch (ConsoleOpException refused) { throw new Invalid(refused.Message); }
         return new Outcome(new { ok = true, fromDesktopId = from },
             new Change(from == toDesktopId ? [toDesktopId] : [toDesktopId, from], null,
                 new Dictionary<string, object?> { ["processId"] = processId, ["fromDesktopId"] = from }),

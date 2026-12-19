@@ -15,6 +15,9 @@ export interface WaitingRow {
   machine: string;
   command: string;
   since: number;
+  /** A restored row that asks before it runs (`Still run?`), or one whose lease ended (`state unknown`). */
+  question?: string;
+  actions?: { label: string; run: () => void }[];
 }
 
 function createConsoleUi() {
@@ -56,8 +59,8 @@ function createConsoleUi() {
       return waiting.get(cliId) ?? [];
     },
 
-    noteWaiting(cliId: string, machine: string, command: string): void {
-      waiting.set(cliId, [...(waiting.get(cliId) ?? []), { machine, command, since: Date.now() }]);
+    noteWaiting(cliId: string, machine: string, command: string, ask?: Pick<WaitingRow, 'question' | 'actions'>): void {
+      waiting.set(cliId, [...(waiting.get(cliId) ?? []), { machine, command, since: Date.now(), ...(ask ?? {}) }]);
     },
 
     clearWaiting(cliId: string, command: string): void {

@@ -123,8 +123,11 @@ public static class ConsoleOps
     private static ConsoleOpResult DoClaim(LayoutService layout, JsonElement p)
     {
         var executionId = p.TryGetProperty("executionId", out var x) && x.ValueKind == JsonValueKind.String ? Id(p, "executionId") : null;
+        // A dispatch lease: 5 s to 10 min, default 60 s (ConsoleQueueStates.Dispatching).
+        TimeSpan? lease = p.TryGetProperty("leaseSeconds", out var ls) && ls.ValueKind == JsonValueKind.Number && ls.TryGetInt32(out var secs)
+            ? TimeSpan.FromSeconds(Math.Clamp(secs, 5, 600)) : null;
         var (desktopId, entry, moved) = layout.MoveConsoleCommand(Id(p, "consoleId"), Id(p, "acceptId"),
-            Word(p, "from") ?? "", Word(p, "to") ?? "", executionId, Word(p, "reason"));
+            Word(p, "from") ?? "", Word(p, "to") ?? "", executionId, Word(p, "reason"), lease);
         return new(desktopId, new { entry, moved }, false);
     }
 

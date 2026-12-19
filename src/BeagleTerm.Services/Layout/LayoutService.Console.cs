@@ -281,7 +281,7 @@ public sealed partial class LayoutService
 
     /// <summary>Compare-and-set on an accepted command (see <see cref="ConsoleQueueStates.CanMove"/>).</summary>
     public (string DesktopId, ConsoleQueueEntry Entry, bool Moved) MoveConsoleCommand(string consoleId, string requestId,
-        string from, string to, string? executionId, string? reason)
+        string from, string to, string? executionId, string? reason, TimeSpan? lease = null)
     {
         if (!ConsoleQueueStates.IsKnown(from) || !ConsoleQueueStates.IsKnown(to))
             throw new ConsoleOpException("Invalid state", "invalid-state");
@@ -289,7 +289,7 @@ public sealed partial class LayoutService
         {
             Load();
             var (d, _) = CliLocked(consoleId);
-            var moved = _store.MoveConsoleCommand(consoleId, requestId, from, to, executionId, reason, DateTime.UtcNow)
+            var moved = _store.MoveConsoleCommand(consoleId, requestId, from, to, executionId, reason, DateTime.UtcNow, lease)
                 ?? throw new ConsoleOpException("Unknown command", "unknown-command");
             return (d.Id, moved.Entry, moved.Moved);
         }

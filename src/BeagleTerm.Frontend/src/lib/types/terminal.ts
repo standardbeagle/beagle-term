@@ -260,6 +260,8 @@ export interface Execution {
   hostKey?: string;
   /** The CLI order the desktop owner's daemon gave it (desktop:consoleAccept): what the list sorts by. */
   consoleSeq?: number;
+  /** Joined the CLI's list from a folded shell: placed by its own time, once, not by the daemon's order. */
+  orderApproximate?: boolean;
   /** Session-manager id of the process that produced this execution. Routes follow-up
    *  RPCs (e.g. sm:children for tree expansion) to the SAME host that produced the
    *  output — sessionId diverges from sessionManagerId on remote channels (WSL/SSH/

@@ -31,7 +31,11 @@
   import ConsoleTarget from './ConsoleTarget.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
-  import { matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
+  import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
+  import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
+  import { parseCommandLine } from '$lib/utils/command-line';
+  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
   interface Props {
     /**
@@ -68,6 +72,14 @@
   /** effectiveTarget = oneShot ?? consoleTarget: everything the entry shows reads this one. */
   const effectiveMachine = $derived(isCli ? oneShot ?? consoleStore.targetOf(cli) : undefined);
   const promptSmId = $derived(isCli ? consoleStore.sessionManagerOf(effectiveMachine, cli) : promptProcess?.sessionManagerId);
+  // `@bu` completes from two characters (Tab takes it).
+  const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
+  // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
+  const targetCommands = $derived(isCli && effectiveMachine && !effectiveMachine.home && cli
+    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey) : null);
+  let targetHistoryIndex = $state(-1);
+  // Ctrl+R: every machine's commands, marked with their machine; choosing one from another machine inserts `@machine …`.
+  let historySearch = $state<{ items: { command: string; machine: string; hostKey: string }[] } | null>(null);
   const targetConnecting = $derived(isCli && !!effectiveMachine && !effectiveMachine.home && consoleStore.statusOf(effectiveMachine, cli) === 'connecting');
   const promptSm = $derived(
     promptSmId
@@ -177,6 +189,37 @@
     }
   }
 
+  function chooseHistory(item: { command: string; machine: string; hostKey: string }) {
+    historySearch = null;
+    const target = effectiveMachine;
+    desktopStore.setInput(target && item.hostKey !== target.hostKey ? `@${/\s/.test(item.machine) ? `"${item.machine}"` : item.machine} ${item.command}` : item.command);
+    inputElement?.focus();
+  }
+
+  /**
+   * Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
+   * with a pane placement), accepted in the CLI's order like any command.
+   */
+  async function runInPane(line: string) {
+    const cliRow = cli;
+    if (!cliRow || !line.trim() || !desktopId) return;
+    const token = parseOneShot(line);
+    const hit = token.kind === 'token' ? matchMachine(token, consoleStore.machinesOf(cliRow)) : null;
+    const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
+    const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
+    if (!machine) return;
+    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
+    if (accepted && 'message' in accepted) { desktopStore.addSystemError(command, accepted.message); return; }
+    if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+    const smId = consoleStore.sessionManagerOf(machine, cliRow);
+    const sm = smId ? smStore.getSessionManager(smId) : undefined;
+    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const [executable, ...args] = parseCommandLine(command);
+    desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
+      name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+    });
+  }
+
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
 
@@ -207,7 +250,7 @@
     await dispatch(target, machine, command, submittedAt);
   }
 
-  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number) {
+  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, asPwsh = false) {
     const cliRow = cli;
     if (!cliRow || !machine) return;
     const status = consoleStore.statusOf(machine, cliRow);
@@ -222,12 +265,27 @@
       };
       return;
     }
+    // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
+    if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
+      const smId = consoleStore.sessionManagerOf(machine, cliRow);
+      const st = smId ? await queryBashModeStatus(smId) : null;
+      if (st && !st.loaded) {
+        entryQuestion = {
+          text: `PsBash didn't load on ${machine.label}.`,
+          actions: [
+            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, true); } },
+            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+          ]
+        };
+        return;
+      }
+    }
     const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
     if (accepted && 'message' in accepted) {
       desktopStore.addSystemError(command, accepted.message);
       return;
     }
-    const shellBash = consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
+    const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
     const run = (sessionManagerId: string | undefined) => {
       const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
       const routed: ExecutionTarget = {
@@ -757,6 +815,42 @@
     }
 
     // F1 asks for the popup again — after an Escape, or before the debounce would.
+    if (isCli && cli) {
+      if (event.key === 'Tab' && machineGhost) {
+        event.preventDefault();
+        desktopStore.setInput(desktopStore.inputBuffer + machineGhost + ' ');
+        return;
+      }
+      if (event.key === 'Enter' && event.ctrlKey && !event.shiftKey) {
+        event.preventDefault();
+        const line = inputElement?.value ?? desktopStore.inputBuffer;
+        desktopStore.setInput('');
+        void runInPane(line);
+        return;
+      }
+      if (event.key === 'r' && event.ctrlKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        const items = historyAcrossMachines(desktopStore.executionsForDesktop(desktopId ?? ''), cliMachines, desktopStore.inputBuffer);
+        historySearch = { items: items.slice(0, 12) };
+        return;
+      }
+      if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && targetCommands && !showDropdown && !event.altKey) {
+        event.preventDefault();
+        const list = targetCommands;
+        if (list.length === 0) return;
+        let i = targetHistoryIndex < 0 ? list.length : targetHistoryIndex;
+        i = event.key === 'ArrowUp' ? Math.max(0, i - 1) : Math.min(list.length, i + 1);
+        targetHistoryIndex = i;
+        desktopStore.setInput(i >= list.length ? '' : list[i]);
+        return;
+      }
+      if (event.key === 'Escape' && historySearch) {
+        event.preventDefault();
+        historySearch = null;
+        return;
+      }
+    }
+
     if (event.key === 'F1') {
       event.preventDefault();
       if (helpTimer) { clearTimeout(helpTimer); helpTimer = null; }
@@ -1123,6 +1217,17 @@
   </button>
   {/if}
   <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
+  {#if historySearch}
+    <div class="history-search" role="listbox" aria-label="Commands on every machine" data-testid="console-history-search">
+      {#each historySearch.items as item (item.command + item.hostKey)}
+        <button type="button" role="option" aria-selected="false" onclick={() => chooseHistory(item)}>
+          <span class="hs-cmd">{item.command}</span><span class="hs-machine">{item.machine}</span>
+        </button>
+      {:else}
+        <span class="hs-empty">No matching commands</span>
+      {/each}
+    </div>
+  {/if}
   {#if entryQuestion}
     <div class="entry-question" role="alert" data-testid="console-entry-question">
       <span>{entryQuestion.text}</span>
@@ -1153,7 +1258,7 @@
   {/if}
   <div class="input-wrapper">
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
-      <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
+      <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
     <textarea
       bind:this={inputElement}
@@ -1351,6 +1456,43 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
+  }
+
+  .history-search {
+    position: absolute;
+    left: var(--spacing-md);
+    bottom: calc(100% + 4px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    min-width: 360px;
+    max-height: 320px;
+    overflow: auto;
+    background: var(--bg-elevated, #202124);
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 4px;
+    font-size: 12px;
+  }
+
+  .history-search button {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 8px;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .hs-cmd {
+    font-family: var(--font-mono, monospace);
+  }
+
+  .hs-machine,
+  .hs-empty {
+    color: var(--fg-muted, #9aa0a6);
   }
 
   .entry-question {

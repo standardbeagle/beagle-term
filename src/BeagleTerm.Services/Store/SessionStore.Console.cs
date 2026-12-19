@@ -57,11 +57,15 @@ public sealed record ConsoleSettings(IReadOnlyList<ConsoleHost> Hosts, string? T
 public static class ConsoleQueueStates
 {
     public const string Waiting = "waiting";
+    /** Claimed by one window for running, until its lease ends. */
+    public const string Dispatching = "dispatching";
+    /** A dispatch lease that ended without word: it may or may not have run. Read-only; the user checks it. */
+    public const string Unknown = "unknown";
     public const string Started = "started";
     public const string Failed = "failed";
     public const string Cancelled = "cancelled";
 
-    public static bool IsKnown(string? s) => s is Waiting or Started or Failed or Cancelled;
+    public static bool IsKnown(string? s) => s is Waiting or Dispatching or Unknown or Started or Failed or Cancelled;
 
     /// <summary>
     /// The transitions a caller may ask for. <c>waiting → started</c> is the claim a dispatcher makes BEFORE it runs
@@ -70,8 +74,11 @@ public static class ConsoleQueueStates
     /// </summary>
     public static bool CanMove(string from, string to) => (from, to) switch
     {
-        (Waiting, Started) or (Waiting, Failed) or (Waiting, Cancelled) => true,
+        (Waiting, Started) or (Waiting, Failed) or (Waiting, Cancelled) or (Waiting, Dispatching) => true,
+        (Dispatching, Started) or (Dispatching, Failed) => true,
         (Failed, Waiting) or (Failed, Cancelled) => true,
+        // An expired lease: the user said whether it ran (Dismiss), never the window by itself.
+        (Unknown, Cancelled) => true,
         _ => false,
     };
 }
@@ -87,7 +94,7 @@ public static class ConsolePlaces
 /// <summary>One accepted command (<c>console_queue</c>).</summary>
 public sealed record ConsoleQueueEntry(
     string ConsoleId, string RequestId, long Seq, string HostKey, string Command, string Place, string State,
-    string? ExecutionId, string? Reason, DateTime CreatedAt, DateTime UpdatedAt);
+    string? ExecutionId, string? Reason, DateTime CreatedAt, DateTime UpdatedAt, DateTime? LeaseUntil = null);
 
 /// <summary>Where a moved item is (<c>console_moved.place_json</c>): a desktop and the kind of place on it.</summary>
 public sealed record ConsoleMovePlace(string? DesktopId, string Kind);
@@ -174,19 +181,34 @@ public sealed partial class SessionStore
     /// whether this call moved it; null when there is no such row.
     /// </summary>
     public (ConsoleQueueEntry Entry, bool Moved)? MoveConsoleCommand(string consoleId, string requestId, string from, string to,
-        string? executionId, string? reason, DateTime now)
+        string? executionId, string? reason, DateTime now, TimeSpan? lease = null)
     {
         return InWriteTransaction<(ConsoleQueueEntry, bool)?>(transaction =>
         {
             if (ReadQueueEntry(transaction, consoleId, requestId) is not { } row) return null;
+            // An expired lease is `unknown` from here on: stored, so it never flips back to dispatching. (The row as
+            // read already says unknown; this makes the stored state agree before anything compares against it.)
+            if (row.State == ConsoleQueueStates.Unknown)
+            {
+                using var expire = _connection.CreateCommand();
+                expire.Transaction = transaction;
+                expire.CommandText = "UPDATE console_queue SET state = 'unknown', updated_at = @now WHERE console_id = @c AND request_id = @r AND state = 'dispatching'";
+                expire.Parameters.AddWithValue("@now", now.ToUniversalTime().ToString("o"));
+                expire.Parameters.AddWithValue("@c", consoleId);
+                expire.Parameters.AddWithValue("@r", requestId);
+                expire.ExecuteNonQuery();
+            }
             if (row.State != from || !ConsoleQueueStates.CanMove(from, to)) return (row, false);
             using (var cmd = _connection.CreateCommand())
             {
                 cmd.Transaction = transaction;
                 cmd.CommandText = """
-                    UPDATE console_queue SET state = @to, execution_id = COALESCE(@x, execution_id), reason = @why, updated_at = @now
+                    UPDATE console_queue SET state = @to, execution_id = COALESCE(@x, execution_id), reason = @why, updated_at = @now,
+                        lease_until = @lease
                     WHERE console_id = @c AND request_id = @r AND state = @from
                     """;
+                cmd.Parameters.AddWithValue("@lease", to == ConsoleQueueStates.Dispatching
+                    ? (now + (lease ?? TimeSpan.FromSeconds(60))).ToUniversalTime().ToString("o") : DBNull.Value);
                 cmd.Parameters.AddWithValue("@to", to);
                 cmd.Parameters.AddWithValue("@x", (object?)executionId ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@why", (object?)reason ?? DBNull.Value);
@@ -348,10 +370,18 @@ public sealed partial class SessionStore
         return list;
     }
 
-    private static ConsoleQueueEntry ReadQueueRow(SqliteDataReader r) => new(
-        GetString(r, "console_id"), GetString(r, "request_id"), GetNullableLong(r, "seq") ?? 0, GetString(r, "host_key"),
-        GetString(r, "command"), GetString(r, "place"), GetString(r, "state"), GetNullableString(r, "execution_id"),
-        GetNullableString(r, "reason"), GetTimestamp(r, "created_at"), GetTimestamp(r, "updated_at"));
+    private static ConsoleQueueEntry ReadQueueRow(SqliteDataReader r)
+    {
+        var lease = GetNullableString(r, "lease_until");
+        var leaseUntil = lease is null ? (DateTime?)null : ParseTimestamp(lease);
+        var state = GetString(r, "state");
+        // A lease past its end reads as unknown even before anything rewrites it.
+        if (state == ConsoleQueueStates.Dispatching && leaseUntil is { } until && until < DateTime.UtcNow) state = ConsoleQueueStates.Unknown;
+        return new(
+            GetString(r, "console_id"), GetString(r, "request_id"), GetNullableLong(r, "seq") ?? 0, GetString(r, "host_key"),
+            GetString(r, "command"), GetString(r, "place"), state, GetNullableString(r, "execution_id"),
+            GetNullableString(r, "reason"), GetTimestamp(r, "created_at"), GetTimestamp(r, "updated_at"), leaseUntil);
+    }
 
     private ConsoleMove? ReadMove(SqliteTransaction transaction, string daemonProcessId)
     {

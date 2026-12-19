@@ -417,7 +417,8 @@ public class LayoutServiceTests : IDisposable
         var d = svc.GetLayout().Desktops[0].Id;
         svc.RenameDesktop(d, "one");
         var e = svc.CreateDesktop("two");
-        foreach (var id in new[] { "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d));
+        // The desktop's console (its CLI) is never moved (docs/features/cli.md): it comes first, and p1 is a second shell.
+        foreach (var id in new[] { "cli", "p1", "p2", "p3" }) svc.AddProcess(d, Proc(id, d));
         svc.AddProcess(e, Proc("q1", e));
         svc.SetPlacement("p1", ProcessPlacement.Drawer);
         svc.SetPlacement("p2", ProcessPlacement.Drawer);
@@ -425,7 +426,7 @@ public class LayoutServiceTests : IDisposable
         if (byMove) svc.MoveProcess("p1", e);
         else svc.AddProcess(e, Proc("p1", e));
 
-        Assert.Equal("one:p2=drawer one:p3=pane two:q1=pane two:p1=drawer", PlacesOnDisk());
+        Assert.Equal("one:cli=pane one:p2=drawer one:p3=pane two:q1=pane two:p1=drawer", PlacesOnDisk());
     }
 
     [Fact]
