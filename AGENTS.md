@@ -1560,6 +1560,15 @@ looking anywhere else:
 `[PsBash.Core.Transpiler.BashTranspiler]::Transpile('...')` after `Add-Type` on the two
 `PsBash.*.dll` beside the backend.
 
+A transpilation counts as bash when it uses ps-bash's runtime (`Invoke-Bash*`, a `[PsBash.*]` type,
+`Enter-BashNativeStdin`, `$__psbash_*`) or the line starts with `NAME=value`; word-expansion
+helpers alone (`Resolve-BashCommand`, `ConvertTo-BashGlob`) are what a PowerShell line that parses
+as bash produces, and do not count. Builtins the transpiler implements inline (`export`,
+`readonly`, `declare`, `(exit N)`) name no `Invoke-Bash`, so they were refused and ran as text.
+Routing has the matching rule: Get-Command finds no `export`, so a bash builtin
+(`CommandAliasResolver.IsShellBuiltin`, ps-bash's own list) or an assignment-only line
+(`IsAssignmentOnly`) runs in the session and is never handed to a terminal as a program.
+
 **No private infrastructure names in the tree.** This repository is public: a machine name, a
 tailnet address, a personal mailbox or a client project in a comment, doc or test fixture is
 published. Use the aliases (`basehub`, `basebox`, `buildhostN`, `100.64.0.x`, `/home/dev`) or

@@ -153,6 +153,38 @@ public class BashTranspileStaticTests
         Assert.Null(PowerShellHost.TranspileBashStatic(command));
     }
 
+    /// <summary>
+    /// Builtins ps-bash implements inline name no <c>Invoke-Bash*</c> command, and only that used to
+    /// count as bash: each of these was refused and ran as PowerShell text ("'export' is not
+    /// recognized", "The '&lt;' operator is reserved"), and nothing was set.
+    /// </summary>
+    [Theory]
+    [InlineData("export X=1", "$env:X = \"1\"")]
+    [InlineData("VAR=x", "$env:VAR = \"x\"")]
+    [InlineData("export PATH=/tmp/btbin:$PATH", "$env:PATH = \"/tmp/btbin:$env:PATH\"")]
+    [InlineData("export A=\"a b\" B='c \"d\"'", "$env:A = \"a b\"")]
+    [InlineData("A=\"a b\" B='c d'", "$env:B = 'c d'")]
+    [InlineData("readonly R=1", "MarkReadonly('R')")]
+    [InlineData("X=1 env", "TempExport")]
+    [InlineData("(exit 5)", "LASTEXITCODE = 5")]
+    [InlineData("sudo -S true < /dev/null", "sudo -S true")]
+    public void ABuiltinTheTranspilerImplementsInline_IsTranspiled(string command, string expected)
+    {
+        var transpiled = PowerShellHost.TranspileBashStatic(command);
+        Assert.NotNull(transpiled);
+        Assert.Contains(expected, transpiled);
+    }
+
+    [Theory]
+    [InlineData("$env:X = \"1\"; [PsBash.Cmdlets.BashVariableStore]::Export('X')", true)]
+    [InlineData("& { $__psbash_native_stdin = Enter-BashNativeStdin 'sudo'; sudo }", true)]
+    [InlineData("& (Resolve-BashCommand -Words @(ConvertTo-BashWords $env:x)) = \"v\"", false)]
+    [InlineData("& { $__bashsplat0 = @(ConvertTo-BashGlob '*.cs'); Get-ChildItem -Filter @__bashsplat0 }", false)]
+    public void PsBashRuntimeUse_IsTheEvidence_NotWordExpansion(string transpiled, bool genuine)
+    {
+        Assert.Equal(genuine, PowerShellHost.IsGenuineBashTranspilation(transpiled));
+    }
+
     [Fact]
     public void ABashBuiltin_IsStillTranspiled_WithItsSignalChecks()
     {

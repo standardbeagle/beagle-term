@@ -713,7 +713,10 @@ public sealed class PowerShellHost : IDisposable
         {
             var result = BashTranspiler.Transpile(command);
 
-            if (result != null && IsGenuineBashTranspilation(result))
+            // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
+            // command named "NAME=value"), so its transpilation is taken whatever it contains:
+            // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
                 return KeepObjectsForObjectCmdlets(result);
 
             return null;
@@ -725,8 +728,17 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Whether the transpiler's output runs a bash builtin of its own (<c>Invoke-Bash*</c>), which
-    /// is what says the line was written as bash rather than merely parsing as bash.
+    /// Whether the transpiler's output uses ps-bash's runtime — an <c>Invoke-Bash*</c> command, a
+    /// <c>[PsBash.*]</c> type, its native-stdin plumbing or its <c>$__psbash_*</c> locals — which is
+    /// what says the line was written as bash rather than merely parsing as bash.
+    ///
+    /// <para>
+    /// Only <c>Invoke-Bash</c> used to count, and several builtins the transpiler implements inline
+    /// name none: <c>export X=1</c> is <c>$env:X = "1"; [PsBash.Cmdlets.BashVariableStore]::Export('X')</c>,
+    /// <c>(exit 5)</c> saves <c>[PsBash.Cmdlets.BashShellState]</c>, <c>cmd &lt; /dev/null</c> wraps
+    /// <c>Enter-BashNativeStdin</c>. Each was refused, and the line ran as PowerShell text: "export
+    /// is not recognized", "The '&lt;' operator is reserved", and nothing was set.
+    /// </para>
     ///
     /// <para>
     /// PsBash 0.15 follows every resolved command with a signal check,
@@ -739,8 +751,15 @@ public sealed class PowerShellHost : IDisposable
     /// </para>
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
-        SignalPollTrailer.Replace(transpiled, string.Empty)
-            .Contains("Invoke-Bash", StringComparison.Ordinal);
+        PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
+    // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
+    // which this deliberately does not list.
+    private static readonly System.Text.RegularExpressions.Regex PsBashRuntimeUse = new(
+        @"Invoke-Bash|\[PsBash\.|Enter-BashNativeStdin|\$__psbash_",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static readonly System.Text.RegularExpressions.Regex SignalPollTrailer = new(
         @"if\s*\(\s*\[PsBash\.Cmdlets\.ShellSignalPoll\]::Pending\s*\)\s*\{\s*Invoke-BashPendingSignals\s*\}",

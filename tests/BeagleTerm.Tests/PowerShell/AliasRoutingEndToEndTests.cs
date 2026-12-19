@@ -50,6 +50,36 @@ public class AliasRoutingEndToEndTests
             shellAliases: shellAliases), home);
     }
 
+    // ps-bash implements these in the transpiler, so Get-Command finds no `export`: the line went to a
+    // terminal as a program, "'export' was not found on the host's PATH", and nothing was set.
+    [Theory]
+    [InlineData("export BT_ROUTE=1")]
+    [InlineData("export PATH=/tmp/btbin:$PATH")]
+    [InlineData("readonly BT_ROUTE=1")]
+    [InlineData("declare -x BT_ROUTE=1")]
+    [InlineData("BT_ROUTE=1")]
+    [InlineData("BT_A=\"a b\" BT_B='c d'")]
+    public void ABashLineThatChangesTheSession_RunsInTheSession(string command)
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            Assert.False(CommandAliasResolver.ResolveForPty(command, host.GetRunspace()).UsePty);
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
+    [Fact]
+    public void AnAssignmentPrefix_OnAProgram_StillGetsItsTerminal()
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            Assert.True(CommandAliasResolver.ResolveForPty("BT_X=1 definitely-not-installed-tui", host.GetRunspace()).UsePty);
+        }
+        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+    }
+
     [Fact]
     public void RcAlias_ForAProgramThisMachineHasNeverHeardOf_StillGetsATerminal()
     {
