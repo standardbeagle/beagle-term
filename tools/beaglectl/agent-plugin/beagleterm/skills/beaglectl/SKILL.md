@@ -19,6 +19,7 @@ the Inbox or the user's phone.
 | keep a short value in view (spend, quota, a watched build) | `status_set` / `beaglectl status set <key> <text>` | beagleterm-notices |
 | show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
 | show a dev server, a web page, a preview or an OAuth sign-in | `beaglectl open`, `ui {domain:"browser"}` | beagleterm-browser |
+| start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `beaglectl serve run dev` | beagleterm-browser |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `beaglectl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
