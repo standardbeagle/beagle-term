@@ -567,8 +567,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// </summary>
     private async Task<Stream> OpenRelayStreamAsync(SshClient client, int remotePort, CancellationToken ct)
     {
-        var command = $"{RemoteHostLayout.Current.WithInstance(RemoteServerCommand)} " +
-                      $"{TcpRelayHandshake.Mode} {remotePort.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        var command = RemoteHostLayout.FromNeutralDirectory(
+            $"exec {RemoteHostLayout.Current.WithInstance(RemoteServerCommand)} " +
+            $"{TcpRelayHandshake.Mode} {remotePort.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
         RemoteProcess? process = await client.ExecuteAsync(command, ct);
         Stream? stdout = null;
         try
@@ -1699,13 +1700,22 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     }
 
     /// <summary>
+    /// The <c>--attach</c> relay command for the server command <paramref name="serverCommand"/>. <c>exec</c>: with
+    /// the <c>cd</c> before it the login shell no longer runs a lone command, so the relay replaces the shell
+    /// explicitly, as it did implicitly before — the channel's process is the relay, never a shell waiting on it.
+    /// </summary>
+    internal static string BuildAttachCommand(string serverCommand) =>
+        RemoteHostLayout.FromNeutralDirectory($"exec {RemoteHostLayout.Current.WithInstance(serverCommand)} --attach");
+
+    /// <summary>
     /// Opens the bridge channel: SSH exec running workspace-server --attach.
     /// stdin/stdout of the exec channel become the JSON-RPC transport.
     /// </summary>
     private async Task StartBridgeAsync(CancellationToken ct)
     {
         // With the instance: the relay computes the daemon's socket path itself.
-        var attachCmd = $"{RemoteHostLayout.Current.WithInstance(RemoteServerCommand)} --attach";
+        // From / (RemoteHostLayout.NeutralDirectory), as the daemon: a relay in ~ is a `dotnet` under ~ too.
+        var attachCmd = BuildAttachCommand(RemoteServerCommand);
         Log($"Phase: Executing bridge command: {attachCmd}");
 
         try

@@ -147,10 +147,10 @@ public class RemoteHostLayoutTests
         Assert.Contains("_EXP=\"$(cd ~ && pwd)/.beagle-term-dev/BeagleTerm.SessionServer.dll\"", start);
 
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
+            "cd /; exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"));
         Assert.Equal(
-            "exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term-dev/workspace-server --attach",
+            "cd /; exec env BEAGLETERM_INSTANCE=dev MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term-dev/workspace-server --attach",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
     }
 
@@ -158,7 +158,7 @@ public class RemoteHostLayoutTests
     public void DefaultInstance_IsPinnedToo_SoAHostProfileCannotMoveItsDaemon()
     {
         using var _ = RemoteHostLayout.UseForTest(null);
-        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term/workspace-server",
+        Assert.StartsWith("cd /; exec env BEAGLETERM_INSTANCE=default MALLOC_ARENA_MAX=2 DOTNET_EnableDiagnostics_Debugger=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ~/.beagle-term/workspace-server",
             WslConnection.BuildAttachCommand(useFdInvocation: false, null));
     }
 
@@ -192,6 +192,43 @@ public class RemoteHostLayoutTests
         }
         // Both daemon branches carry it (setsid and the nohup fallback).
         Assert.Equal(2, CountOf(start, DaemonLaunchEnvironment.DisableDebugger));
+    }
+
+    /// <summary>
+    /// Every remote daemon and relay starts in <c>/</c>, never in the <c>~</c> an SSH exec channel or a WSL shell lands
+    /// in: a tool that claims same-named processes (<c>dotnet</c>) by working directory found the daemon under
+    /// <c>~</c> and stopped it, with every terminal it held. Both daemon branches launch between the <c>cd /</c> and
+    /// the <c>cd</c> back; the relays (WSL and SSH <c>--attach</c>) begin with it.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("dev")]
+    public void DaemonAndRelays_StartInTheNeutralDirectory(string? instance)
+    {
+        using var _ = RemoteHostLayout.UseForTest(instance);
+        Assert.Equal("/", RemoteHostLayout.NeutralDirectory);
+
+        var start = RemoteConnectionBase.DaemonStartScript("~/.beagle-term/workspace-server", "workspace-server", 10);
+        var enter = start.IndexOf("_LWD=$(pwd); cd / 2>/dev/null || :; ", StringComparison.Ordinal);
+        var leave = start.IndexOf("cd \"$_LWD\" 2>/dev/null || :; ", StringComparison.Ordinal);
+        var setsid = start.IndexOf("setsid env BEAGLETERM_INSTANCE=", StringComparison.Ordinal);
+        var nohup = start.IndexOf("nohup env BEAGLETERM_INSTANCE=", StringComparison.Ordinal);
+        Assert.True(enter >= 0 && leave > enter, start);
+        Assert.InRange(setsid, enter, leave);
+        Assert.InRange(nohup, enter, leave);
+        // Nothing else in the script launches the daemon outside that window.
+        Assert.Equal(2, CountOf(start, " --daemon </dev/null"));
+
+        foreach (var relay in new[]
+                 {
+                     WslConnection.BuildAttachCommand(useFdInvocation: false, null),
+                     WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"),
+                     WorkspaceConnection.BuildAttachCommand("~/.beagle-term/workspace-server"),
+                 })
+        {
+            Assert.StartsWith("cd /; exec env BEAGLETERM_INSTANCE=", relay);
+            Assert.EndsWith(" --attach", relay);
+        }
     }
 
     private static int CountOf(string haystack, string needle)

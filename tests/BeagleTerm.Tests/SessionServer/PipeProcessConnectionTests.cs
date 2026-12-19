@@ -71,6 +71,26 @@ public class PipeProcessConnectionTests
         Assert.Equal("second", second?.Trim());
     }
 
+    /// <summary>
+    /// A pipes child spawned without a folder starts at home, never in the daemon's own working directory — which is
+    /// <c>/</c> on purpose (<c>LaunchDirectory.ForDaemon</c>), and was <c>~</c> by accident before.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChildSpawnedWithoutAFolder_StartsAtHome_NotInTheDaemonsDirectory()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the child is /bin/sh");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Skip.If(string.IsNullOrEmpty(home) || !Directory.Exists(home), "no home directory");
+
+        // Physical paths on both sides: a home reached through a symlink is still home.
+        using var connection = PipeProcessConnection.Spawn("/bin/sh",
+            ["-c", "if [ \"$(pwd -P)\" = \"$(cd \"$1\" && pwd -P)\" ]; then echo HOME; else pwd -P; fi", "sh", home],
+            cwd: null, environment: null);
+        var reader = new StreamReader(connection.ReaderStream, Encoding.UTF8);
+
+        Assert.Equal("HOME", (await ReadLineWithTimeoutAsync(reader))?.Trim());
+    }
+
     [Fact]
     public async Task RaisesProcessExitedWithTheExitCode()
     {

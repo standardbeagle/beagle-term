@@ -1095,7 +1095,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         var command = useFdInvocation
             ? $"{PosixShell.Quote(dotnetPath ?? "dotnet")} {ServerDllPath}"
             : ServerPath;
-        return $"exec {RemoteHostLayout.Current.WithInstance(command)} --attach";
+        // From / (RemoteHostLayout.NeutralDirectory), as the daemon: a relay in ~ is a `dotnet` under ~ too.
+        return RemoteHostLayout.FromNeutralDirectory($"exec {RemoteHostLayout.Current.WithInstance(command)} --attach");
     }
 
     internal static string BuildSocketPollScript(bool useFdInvocation)
