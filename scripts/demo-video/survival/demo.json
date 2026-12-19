@@ -27,7 +27,7 @@
       "contentFrame": "top",
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/window.mjs",
-      "keep": [["mark:ready-0.2", "mark:end"]]
+      "keep": [["mark:go-0.2", "mark:end"]]
     },
     {
       "id": "detach",
@@ -36,7 +36,7 @@
       "contentFrame": "top",
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/detach.mjs",
-      "keep": [["mark:ready-0.2", "end"]]
+      "keep": [["mark:go-0.2", "end"]]
     },
     {
       "id": "card-outro",

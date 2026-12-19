@@ -217,6 +217,18 @@ describe('buildDesktopNodes', () => {
     expect(by['process:sh']).toBe('needs');
   });
 
+  // A terminal lost with its daemon is a loss, never a failure: the tablet's rail read "1 failed" for an inline claude a
+  // SIGTERM had taken, which said nothing about what happened.
+  it('counts a lost terminal as lost, and says so', () => {
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh')),
+      interruptions: { items: [{ id: 'i1', reason: 'daemon-restarted', ownerProcessId: 'sh', sessionIds: ['inline-claude'] }] }
+    }));
+    const a = aggregateNodes(nodes);
+    expect(a).toMatchObject({ lost: 1, failed: 0 });
+    expect(aggregatePhrases(a)).toEqual(['1 lost']);
+  });
+
   it('marks a host that is down on every node on it, and labels only the rows off the desktop\'s own host', () => {
     const one = buildDesktopNodes(input({ structure: structure(proc('a', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' })) },
       { a: 'working' }, { 'wsl:U': { state: 'reconnecting', attempt: 1, maxAttempts: 5, olderServer: false, failureReason: null, error: null, stageMessage: null } }));
@@ -320,7 +332,7 @@ describe('aggregate and close summary', () => {
   }, { dp: 'needs-input' })).nodes;
 
   it('counts children by state', () => {
-    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, failed: 0, disconnected: 0, unverified: 0 });
+    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 });
   });
 
   it('summarises what is live and what is blocked by node kind; a quiet shell is neither', () => {
@@ -366,11 +378,11 @@ describe('row text (§5.3, §7.4)', () => {
   // Decision 7: worst first (disconnected, needs you, failed, working), and `idle` rather than nothing.
   it('aggregatePhrases counts what the desktop row says aloud', () => {
     expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual(['idle']);
-    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, quiet: 0, failed: 1, disconnected: 1, unverified: 1 }))
-      .toEqual(['1 disconnected', '2 need you', '1 failed', '1 working', "1 can't be verified"]);
-    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases({ total: 6, needs: 2, working: 1, quiet: 0, failed: 1, lost: 1, disconnected: 1, unverified: 1 }))
+      .toEqual(['1 disconnected', '2 need you', '1 failed', '1 lost', '1 working', "1 can't be verified"]);
+    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['1 needs you']);
-    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, failed: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, failed: 0, lost: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['2 quiet', '1 working']);
   });
 

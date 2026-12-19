@@ -36,6 +36,59 @@ public class LeftoverReapLinuxTests
         return int.Parse(line!.Trim());
     }
 
+    /// <summary>
+    /// Runs a fake agent that starts a detached, non-dumpable job (as <c>codex exec</c> is) and exits; the job then
+    /// spawns a helper. Returns (job pid, helper pid).
+    /// </summary>
+    private static async Task<(int Job, int Helper)> DetachedJobAsync(string exports)
+    {
+        const string job = "import ctypes,subprocess,time,sys; ctypes.CDLL(None).prctl(4,0,0,0,0); "
+            + "p=subprocess.Popen(['tail','-f','/dev/null']); print(p.pid, flush=True); time.sleep(600)";
+        var psi = new ProcessStartInfo("/bin/bash")
+        {
+            ArgumentList = { "-c", $"export CLAUDE_PID=$$ {exports}; setsid python3 -c \"{job}\" </dev/null 2>/dev/null & echo $!; sleep 0.5" },
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        foreach (var v in Scrubbed) psi.Environment.Remove(v);
+        using var agent = Process.Start(psi)!;
+        var jobPid = int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!.Trim());
+        var helperPid = int.Parse((await agent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!.Trim());
+        await agent.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        return (jobPid, helperPid);
+    }
+
+    [SkippableFact]
+    public async Task ADetachedJobsHelper_AfterItsAgentEnded_IsNeverEnded()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash") && File.Exists("/usr/bin/setsid") && File.Exists("/usr/bin/python3"),
+            "needs Linux /proc, bash, setsid and python3");
+        var instance = "lefttest" + Guid.NewGuid().ToString("N")[..8];
+        var pids = new List<int>();
+        try
+        {
+            var (job, helper) = await DetachedJobAsync($"BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance}");
+            pids.AddRange([helper, job]);
+            Assert.True(Alive(job) && Alive(helper));
+
+            var host = LinuxLeftoverHost.Create(snapshot: AgentProcessDetector.Snapshot)!;
+            using var watch = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: instance);
+            watch.OnTerminalEnded("term-a");
+
+            Assert.DoesNotContain(watch.List(), e => e.Kind == "clear");
+            var (reaped, _) = await watch.ReapNowAsync(null, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            Assert.Empty(reaped);
+            Assert.Empty(await watch.SweepAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+            Assert.True(Alive(helper), "the live job's helper was left running");
+            Assert.True(Alive(job), "the live job was left running");
+        }
+        finally
+        {
+            foreach (var pid in pids)
+                try { Process.GetProcessById(pid).Kill(); } catch (Exception) { /* already gone */ }
+        }
+    }
+
     private static bool Alive(int pid)
     {
         try

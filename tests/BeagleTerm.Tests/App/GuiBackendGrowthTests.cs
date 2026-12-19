@@ -115,14 +115,12 @@ public sealed class GuiBackendGrowthTests
     public async Task OrphanedTerminals_ARecordedTerminalLiveUnderAnUnheldManager_IsListedRunning()
     {
         var bridge = new FakeBridge();
-        // process.listActivity, then sm.reconcile for the one manager the recorded terminals name.
         bridge.ResponseQueue.Enqueue(Ok("""
             {"processes":[
               {"processId":"p-orphan-1","sessionManagerId":"sm-gone"},
               {"processId":"p-orphan-2","sessionManagerId":"sm-gone"},
               {"processId":"p-unrecorded","sessionManagerId":"sm-gone"}]}
             """));
-        bridge.ResponseQueue.Enqueue(Ok("""{"known":false}"""));
         var list = Ok("""{"processes":[{"id":"p-listed","state":"running"}],"daemonInstanceId":"d-1"}""").Result!.Value;
         RecordedSession[] records = [new("p-listed", "d-0"), new("p-orphan-1", "d-0"), new("p-orphan-2", "d-0"), new("p-dead", "d-0")];
 
@@ -131,21 +129,50 @@ public sealed class GuiBackendGrowthTests
         var ids = merged.GetProperty("processes").EnumerateArray().Select(p => p.GetProperty("id").GetString()).ToList();
         Assert.Equal(["p-listed", "p-orphan-1", "p-orphan-2"], ids);
         Assert.Equal("d-1", merged.GetProperty("daemonInstanceId").GetString());
-        Assert.Equal(["process.listActivity", "sm.reconcile"], bridge.SentRequests.Select(r => r.Method));
+        Assert.Equal(["process.listActivity"], bridge.SentRequests.Select(r => r.Method));
         var verdicts = SessionReconciler.FromProcessList(merged, records, null);
         Assert.Equal(ReconcileVerdict.IsAlive, verdicts["p-orphan-1"]);
-        Assert.IsNotType<ReconcileVerdict.Alive>(verdicts["p-dead"]);
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(verdicts["p-dead"]);
+    }
+
+    /// <summary>
+    /// Live upgrade, then restore (the tablet, 2026-12-19). A <c>/claude</c> started inline in a local PowerShell ran
+    /// under the shell's manager of that time; the shell later got a new manager, and every live upgrade since rebuilt
+    /// the old one for that terminal alone. The record still named the daemon it was spawned on. Restore asked the
+    /// shell's CURRENT manager, which does not list it, and the record's daemon was not the one answering — so a live,
+    /// idle claude was reported "lost · daemon restarted" and its desktop row read "1 failed". The daemon still runs
+    /// it, under a manager it holds: that is alive, never a casualty.
+    /// </summary>
+    [Fact]
+    public async Task OrphanedTerminals_LiveUpgradeThenRestore_ATerminalUnderAnotherHeldManager_IsAlive()
+    {
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok("""
+            {"processes":[
+              {"processId":"p-claude","sessionManagerId":"sm-shell-before"},
+              {"processId":"p-other","sessionManagerId":"sm-shell-now"}]}
+            """));
+        // The shell's current manager, on the successor daemon: it lists only what it started itself.
+        var list = Ok("""{"processes":[{"id":"p-other","state":"running"}],"daemonInstanceId":"d-successor"}""").Result!.Value;
+        RecordedSession[] records = [new("p-claude", "d-before-upgrade")];
+
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(SessionReconciler.FromProcessList(list, records, null)["p-claude"]);
+
+        var merged = await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, records).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ReconcileVerdict.IsAlive, SessionReconciler.FromProcessList(merged, records, null)["p-claude"]);
+        // No manager probe: a process the daemon lists live is live, whoever holds its manager.
+        Assert.Equal(["process.listActivity"], bridge.SentRequests.Select(r => r.Method));
     }
 
     [Fact]
-    public async Task OrphanedTerminals_ATerminalOfAManagerTheDaemonHolds_IsNotClaimed()
+    public async Task OrphanedTerminals_AProcessListThatProvesNothing_ClaimsNothing()
     {
         var bridge = new FakeBridge();
-        bridge.ResponseQueue.Enqueue(Ok("""{"processes":[{"processId":"p-elsewhere","sessionManagerId":"sm-held"}]}"""));
-        bridge.ResponseQueue.Enqueue(Ok("""{"known":true}"""));
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "boom")));
         var list = Ok("""{"processes":[],"daemonInstanceId":"d-1"}""").Result!.Value;
 
-        var merged = await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, [new("p-elsewhere", "d-0")])
+        var merged = await SmQueryRelay.WithOrphanedTerminalsAsync(bridge, list, [new("p-1", "d-0")])
             .WaitAsync(TestTimeouts.Hang);
 
         Assert.Empty(merged.GetProperty("processes").EnumerateArray());

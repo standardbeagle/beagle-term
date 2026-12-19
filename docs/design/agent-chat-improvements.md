@@ -147,8 +147,8 @@ It also survives live upgrades, has a daemon place and attention state, appears 
 | Context management (`/compact`, `/clear`) | ✅ | ◐ | Only what the agent advertises as a command | Covered by the slash-command row | P2 |
 | Usage, cost | footer | ◐ | `usage_update` gives context, cost and tokens (`acp-usage.ts:11-25`) when the agent sends it | Show "not reported" rather than zero | P2 |
 | Agent's own MCP configuration | ✅ | ? | The agent loads its own configuration, as its CLI does; verify per agent | Record the result in the registry | P1 (verify) |
-| BeagleTerm's tools (notices, questions, surfaces) | via `beaglectl mcp` or the plugin | ❌ | `mcpServers = []` (`AcpService.cs:338,343,355`). The agent has no `BEAGLE_PROCESS_TOKEN`, so even a `beaglectl` it found would carry no identity | Pass `beaglectl mcp` in `mcpServers`, with `BEAGLE_PROCESS_TOKEN` in that entry's `env`. Skip it when the agent's own configuration already registers beagleterm | **P1, first** |
-| Environment and identity | full `PtyEnvironment` | ❌ | A bare `ProcessStartInfo` that inherits the daemon's environment, with only `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` cleared (`AcpConnection.cs:103-123`) | Build the agent's environment with `BuildProcessEnvironment(autoSecrets:false)`, as `/claude` does, and issue a process token. `CLAUDE_CODE_PLUGIN_DIRS` helps only Claude-compatible agents; for Copilot, agy, opencode, codex and cursor, MCP (row above) is the channel | **P1, first** |
+| BeagleTerm's tools (notices, questions, surfaces) | via `beaglectl mcp` or the plugin | ✅ (D7; notices — surfaces wait on the process record) | `mcpServers = []` (`AcpService.cs:338,343,355`). The agent has no `BEAGLE_PROCESS_TOKEN`, so even a `beaglectl` it found would carry no identity | Pass `beaglectl mcp` in `mcpServers`, with `BEAGLE_PROCESS_TOKEN` in that entry's `env`. Skip it when the agent's own configuration already registers beagleterm | **P1, first** |
+| Environment and identity | full `PtyEnvironment` | ✅ (D7) | A bare `ProcessStartInfo` that inherits the daemon's environment, with only `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` cleared (`AcpConnection.cs:103-123`) | Build the agent's environment with `BuildProcessEnvironment(autoSecrets:false)`, as `/claude` does, and issue a process token. `CLAUDE_CODE_PLUGIN_DIRS` helps only Claude-compatible agents; for Copilot, agy, opencode, codex and cursor, MCP (row above) is the channel | **P1, first** |
 | Attention, `process_list`, messaging, `terminal_wait` | ✅ | ◐ | The chat shell has StateRing and attention. The agent is not a daemon process record, so the rail's process views, `process_list`, `events_watch` and mailboxes cannot see it | Register the ACP child as a daemon process record (id, token, place, activity). Whether that is a `ManagedProcess` or a lighter record is left to the implementer: `ManagedProcess`'s byte ring and turn heuristics do not fit JSON-RPC | P1 |
 | Sign-in (agy, Copilot, opencode, codex, cursor) | interactive | ◐ | `authMethods` are parsed and `authenticate` is sent (`AcpService.cs:313-316,690-696`). A method that needs a terminal shows only its description | **P0:** recognise the auth-required error and `authMethods`, and show a card naming what to run. **P1:** a terminal beside the chat runs the agent's login command from the registry, and the chat retries `session/new` when it exits, keeping the typed prompt | **P0** / P1 |
 | Survives upgrades | moves | ❌ | Never moves (`live-upgrade.md` §4, §8) | P0: classify and defer (§6.2). A live move is a P2 spike (D11) | **P0** / P2 |
@@ -791,7 +791,7 @@ timeout).
 | D4 | `/pilot` transport | **Withdrawn**: the SDK is removed and Copilot runs through `/acp` (user's direction) |
 | D5 | PTY host off Windows | Pipes processes (`/claude`) after a soak, then on by default |
 | D6 | Git on places | Yes: visible repos, time budget, off switch |
-| D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, the same as `/claude` and terminals, without `auto` secrets |
+| D7 | ACP agents get BeagleTerm's environment, token and `beaglectl mcp` | Yes, the same as `/claude` and terminals, without `auto` secrets. **Shipped**, see below |
 | D8 | Fallback for what a chat cannot do | `/claude` hands over to a terminal and back. ACP gets a plain terminal beside the chat, and a per-agent handover once tested |
 | D9 | Sign-in when an agent is logged out | Detect it and say what to run (P0), then a login terminal beside the chat (P1) |
 | D10 | How bare `/acp` picks an agent | `BEAGLE_ACP_COMMAND` if set, else a picker with this project's last agent preselected. `/acp <name>` skips the picker |
@@ -804,6 +804,36 @@ timeout).
 | D17 | Where a turn's answer sits | After the work fold, in the order it happened: message, work, answer, card |
 
 All decisions are answered.
+
+**Shipped (D7).** BeagleTerm's MCP server and the chat's identity came first, with the MCP work
+(`docs/features/acp-mcp-servers.md`: `AcpMcpOffer`, `AgentChatCallers`, caller id `acp-<sessionId>`, revoked when
+the chat ends). D7 adds the rest of "the same as `/claude` and terminals":
+
+- **The terminal environment, without `auto` secrets.** `AcpAgentEnvironment.Build` calls `PtyEnvironment.Build(autoSecrets:false)`,
+  as a `/claude` pipes process gets it. The merge is `AcpConnection.ComposeEnvironment`: the process environment (which
+  replaces what the daemon inherited), then the registry's `AcpAgentDefinition.Environment`, then the identity.
+  `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` are still cleared.
+- **The chat's identity in the agent's own environment.** When the chat has an identity (it was offered BeagleTerm's
+  server), its `BEAGLE_PROCESS_ID` (the caller id) and `BEAGLE_PROCESS_TOKEN` are set on the agent too, so a
+  `beaglectl` the agent runs from its own shell acts as the chat. The token is read from the live chat caller, never
+  minted here; a chat with BeagleTerm's tools switched off has no identity and acts as nobody.
+  - `acp.created` and `acp.list` carry it as `processId`.
+  - A question the chat posted counts it as live (`AnswerDelivery.IsLive`) while the chat runs.
+  - The agent's stdout and stderr, and the daemon's ACP log, are redacted with `ProcessTokens.Redact` before the
+    chat, the transcript or the log sees them.
+- **`SkipBeagleMcp`** on a registry entry leaves BeagleTerm's server out for an agent whose own config already
+  registers it. "Already registers beagleterm" is a **registry flag, not detection**. Each CLI keeps its MCP config
+  elsewhere, in several scopes (`CODEX_HOME`, JSONC, project trust), and agy's and Cursor's are not documented. No
+  built-in sets the flag.
+
+Not in D7:
+
+- **The GUI's no-bridge `LocalAcpChannel`.** It has no daemon to prove an identity to, so it launches as before.
+  The hook is `AcpService.LaunchEnvironment`, and only the daemon sets it.
+- **Surfaces and terminal-scoped calls.** They resolve a `ManagedProcess` and so answer `no-identity` for an ACP
+  chat; that is the §4.1 P1 "process record" row.
+- **The session manager's own variables** (`ps.setEnvVar`). `acp.create` names no session manager, so they are
+  not laid over the agent's environment.
 
 **Shipped (D9, P0): a signed-out agent says what to run**
 

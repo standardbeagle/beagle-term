@@ -123,7 +123,10 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP', 'BEAGLE_DEMO_SSH_DIR']
     .filter((k) => process.env[k]).flatMap((k) => ['-e', `${k}=${process.env[k]}`]);
   // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
+  // Labelled with its owner and the tman run it belongs to (as the E2E fixtures are), so a container a
+  // killed run leaves behind can be told apart and reaped by its owner only.
   const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
+    '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
     // BEAGLE_DEMO_DOCKER_NETWORK: join a network a demo's own upstream made (an SSH host to connect to).
@@ -224,11 +227,12 @@ fs.chmodSync(path.join(demoBin, 'write-notes'), 0o755);
 fs.writeFileSync(path.join(demoBin, 'release-assistant'),
   `#!/bin/sh\nexec python3 ${JSON.stringify(path.join(here, 'lib', 'agent-console.py'))} "$@"\n`);
 fs.chmodSync(path.join(demoBin, 'release-assistant'), 0o755);
-// `count`: a counter that names its own pid, for "nothing restarted" beats. A program, not a
+// `count`: a counter that names its own pid, for "nothing restarted" beats. One line per tick: a
+// carriage-return counter garbles once a narrow pane has wrapped it. A program, not a
 // compound line, so it runs in a PTY the daemon owns (and a live upgrade hands over).
 fs.writeFileSync(path.join(demoBin, 'count'), `#!/bin/bash
 i=0
-while :; do i=$((i+1)); printf '\\r  counter pid %s  tick %6d' $$ $i; sleep 0.25; done
+while :; do i=$((i+1)); printf '  counter pid %s  tick %d\\n' $$ $i; sleep 0.5; done
 `);
 fs.chmodSync(path.join(demoBin, 'count'), 0o755);
 // `upgrade-session-server`: live-upgrade this stack's local daemon (Linux): it hands every
@@ -244,6 +248,12 @@ fs.chmodSync(path.join(demoBin, 'claude'), 0o755);
 // approve, a table and a chart, and a teammate pane (lib/talker.sh).
 fs.copyFileSync(path.join(here, 'lib', 'talker.sh'), path.join(demoBin, 'release-agent'));
 fs.chmodSync(path.join(demoBin, 'release-agent'), 0o755);
+// The fleet: a stand-in tman (lib/demo-tman.mjs) and a one-machine inventory. It answers "no tman"
+// until a segment creates <tman dir>/enabled (lib/stack.mjs enableFleet), so demos that never ask
+// for a fleet see none and no agent waits on a gate.
+const tmanDir = d('tman');
+fs.writeFileSync(path.join(demoBin, 'tman'), `#!/bin/sh\nexec node ${JSON.stringify(path.join(here, 'lib', 'demo-tman.mjs'))} "$@"\n`);
+fs.chmodSync(path.join(demoBin, 'tman'), 0o755);
 
 const env = {
   PATH: `${demoBin}:${process.env.PATH}`,
@@ -281,6 +291,9 @@ const env = {
   // The daemon redirects every `claude` it spawns here (AiCliOverride): the scripted stand-in agent,
   // never the real CLI. (Pointing it at the E2E mock-claude.js made every agent tile exit at once.)
   BEAGLE_CLAUDE_PATH: path.join(demoBin, 'claude'),
+  BEAGLE_TMAN: path.join(demoBin, 'tman'),
+  BEAGLE_FAKE_TMAN_DIR: tmanDir,
+  FLEET_MACHINES_FILE: path.join(here, 'lib', 'demo-fleet.kdl'),
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
   GIT_CONFIG_NOSYSTEM: '1',

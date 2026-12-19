@@ -29,7 +29,7 @@ export default async (d) => {
   await runCommand(page, 'htop', {wait: 'started', delay: 0, jitter: 0});
   await waitForPty(page);
   await switchTo(0, 'back to the build desktop before the take');
-  d.mark('ready');
+  d.mark('go');
   const n1 = say(d, 'n1', {wait: false});
   await runCommand(page, './build.sh', {wait: 'started'});
   await waitForPty(page);

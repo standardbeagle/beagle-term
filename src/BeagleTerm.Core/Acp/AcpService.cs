@@ -63,6 +63,16 @@ public sealed class AcpService : IAsyncDisposable
     internal TimeSpan HandshakeSilenceTimeout { get; set; } = TimeSpan.FromSeconds(120);
 
     /// <summary>
+    /// The host's environment and identity for an agent it is about to launch (design D7): the session server gives
+    /// the terminal environment without <c>auto</c> secrets and, when the chat has one, its identity. Null, or a null
+    /// answer, launches on the inherited environment — the GUI's no-bridge fallback, which has no daemon to prove an
+    /// identity to. The tools (<c>mcpServers</c>) are not part of it: the caller passes them to
+    /// <see cref="CreateSessionAsync"/>, and the identity's lifetime is the caller's too (the daemon's
+    /// <c>AgentChatCallers</c>, revoked when the chat ends).
+    /// </summary>
+    public Func<AcpLaunchRequest, AcpLaunchEnvironment?>? LaunchEnvironment { get; set; }
+
+    /// <summary>
     /// The text of a failed agent request that may reach the client (<c>acp.error</c>). Only a
     /// message composed for the user, or the agent's own JSON-RPC error (which
     /// <see cref="AcpConnection"/> prefixes), goes out as written; a pipe or disposal failure
@@ -360,12 +370,18 @@ public sealed class AcpService : IAsyncDisposable
         // from being diagnosed, and was invisible (the hub's hung `/acp agy` ran `agy --dangerously-skip-permissions`).
         _logger?.Invoke($"[ACP] launching {LaunchLine(cmd, args)} for {sessionId}" +
             (string.IsNullOrEmpty(resumeAgentSessionId) ? "" : " (resuming the agent's own session)"));
+        // Merge order (D7): the host's process environment, then the registry's variables for this
+        // agent, then its identity — so nothing the agent inherits or the registry names shadows who it is.
+        var host = LaunchEnvironment?.Invoke(new AcpLaunchRequest(sessionId, workdir, cmd, launch.Agent));
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
             {
                 if (session is not null) OnAgentExited(session);
-            }, environment: launch.Agent?.Environment);
+            },
+            environment: AcpLaunchEnvironment.Overlay(launch.Agent?.Environment, host?.Identity),
+            baseEnvironment: host?.Process,
+            redact: host?.Redact);
         }
         catch (Win32Exception ex)
         {

@@ -45,11 +45,13 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         var dir = Path.Combine(_proc, info.Pid.ToString(CultureInfo.InvariantCulture));
         try
         {
-            if (StartTicks(dir) is not { } start) return null;
+            var stat = File.ReadAllText(Path.Combine(dir, "stat"));
+            if (ParseStartTicks(stat) is not { } start) return null;
             var uid = ReadUid(dir);
             if (uid is null) return null;
+            var env = uid == Uid ? ReadEnv(dir) : null;
             return new ProcFacts(info.Pid, info.ParentPid, uid.Value, start, info.Name, info.Args,
-                ReadCgroup(dir), uid == Uid ? ReadEnv(dir) : new Dictionary<string, string>());
+                ReadCgroup(dir), env ?? new Dictionary<string, string>(), ParseSession(stat) ?? 0, EnvReadable: env is not null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -118,6 +120,16 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         return f.Length > 19 && ulong.TryParse(f[19], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start) ? start : null;
     }
 
+    /// <summary>Field 6 of <c>stat</c>, the session id. Pure parse.</summary>
+    internal static int? ParseSession(string stat)
+    {
+        var close = stat.LastIndexOf(')');
+        if (close < 0) return null;
+        var f = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // After the name: [0]=state [1]=ppid [2]=pgrp [3]=session.
+        return f.Length > 3 && int.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sid) ? sid : null;
+    }
+
     /// <summary>Only the listed keys of a NUL-separated environment block. Pure.</summary>
     internal static Dictionary<string, string> ParseEnv(ReadOnlySpan<byte> block, IReadOnlyCollection<string> keys)
     {
@@ -165,7 +177,8 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
         return null;
     }
 
-    private static Dictionary<string, string> ReadEnv(string dir)
+    /// <summary>The listed markers, or null when the environment cannot be read (a non-dumpable process: EACCES).</summary>
+    private static Dictionary<string, string>? ReadEnv(string dir)
     {
         try
         {
@@ -176,7 +189,7 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
             while (n < buf.Length && (read = fs.Read(buf, n, buf.Length - n)) > 0) n += read;
             return ParseEnv(buf.AsSpan(0, n), LeftoverRules.Keys);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     [DllImport("libc", SetLastError = true)] private static extern uint geteuid();

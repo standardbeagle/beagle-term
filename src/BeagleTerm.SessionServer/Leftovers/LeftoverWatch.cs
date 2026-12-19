@@ -33,9 +33,14 @@ internal interface ILeftoverHost
 }
 
 /// <summary>One leftover as the RPC, the CLI, the MCP tool and the notices show it.</summary>
+/// <param name="Kind">
+/// <c>clear</c> only when the process AND every leftover in its subtree are followers; a follower under a server (or
+/// above one) is <c>uncertain</c>, because ending it could break the server.
+/// </param>
+/// <param name="Root">The topmost leftover of its subtree: what the notice names, Keep remembers and Clean up ends.</param>
 internal sealed record LeftoverEntry(
     int Pid, string Command, string Kind, string Reason, string? Terminal, string? AgentSession,
-    long RssBytes, double ForSeconds);
+    long RssBytes, double ForSeconds, int Root = 0);
 
 /// <summary>One process the daemon ended.</summary>
 internal sealed record ReapedEntry(int Pid, string Command, string Signal, string Reason, string? Terminal, string? AgentSession, long RssBytes);
@@ -55,6 +60,11 @@ internal sealed record ReapedEntry(int Pid, string Command, string Signal, strin
 /// session, and the window's host notices say what was done (<see cref="Posts.HostNotices"/>).</item>
 /// <item>Uncertain leftovers are only reported: a notice with Clean up / Keep, <c>leftover.list</c>, and the person's own
 /// <c>beaglectl procs leftover --reap --pid</c>.</item>
+/// <item>Leftovers are grouped by subtree (<see cref="LeftoverVerdict.Root"/>): one line per root ("… and 3 helpers"),
+/// and a subtree is auto-ended only when every member is a follower. The notice is ONE per host (its key), re-raised only
+/// when a root it has never asked about appears — a helper that comes and goes under a root already asked about changes
+/// nothing — and quietly corrected in place when roots go. Clean up ends exactly the subtrees the notice showed; Keep
+/// remembers those roots (saved beside the mode) and so covers every child they spawn later.</item>
 /// </list>
 /// </summary>
 internal sealed class LeftoverWatch : IDisposable
@@ -83,7 +93,10 @@ internal sealed class LeftoverWatch : IDisposable
     private readonly Queue<string> _endedOrder = new();
     private readonly Dictionary<string, DateTimeOffset> _endedAt = new(StringComparer.Ordinal);
     private readonly HashSet<(int Pid, ulong Start)> _kept = [];
-    private string _lastFoundSignature = "";
+    private readonly HashSet<(int Pid, ulong Start)> _asked = [];
+    private readonly HashSet<(int Pid, ulong Start)> _shown = [];
+    private bool _noticeUp;
+    private LeftoverMode? _savedMode;
     private CancellationTokenSource? _loop;
     private LeftoverMode _mode;
 
@@ -97,7 +110,10 @@ internal sealed class LeftoverWatch : IDisposable
         _settingsPath = settingsPath;
         _time = time ?? TimeProvider.System;
         PinnedByEnvironment = ParseMode(envMode) is not null;
-        _mode = ParseMode(envMode) ?? ReadSavedMode(settingsPath) ?? LeftoverMode.Auto;
+        var (savedMode, kept) = ReadSaved(settingsPath);
+        _savedMode = savedMode;
+        foreach (var k in kept.Take(MaxKept)) _kept.Add(k);
+        _mode = ParseMode(envMode) ?? savedMode ?? LeftoverMode.Auto;
     }
 
     /// <summary>The host notices that show what the watch did (null: log only).</summary>
@@ -122,33 +138,58 @@ internal sealed class LeftoverWatch : IDisposable
     public async Task<bool> SetModeAsync(LeftoverMode mode, CancellationToken ct = default)
     {
         if (PinnedByEnvironment) return false;
-        lock (_gate) _mode = mode;
+        lock (_gate) { _mode = mode; _savedMode = mode; }
         ServerLog.Log($"leftover: mode set to {Wire(mode)}", "leftover");
-        if (_settingsPath is { } path)
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                await AtomicFile.WriteAllTextAsync(path, JsonSerializer.Serialize(new { mode = Wire(mode) }), ct).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                ServerLog.Log($"leftover: the mode was not saved ({ex.GetType().Name}); it holds until the server restarts", "leftover");
-            }
-        }
-        if (mode == LeftoverMode.Off) Notices?.LeftoversFound(0, []);
+        if (!await SaveAsync(ct).ConfigureAwait(false))
+            ServerLog.Log("leftover: the mode was not saved; it holds until the server restarts", "leftover");
+        if (mode == LeftoverMode.Off) WithdrawNotice();
         return true;
     }
 
-    private static LeftoverMode? ReadSavedMode(string? path)
+    /// <summary>The settings file: the mode a person chose (absent: the default) and the roots they chose to keep.</summary>
+    private async Task<bool> SaveAsync(CancellationToken ct)
     {
-        if (path is null || !File.Exists(path)) return null;
+        if (_settingsPath is not { } path) return true;
+        string json;
+        lock (_gate)
+            json = JsonSerializer.Serialize(new
+            {
+                mode = _savedMode is { } m ? Wire(m) : null,
+                kept = _kept.Select(k => new { pid = k.Pid, start = k.Start }).ToList(),
+            }, SaveOptions);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await AtomicFile.WriteAllTextAsync(path, json, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"leftover: settings were not saved ({ex.GetType().Name})", "leftover");
+            return false;
+        }
+    }
+
+    private static readonly JsonSerializerOptions SaveOptions =
+        new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+
+    private static (LeftoverMode? Mode, List<(int, ulong)> Kept) ReadSaved(string? path)
+    {
+        var kept = new List<(int, ulong)>();
+        if (path is null || !File.Exists(path)) return (null, kept);
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            return doc.RootElement.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String ? ParseMode(m.GetString()) : null;
+            var root = doc.RootElement;
+            LeftoverMode? mode = root.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String ? ParseMode(m.GetString()) : null;
+            if (root.TryGetProperty("kept", out var k) && k.ValueKind == JsonValueKind.Array)
+                foreach (var e in k.EnumerateArray().Take(MaxKept))
+                    if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var p)
+                        && e.TryGetProperty("start", out var st) && st.TryGetUInt64(out var s) && p > 1)
+                        kept.Add((p, s));
+            return (mode, kept);
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return (null, kept); }
     }
 
     /// <summary>Starts the periodic sweep on a background loop. The real daemon only: never an in-process test daemon.</summary>
@@ -227,7 +268,7 @@ internal sealed class LeftoverWatch : IDisposable
             var (found, now) = Evaluate();
             var mode = Mode;
             var due = mode == LeftoverMode.Auto
-                ? found.Where(f => f.Verdict.Kind == LeftoverKind.Clear && (f.Since + Grace <= now || TerminalJustEnded(f.Verdict.Terminal, now)))
+                ? found.Where(f => f.Clear && (f.Since + Grace <= now || TerminalJustEnded(f.Verdict.Terminal, now)))
                     .Take(MaxReapPerSweep).ToList()
                 : [];
             var reaped = await ReapAsync(due, ct).ConfigureAwait(false);
@@ -254,7 +295,7 @@ internal sealed class LeftoverWatch : IDisposable
                 chosen = found.Where(f => pids.Contains(f.Facts.Pid)).ToList();
                 skipped.AddRange(pids.Where(p => chosen.All(c => c.Facts.Pid != p)));
             }
-            else chosen = found.Where(f => f.Verdict.Kind == LeftoverKind.Clear).ToList();
+            else chosen = found.Where(f => f.Clear).ToList();
             var reaped = await ReapAsync(chosen.Take(MaxReapPerSweep).ToList(), ct).ConfigureAwait(false);
             ReportRest(found.Where(f => !chosen.Contains(f)).ToList(), Mode);
             return (reaped, skipped);
@@ -262,27 +303,44 @@ internal sealed class LeftoverWatch : IDisposable
         finally { _sweeping.Release(); }
     }
 
-    /// <summary>The person chose Keep: the current uncertain leftovers are no longer reported (or ended by a sweep).</summary>
+    /// <summary>
+    /// The person chose Keep: the roots the notice showed (none shown: the current uncertain ones) and every process
+    /// under them, now or later, are no longer reported or ended by a sweep. Saved, so a restarted server remembers.
+    /// </summary>
     public void KeepCurrent()
     {
         var (found, _) = Evaluate();
         lock (_gate)
-            foreach (var f in found.Where(f => f.Verdict.Kind == LeftoverKind.Uncertain))
-                if (_kept.Count < MaxKept) _kept.Add((f.Facts.Pid, f.Facts.StartTicks));
-        Notices?.LeftoversFound(0, []);
-        _lastFoundSignature = "";
+        {
+            var roots = _shown.Count > 0 ? _shown.ToList() : found.Where(f => !f.Clear).Select(f => f.RootKey).Distinct().ToList();
+            foreach (var r in roots)
+                if (_kept.Count < MaxKept) _kept.Add(r);
+            _shown.Clear();
+        }
+        ServerLog.Log("leftover: kept by the user; their roots and children are no longer reported", "leftover");
+        WithdrawNotice();
+        _ = SaveAsync(CancellationToken.None);
     }
 
-    /// <summary>The notice's buttons.</summary>
+    /// <summary>
+    /// The notice's buttons. Clean up ends exactly the subtrees the notice showed — never a process that appeared after
+    /// it was raised, which the person did not see (a press used to end whatever was found at that moment).
+    /// </summary>
     public async Task ChooseAsync(string action)
     {
         if (action == Posts.HostNotices.ActKeepLeftovers) { KeepCurrent(); return; }
         if (action != Posts.HostNotices.ActReapLeftovers) return;
+        HashSet<(int, ulong)> shown;
+        lock (_gate) shown = [.. _shown];
+        if (shown.Count == 0) return;
         var (found, _) = Evaluate();
-        await ReapNowAsync(found.Select(f => f.Facts.Pid).ToList(), CancellationToken.None).ConfigureAwait(false);
+        var pids = found.Where(f => shown.Contains(f.RootKey)).Select(f => f.Facts.Pid).ToList();
+        if (pids.Count > 0) await ReapNowAsync(pids, CancellationToken.None).ConfigureAwait(false);
     }
 
-    private sealed record Found(ProcFacts Facts, LeftoverVerdict Verdict, DateTimeOffset Since, LeftoverEntry Entry);
+    /// <param name="Clear">The process is a follower and so is every leftover of its subtree: the only kind a sweep ends.</param>
+    private sealed record Found(ProcFacts Facts, LeftoverVerdict Verdict, DateTimeOffset Since, LeftoverEntry Entry,
+        (int Pid, ulong Start) RootKey, bool Clear);
 
     private (List<Found> Found, DateTimeOffset Now) Evaluate()
     {
@@ -316,22 +374,36 @@ internal sealed class LeftoverWatch : IDisposable
                 EndedTerminals = new HashSet<string>(_ended, StringComparer.Ordinal),
                 Lookup = pid => _facts.TryGetValue(pid, out var f) ? f : null,
             };
-            var found = new List<Found>();
-            var seenKeys = new HashSet<(int, ulong)>();
+            var leftovers = new List<(ProcFacts Facts, LeftoverVerdict Verdict, (int, ulong) RootKey)>();
             foreach (var facts in _facts.Values)
             {
                 if (facts is null || facts.Pid == Environment.ProcessId) continue;
                 var verdict = LeftoverRules.Judge(facts, ctx);
                 if (!verdict.IsLeftover) continue;
+                var root = verdict.Root is { } r && ctx.Lookup(r) is { } rf ? rf : facts;
+                var rootKey = (root.Pid, root.StartTicks);
+                if (_kept.Contains(rootKey) || _kept.Contains((facts.Pid, facts.StartTicks))) continue;
+                leftovers.Add((facts, verdict, rootKey));
+            }
+            // A subtree is clear only when all of it is: a follower feeding a live server, or a tool shell waiting on one,
+            // is not a follower whose reader is gone.
+            var unclearRoots = leftovers.Where(l => l.Verdict.Kind != LeftoverKind.Clear).Select(l => l.RootKey).ToHashSet();
+            var found = new List<Found>();
+            var seenKeys = new HashSet<(int, ulong)>();
+            foreach (var (facts, verdict, rootKey) in leftovers)
+            {
                 var key = (facts.Pid, facts.StartTicks);
-                if (_kept.Contains(key)) continue;
                 seenKeys.Add(key);
                 if (!_firstSeen.TryGetValue(key, out var since)) _firstSeen[key] = since = now;
-                found.Add(new Found(facts, verdict, since, new LeftoverEntry(facts.Pid, facts.Command, verdict.Kind == LeftoverKind.Clear ? "clear" : "uncertain",
-                    verdict.Reason, verdict.Terminal, verdict.AgentSession, _host.RssBytes(facts.Pid), (now - since).TotalSeconds)));
+                var clear = verdict.Kind == LeftoverKind.Clear && !unclearRoots.Contains(rootKey);
+                found.Add(new Found(facts, verdict, since, new LeftoverEntry(facts.Pid, facts.Command, clear ? "clear" : "uncertain",
+                    verdict.Reason, verdict.Terminal, verdict.AgentSession, _host.RssBytes(facts.Pid), (now - since).TotalSeconds, rootKey.Item1),
+                    rootKey, clear));
             }
             foreach (var key in _firstSeen.Keys.Where(k => !seenKeys.Contains(k)).ToList()) _firstSeen.Remove(key);
-            _kept.RemoveWhere(k => !_facts.TryGetValue(k.Pid, out var f) || f is null || f.StartTicks != k.Start);
+            bool Gone((int Pid, ulong Start) k) => !_facts.TryGetValue(k.Pid, out var f) || f is null || f.StartTicks != k.Start;
+            _kept.RemoveWhere(Gone);
+            _asked.RemoveWhere(Gone);
             found.Sort((a, b) => a.Since.CompareTo(b.Since));
             return (found, now);
         }
@@ -379,17 +451,54 @@ internal sealed class LeftoverWatch : IDisposable
         return reaped;
     }
 
+    /// <summary>
+    /// The one notice for this host. Each subtree is one line, named by its root. It is raised (re-opened, unread) only
+    /// when a root it has never asked about appears; roots that end are taken out of it quietly; none left withdraws it.
+    /// A root already asked about is never asked about again, however its helpers come and go.
+    /// </summary>
     private void ReportRest(IReadOnlyList<Found> rest, LeftoverMode mode)
     {
-        // In auto, a clear leftover still in its grace is about to be ended: not a question. In report mode, it is.
-        var ask = rest.Where(f => mode == LeftoverMode.Report || f.Verdict.Kind == LeftoverKind.Uncertain).ToList();
-        var signature = string.Join(',', ask.Select(f => $"{f.Facts.Pid}:{f.Facts.StartTicks}"));
-        if (signature == _lastFoundSignature) return;
-        _lastFoundSignature = signature;
-        foreach (var f in ask)
-            ServerLog.Log($"leftover: found pid={f.Facts.Pid} kind={f.Entry.Kind} terminal={f.Verdict.Terminal ?? "-"} "
-                + $"agentSession={f.Verdict.AgentSession ?? "-"} reason=\"{f.Verdict.Reason}\" cmd=\"{f.Facts.Command}\"", "leftover");
-        Notices?.LeftoversFound(ask.Count, ask.Select(f => $"pid {f.Facts.Pid} `{Short(f.Facts.Command)}` — {f.Verdict.Reason}").ToList());
+        // In auto, a clear subtree still in its grace is about to be ended: not a question. In report mode, it is.
+        var groups = rest.Where(f => mode == LeftoverMode.Report || !f.Clear)
+            .GroupBy(f => f.RootKey)
+            .Select(g => (Root: g.Key, Members: g.ToList(), Head: g.FirstOrDefault(f => (f.Facts.Pid, f.Facts.StartTicks) == g.Key) ?? g.First()))
+            .ToList();
+        if (groups.Count == 0)
+        {
+            bool wasUp;
+            lock (_gate) wasUp = _noticeUp;
+            if (wasUp) WithdrawNotice();
+            return;
+        }
+        List<(int, ulong)> fresh;
+        lock (_gate)
+        {
+            fresh = groups.Select(g => g.Root).Where(r => !_asked.Contains(r)).ToList();
+            // Nothing new and the same roots: nothing to say (a helper of a root already shown came or went).
+            // Roots only went, and the notice is down (Keep, dismissed, withdrawn): it stays down.
+            if (fresh.Count == 0 && (_shown.SetEquals(groups.Select(g => g.Root)) || !_noticeUp)) return;
+            foreach (var r in fresh) _asked.Add(r);
+            _shown.Clear();
+            foreach (var g in groups) _shown.Add(g.Root);
+            _noticeUp = true;
+        }
+        foreach (var g in groups.Where(g => fresh.Contains(g.Root)))
+            ServerLog.Log($"leftover: found pid={g.Head.Facts.Pid} (+{g.Members.Count - 1} under it) kind={(g.Members.All(m => m.Clear) ? "clear" : "uncertain")} "
+                + $"terminal={g.Head.Verdict.Terminal ?? "-"} agentSession={g.Head.Verdict.AgentSession ?? "-"} reason=\"{g.Head.Verdict.Reason}\" "
+                + $"cmd=\"{g.Head.Facts.Command}\"", "leftover");
+        var lines = groups.Select(g =>
+        {
+            var helpers = g.Members.Count - 1;
+            var more = helpers > 0 ? $" and {helpers} process{(helpers == 1 ? "" : "es")} under it" : "";
+            return $"pid {g.Head.Facts.Pid} `{Short(g.Head.Facts.Command)}`{more} — {g.Head.Verdict.Reason}";
+        }).ToList();
+        Notices?.LeftoversFound(groups.Count, lines, reopen: fresh.Count > 0);
+    }
+
+    private void WithdrawNotice()
+    {
+        lock (_gate) { _shown.Clear(); _noticeUp = false; }
+        Notices?.LeftoversFound(0, []);
     }
 
     private static string Line(ReapedEntry r) => $"pid {r.Pid} `{Short(r.Command)}` — {r.Reason}";

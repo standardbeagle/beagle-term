@@ -12,7 +12,7 @@
      "title": "Your agents, in your pocket",
      "sub": "What needs you, answered with a tap. Every terminal, by project."},
     {"id": "phone", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/m/",
-     "script": "./segments/phone.mjs", "keep": [["mark:ready-0.2", "end"]]},
+     "script": "./segments/phone.mjs", "keep": [["mark:go-0.2", "end"]]},
     {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
      "title": "Step away from the desk", "sub": "Pair a phone from Settings · Remote access"}
   ],

@@ -36,7 +36,7 @@
       "raw": true,
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/terminals.mjs",
-      "keep": [["mark:ready-0.3", "end"]]
+      "keep": [["mark:go-0.3", "end"]]
     },
     {
       "id": "card-images",
@@ -52,7 +52,7 @@
       "raw": true,
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/images.mjs",
-      "keep": [["mark:ready-0.3", "end"]]
+      "keep": [["mark:go-0.3", "end"]]
     },
     {
       "id": "card-automation",
@@ -68,7 +68,7 @@
       "raw": true,
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/automation.mjs",
-      "keep": [["mark:ready-0.3", "end"]]
+      "keep": [["mark:go-0.3", "end"]]
     },
     {
       "id": "card-reload",
@@ -84,7 +84,7 @@
       "raw": true,
       "url": "http://127.0.0.1:5373/",
       "script": "./segments/reload.mjs",
-      "keep": [["mark:ready-0.3", "end"]]
+      "keep": [["mark:go-0.3", "end"]]
     },
     {
       "id": "card-outro",

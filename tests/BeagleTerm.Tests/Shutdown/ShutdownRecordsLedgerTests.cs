@@ -71,6 +71,32 @@ public sealed class ShutdownRecordsLedgerTests
     }
 
     /// <summary>
+    /// A SIGTERM records the ledger in its handler, before any teardown: a sender that follows TERM with KILL, or a
+    /// supervisor's short grace, leaves dispose no time. On an SSH host a SIGTERM from outside ended the daemon with
+    /// nothing written after it, and the inline claude it cut off was never brought back.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATerminationSignal_RecordsTheLedger_BeforeAnyTeardown()
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var processId = await SpawnBashAsync(client);
+
+            server.RecordAndSaveOnSignal();
+
+            // Nothing disposed: the record is there although the daemon could be killed this instant.
+            Assert.NotNull(NextDaemonsView(server.IsolatedStateRootForTests!).Peek(processId));
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The record keeps where the terminal's work WAS, and a restart that names it (<c>continueOf</c>) starts there — not
     /// where the window recorded it starting. A shell that had <c>cd</c>'d into a project came back in its start
     /// directory after an upgrade, so the <c>claude --continue</c> typed back into it resumed another directory's

@@ -14,10 +14,23 @@ set -u
 # project in the dock and the project view). A terminal already inside a repository stays there.
 git rev-parse --git-dir >/dev/null 2>&1 || cd "$HOME/beagle-demo" 2>/dev/null || true
 role=api
-[ "${1:-}" = --role ] && { role=$2; shift 2; }
-task="${*:-}"
 state_dir="${TMPDIR:-/tmp}/fake-agent"; mkdir -p "$state_dir"
-marker="$state_dir/$role.ran"
+# `claude --resume <id>` (the line the `quit` role prints as it exits, in Claude Code's wording) or
+# `--session-id <id>` again for a conversation that already ran: BeagleTerm's Resume on an exited
+# tile runs one of those, and the agent comes back as the role it was.
+resume_id= session_id= rest=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --role) role=$2; shift 2 ;;
+    --resume|-r) resume_id=$2; shift 2 ;;
+    --session-id) session_id=$2; shift 2 ;;
+    *) rest+=("$1"); shift ;;
+  esac
+done
+[ -n "$session_id" ] && [ -e "$state_dir/session-$session_id" ] && resume_id=$session_id
+[ -n "$resume_id" ] && role=$(cat "$state_dir/session-$resume_id" 2>/dev/null || echo "$role")
+task="${rest[*]:-}"
+marker="$state_dir/${session_id:-$role}.ran"
 
 dim=$'\e[2m'; bold=$'\e[1m'; orange=$'\e[38;5;208m'; green=$'\e[32m'; cyan=$'\e[36m'; red=$'\e[31m'; off=$'\e[0m'
 h() { printf '%s' "${2:-"{}"}" | beaglectl activity hook "$1" >/dev/null 2>&1; }
@@ -84,9 +97,18 @@ prompt_loop() {
   done
 }
 
+# Its title names the role, as Claude Code titles its terminal with its task: the dock card reads
+# "claude · api", and a segment finds this terminal by it (`findTerminal(['claude', 'api'])`).
+printf '\e]0;claude · %s\a' "$role"
 printf '%s✻%s %sDemo agent%s %s· %s · a scripted stand-in, no model%s\n\n' "$orange" "$off" "$bold" "$off" "$dim" "$role" "$off"
 
 resumed=
+if [ -n "$resume_id" ]; then
+  resumed=1
+  h session-start '{"source":"resume"}'
+  say "Resumed session ${resume_id:0:8} in ${PWD/#$HOME/\~}. Nothing was lost."
+  prompt_loop
+fi
 if [ -e "$marker" ]; then
   resumed=1
   # A restart brought this terminal back: wait at the prompt for whatever is typed.
@@ -132,6 +154,18 @@ case $role in
     turn_end "Lint is clean."
     sleep 2
     printf '%sagent exited%s\n' "$dim" "$off"
+    exit 0
+    ;;
+  quit)
+    # Finishes, then quits the way Claude Code does: printing the line that resumes it.
+    step "Reading CHANGELOG.md" "Thinking" 1.4
+    wrote CHANGELOG.md
+    turn_end "Changelog updated for 0.2.0."
+    sleep 1.5
+    sid=${session_id:-7c9e6679-7425-40de-944b-e07fc1f90ae7}
+    printf '%s' "$role" > "$state_dir/session-$sid"
+    h session-end
+    printf '\n%sResume this session with:%s\nclaude --resume %s\n' "$dim" "$off" "$sid"
     exit 0
     ;;
   *)

@@ -8,7 +8,7 @@ export default async (d) => {
   await openApp(page, d.env.UPSTREAM_URL, {ready: false});   // the last desktop is still running
   await newDesktop(page);
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  await d.mark('ready');
+  await d.mark('go');
   await d.sleep(500);
   await runCommand(page, 'beaglectl panel open gitStatus');
   await d.sleep(2600);

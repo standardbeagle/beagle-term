@@ -19,19 +19,20 @@ export default async (d) => {
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  d.mark('ready');
+  d.mark('go');
   const n1 = say(d, 'n1', {wait: false});
   await runCommand(page, 'release-agent', {wait: 'started'});
   await waitForPty(page);
   await n1;
 
   // 1. A question with options, answered in place.
-  let col = await openQuestion(page, '[data-testid="post-option"]');
+  // A post question is drawn by the interview's option cards (ChoiceKind): a `.pick` button per option.
+  let col = await openQuestion(page, '[data-testid="post-question"] .pick');
   d.mark('notice');
   await say(d, 'n2');
   // The agent's recommendation arrives already picked; pick it only if it is not.
-  const eu = col.locator('[data-testid="post-option"][data-option="eu"]');
-  if ((await eu.getAttribute('aria-checked')) !== 'true') await clickOn(page, eu);
+  const eu = col.locator('[data-testid="post-question"] .pick[data-option="eu"]');
+  if ((await eu.getAttribute('aria-pressed')) !== 'true') await clickOn(page, eu);
   else { const b = await eu.boundingBox(); await glide(page, b.x + b.width / 2, b.y + b.height / 2); }
   await d.sleep(700);
   await clickOn(page, col.getByTestId('post-send'));

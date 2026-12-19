@@ -1,7 +1,7 @@
-// The project view: the dock's mini view of every project, then one project's detail panel —
+// The project view: the rail's Projects lens, a line per project at its top, then one project's detail panel —
 // timing, counts, resources, test/build history with trends and a flaky suspect, features, and
 // each prompt linked to the files it wrote and the test runs it started.
-import {installCursor, openApp, runCommand, clickOn, frontConsole} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, clickOn, frontConsole, moreMenuItem} from '../../lib/beagle.mjs';
 import {stackSh} from '../../lib/stack.mjs';
 
 // Earlier runs, so the history has a trend: a failing test run, then passing ones; two builds.
@@ -40,12 +40,13 @@ export default async (d) => {
     await frontConsole(page);
   }
   await seeding;
-  if (await page.locator('aside.dock-sidebar.hidden').count()) await clickOn(page, '.status-btn.dock-toggle');
+  // The project lines live at the top of the rail's Projects lens (they were the dock's), opened from the ⋯ menu.
+  await moreMenuItem(page, 'status-projects');
   const line = page.locator('[data-testid="dock-project-line"]').first();
   await line.waitFor({timeout: 60_000});
   // Let the api agent get into its turn (prompt, writes, a test run) before opening the panel.
   await page.waitForTimeout(12_000);
-  d.mark('ready');
+  d.mark('go');
   await line.scrollIntoViewIfNeeded();
   await d.sleep(3500);
   d.mark('mini');

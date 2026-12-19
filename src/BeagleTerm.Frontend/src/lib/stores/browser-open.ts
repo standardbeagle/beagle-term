@@ -210,9 +210,18 @@ export async function reachUrl(original: string, sessionManagerId: string | null
   return { url, forwarded, notes, trouble: notes.some((n) => /could not|will not|busy/.test(n)) };
 }
 
-export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<void> {
+/** What a caller that shows its own error (a surface's button) is told when a page did not open. */
+export const PAGE_NOT_OPENED = 'The page could not be opened.';
+export const NOT_A_WEB_ADDRESS = 'Only http and https addresses open as web pages.';
+
+/**
+ * Opens the page. Resolves to null when it opened, else to a short allowlisted reason — the detail
+ * (the address, what failed) is in the error toast this raises, so a caller that has its own error
+ * line (`SurfaceCard`) can say the press failed without repeating it.
+ */
+export async function handleUrlRequested(payload: UrlRequestedPayload, deps: BrowserOpenDeps): Promise<string | null> {
   const original = typeof payload.url === 'string' ? payload.url : '';
-  if (!isWebUrl(parse(original))) return;
+  if (!isWebUrl(parse(original))) return NOT_A_WEB_ADDRESS;
   const panel = resolveOpenTarget(payload.target, deps, original) === 'panel';
   const source = payload.sourceId || payload.processId || null;
   const sessionManagerId = payload.sessionManagerId || payload.sessionId
@@ -229,12 +238,13 @@ export async function handleUrlRequested(payload: UrlRequestedPayload, deps: Bro
     }
   } catch (err) {
     deps.notify('Could not open the page', `${url} — ${message(err)}. Open it yourself.${notes.length ? ' ' + notes.join(' ') : ''}`, 'error');
-    return;
+    return PAGE_NOT_OPENED;
   }
   if (notes.length) {
     deps.notify(panel ? 'Opened in a browser panel' : 'Opened in your browser', `${url} — ${notes.join(' ')}`,
       trouble ? 'warning' : 'info');
   }
+  return null;
 }
 
 function message(err: unknown): string {
@@ -268,10 +278,11 @@ export function createBrowserOpen(deps: BrowserOpenDeps) {
  * is taken as one on this machine. `window.open` is only the fallback before the app has started
  * the opener: in the desktop window it opens a bare WebView with none of the user's sign-ins.
  */
-export function openPage(request: UrlRequestedPayload): Promise<void> {
+export function openPage(request: UrlRequestedPayload): Promise<string | null> {
   if (active) return handleUrlRequested(request, active);
-  if (typeof request.url === 'string' && isWebUrl(parse(request.url))) (nativeOpen ?? window.open)(request.url, '_blank', 'noopener');
-  return Promise.resolve();
+  if (typeof request.url !== 'string' || !isWebUrl(parse(request.url))) return Promise.resolve(NOT_A_WEB_ADDRESS);
+  (nativeOpen ?? window.open)(request.url, '_blank', 'noopener');
+  return Promise.resolve(null);
 }
 
 /** `window.open` as the WebView had it, before `installWindowOpenGuard` replaced it. */

@@ -92,7 +92,7 @@ export function targetFromModifiers(e: { shiftKey?: boolean; ctrlKey?: boolean; 
   return undefined;
 }
 
-export function openLink(url: string, origin: LinkOrigin = {}, target?: OpenTarget): Promise<void> {
+export function openLink(url: string, origin: LinkOrigin = {}, target?: OpenTarget): Promise<string | null> {
   return openPage({ ...origin, url, ...(target ? { target } : {}) });
 }
 

@@ -370,7 +370,10 @@ tman's `parentId` and books nothing of its own. Judged alone it read "2.9 cores 
 against a run that was well inside its fleet-run's 8 cores. So the check follows `parentId` to the outermost
 listed run and judges that booking with everything nested in it: its use is the larger of the outer run's own
 measure and the sum of its running nested runs' (cores, `cpuSeconds` and memory alike), so it does not matter
-whether tman's tree of the outer run holds the nested ones — nothing is counted twice. The outer booking may
+whether tman's tree of the outer run holds the nested ones — nothing is counted twice. A run nested in a running
+nested run is inside that run's tree (a fleet-run's `tman gate` and the gate's shimmed `dotnet test`), so only the
+nested runs nearest the outer one are summed; adding both read 8.9 cores against 2 booked for work its scope held to
+4.5 (runner-a, 2026-12-19). One whose nested parent is no longer running stands for itself. The outer booking may
 be an admitted hold (`fleet-run hold -- <cmd>`): tman measures nothing for a hold itself, so a hold is judged
 only once a run is nested in it. A run nested in an agent's slot belongs to that slot and is not judged; one
 whose parent tman no longer lists is judged on its own. The note to the agent says how many runs were nested.

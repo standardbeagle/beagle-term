@@ -18,6 +18,12 @@ public class LeftoverRulesTests
         string? cgroup = "/user.slice/user-1000.slice/session-1.scope", params (string Key, string Value)[] env) =>
         new(pid, ppid, uid, start, name, args ?? [], cgroup, env.ToDictionary(e => e.Key, e => e.Value));
 
+    /// <summary>A process in a session, optionally non-dumpable (its environment unreadable, as codex makes itself).</summary>
+    private static ProcFacts S(int pid, int ppid, string name, int session, ulong start, bool envReadable = true,
+        string[]? args = null, params (string Key, string Value)[] env) =>
+        new(pid, ppid, Me, start, name, args ?? [], "/user.slice/user-1000.slice/session-1.scope",
+            env.ToDictionary(e => e.Key, e => e.Value), session, envReadable);
+
     private static (string, string) Term(string id) => ("BEAGLE_PROCESS_ID", id);
     private static (string, string) Inst(string name) => ("BEAGLETERM_INSTANCE", name);
     private static (string, string) Agent(int pid) => ("CLAUDE_PID", pid.ToString());
@@ -192,6 +198,85 @@ public class LeftoverRulesTests
     {
         var p = P(70, 1, "tail", start: 60, env: [Term("t1"), Inst("default"), ("CLAUDE_PID", "x")]);
         Assert.Equal(LeftoverKind.Uncertain, Judge(p, Ctx([p], ended: ["t1"])).Kind);
+    }
+
+    // ---- a process belongs to the parent that holds it ------------------------------------------------------------
+
+    [Fact]
+    public void ADetachedLiveJob_SpawningHelpersAfterItsAgentEnded_OwnsThem()
+    {
+        // The hub: an agent (pid 3642362, gone) started `codex exec` detached; codex is non-dumpable, so its environment
+        // cannot be read, and it is reparented to init. Every helper it spawns afterwards inherits the dead agent's
+        // markers. They are codex's live work, not the agent's leftovers.
+        var codex = S(1183588, 1, "codex", session: 1183581, start: 500485910, envReadable: false, args: ["exec", "-C", "/w/sg5"]);
+        var host = S(1432498, 1183588, "codex-code-mode-host", session: 1183581, start: 500688680, args: ["--listen", "grpc+stdio://"],
+            env: [Term("t1"), Inst("default"), Agent(3642362), Session("s1")]);
+        var waiter = S(1413889, 1183588, "python3", session: 1183581, start: 500688700, args: ["-c", "import os,select; os.pidfd_open(1)"],
+            env: [Term("t1"), Inst("default"), Agent(3642362), Session("s1")]);
+        var tool = S(1325185, 1432498, "ssh", session: 1183581, start: 500688800, args: ["-o", "BatchMode=yes", "buildhost3"],
+            env: [Term("t1"), Inst("default"), Agent(3642362), Session("s1")]);
+        var ctx = Ctx([codex, host, waiter, tool], ended: ["t1"]);
+
+        Assert.Equal(LeftoverKind.NotOurs, Judge(codex, ctx).Kind);
+        var v = Judge(host, ctx);
+        Assert.Equal(LeftoverKind.Live, v.Kind);
+        Assert.Contains("pid 1183588", v.Reason);
+        Assert.Equal(LeftoverKind.Live, Judge(waiter, ctx).Kind);
+        Assert.Equal(LeftoverKind.Live, Judge(tool, ctx).Kind); // a grandchild, through a live helper
+    }
+
+    [Fact]
+    public void ANonDumpableParent_InAnotherSession_StillHoldsItsChild()
+    {
+        // A helper that setsid'd itself away from its live non-dumpable parent: the parent cannot be shown to have only
+        // adopted it, so it is the parent's work (the safe side: never ended).
+        var parent = S(500, 1, "codex", session: 500, start: 10, envReadable: false);
+        var child = S(600, 500, "node", session: 600, start: 20, env: [Term("t1"), Inst("default"), Agent(50)]);
+        Assert.Equal(LeftoverKind.Live, Judge(child, Ctx([parent, child], ended: ["t1"])).Kind);
+    }
+
+    [Theory]
+    [InlineData(1, "/sbin/init", false)]          // init
+    [InlineData(1758, "/usr/lib/systemd/systemd", false)] // the user's systemd, a subreaper (non-dumpable too)
+    [InlineData(1758, "tman", true)]              // a readable process with no terminal marker, in another session
+    public void AFollower_AdoptedByInitOrASubreaper_IsStillJudgedOnItsOwn(int adopterPid, string adopter, bool readable)
+    {
+        var reaper = S(adopterPid, 0, adopter, session: adopterPid, start: 1, envReadable: readable);
+        var tail = S(70, adopterPid, "tail", session: 70, start: 60, args: ["-F", "x.output"], env: [Term("t1"), Inst("default"), Agent(50)]);
+        var v = Judge(tail, Ctx([reaper, tail], live: ["t1"]));
+        Assert.Equal(LeftoverKind.Clear, v.Kind);
+        Assert.Equal(70, v.Root);
+    }
+
+    [Fact]
+    public void AParentYoungerThanItsChild_OnlyAdoptedIt()
+    {
+        var adopter = S(800, 1, "supervisor", session: 70, start: 900, envReadable: false);
+        var tail = S(70, 800, "tail", session: 70, start: 60, env: [Term("t1"), Inst("default"), Agent(50)]);
+        Assert.Equal(LeftoverKind.Clear, Judge(tail, Ctx([adopter, tail], live: ["t1"])).Kind);
+    }
+
+    [Fact]
+    public void UnderALeftover_AProcessIsPartOfThatSubtree_NamedByItsRoot()
+    {
+        // A dev server an agent left (reparented to init), and the follower and worker under it.
+        var server = S(90, 1, "node", session: 90, start: 60, args: ["server.js"], env: [Term("t1"), Inst("default"), Agent(50)]);
+        var worker = S(91, 90, "node", session: 90, start: 61, env: [Term("t1"), Inst("default"), Agent(50)]);
+        var tail = S(92, 91, "tail", session: 90, start: 62, env: [Term("t1"), Inst("default"), Agent(50)]);
+        var ctx = Ctx([server, worker, tail], live: ["t1"]);
+
+        Assert.Equal((LeftoverKind.Uncertain, 90), (Judge(server, ctx).Kind, Judge(server, ctx).Root!.Value));
+        Assert.Equal((LeftoverKind.Uncertain, 90), (Judge(worker, ctx).Kind, Judge(worker, ctx).Root!.Value));
+        // By its own name a follower; the watch decides a subtree is clear only when all of it is.
+        Assert.Equal((LeftoverKind.Clear, 90), (Judge(tail, ctx).Kind, Judge(tail, ctx).Root!.Value));
+    }
+
+    [Fact]
+    public void ParseSession_ReadsField6()
+    {
+        const string stat = "4242 (we (ird) name) S 1 4240 4239 0 -1 4194560 120 0 0 0 1 2 0 0 20 0 1 0 987654 1000 200";
+        Assert.Equal(4239, LinuxLeftoverHost.ParseSession(stat));
+        Assert.Null(LinuxLeftoverHost.ParseSession("garbage"));
     }
 
     [Fact]

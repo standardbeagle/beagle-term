@@ -105,7 +105,10 @@ export async function findTerminal(needles, {timeout = 30_000} = {}) {
   for (;;) {
     const hit = (await terminals()).find((t) => needles.every((n) => JSON.stringify(t).includes(n)));
     if (hit) return hit;
-    if (Date.now() > end) throw new Error(`no terminal matching ${needles.join(' + ')}`);
+    if (Date.now() > end) {
+      const seen = (await terminals().catch(() => [])).map((t) => `${t.processId?.slice(0, 8)} ${t.command ?? ''} | ${t.title ?? ''} | ${t.name ?? ''}`);
+      throw new Error(`no terminal matching ${needles.join(' + ')}; terminals: ${seen.join('; ')}`);
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
 }
@@ -132,4 +135,35 @@ export async function collectDiag(page, name, {note = '', consoleLines = []} = {
   {timeout: 30_000}).catch((e) => fs.writeFileSync(path.join(local, 'collect-error.txt'), String(e)));
   console.log(`  diag: ${name} -> ${local}`);
   return local;
+}
+
+/**
+ * Turn on the stack's stand-in fleet (lib/demo-tman.mjs): from now on its tman answers with one
+ * machine's queues, so the rail's Fleet lens and the status bar's FLEET have something to show.
+ */
+export function enableFleet() {
+  return stackSh('mkdir -p "$BEAGLE_FAKE_TMAN_DIR" && touch "$BEAGLE_FAKE_TMAN_DIR/enabled"');
+}
+
+/**
+ * In the container only the frontend port is published, so anything the window loads straight from
+ * a loopback server inside the stack (the image viewer's file URL, a browser panel's proxy) cannot
+ * load in the recording browser. Route those requests into the stack (lib/fetch-loopback.py) and
+ * answer them from there. GET only; a native stack needs none of this.
+ */
+export async function bridgeLoopback(page) {
+  if (!stackTarget().container) return;
+  const front = String(port());
+  const script = '/opt/beagleterm/scripts/demo-video/lib/fetch-loopback.py';
+  await page.route(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//, async (route) => {
+    const u = new URL(route.request().url());
+    if (u.port === front || route.request().method() !== 'GET') return route.continue();
+    try {
+      const [st, ct, b64 = ''] = (await stackSh(`python3 ${script} ${shq(u.href)}`)).split('\n');
+      await route.fulfill({status: Number(st) || 200, contentType: ct || undefined, body: Buffer.from(b64, 'base64')});
+    } catch (e) {
+      console.log('  bridge:', u.pathname, e.message.split('\n')[0]);
+      await route.abort().catch(() => {});
+    }
+  });
 }

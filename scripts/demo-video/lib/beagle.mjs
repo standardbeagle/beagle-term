@@ -101,6 +101,12 @@ export async function openApp(page, url, {timeout = 90_000, ready = true, colorS
   // A cold Vite (fresh node_modules) pre-bundles every dependency on the first load: minutes on a
   // busy runner, not the default 30 s.
   await page.goto(url, {waitUntil: 'load', timeout: 180_000});
+  if (ready === 'app') {
+    // The restored desktop may have a terminal in front, which hides the command bar: the app is up
+    // when the desktops list is (its + New), whatever is in front.
+    await page.locator(sel.newDesktop).first().waitFor({state: 'visible', timeout});
+    return;
+  }
   if (!ready) {
     // The restored desktop is mid-command (its bar says "Running..."): the app is up when the bar is.
     await page.locator(sel.textarea).waitFor({state: 'visible', timeout});
@@ -175,23 +181,120 @@ export async function desktopCount(page) {
   return page.locator(sel.tabs).count();
 }
 
-/** "+ New" a local desktop (choosing Local Terminal when profiles open a picker), wait for it. */
-export async function newDesktop(page, {timeout = 60_000} = {}) {
-  const before = await desktopCount(page);
-  await clickOn(page, sel.newDesktop);
-  const popover = page.locator('.picker-popover');
-  if (await popover.isVisible({timeout: 1200}).catch(() => false)) {
-    await clickOn(page, popover.locator('.picker-item', {hasText: 'Local Terminal'}).first());
+/** The window's desktops as the store holds them: ids in order, and the active one. */
+export function desktopState(page) {
+  return page.evaluate(async () => {
+    const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+    return {ids: desktopStore.desktops.map((d) => d.id), names: desktopStore.desktops.map((d) => d.name),
+      active: desktopStore.activeDesktopId};
+  });
+}
+
+/**
+ * Show desktop `id` and wait until the store says it is the active one. Clicks its row in the
+ * sidebar when one is visible (so the take shows the switch), then makes sure through the store:
+ * a session-ready check alone is not proof, since the PREVIOUS desktop's command bar also says
+ * "Enter command" — recording 7 ran three segments on a desktop nobody could see that way.
+ */
+export async function showDesktop(page, id, {timeout = 30_000} = {}) {
+  const {ids, names, active} = await desktopState(page);
+  if (active === id) return;
+  const name = names[ids.indexOf(id)];
+  const row = page.locator('nav.sidebar [role="treeitem"]:visible', {hasText: name}).first();
+  if (name && await row.isVisible({timeout: 500}).catch(() => false)) await clickOn(page, row).catch(() => {});
+  if ((await desktopState(page)).active !== id) {
+    await page.evaluate(async (id) => {
+      const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+      desktopStore.setActiveDesktop(id);
+    }, id);
   }
-  await page.waitForFunction(([s, n]) => document.querySelectorAll(s).length > n, [sel.tabs, before], {timeout: 10_000});
-  const tab = page.locator(sel.tabs).nth(before);
-  if (!/\bactive\b/.test((await tab.getAttribute('class')) || '')) await clickOn(page, tab);
-  const ac = page.locator('.autocomplete-input');
-  if (await ac.isVisible({timeout: 2000}).catch(() => false)) {
+  const t0 = Date.now();
+  while ((await desktopState(page)).active !== id) {
+    if (Date.now() - t0 > timeout) throw new Error(`desktop ${id} (${name}) never became active`);
+    await page.waitForTimeout(150);
+  }
+}
+
+/**
+ * A new desktop is EMPTY: it shows its target picker ("No active processes. Type a command or pick
+ * a target.") and opens no session until one is picked. Pick Local PowerShell on the desktop in
+ * front. Scoped to it on purpose: every other empty desktop (a fresh stack's Desktop 1) has a
+ * hidden picker of its own, and an unscoped locator matched both, so isVisible threw a strict-mode
+ * violation that read as "no picker" — nothing was picked and the bar never said "Enter command".
+ */
+async function pickLocalTarget(page, {timeout = 5000} = {}) {
+  // A desktop made by today's + already has its console starting on this computer (its target button
+  // shows): nothing to pick, and waiting out the picker's timeout would hold the take for nothing.
+  const ac = page.locator(`${ACTIVE}.autocomplete-input`);
+  const target = page.locator(`${ACTIVE}[data-testid="console-target"]`);
+  await ac.or(target).first().waitFor({state: 'visible', timeout}).catch(() => {});
+  if (!(await ac.isVisible().catch(() => false))) return;
+  const local = page.locator(`${ACTIVE}.autocomplete-item`, {hasText: 'Local PowerShell'}).first();
+  if (await local.waitFor({state: 'visible', timeout}).then(() => true, () => false)) {
+    await clickOn(page, local);
+  } else {
     await ac.fill('local');
     await ac.press('Enter');
   }
+}
+
+/**
+ * "+ New" a local desktop (naming it `name`, else keeping the default name the prompt offers), switch
+ * the view to it, check the store says it is active, and wait for its session. Resolves to its id.
+ */
+export async function newDesktop(page, {timeout = 60_000, name} = {}) {
+  // After a load the + is up before the restore has filled the store: a snapshot taken then misses
+  // the restored desktops, and the first of them was taken for the new one (exited ran on Desktop 1
+  // while the desktop it made sat empty). Wait until the store's desktops have stopped changing.
+  let last = '', since = Date.now();
+  const s0 = Date.now();
+  for (;;) {
+    const {ids} = await desktopState(page);
+    const key = ids.join(',');
+    if (key !== last || ids.length === 0) { last = key; since = Date.now(); }
+    else if (Date.now() - since >= 1500) break;
+    if (Date.now() - s0 > 30_000) break;
+    await page.waitForTimeout(150);
+  }
+  const before = new Set((await desktopState(page)).ids);
+  await clickOn(page, sel.newDesktop);
+  // The rail's + makes the desktop at once (its console starting on this computer) and asks only for
+  // its name: type `name` and Enter, or Esc to keep the default. Older builds opened a picker instead.
+  const prompt = page.getByTestId('new-desktop-prompt');
+  const popover = page.locator('.picker-popover');
+  await prompt.or(popover).first().waitFor({state: 'visible', timeout: 3000}).catch(() => {});
+  if (await prompt.isVisible().catch(() => false)) {
+    if (name) {
+      await typeSlow(page, name, {delay: 45});
+      await page.waitForTimeout(300);
+      await page.keyboard.press('Enter');
+    } else {
+      await page.keyboard.press('Escape');
+    }
+    await prompt.waitFor({state: 'hidden', timeout: 5000}).catch(() => {});
+  } else if (await popover.isVisible().catch(() => false)) {
+    await clickOn(page, popover.locator('.picker-item', {hasText: 'Local Terminal'}).first());
+  }
+  let id;
+  const t0 = Date.now();
+  const fresh = ({ids, active}) => { const n = ids.filter((x) => !before.has(x)); return n.includes(active) ? active : n[n.length - 1]; };
+  while (!(id = fresh(await desktopState(page)))) {
+    if (Date.now() - t0 > 15_000) throw new Error('newDesktop: no new desktop appeared');
+    await page.waitForTimeout(150);
+  }
+  await showDesktop(page, id);
+  await pickLocalTarget(page);
   await waitReady(page, timeout);
+  // A restore still finishing after a reload can put its own desktop back in front: hold until
+  // the new one has stayed active for 2s, re-showing it if it was taken away.
+  let steady = Date.now();
+  const t1 = Date.now();
+  while (Date.now() - steady < 2000) {
+    if (Date.now() - t1 > 30_000) throw new Error(`newDesktop: ${id} would not stay active`);
+    if ((await desktopState(page)).active !== id) { await showDesktop(page, id); await waitReady(page, timeout); steady = Date.now(); }
+    await page.waitForTimeout(200);
+  }
+  return id;
 }
 
 /**
@@ -303,8 +406,111 @@ export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
  * puts its new terminal in front, which disables the command bar ("A terminal is in front").
  */
 export async function frontConsole(page, {timeout = 15_000} = {}) {
+  const ready = page.locator(sel.textarea).and(page.locator(':enabled')).first();
+  if (await ready.isVisible().catch(() => false)) return;
   const row = page.locator('[data-testid="process-row"]').filter({hasText: /^\s*PowerShell/}).first();
-  await row.waitFor({state: 'visible', timeout});
-  await row.click();
-  await page.locator(sel.textarea).and(page.locator(':enabled')).first().waitFor({timeout});
+  if (await row.waitFor({state: 'visible', timeout: 3000}).then(() => true, () => false)) await row.click();
+  // The desktop's console (cliRole 'cli') is what a click on its row brings forward; when the row is
+  // labelled otherwise or folded away, do what the click does (the E2E fixture's bringConsoleToFront).
+  if (!(await ready.waitFor({timeout: 3000}).then(() => true, () => false))) {
+    await page.evaluate(async () => {
+      const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+      const desk = desktopStore.activeDesktop;
+      const cli = desk?.processes.find((p) => p.cliRole === 'cli') ?? desk?.processes.find((p) => p.type === 'powershell');
+      if (desk && cli) desktopStore.foregroundProcess(desk.id, cli.id);
+    });
+  }
+  await ready.waitFor({timeout});
+}
+
+/**
+ * Draw a soft ring around something small the shot is about (a chip, a button) for `ms`, so a
+ * viewer's eye finds it at 1440x900. Purely an overlay: it takes no pointer events and is removed.
+ */
+export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
+  const loc = typeof locator === 'string' ? page.locator(locator).first() : locator;
+  const box = await loc.boundingBox().catch(() => null);
+  if (!box) return false;
+  await page.evaluate(({x, y, w, h, ms, pad}) => {
+    const r = document.createElement('div');
+    r.className = '__demo_spot';
+    Object.assign(r.style, {position: 'fixed', left: `${x - pad}px`, top: `${y - pad}px`, width: `${w + pad * 2}px`,
+      height: `${h + pad * 2}px`, border: '3px solid #ffcc33', borderRadius: '8px', pointerEvents: 'none',
+      boxShadow: '0 0 0 4px rgba(255,204,51,.25), 0 0 18px rgba(255,204,51,.55)', zIndex: 2147483646,
+      opacity: '0', transition: 'opacity .25s ease'});
+    document.body.appendChild(r);
+    requestAnimationFrame(() => { r.style.opacity = '1'; });
+    setTimeout(() => { r.style.opacity = '0'; setTimeout(() => r.remove(), 300); }, ms);
+  }, {x: box.x, y: box.y, w: box.width, h: box.height, ms, pad});
+  return true;
+}
+
+/** Open the status bar's ⋯ menu (if it is not open) and resolve to it. */
+export async function openMoreMenu(page, {show = 0} = {}) {
+  const menu = page.getByTestId('status-more-menu');
+  if (!(await menu.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('status-more'));
+  await menu.waitFor({timeout: 5_000});
+  if (show) await page.waitForTimeout(show);
+  return menu;
+}
+
+/**
+ * Pick an item of the status bar's ⋯ menu by its testid suffix (`dock`, `background`, `ports`…).
+ * Fleet and Projects live in this menu too, under their own ids: `moreMenuItem(page, 'status-fleet')`.
+ * Settings and Exit are not here: they are in the rail's ≡ app menu (`appMenu`).
+ */
+export async function statusMenu(page, item, opts = {}) {
+  await moreMenuItem(page, `status-menu-${item}`, opts);
+}
+
+/** Pick an item of the status bar's ⋯ menu by its full testid. */
+export async function moreMenuItem(page, testId, opts = {}) {
+  const menu = await openMoreMenu(page, opts);
+  await clickOn(page, menu.getByTestId(testId));
+}
+
+/** Show the dock if it is hidden (the ⋯ menu's "Show the dock"; Ctrl+Shift+F is the key). */
+export async function showDock(page) {
+  if (await page.locator('aside.dock-sidebar.hidden').count()) await statusMenu(page, 'dock');
+}
+
+/**
+ * Open the ≡ app menu at the top left of the rail (Settings, shortcuts, help, this desktop, the
+ * build, Report a problem, Reload / Exit / Close all) and resolve to its list. With `item`, pick
+ * that entry by its testid suffix (`settings` -> `app-menu-settings`).
+ */
+export async function appMenu(page, item, {show = 0} = {}) {
+  const list = page.getByTestId('app-menu-list');
+  if (!(await list.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('app-menu').first());
+  await list.waitFor({timeout: 5_000});
+  if (show) await page.waitForTimeout(show);
+  if (item) await clickOn(page, list.getByTestId(`app-menu-${item}`));
+  return list;
+}
+
+/** Show the keys being pressed as a caption over the window (a key press is otherwise invisible). */
+export async function keycap(page, text, {ms = 1800} = {}) {
+  await page.evaluate(({text, ms}) => {
+    const k = document.createElement('div');
+    k.textContent = text;
+    Object.assign(k.style, {position: 'fixed', left: '50%', bottom: '120px', transform: 'translateX(-50%)',
+      padding: '10px 22px', borderRadius: '10px', background: 'rgba(20,24,32,.92)', color: '#fff',
+      font: '600 26px system-ui, sans-serif', border: '1px solid rgba(255,255,255,.35)',
+      boxShadow: '0 6px 24px rgba(0,0,0,.5)', zIndex: 2147483646, pointerEvents: 'none'});
+    document.body.appendChild(k);
+    setTimeout(() => k.remove(), ms);
+  }, {text, ms});
+}
+
+/**
+ * Open a tile on the active desktop running `command args`, started in `cwd` — `/tile`, but with a
+ * directory (`/tile` opens in the home directory, so the tile would be named by the home folder
+ * rather than its project). Goes through the window's own store (desktopStore.createPtyProcess),
+ * so it is exactly the tile /tile makes. `extra`: `{beside, split}` to open it as a pane.
+ */
+export function openTile(page, command, args, cwd, extra = {}) {
+  return page.evaluate(async ([command, args, cwd, extra]) => {
+    const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+    return desktopStore.createPtyProcess(desktopStore.activeDesktopId, command, args, undefined, {cwd, ...extra});
+  }, [command, args, cwd, extra]);
 }

@@ -181,9 +181,10 @@ internal sealed class SmQueryRelay : IMessageHandler
             return;
         }
 
-        // A recorded terminal this manager does not list may still run on the host under a manager the
-        // daemon never rebuilt (a live upgrade that handed terminals without their manager). Only asked of
-        // a host this backend knows the manager on, so the answer is the recorded host's own.
+        // A recorded terminal this manager does not list may still run on the host under another manager: one
+        // the daemon never rebuilt (a live upgrade that handed terminals without their manager), or one it holds
+        // that is not the owner's current one. Only asked of a host this backend knows the manager on, so the
+        // answer is the recorded host's own.
         if (records is { Count: > 0 } && _pipeline.RouteFor(sessionManagerId).IsKnown)
             result = await WithOrphanedTerminalsAsync(bridge, result, records).ConfigureAwait(false);
 
@@ -225,8 +226,8 @@ internal sealed class SmQueryRelay : IMessageHandler
     }
 
     /// <summary>
-    /// <paramref name="result"/> with the recorded terminals it does not list but the host runs as
-    /// orphans (<see cref="SessionManagerRetirement.FindOrphanedAsync"/>) appended as running
+    /// <paramref name="result"/> with the recorded terminals it does not list but the host runs live under
+    /// another manager (<see cref="SessionManagerRetirement.FindLiveElsewhereAsync"/>) appended as running
     /// (<c>orphaned: true</c>), so restore reattaches them under the owner's current manager — on the
     /// same host, and the daemon types into and attaches a terminal by process id — instead of
     /// reporting live terminals as casualties of a restart.
@@ -242,7 +243,7 @@ internal sealed class SmQueryRelay : IMessageHandler
                     listed.Add(id);
         var missing = records.Select(r => r.Id).Where(id => !listed.Contains(id)).Distinct(StringComparer.Ordinal).ToList();
         if (missing.Count == 0) return result;
-        var orphaned = await SessionManagerRetirement.FindOrphanedAsync(bridge, missing).ConfigureAwait(false);
+        var orphaned = await SessionManagerRetirement.FindLiveElsewhereAsync(bridge, missing).ConfigureAwait(false);
         if (orphaned.Count == 0) return result;
 
         var node = System.Text.Json.Nodes.JsonNode.Parse(result.GetRawText())!.AsObject();

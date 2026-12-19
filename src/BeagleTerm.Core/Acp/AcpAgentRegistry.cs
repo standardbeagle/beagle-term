@@ -28,6 +28,14 @@ public sealed record AcpAgentDefinition(
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
+    /// The agent's own configuration already registers BeagleTerm's MCP server, so the daemon does not pass
+    /// <c>beaglectl mcp</c> in <c>mcpServers</c> (design D7; <c>AcpMcpOffer</c> on the daemon). A flag, not a probe:
+    /// every CLI keeps its MCP configuration somewhere else, in several scopes, and some do not document where. False
+    /// for every built-in — they get the server from the chat, with the chat's identity.
+    /// </summary>
+    public bool SkipBeagleMcp { get; init; }
+
+    /// <summary>
     /// This agent's own spellings of "approve everything" (<c>agy --dangerously-skip-permissions</c>, <c>copilot
     /// --allow-all-tools</c>), beside <see cref="AcpPermissionPolicy.CommonAllowAllFlags"/>. A typed one is taken off
     /// the launch and becomes the chat's Allow all level (<see cref="AcpPermissionPolicy.TakeAllowAllFlags"/>), which

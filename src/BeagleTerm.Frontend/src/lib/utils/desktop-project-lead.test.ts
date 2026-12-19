@@ -1,0 +1,54 @@
+import { describe, it, expect } from 'vitest';
+import { desktopProjectLead } from './desktop-project-lead';
+import type { TerminalPlace } from '$lib/stores/terminal-places.svelte';
+
+const inProject = (key: string, name: string, extra: Partial<TerminalPlace> = {}): TerminalPlace =>
+  ({ project: { key, name, branch: 'main' }, folder: null, ...extra });
+const inFolder = (folder: string): TerminalPlace => ({ project: null, folder });
+
+describe('desktopProjectLead — the project a desktop row leads with', () => {
+  it("names the foreground terminal's project, wherever it sits in the list", () => {
+    expect(desktopProjectLead([
+      { place: inProject('k:dev', 'dev-setup') },
+      { place: inProject('k:agnt', 'agnt'), foreground: true }
+    ])?.text).toBe('agnt +1');
+  });
+
+  it('counts the other projects once each, and names them all in the tooltip', () => {
+    const lead = desktopProjectLead([
+      { place: inProject('k:agnt', 'agnt'), foreground: true },
+      { place: inProject('k:agnt', 'agnt') },
+      { place: inProject('k:track', 'track') },
+      { place: inProject('k:bt', 'beagle-term') }
+    ]);
+    expect(lead).toEqual({ text: 'agnt +2', title: 'agnt, track, beagle-term', kind: 'project' });
+  });
+
+  it("takes another terminal's project when the foreground is in none (a shell in its home folder beside a claude)", () => {
+    expect(desktopProjectLead([
+      { place: inFolder('dev'), foreground: true },
+      { place: inProject('k:dev', 'dev-setup') }
+    ])?.text).toBe('dev-setup');
+  });
+
+  it('files a terminal where the Projects tree does while a move is held', () => {
+    expect(desktopProjectLead([
+      { place: inProject('k:new', 'new-one', { filed: { key: 'k:old', name: 'old-one', branch: null }, moving: true }), foreground: true }
+    ])?.text).toBe('old-one');
+  });
+
+  it('falls back to a folder when no terminal is in a project', () => {
+    expect(desktopProjectLead([{ place: inFolder('scratch'), foreground: true }]))
+      .toEqual({ text: 'scratch', title: 'scratch', kind: 'folder' });
+  });
+
+  it('never dresses a host up as a project: a folder that only repeats the host or the desktop name is no lead', () => {
+    expect(desktopProjectLead([{ place: inFolder('basebox'), foreground: true }], ['basebox'])).toBeNull();
+    expect(desktopProjectLead([{ place: inFolder('Buildhost2') }], [undefined, 'buildhost2'])).toBeNull();
+  });
+
+  it('says nothing when nothing is known', () => {
+    expect(desktopProjectLead([])).toBeNull();
+    expect(desktopProjectLead([{ place: undefined, foreground: true }])).toBeNull();
+  });
+});

@@ -21,7 +21,7 @@ export default async (d) => {
   // Wait for the api agent's permission menu and the release agent's question to reach the inbox.
   await phone.getByTestId('mobile-one-tap-answer').first().waitFor({timeout: 90_000});
   await phone.locator('[data-testid="mobile-row"][data-kind="post"]').first().waitFor({timeout: 60_000});
-  d.mark('ready');
+  d.mark('go');
   await d.sleep(3500);
 
   // One tap answers the agent's permission prompt.
@@ -58,9 +58,13 @@ export default async (d) => {
   await phoneCaption(page, 'Every terminal, by project', 'And a project at a glance.');
   await tap(page, phone.getByTestId('mobile-tab-terminals'));
   await d.sleep(2000);
-  await tap(page, phone.getByTestId('mobile-project-open').first());
+  // The demo repository's sheet: a tile opens in the home directory, so its terminals also list
+  // under a "demo" group that has no history to summarize.
+  const proj = phone.getByTestId('mobile-project-open').filter({hasText: 'beagle-demo'});
+  await tap(page, (await proj.count()) ? proj.first() : phone.getByTestId('mobile-project-open').first());
   await tap(page, phone.locator('[data-testid="mobile-project-tabs-tab"][data-tab="summary"]'));
   await phone.getByTestId('mobile-project-summary').waitFor({timeout: 15_000});
+  await d.sleep(900);   // the tab strip slides; mark the settled page
   d.mark('summary');
   await d.sleep(4500);
   await tap(page, phone.getByTestId('mobile-project-screen-close'));
@@ -71,9 +75,10 @@ export default async (d) => {
   await tap(page, phone.getByTestId('mobile-terminal-card').first());
   await phone.getByTestId('watch-screen').waitFor({timeout: 15_000});
   await d.sleep(1500);
-  await tap(page, phone.getByTestId('watch-zoom-in'));
-  await d.sleep(700);
-  await tap(page, phone.getByTestId('watch-zoom-in'));
+  // Fit is ~4px for a desktop-wide terminal; A+ steps a pixel at a time from 8px. Five taps reach
+  // a size a phone can read.
+  for (let i = 0; i < 5; i++) { await tap(page, phone.getByTestId('watch-zoom-in')); await d.sleep(350); }
+  console.log(`  phone: watch font ${await phone.getByTestId('watch-screen').getAttribute('data-font-px').catch(() => '?')}px`);
   d.mark('zoom');
   await d.sleep(2200);
   await tap(page, phone.getByTestId('watch-zoom-fit'));

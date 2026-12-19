@@ -141,7 +141,12 @@ when the data changed.
 Each action is `{id, label, key?, style?: primary or danger, effect?}`. The effect decides what a press does:
 
 - `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`.
-- `{type: "open", target: "https://..."}`: opens the page for the user. The host's localhost ports are forwarded.
+- `{type: "open", target: "https://..."}`: opens the page for the user, in their browser or a browser
+  panel as their setting says. The host's localhost ports are forwarded.
+- `{type: "open", target: "/path/on/your/host.png"}`: a path on YOUR host (WSL or SSH included; absolute,
+  `~/`, relative to your terminal's directory, or `file://`) opens in the window's viewer, read on your
+  host through a session the window holds there, so the user sees the image, PDF, markdown or code without copying anything over.
+  A target that is neither a web page nor a path (`mailto:`, `ftp:`) shows an error on the card.
 - `{type: "command", command: "git push"}`: shows the line, and if the user agrees, types it into
   your terminal without pressing Enter. One line, up to 1024 characters.
 
