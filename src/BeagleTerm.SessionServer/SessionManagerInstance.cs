@@ -602,7 +602,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // The daemon's own code-intelligence functions ride beside the shared services: their
             // provider layer lives in this assembly (CodeIntelPowerShellService).
             services: [.. BeagleServices.Registrations,
-                BeagleTerm.SessionServer.Capabilities.CodeIntel.CodeIntelPowerShellService.Registration],
+                BeagleTerm.SessionServer.Capabilities.CodeIntel.CodeIntelPowerShellService.Registration,
+                // The smart cd's functions (cd / z / zi); the decisions are the daemon's SmartCdEngine.
+                SmartCd.SmartCdPowerShellService.Registration],
             environmentVariables: environment,
             defaultPsBashRcContent: defaultPsBashRc,
             sessionEnvironment: sessionEnvironment,
@@ -2245,16 +2247,31 @@ internal sealed class SessionManagerInstance : IDisposable
 
     private void SetCwd(string cwd)
     {
-        lock (_cwdLock) _cwd = cwd;
+        string? old;
+        lock (_cwdLock) { old = _cwd; _cwd = cwd; }
+        NoteVisit(old, cwd);
     }
 
     private void RefreshCwd()
     {
         var newCwd = _host.GetCurrentDirectory();
+        string? old;
         lock (_cwdLock)
         {
+            old = _cwd;
             _cwd = newCwd;
         }
+        NoteVisit(old, newCwd);
+    }
+
+    /// <summary>
+    /// A move of this session's directory is a visit for the smart cd (SmartCdEngine), recorded behind the command.
+    /// A manager of another host's runspace (PowerShell remoting) moves on THAT host, which this daemon's record is not.
+    /// </summary>
+    private void NoteVisit(string? old, string? now)
+    {
+        if (_remote is not null || string.IsNullOrEmpty(now) || string.Equals(old, now, StringComparison.Ordinal)) return;
+        SmartCd.SmartCdEngine.Current?.NoteVisit(now);
     }
 
     /// <summary>

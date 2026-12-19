@@ -97,11 +97,26 @@ const KEY_ATTENTION_SOUND = 'settings.attention.sound';
 const KEY_CLIPBOARD_WRITE = 'settings.clipboard.write';
 const KEY_CLIPBOARD_READ = 'settings.clipboard.read';
 
+/**
+ * The smart `cd` (docs/features/smart-cd.md), which the daemon on each host applies (SmartCdEngine):
+ * - `on` (default): zoxide where the host has it, else BeagleTerm's own frecency record;
+ * - `zoxide`: zoxide only where it is installed, plain `cd` elsewhere;
+ * - `off`: plain `cd`, nothing recorded.
+ * Sent on `sm:connect`, so it reaches a host when a session next connects to it.
+ */
+export type SmartCdMode = 'on' | 'zoxide' | 'off';
+
+export function isSmartCdMode(value: string | null | undefined): value is SmartCdMode {
+  return value === 'on' || value === 'zoxide' || value === 'off';
+}
+
 const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 /** Read by the GUI backend too (SmConnectHandler.ClaudeTuiKey). */
 const KEY_CLAUDE_TUI = 'settings.claude.tui';
+/** Read by the GUI backend too (SmConnectHandler.SmartCdKey). */
+const KEY_SMART_CD = 'settings.console.smartCd';
 
 /** Continue a chat or terminal an upgrade cut off mid-turn once it is back ('0' off; on by default). See auto-continue.svelte.ts. */
 const KEY_AUTO_CONTINUE = 'settings.agents.autoContinue';
@@ -125,7 +140,7 @@ const KEY_RESUME_RULES = 'settings.resume.rules';
 const ALL_KEYS = [
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
-  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI,
+  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_SMART_CD,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
   KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
@@ -148,6 +163,7 @@ function createSettingsStore() {
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
   let claudeTui = $state<ClaudeTui>('fullscreen');
+  let smartCd = $state<SmartCdMode>('on');
   let resumeRules = $state<ResumeRule[]>([]);
   let tileTitleTerminal = $state(DEFAULT_TERMINAL_TITLE);
   let tileTitleShell = $state(DEFAULT_SHELL_TITLE);
@@ -210,6 +226,9 @@ function createSettingsStore() {
       case KEY_CLAUDE_TUI:
         if (isClaudeTui(value)) claudeTui = value;
         break;
+      case KEY_SMART_CD:
+        if (isSmartCdMode(value)) smartCd = value;
+        break;
       case KEY_APPEARANCE:
         if (value) { appearanceMode = value; themeStore.setMode(value); }
         break;
@@ -252,6 +271,7 @@ function createSettingsStore() {
     get psbashrcMode() { return psbashrcMode; },
     get psbashrcPath() { return psbashrcPath; },
     get claudeTui() { return claudeTui; },
+    get smartCd() { return smartCd; },
     /** A terminal's own header title (an xterm block, a terminal tile): `{project} {branch} {host}` by default. */
     get tileTitleTerminal() { return tileTitleTerminal; },
     /** A console pane's header title (the CLI wrapper): `{name} {host}` by default. */
@@ -350,6 +370,10 @@ function createSettingsStore() {
     setClaudeTui(value: ClaudeTui) {
       claudeTui = value;
       persist(KEY_CLAUDE_TUI, value);
+    },
+    setSmartCd(value: SmartCdMode) {
+      smartCd = value;
+      persist(KEY_SMART_CD, value);
     },
     setPsbashrcMode(value: PsbashrcMode) {
       psbashrcMode = value;

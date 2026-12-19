@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { settingsStore, type ClaudeTui, type PsbashrcMode } from '$lib/stores/settings.svelte';
+  import { settingsStore, type ClaudeTui, type PsbashrcMode, type SmartCdMode } from '$lib/stores/settings.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
@@ -66,6 +66,44 @@
           {/if}
         </div>
       {/if}
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
+
+{#snippet smartCdDesc()}
+  <code>cd</code> to a name that is not a directory here jumps to the place you meant, as zoxide's <code>z</code> does:
+  the directory you visit most, or a project BeagleTerm knows by that name. <code>zi</code> or <code>cd -i</code> lets you
+  choose from a list, and Tab offers the best matches first. An existing path always works as before. Applies to a host
+  when a session next connects to it.
+{/snippet}
+{#snippet smartCdHint()}
+  Uses the host's own zoxide history when zoxide is installed there; BeagleTerm never installs it. To add it:
+  <code>curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh</code> (Linux, macOS) or
+  <code>winget install ajeetdsouza.zoxide</code> (Windows).
+{/snippet}
+
+<SettingGroup title="Console">
+  <SettingRow
+    label="Smart cd (zoxide)"
+    description={smartCdDesc}
+    stacked
+    modified={settingsStore.smartCd !== 'on'}
+    onReset={() => settingsStore.setSmartCd('on')}
+    defaultText="On"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.smartCd}
+        onChange={(v: SmartCdMode) => settingsStore.setSmartCd(v)}
+        options={[
+          { value: 'on', label: 'On', hint: "zoxide where it is installed, BeagleTerm's own history elsewhere" },
+          { value: 'zoxide', label: 'zoxide only if installed', hint: 'Plain cd on hosts without zoxide' },
+          { value: 'off', label: 'Off', hint: 'Plain cd; nothing recorded' },
+        ]}
+      />
+      <div class="sk-hint" data-testid="smart-cd-hint">{@render smartCdHint()}</div>
     {/snippet}
   </SettingRow>
 </SettingGroup>

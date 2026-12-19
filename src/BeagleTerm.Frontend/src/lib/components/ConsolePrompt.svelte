@@ -19,6 +19,14 @@
   const prompt = $derived(consolePrompts.get(promptId));
   const open = $derived(prompt?.state === 'open' || prompt?.state === 'sending');
   const busy = $derived(prompt?.state === 'sending');
+  /**
+   * A single choice among many, or among long labels (the smart cd's `zi`: one directory per row), is drawn as a list
+   * with each row's help beside it and Up/Down to move; a short question (-Confirm's Yes/No) stays a row of buttons.
+   */
+  const asList = $derived(
+    prompt?.kind === 'choice' && !prompt.multipleChoice &&
+      ((prompt.choices?.length ?? 0) > 3 || (prompt.choices ?? []).some((c) => choiceLabel(c.label).length > 24))
+  );
 
   /** Plain fields' text; masked fields are read from their inputs only (see the component remarks). */
   let plain = $state<Record<string, string>>({});
@@ -94,6 +102,11 @@
     if (prompt?.kind === 'choice') {
       if (e.key === 'Enter' && !prompt.multipleChoice) return; // the focused button answers
       if (e.key === 'Enter' && prompt.multipleChoice) { e.preventDefault(); submitChoice(picked); return; }
+      if (asList && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        moveFocus(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
       if (!prompt.multipleChoice && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const i = (prompt.choices ?? []).findIndex((c) => hotkey(c.label) === e.key.toLowerCase());
         if (i >= 0) { e.preventDefault(); submitChoice([i]); }
@@ -109,6 +122,13 @@
 
   function hasSelection(): boolean {
     return (window.getSelection()?.toString() ?? '') !== '';
+  }
+
+  function moveFocus(step: number): void {
+    const rows = [...(root?.querySelectorAll<HTMLElement>('button.choice') ?? [])];
+    if (rows.length === 0) return;
+    const at = rows.indexOf(document.activeElement as HTMLElement);
+    rows[(at + step + rows.length) % rows.length]?.focus();
   }
 
   function toggle(i: number): void {
@@ -135,7 +155,7 @@
       {#if prompt.caption}<div class="caption">{prompt.caption}</div>{/if}
       {#if prompt.message}<div class="message">{prompt.message}</div>{/if}
       {#if prompt.kind === 'choice'}
-        <div class="choices">
+        <div class="choices" class:list={asList} role={asList ? 'listbox' : undefined} data-testid="console-prompt-choices">
           {#each prompt.choices ?? [] as choice, i (i)}
             {#if prompt.multipleChoice}
               <label class="multi" title={choice.helpMessage ?? ''}>
@@ -149,9 +169,12 @@
                 class:default={(prompt.defaultChoices ?? []).includes(i)}
                 data-testid="console-prompt-choice"
                 title={choice.helpMessage ?? ''}
+                role={asList ? 'option' : undefined}
+                aria-selected={asList ? (prompt.defaultChoices ?? []).includes(i) : undefined}
                 disabled={busy}
                 onclick={() => submitChoice([i])}
-              >{choiceLabel(choice.label)}</button>
+              >{#if asList}<span class="choice-label">{choiceLabel(choice.label)}</span>{#if choice.helpMessage}<span
+                    class="choice-help">{choice.helpMessage}</span>{/if}{:else}{choiceLabel(choice.label)}{/if}</button>
             {/if}
           {/each}
           {#if prompt.multipleChoice}
@@ -253,6 +276,10 @@
   button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
   button:disabled { opacity: 0.6; cursor: default; }
   .choice.default { border-color: var(--accent-blue); }
+  .choices.list { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 2px; max-height: 16em; overflow-y: auto; }
+  .choices.list .choice { display: flex; gap: 12px; align-items: baseline; text-align: left; padding: 2px 8px; }
+  .choice-label { font-family: var(--font-mono, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .choice-help { margin-left: auto; font-size: 0.85em; opacity: 0.7; white-space: nowrap; }
   .multi { display: flex; align-items: center; gap: 4px; }
   .error { color: var(--tx-error); margin-top: 4px; }
 </style>
