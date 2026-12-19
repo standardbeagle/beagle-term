@@ -180,6 +180,7 @@ public class BashTranspileStaticTests
     [InlineData("& { $__psbash_native_stdin = Enter-BashNativeStdin 'sudo'; sudo }", true)]
     [InlineData("& (Resolve-BashCommand -Words @(ConvertTo-BashWords $env:x)) = \"v\"", false)]
     [InlineData("& { $__bashsplat0 = @(ConvertTo-BashGlob '*.cs'); Get-ChildItem -Filter @__bashsplat0 }", false)]
+    [InlineData("$__psbash_cd_target = 'proj'; $__psbash_cd_base = [PsBash.Cmdlets.BashRuntime]::CdBase($ExecutionContext.SessionState)", false)]
     public void PsBashRuntimeUse_IsTheEvidence_NotWordExpansion(string transpiled, bool genuine)
     {
         Assert.Equal(genuine, PowerShellHost.IsGenuineBashTranspilation(transpiled));

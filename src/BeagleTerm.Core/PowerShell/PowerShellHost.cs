@@ -728,9 +728,10 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Whether the transpiler's output uses ps-bash's runtime — an <c>Invoke-Bash*</c> command, a
-    /// <c>[PsBash.*]</c> type, its native-stdin plumbing or its <c>$__psbash_*</c> locals — which is
-    /// what says the line was written as bash rather than merely parsing as bash.
+    /// Whether the transpiler's output runs one of ps-bash's own builtins — an <c>Invoke-Bash*</c>
+    /// command, the variable store / shell state behind <c>export</c>, <c>readonly</c>,
+    /// <c>declare</c> and <c>( … )</c>, or its native-stdin plumbing — which is what says the line
+    /// was written as bash rather than merely parsing as bash.
     ///
     /// <para>
     /// Only <c>Invoke-Bash</c> used to count, and several builtins the transpiler implements inline
@@ -755,9 +756,11 @@ public sealed class PowerShellHost : IDisposable
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
-    // which this deliberately does not list.
+    // which this deliberately does not list. Nor is every [PsBash.*] type evidence: a lone `cd`
+    // transpiles to `[PsBash.Cmdlets.BashRuntime]::CdBase(…)` and must stay untranspiled, so it
+    // reaches the session's own `cd` (the smart cd wraps it).
     private static readonly System.Text.RegularExpressions.Regex PsBashRuntimeUse = new(
-        @"Invoke-Bash|\[PsBash\.|Enter-BashNativeStdin|\$__psbash_",
+        @"Invoke-Bash|\[PsBash\.Cmdlets\.(?:BashVariableStore|BashShellState)\]|Enter-BashNativeStdin",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant |
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
