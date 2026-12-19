@@ -259,3 +259,22 @@ func TestActivityHook_SaysWhenItFired(t *testing.T) {
 		t.Fatalf("at = %v (%T), want a unix-ms time of the hook's start", p["at"], p["at"])
 	}
 }
+
+// The agent's own word on where it works (the hook input's cwd) goes to the daemon, which ranks it first while the
+// agent is in front; a relative or garbled one is not sent.
+func TestActivityHook_RelaysTheAgentsCwd(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	f := &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"/home/u/work/repo","tool_name":"Bash"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	if p := f.params.(map[string]any); p["cwd"] != "/home/u/work/repo" {
+		t.Fatalf("params = %v", p)
+	}
+	f = &fakeHookCaller{}
+	activityHook([]string{"post-tool-use"}, strings.NewReader(`{"cwd":"relative/dir","tool_name":"Bash"}`), io.Discard,
+		func() (hookCaller, error) { return f, nil })
+	if _, has := f.params.(map[string]any)["cwd"]; has {
+		t.Fatalf("a relative cwd was sent: %v", f.params)
+	}
+}

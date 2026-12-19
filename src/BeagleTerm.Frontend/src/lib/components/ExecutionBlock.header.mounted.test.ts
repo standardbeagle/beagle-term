@@ -32,6 +32,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 import { mount, unmount, tick, createRawSnippet } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
+import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
 
 /**
  * The header of a terminal block: a PTY tile's block carries its desktop process's placement
@@ -212,7 +213,9 @@ describe('a terminal whose program is on another host', () => {
     await tick();
     expect(q('[data-testid="pty-host"]')?.textContent).toBe('prod');
     expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('dev@prod, from ');
-    expect(q('[data-testid="pty-cwd"]')).toBeNull();
+    // The slot stays (the design's "never vanishes"), but never offers the local ssh client's directory.
+    expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('—');
+    expect(q('[data-testid="pty-cwd"]')?.getAttribute('data-path')).toBeNull();
   });
 
   it('never names it for a shell that only has the heading: the argv is what ran', async () => {
@@ -238,13 +241,43 @@ describe('a tombstone\'s header', () => {
     render({ liveSessionId: undefined }, tombstone);
     await tick();
     const cwd = q('[data-testid="pty-cwd"]');
-    expect(cwd?.textContent).toBe('~/work/client/acme-2020');
-    expect(cwd?.getAttribute('title')).toBe('/home/dev/work/client/acme-2020');
+    // An ended terminal says where it was LAST (place rule 5); the full path is the slot's, for the place card.
+    expect(cwd?.textContent).toBe('last in ~/work/client/acme-2020');
+    expect(cwd?.getAttribute('data-path')).toBe('/home/dev/work/client/acme-2020');
   });
 
   it('a block that is neither a terminal nor a tombstone has no terminal context', async () => {
     render({ liveSessionId: undefined }, { ...tombstone, lostSessionId: undefined });
     await tick();
     expect(q('[data-testid="pty-context"]')).toBeNull();
+  });
+});
+
+describe('a terminal header shows its running program\'s own place (terminalPlace)', () => {
+  const local = {
+    id: 'sm-1', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '/home/dev/work/client/client-site',
+    env: { home: '/home/dev', platform: 'Unix' }, shellPath: '', state: 'connected'
+  };
+  afterEach(() => terminalPlaces.clear());
+
+  it('the daemon\'s foreground directory, not where the shell last reported or where it started', async () => {
+    sm.current = local;
+    terminalPlaces.note('p-1', {
+      project: { key: 'k', name: 'beagle-term', branch: 'fix/inbox-reconnect' }, folder: null,
+      cwd: '/home/dev/work/core/beagle-term', cwdSource: 'foreground', startedIn: '/home/dev/work/client/client-site'
+    });
+    render({}, { renderState: { cwd: '/home/dev/work/client/client-site' } });
+    await tick();
+    const cwd = q('[data-testid="pty-cwd"]');
+    expect(cwd?.textContent).toBe('~/work/core/beagle-term');
+    expect(cwd?.getAttribute('data-source')).toBe('foreground');
+  });
+
+  it('behind ssh with no report from the far side: `location unknown`, never the local directory', async () => {
+    sm.current = local;
+    terminalPlaces.note('p-1', { folder: null, cwd: null, cwdSource: 'unknown' });
+    render({}, { renderState: { cwd: '/home/dev/work/client/client-site' } });
+    await tick();
+    expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('location unknown');
   });
 });

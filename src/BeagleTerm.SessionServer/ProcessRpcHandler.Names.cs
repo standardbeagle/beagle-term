@@ -47,9 +47,9 @@ internal sealed partial class ProcessRpcHandler
         public long ReadAt;
         /// <summary>The directory the place was read for: a terminal that moved is read again at once.</summary>
         public string? Cwd;
-        public string? LiveCwd;
+        public CwdObservation? Observed;
         public long LiveReadAt = long.MinValue;
-        /// <summary>The terminal's last output when <see cref="LiveCwd"/> was read: no output since, no move since.</summary>
+        /// <summary>The terminal's last output when <see cref="Observed"/> was read: no output since, no move since.</summary>
         public DateTime? OutputAtRead;
         /// <summary>The branch of the project read, read once per project read (<see cref="PlaceWireOf"/>).</summary>
         public string? Branch;
@@ -71,24 +71,57 @@ internal sealed partial class ProcessRpcHandler
 
     internal string? CurrentCwdOf(ManagedProcess managed)
     {
+        var observed = ObservationOf(managed);
+        return LocalCwdOf(observed, managed);
+    }
+
+    /// <summary>
+    /// The terminal's place as observed (<see cref="ManagedProcess.ObservePlace"/>), read at most every
+    /// <see cref="CwdReuse"/> (<see cref="SilentCwdReuse"/> while it prints nothing and nothing waits to settle).
+    /// </summary>
+    private CwdObservation? ObservationOf(ManagedProcess managed)
+    {
         var box = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
         var now = Environment.TickCount64;
-        string? live;
         lock (box)
         {
             var outputAt = managed.LastOutputAt;
-            var reuse = outputAt == box.OutputAtRead ? SilentCwdReuse : CwdReuse;
+            // Silent means "printed before, and nothing since": a terminal that has never printed has not shown it is
+            // idle (a pipe, a program started without a prompt), and a place waiting out its hold must be read again.
+            var silent = outputAt is not null && outputAt == box.OutputAtRead && !managed.PlaceUnsettled;
+            var reuse = silent ? SilentCwdReuse : CwdReuse;
             if (box.LiveReadAt == long.MinValue || now - box.LiveReadAt >= (long)reuse.TotalMilliseconds)
             {
-                box.LiveCwd = managed.LiveCwd();
+                box.Observed = managed.ObservePlace(DateTime.UtcNow);
                 box.LiveReadAt = now;
                 box.OutputAtRead = outputAt;
             }
-            live = box.LiveCwd;
+            return box.Observed;
         }
-        if (live is { Length: > 0 }) return live;
+    }
+
+    /// <summary>
+    /// A directory of THIS computer the terminal stands on: the observed one, else where it started, else its pane's.
+    /// Null while a transparent program (<c>ssh</c>) is in front — its place is another computer's, or not known, and
+    /// the local <c>ssh</c> process's directory is never offered in its stead.
+    /// </summary>
+    private string? LocalCwdOf(CwdObservation? observed, ManagedProcess managed)
+    {
+        if (observed is { IsLocal: true, Cwd: { } cwd }) return cwd;
+        if (observed is { Source: CwdSources.Remote or CwdSources.Unknown or CwdSources.Pending }) return null;
         if (managed.LaunchCwd is { Length: > 0 } launch) return launch;
         return _panes.TryGet(managed.Model.Id, out var pane) && pane.Cwd is { Length: > 0 } paneCwd ? paneCwd : null;
+    }
+
+    /// <summary>The directory facts of a terminal's place for the wire: the observed one, else where it started.</summary>
+    private CwdFacts? CwdFactsOf(ManagedProcess managed, CwdObservation? observed)
+    {
+        var started = managed.LaunchCwd is { Length: > 0 } launch ? launch : null;
+        if (observed is not null) return new CwdFacts(observed.Cwd, observed.Source, observed.Host, observed.ObservedAt, started);
+        if (started is not null)
+            return new CwdFacts(started, CwdSources.Start, null, DateTime.SpecifyKind(managed.Model.StartedAt, DateTimeKind.Utc), started);
+        return _panes.TryGet(managed.Model.Id, out var pane) && pane.Cwd is { Length: > 0 } paneCwd
+            ? new CwdFacts(paneCwd, CwdSources.Process, null, DateTime.UtcNow, null) : null;
     }
 
     private readonly ConditionalWeakTable<ManagedProcess, PlaceBox> _places = new();
@@ -234,8 +267,14 @@ internal sealed partial class ProcessRpcHandler
                 branch = box.Branch;
             }
         }
-        return new TerminalPlace(key, project, branch, folder);
+        CwdObservation? observed;
+        var box2 = _places.GetValue(managed, _ => new PlaceBox { ReadAt = long.MinValue });
+        lock (box2) observed = box2.Observed;
+        return new TerminalPlace(key, project, branch, folder, CwdFactsOf(managed, observed));
     }
+
+    /// <summary>The directory facts a listing row carries for <paramref name="managed"/> (<see cref="CwdFactsOf"/>).</summary>
+    internal CwdFacts? CwdFactsOf(ManagedProcess managed) => CwdFactsOf(managed, ObservationOf(managed));
 
     /// <summary>
     /// Where a directory is, by the rule a terminal's place is read by: a PowerShell tab's runspace location
@@ -260,10 +299,7 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>The cwd <see cref="CurrentCwdOf"/> last answered, under the box's lock (a listing just read it).</summary>
-    private string? CurrentCwdOfLocked(PlaceBox box, ManagedProcess managed) =>
-        box.LiveCwd is { Length: > 0 } live ? live
-            : managed.LaunchCwd is { Length: > 0 } launch ? launch
-            : _panes.TryGet(managed.Model.Id, out var pane) ? pane.Cwd : null;
+    private string? CurrentCwdOfLocked(PlaceBox box, ManagedProcess managed) => LocalCwdOf(box.Observed, managed);
 
     /// <summary>
     /// The project the terminal is in now (<see cref="CurrentCwdOf"/>: a repository, a worktree's main repository, or a

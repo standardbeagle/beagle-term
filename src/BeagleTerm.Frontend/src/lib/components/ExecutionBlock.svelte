@@ -27,6 +27,8 @@
   import { causeWords, outcomeTone } from '$lib/utils/run-outcome';
   import { openChecksPanel } from '$lib/utils/checks-open';
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
+  import { terminalPlaceOf } from '$lib/stores/process-identity';
+  import PlaceCwd from './PlaceCwd.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
@@ -147,8 +149,16 @@
     // A tombstone (a terminal lost with its daemon) has no terminal left, but its record says where
     // it ran (createLostSessionExecution): the header shows that as the live block's did.
     if (!pty && !execution.lostSessionId) return null;
-    const sm = sessionManagerStore.getSessionManager(pty?.sessionManagerId ?? execution.sessionManagerId ?? '');
-    const rawCwd = execution.renderState?.cwd ?? pty?.cwd;
+    const smId = pty?.sessionManagerId ?? execution.sessionManagerId ?? '';
+    const sm = sessionManagerStore.getSessionManager(smId);
+    // The terminal's place by the one accessor (terminalPlaceOf: the daemon's order — the running program's own
+    // directory first, unknown behind ssh), with what the page recorded as where it started for an older daemon.
+    const place = terminalPlaceOf(ptyProcessId, {
+      startCwd: execution.renderState?.cwd ?? pty?.cwd ?? null,
+      ended: !!execution.endTime,
+      sessionManagerId: smId
+    });
+    const rawCwd = place.cwd ?? undefined;
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;
@@ -165,10 +175,14 @@
       ? `${target.full}, from ${key ? hostLabelOf(key, sm?.hostLabel) : 'this computer'}`
       : key ? hostTitleOf(key, sm?.hostLabel) : undefined;
     const title = titleWorthShowing(execution.renderState?.title, execution.command);
-    if (!where && !cwd && !title) return null;
-    // Beside a target's name the directory would read as one on it, and it is where the client was started.
-    if (target) return { where, whereTitle, cwd: undefined, rawCwd: undefined, title };
-    return { where, whereTitle, cwd, rawCwd, title };
+    const known = place.source !== null;
+    if (!where && !cwd && !title && !known) return null;
+    // An ssh or docker terminal's directory is on its target: where its local client started is never offered in its
+    // stead, so until the daemon has a report from the far side the place is not known.
+    const shown = target && !['remote', 'unknown', 'pending'].includes(place.source ?? '')
+      ? { ...place, cwd: null, project: null, branch: null, source: 'pending' as const }
+      : place;
+    return { where, whereTitle, cwd, rawCwd, title, place: shown };
   });
 
   /**
@@ -351,8 +365,8 @@
         {#if ptyContext.where}
           <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.whereTitle}`}>{ptyContext.where}</span>
         {/if}
-        {#if ptyContext.cwd}
-          <span class="pty-cwd" data-testid="pty-cwd" title={ptyContext.rawCwd}><bdi>{ptyContext.cwd}</bdi></span>
+        {#if ptyContext.place.source !== null}
+          <PlaceCwd place={ptyContext.place} hostLine={ptyContext.whereTitle ?? null} />
         {/if}
         {#if ptyContext.title && daemonName?.nameSource !== 'title'}
           <span class="pty-title" data-testid="pty-title" title={ptyContext.title}>{ptyContext.title}</span>
@@ -681,7 +695,7 @@
     align-items: center;
     gap: var(--spacing-xs);
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     overflow: hidden;
     font-size: 0.8em;
     color: var(--fg-muted);
@@ -699,13 +713,6 @@
     padding: 0 4px;
     border: 1px solid var(--border-color);
     border-radius: 3px;
-  }
-
-  /* A long path keeps its tail — the directory you are in — and loses its head. */
-  .pty-cwd {
-    direction: rtl;
-    text-align: left;
-    color: var(--accent-cyan);
   }
 
   .pty-title {

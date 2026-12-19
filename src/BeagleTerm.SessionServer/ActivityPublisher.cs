@@ -348,6 +348,13 @@ internal sealed class ActivityPublisher : IDisposable
                     project = place.Project is { } projectName && place.ProjectKey is { } projectKey
                         ? new { key = projectKey, name = projectName, branch = place.Branch } : null,
                     folder = place.Project is null ? place.Folder : null,
+                    // The directory itself and which fact said it (PlaceObserver): the running program's own place first,
+                    // the shell's report only while the shell is in front, a far host's report behind ssh, else unknown.
+                    cwd = place.Where?.Cwd,
+                    cwdSource = place.Where?.Source,
+                    cwdHost = place.Where?.Host,
+                    cwdObservedAgoMs = place.Where?.AgoMs(DateTime.UtcNow),
+                    startedIn = place.Where?.StartedIn,
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,

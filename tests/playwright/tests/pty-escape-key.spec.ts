@@ -283,7 +283,7 @@ test('a terminal block header shows its directory (no host on this computer), an
     // A terminal on this computer names no host: the chip is for a terminal that runs somewhere else.
     await expect(header.locator('[data-testid="pty-host"]')).toHaveCount(0);
     await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')
-      .toHaveAttribute('title', reportedDir, { timeout: 10_000 });
+      .toHaveAttribute('data-path', reportedDir, { timeout: 10_000 });
   } finally {
     await quit(p);
   }

@@ -91,6 +91,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What the terminal's shell last said its directory is (<c>OSC 7</c> / <c>OSC 9;9</c>), or null.</summary>
     private OscSignals.CwdReport? _reportedCwd;
 
+    /// <summary>How many directory reports have arrived, and when the last did (daemon clock): what voids a report
+    /// from before the foreground program changed (<see cref="PlaceObserver"/>).</summary>
+    private long _reportedCwdSeq;
+    private DateTime? _reportedCwdAt;
+
+    /// <summary>The directory the terminal's agent last said it works in (its hook's <c>cwd</c>), and when it arrived.</summary>
+    private string? _agentCwd;
+    private DateTime? _agentCwdAt;
+
+    /// <summary>Where the terminal is, ranked and held (<see cref="ObservePlace"/>); guarded by itself.</summary>
+    private readonly PlaceObserver _placeObserver = new();
+
     /// <summary>Which reader asks the OS where a process is: this host's, unless a test gives another.</summary>
     internal IProcessCwdReader CwdReader { get; set; } = ProcessCwd.Platform;
 
@@ -108,6 +120,98 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         OscSignals.CwdReport? reported;
         lock (_activityLock) reported = _reportedCwd;
         return ProcessCwd.Resolve(CwdReader, reported, Model.Pid, front);
+    }
+
+    /// <summary>
+    /// Records the directory the terminal's agent says it works in (the <c>cwd</c> of a hook event), stamped with the
+    /// daemon's own clock — never the hook's. An unusable path (relative, too long, control characters) is ignored.
+    /// </summary>
+    internal void NoteAgentCwd(string? path, DateTime receivedAt)
+    {
+        if (path is not { Length: > 0 and <= 4096 } || path.Any(char.IsControl) || !Path.IsPathFullyQualified(path)) return;
+        lock (_activityLock)
+        {
+            _agentCwd = path;
+            _agentCwdAt = receivedAt;
+        }
+    }
+
+    /// <summary>
+    /// Where the terminal is working now, by source rank and foreground generation (<see cref="PlaceObserver"/>): the
+    /// place every surface shows. Null when nothing at all is known (the caller falls back to where it started).
+    /// Touches the disk and the process table: never call it under the output lock.
+    /// </summary>
+    internal bool PlaceUnsettled
+    {
+        get { lock (_placeObserver) return _placeObserver.Unsettled; }
+    }
+
+    internal CwdObservation? ObservePlace(DateTime now)
+    {
+        int? shell = Model.Pid is > 0 ? Model.Pid : null;
+        int? front = null;
+        string? frontCwd = null;
+        var transparent = false;
+        // A terminal started AS a transparent program (a tile running `ssh devbox`) has no local shell: the program is
+        // in front from the start, and only its far side's report says where the user is.
+        if (shell is { } self && TransparentPrograms.Is(ActivityClassifier.ProgramName(Model.Command), Model.Args))
+        {
+            front = self;
+            transparent = true;
+            shell = null;
+        }
+        else if (shell is { } root)
+        {
+            try { front = _foreground is { } fg ? fg.Leader() : CwdReader.ForegroundChildOf(root); }
+            catch (Exception) { front = null; }
+            if (front is { } f && f != root)
+            {
+                try
+                {
+                    var entry = ProcessTable().FirstOrDefault(p => p.Pid == f);
+                    transparent = entry is not null && TransparentPrograms.Is(entry.Name, entry.Args);
+                }
+                catch (Exception) { transparent = false; }
+                if (!transparent)
+                {
+                    try { frontCwd = CwdReader.CwdOf(f); }
+                    catch (Exception) { frontCwd = null; }
+                    // A group whose leader has gone (`a | b` after a ended) is still the youngest member's.
+                    if (frontCwd is null && _foreground?.Current() is { } youngest && youngest.Pid != root)
+                    {
+                        try { frontCwd = CwdReader.CwdOf(youngest.Pid); }
+                        catch (Exception) { frontCwd = null; }
+                    }
+                }
+            }
+        }
+        OscSignals.CwdReport? report;
+        long seq;
+        DateTime? reportAt, agentAt;
+        string? agentCwd;
+        lock (_activityLock)
+        {
+            report = _reportedCwd;
+            seq = _reportedCwdSeq;
+            reportAt = _reportedCwdAt;
+            agentCwd = _agentCwd;
+            agentAt = _agentCwdAt;
+        }
+        string? agent;
+        try { agent = DetectedAgent; }
+        catch (Exception) { agent = null; }
+        string? local = null;
+        try { local = ProcessCwd.AcceptReport(report, Directory.Exists); }
+        catch (Exception) { local = null; }
+        string? own = null;
+        if (shell is { } pid)
+        {
+            try { own = CwdReader.CwdOf(pid); }
+            catch (Exception) { own = null; }
+        }
+        var facts = new PlaceFacts(shell, front, transparent, frontCwd, local, report, seq, reportAt, agentCwd, agentAt,
+            agent is not null, own);
+        lock (_placeObserver) return _placeObserver.Observe(facts, now);
     }
 
     /// <summary>What the shell last reported as its directory (<c>OSC 7</c> / <c>OSC 9;9</c>), or null: handed to the next daemon in a live upgrade.</summary>
@@ -1254,6 +1358,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // Read on the next activity push (ProcessRpcHandler.CurrentCwdOf), never resolved here: this runs
                     // under the output lock, and checking the path touches the disk.
                     _reportedCwd = cwd;
+                    _reportedCwdSeq++;
+                    _reportedCwdAt = DateTime.UtcNow;
                     break;
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);

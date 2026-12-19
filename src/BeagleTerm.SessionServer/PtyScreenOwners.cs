@@ -71,6 +71,13 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
         return null;
     }
 
+    /// <summary>The foreground process group's id, which is its leader's pid (<c>tcgetpgrp</c>), or null.</summary>
+    internal int? Leader()
+    {
+        var group = _foregroundGroup();
+        return group > 0 ? group : null;
+    }
+
     public ScreenOwner? Current()
     {
         var group = _foregroundGroup();

@@ -838,6 +838,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (_panes.TryGet(m.Id, out var pane)) { paneId = PaneRegistry.PaneId(pane.Number); paneCwd = pane.Cwd; }
         // Where it is now, not only where it started: a shell that cd'd into a repository is in that repository.
         var cwd = CurrentCwdOf(managed) ?? paneCwd;
+        var where = CwdFactsOf(managed);
         var project = projects is null ? null : ProjectOfRow(cwd, projects);
         var surface = managed.CurrentSurface();
         // The listing has read the project for this folder already: the name uses that read, never a second one.
@@ -904,6 +905,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // or relative to home), so a card always leads with WHERE it works (docs/design/web-client/DESIGN.md).
             project = project is { } p ? new { key = p.Key, name = p.Name, branch = p.Branch } : null,
             folder = projects is not null && project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null,
+            // Where it is working now and which fact said it, as process.activity carries it (PlaceObserver).
+            cwd = where?.Cwd,
+            cwdSource = where?.Source,
+            cwdHost = where?.Host,
+            cwdObservedAgoMs = where?.AgoMs(DateTime.UtcNow),
+            startedIn = where?.StartedIn,
             // Its tmux pane (%3) when it is one: what tells two panes of one agent in one project apart.
             pane = paneId,
             // Who holds it, as the caller sees it (ProcessHolding): what a window re-checks a "held in another
@@ -1076,6 +1083,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
             return;
         }
+        // `cwd`: where the agent says it works (its hook's input). Stamped with the daemon's clock on arrival, never the
+        // hook's; it outranks the polled foreground directory only when it came after that directory last changed.
+        if (request.GetStringParam("cwd") is { } agentCwd) managed.NoteAgentCwd(agentCwd, DateTime.UtcNow);
 
         // `agentState`: the lifecycle a hook that fired with an agent_id would report (beaglectl cannot tell whose it is).
         // A subagent's tool calls are not the terminal's turn; a `claude --agent x` session puts an agent_id on every hook
