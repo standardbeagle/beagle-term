@@ -11,6 +11,7 @@
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
   import CollectionEditor from './kit/CollectionEditor.svelte';
+  import TileTitleSettings from './TileTitleSettings.svelte';
 
   // THEMES is a plain array that import/remove mutate; the pane renders a copy refreshed after each change.
   let themeList = $state<Theme[]>([...THEMES]);
@@ -244,6 +245,8 @@
     </button>
   </div>
 </SettingGroup>
+
+<TileTitleSettings />
 
 <style>
   .theme-row { display: flex; align-items: center; gap: 8px; font-size: 0.92em; }

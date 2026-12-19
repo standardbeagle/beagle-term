@@ -19,9 +19,39 @@ The one configuration file is `paths.conf`. It moves the folders BeagleTerm keep
 | Monospace font family | `settings.font.monoFamily` | |
 | Terminal font size and line height | `settings.font.terminalSize`, `settings.font.terminalLineHeight` | |
 | Input position | `settings.inputPosition` | Where the command input sits. |
+| Tile titles | `settings.tileTitle.terminal`, `settings.tileTitle.shell` | Title templates for a terminal's header and a console pane's header. See [Tile titles](#tile-titles). |
 | Default `.psbashrc` source | `settings.psbashrc.mode`, `settings.psbashrc.path` | `none`, `home` (the GUI host's own `~/.psbashrc`), or `path` (a file on the GUI host). Applied only to hosts that have no `~/.psbashrc` of their own. |
 | Agent resume rules | `settings.resume.rules` | JSON array layered over the built-in rules. |
 | Agent silence diagnostics | `settings.debug.diagnostics` | Shows "No output from the agent for N s". Off by default. |
+
+### Tile titles
+
+Settings › Appearance › Tile titles sets what each header row says, with a live preview. There are two headers, each with its own template:
+
+| Header | Default | Renders as |
+|--------|---------|------------|
+| Terminal (an xterm block such as `claude` or `htop`, or a terminal tile) | `{project} {branch} {host}` | **beagle-term** ⎇ fix/inbox-reconnect devbox |
+| Console pane (the shell) | `{name} {host}` | **pwsh** devbox |
+
+The console pane's default leaves out the directory and branch because its prompt line already shows them.
+
+| Placeholder | Shows |
+|-------------|-------|
+| `{project}` | The project (repository). Outside a repository it shows the folder instead. |
+| `{branch}` | The git branch, shortened in the middle when long. The full name is in the tooltip. |
+| `{host}` | The machine. It is plain text on the desktop's own machine and a bordered chip on any other. |
+| `{cwd}` | The directory, shortened (`~/work/…/src`). |
+| `{dir}` | The last folder of the directory. |
+| `{name}` | The terminal's name. |
+| `{process}` | The program it runs. |
+| `{state}` | The state word (`needs you`, `failed · exit 1`), shown only when there is one. Without this placeholder the word follows the title. |
+
+- **Main text.** The first placeholder that has something to show is the title's main text: strongest, and the last to be cut short. To make a different piece the main text, mark it with `*`, as in `{*branch}`.
+- **Empty pieces.** A placeholder with nothing to show is left out, and so is the separator next to it, so `{project} · {branch} · {host}` with no branch shows `beagle-term · devbox`. Text before the first placeholder or after the last is shown whenever anything is.
+- **Repeats and blanks.** A name-like piece (`{project}`, `{dir}`, `{name}`, `{process}`) that repeats an earlier one is dropped. A title with nothing to show falls back to the name.
+- **Typos.** An unknown placeholder such as `{porject}` is shown as typed, so the preview shows the typo.
+- **Place card.** The directory piece opens it. If the title has no directory piece, the project or folder piece does.
+- **Screen readers.** The header's accessible name reads the whole title, then the state, then the name and directory if the title left them out.
 
 Per-port forwarding choices (Forward, Always, Never) are stored in the same database. They are made from the Ports drawer, not from Settings.
 

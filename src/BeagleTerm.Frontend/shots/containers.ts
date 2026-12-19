@@ -4,6 +4,7 @@ import TileHeader from '../src/lib/components/TileHeader.svelte';
 import CommandInput from '../src/lib/components/CommandInput.svelte';
 import { themeStore } from '../src/lib/theme/theme.svelte';
 import { settingsStore } from '../src/lib/stores/settings.svelte';
+import { formatTileTitle } from '../src/lib/utils/tile-title';
 
 const params = new URLSearchParams(location.search);
 themeStore.init();
@@ -29,9 +30,10 @@ frame.style.height = which === 'shell' ? '330px' : '460px';
 caseEl.appendChild(frame);
 
 const title = document.createElement('div'); title.className = 'pane-title tile-row lone focused'; frame.appendChild(title);
+const machine = { text: 'devbox', chip: false, title: 'devbox' };
 mount(TileHeader, { target: title, props: {
-  name: 'pwsh', headerState: { orb: 'shell', word: null, label: 'at its prompt', tone: null },
-  machine: { text: 'devbox', chip: false, title: 'devbox' }
+  title: formatTileTitle(settingsStore.tileTitleShell, { name: 'pwsh', host: machine }),
+  headerState: { orb: 'shell', word: null, label: 'at its prompt', tone: null }, machine
 } as never });
 
 const out = document.createElement('div'); out.className = 'output-container'; frame.appendChild(out);

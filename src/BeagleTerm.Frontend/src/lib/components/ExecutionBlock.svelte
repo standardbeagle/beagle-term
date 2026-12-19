@@ -34,7 +34,9 @@
   import { portal } from '$lib/actions/portal';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
-  import { headerAriaLabel, headerProject, machineLabel, tileState } from '$lib/utils/tile-header';
+  import { machineLabel, tileState } from '$lib/utils/tile-header';
+  import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
@@ -252,7 +254,6 @@
       now: activityClock.now
     });
     const place = ptyContext?.place ?? null;
-    const project = place ? headerProject({ name: tileName, project: place.project, branch: place.branch, cwd: place.cwd }) : null;
     const key = sm ? managerConnectionKey(sm) : undefined;
     const target = remoteTargetOf(pty?.command, pty?.args);
     const host = hostLabelOf(key, sm?.hostLabel);
@@ -260,10 +261,20 @@
       host, hostTitle: key ? hostTitleOf(key, sm?.hostLabel) : null, home: homeHost,
       remote: place?.remoteHost ?? target?.name ?? null
     });
-    const nameTitle = [execution.command, ptyContext?.title && daemonName?.nameSource !== 'title' ? ptyContext.title : null]
-      .filter(Boolean).join('\n');
-    const label = headerAriaLabel({ name: tileName, state: state.label, project: project?.project, branch: project?.branch, cwd: place?.cwd, host: machine.text });
-    return { state, place, project, machine, nameTitle, label };
+    // The tooltip: the command as run, the program's own title when it says more, and the terminal's name (the
+    // default title leads with the project, so the name lives here and in the accessible name).
+    const nameTitle = [...new Set([
+      execution.command,
+      ptyContext?.title && daemonName?.nameSource !== 'title' ? ptyContext.title : null,
+      tileName
+    ].filter((x): x is string => !!x))].join('\n');
+    // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
+    const title = formatTileTitle(settingsStore.tileTitleTerminal, {
+      name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
+      process: programOf(pty?.command ?? execution.command), state
+    });
+    const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
+    return { state, place, machine, nameTitle, title, label };
   });
 
   // The tile header's ⋯ menu: everything the header used to show as text buttons, and the place card.
@@ -486,11 +497,10 @@
   >
     {#if tileMode && tileFacts}
       <TileHeader bind:this={tileHeader}
-        name={tileName}
+        title={tileFacts.title}
         nameTitle={tileFacts.nameTitle}
         headerState={tileFacts.state}
         place={tileFacts.place}
-        project={tileFacts.project}
         machine={tileFacts.machine}
         {desktopId}
         {ownerProcessId}
