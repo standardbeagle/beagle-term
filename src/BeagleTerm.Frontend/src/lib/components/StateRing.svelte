@@ -35,6 +35,17 @@
    */
   import type { ActivityState } from '$lib/utils/activity-state';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { motion } from '$lib/stores/motion.svelte';
+  import StateOrb, { type OrbState } from './rail/StateOrb.svelte';
+
+  /** The still icon each state wears in the static tier: told apart by shape, colour confirming it. */
+  const GLYPH: Record<ActivityState, OrbState> = {
+    working: 'working',
+    'needs-input': 'needs',
+    stalled: 'stalled',
+    ready: 'done',
+    disconnected: 'off'
+  };
 
   interface Props {
     state: ActivityState;
@@ -79,9 +90,16 @@
      * host's content with no mask (see above).
      */
     body?: boolean;
+    /**
+     * In the static tier (motion.svelte.ts) the ring wears a still state icon in its corner — filling it when the host
+     * is a dot — so the state reads by shape, not colour alone. Off where the host already shows that icon (the dock
+     * icon's badge) and for a pane-sized ring (`still`), whose header has its own.
+     */
+    glyph?: boolean;
   }
 
-  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert, flow, body = false }: Props = $props();
+  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert, flow, body = false, glyph = true }: Props = $props();
+  const showGlyph = $derived(glyph && !still && motion.isStatic);
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
   /** The turning light, in the unmasked build: working, on a card or icon with an opaque body. */
@@ -93,6 +111,9 @@
   <div class="ring-light" data-flow={flowAttr} data-animate={flow === undefined ? undefined : ''} aria-hidden="true"></div>
 {/if}
 <div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-animate={!light && flow !== undefined && state === 'working' ? '' : undefined} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
+{#if showGlyph}
+  <span class="ring-glyph" data-state={state} aria-hidden="true"><StateOrb state={GLYPH[state]} flow={state === 'working'} size={12} /></span>
+{/if}
 {#if announce}
   <span class="sr-only" role="status">{text}</span>
 {/if}
@@ -281,6 +302,55 @@
     .state-ring[data-state='needs-input']:not([data-seen]) {
       box-shadow: inset 0 0 0 3px var(--accent-orange);
     }
+  }
+
+  /* ── Motion tiers (motion.svelte.ts; decided by the host, MotionTierDecider.cs) ─────────────────────────────────
+     Calm: everything lit, nothing moving — the working light holds where it is (a paused animation draws no frames).
+     Static: no animation at all — no light, working is the solid border a stopped light leaves, an alert holds its loud
+     end, and the ring wears a still state icon. */
+  :global(:root[data-motion='calm']) .ring-light::before,
+  :global(:root[data-motion='calm']) .state-ring::before {
+    animation-play-state: paused;
+  }
+
+  :global(:root[data-motion='static']) .ring-light,
+  :global(:root[data-motion='static']) .state-ring[data-state='working']::before {
+    display: none;
+  }
+
+  :global(:root[data-motion='static']) .state-ring[data-state='working']:not([data-still]):not([data-alert]) {
+    padding: 0;
+    mask: none;
+    --ring-color: var(--accent-blue);
+    box-shadow: inset 0 0 0 2px var(--ring-color);
+  }
+
+  :global(:root[data-motion='static']) .state-ring[data-alert],
+  :global(:root[data-motion='static']) .state-ring[data-state='needs-input'] {
+    animation: none;
+  }
+
+  :global(:root[data-motion='static']) .state-ring[data-alert='hold'],
+  :global(:root[data-motion='static']) .state-ring[data-state='needs-input']:not([data-seen]) {
+    box-shadow: inset 0 0 0 3px var(--accent-orange);
+  }
+
+  /* In the corner of a card or icon, 3 px in; filling a dot too small to hold it beside anything. */
+  .ring-glyph {
+    position: absolute;
+    top: clamp(0px, calc((100% - 12px) / 2), 3px);
+    right: clamp(0px, calc((100% - 12px) / 2), 3px);
+    width: min(12px, 100%);
+    height: min(12px, 100%);
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    z-index: 6;
+  }
+
+  .ring-glyph :global(svg) {
+    width: 100%;
+    height: 100%;
   }
 
   .sr-only {
