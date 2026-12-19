@@ -20,6 +20,7 @@ import {
   runCommand,
   addDesktop,
   tabs,
+  toggleShell,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -36,8 +37,8 @@ test.beforeEach(async ({ localPage }) => {
   // the default (bash) rather than from wherever the previous case left the toggle.
   const toggle = modeToggle(localPage);
   if (await toggle.isVisible().catch(() => false)) {
-    if ((await toggle.textContent())?.trim() === 'PS') await toggle.click();
-    await expect(toggle).toHaveText('bash');
+    if ((await toggle.textContent())?.includes('pwsh')) await toggleShell(localPage);
+    await expect(toggle).toContainText('ps-bash');
   }
 });
 
@@ -45,7 +46,7 @@ const active = '.desktop-content:not(.hidden) ';
 const SOFT = { timeout: 10_000 };
 
 function modeToggle(page: Page) {
-  return page.locator(`${active}.mode-toggle`);
+  return page.locator(`${active}[data-testid="console-target"]`);
 }
 
 /** The n-th execution block of the active desktop (resetAppState cleared them, so n is stable). */
@@ -65,16 +66,16 @@ test('mode toggle: defaults to bash, switches, and round-trips', async ({ localP
   const toggle = modeToggle(page);
 
   await expect.soft(toggle, 'visible').toBeVisible({ timeout: 5_000 });
-  await expect.soft(toggle, 'default class').toHaveClass(/bash-active/);
-  await expect.soft(toggle, 'default text').toHaveText('bash');
+  await expect.soft(toggle, 'default class').toContainText('ps-bash');
+  await expect.soft(toggle, 'default text').toContainText('ps-bash');
 
-  await toggle.click();
-  await expect.soft(toggle, 'after 1 click: class').not.toHaveClass(/bash-active/);
-  await expect.soft(toggle, 'after 1 click: text').toHaveText('PS');
+  await toggleShell(page);
+  await expect.soft(toggle, 'after 1 click: class').toContainText('pwsh');
+  await expect.soft(toggle, 'after 1 click: text').toContainText('pwsh');
 
-  await toggle.click();
-  await expect.soft(toggle, 'after 2 clicks: class').toHaveClass(/bash-active/);
-  await expect.soft(toggle, 'after 2 clicks: text').toHaveText('bash');
+  await toggleShell(page);
+  await expect.soft(toggle, 'after 2 clicks: class').toContainText('ps-bash');
+  await expect.soft(toggle, 'after 2 clicks: text').toContainText('ps-bash');
 });
 
 test('bash mode: PS passes through, bash pipelines transpile, objects stay rich', async ({ localPage: page }) => {
@@ -104,8 +105,8 @@ test('bash mode: PS passes through, bash pipelines transpile, objects stay rich'
 
 test('PS mode: PS runs, bash is not transpiled', async ({ localPage: page }) => {
   const toggle = modeToggle(page);
-  await toggle.click();
-  await expect(toggle).toHaveText('PS');
+  await toggleShell(page);
+  await expect(toggle).toContainText('pwsh');
 
   const out = await run(page, 'Write-Output "ps-mode-output"', 0);
   await expect.soft(out, 'PS in PS mode').toContainText('ps-mode-output', SOFT);
@@ -114,32 +115,32 @@ test('PS mode: PS runs, bash is not transpiled', async ({ localPage: page }) => 
   const echo = await run(page, "echo 'test-ps-raw-echo'", 1);
   await expect.soft(echo, 'echo is the PS alias').toContainText('test-ps-raw-echo', SOFT);
 
-  await expect.soft(toggle, 'mode survived the commands').toHaveText('PS');
+  await expect.soft(toggle, 'mode survived the commands').toContainText('pwsh');
 });
 
 test('the mode is per desktop', async ({ localPage: page }) => {
   const toggle = modeToggle(page);
 
   // Desktop 0 -> PS.
-  await toggle.click();
-  await expect(toggle).toHaveText('PS');
+  await toggleShell(page);
+  await expect(toggle).toContainText('pwsh');
 
   // Desktop 1 starts in bash regardless of desktop 0.
   await addDesktop(page);
   await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
-  await expect.soft(toggle, 'new desktop class').toHaveClass(/bash-active/);
-  await expect.soft(toggle, 'new desktop text').toHaveText('bash');
+  await expect.soft(toggle, 'new desktop class').toContainText('ps-bash');
+  await expect.soft(toggle, 'new desktop text').toContainText('ps-bash');
 
   // Toggling desktop 1 must not move desktop 0, and the reverse.
-  await toggle.click();
-  await expect(toggle).toHaveText('PS');
+  await toggleShell(page);
+  await expect(toggle).toContainText('pwsh');
   await tabs(page).nth(0).click();
-  await expect.soft(toggle, 'desktop 0 still PS').toHaveText('PS');
-  await expect.soft(toggle, 'desktop 0 class').not.toHaveClass(/bash-active/);
+  await expect.soft(toggle, 'desktop 0 still PS').toContainText('pwsh');
+  await expect.soft(toggle, 'desktop 0 class').toContainText('pwsh');
 
-  await toggle.click();
-  await expect(toggle).toHaveText('bash');
+  await toggleShell(page);
+  await expect(toggle).toContainText('ps-bash');
   await tabs(page).nth(1).click();
-  await expect.soft(toggle, 'desktop 1 still PS').toHaveText('PS');
-  await expect.soft(toggle, 'desktop 1 class').not.toHaveClass(/bash-active/);
+  await expect.soft(toggle, 'desktop 1 still PS').toContainText('pwsh');
+  await expect.soft(toggle, 'desktop 1 class').toContainText('pwsh');
 });

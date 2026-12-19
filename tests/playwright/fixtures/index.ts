@@ -1946,3 +1946,31 @@ export async function setupDockerSession(browser: Browser): Promise<{
     connected,
   };
 }
+
+/**
+ * The console's shell (docs/features/cli.md): the entry's target button reads `{machine} · {shell} ▾`, and the shell
+ * is changed in its dialog. Switches between `ps-bash` and `pwsh` — what the old PS / bash toggle's click did.
+ */
+export async function toggleShell(page: Page): Promise<void> {
+  const button = page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+  const now = ((await button.textContent()) ?? '').includes('ps-bash') ? 'ps-bash' : 'pwsh';
+  await button.click();
+  const dialog = page.getByTestId('console-target-dialog');
+  await dialog.getByTestId(`console-shell-${now === 'ps-bash' ? 'pwsh' : 'ps-bash'}`).click();
+  await dialog.getByTestId('console-target-apply').click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/**
+ * A second shell on the active desktop, in front. With one console per desktop (docs/features/cli.md) New process opens a
+ * terminal pane, never a second shell; a second shell is now a migration state (an "extra shell" pane with its own
+ * entry). Specs about focus or panes across two shells make one directly, through the store's own path.
+ */
+export async function addShellProcess(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createPowerShellProcess(desktopId: string): void };
+    };
+    if (m.desktopStore.activeDesktopId) m.desktopStore.createPowerShellProcess(m.desktopStore.activeDesktopId);
+  });
+}

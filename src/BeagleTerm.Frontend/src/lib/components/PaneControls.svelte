@@ -27,6 +27,9 @@
    * block (lifted into a tile at the release, `inline.drag`) — and it never splits: splitting
    * belongs to the desktop's panes, not to blocks inside a transcript.
    */
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { cliOf } from '$lib/stores/console.svelte';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
   import { paneActions } from '$lib/stores/pane-actions-live';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { portal } from '$lib/actions/portal';
@@ -68,6 +71,11 @@
 
   let { desktopId, processId, modal, noSplit = false, merge, inline, extraItems = [], recede = false }: Props = $props();
 
+  // The desktop's CLI (docs/features/cli.md, Decision 7) is never docked, moved or dragged, and closing it is closing
+  // the desktop: its ⋯ offers Close desktop and Shut down desktop…, the existing acts.
+  const desktopRow = $derived(desktopStore.desktops.find((d) => d.id === desktopId));
+  const isCli = $derived(!inline && cliOf(desktopRow)?.id === processId);
+
   const own = $derived(paneActions.state(desktopId, processId));
   // A block is never split or docked itself; it shares only where the shell could move to.
   const pane = $derived(inline ? { split: false, docked: false, zoomed: false, targets: own.targets } : own);
@@ -95,6 +103,18 @@
 
   const items = $derived.by((): ContextMenuItem[] => {
     const out: ContextMenuItem[] = [...extraItems];
+    if (isCli) {
+      out.push({
+        label: 'Close desktop', title: 'Close the desktop: it keeps running and is listed under Detached',
+        testId: 'cli-close-desktop', action: () => { leaveModal(); desktopStore.closeDesktop(desktopId); }
+      });
+      out.push({
+        label: 'Shut down desktop…', title: 'End the desktop and everything it runs (asks first)',
+        testId: 'cli-shutdown-desktop',
+        action: () => { leaveModal(); void desktopShutdowns.one({ id: desktopId, name: desktopRow?.name ?? 'this desktop' }); }
+      });
+      return out;
+    }
     if (recede) {
       out.push({ label: pane.docked ? 'Restore from the dock' : 'Dock', testId: 'pane-menu-dock', action: dock });
     }
@@ -156,7 +176,7 @@
 </script>
 
 <div class="pane-controls" role="group" aria-label="Placement" data-testid="pane-controls">
-  {#if !pane.docked && !inline}
+  {#if !pane.docked && !inline && !isCli}
     <!-- The keyboard's way to the dock is the Dock button beside it (and Ctrl+Shift+D). -->
     <span
       class="grip"
@@ -189,6 +209,7 @@
     <PaneSplitButtons {desktopId} {processId} beforeSplit={leaveModal}
       zoom={pane.split ? { zoomed: pane.zoomed, toggle: () => paneActions.toggleZoom(desktopId, processId) } : undefined} />
   {/if}
+  {#if !isCli}
   <button
     type="button"
     class:pane-reveal={recede}
@@ -203,6 +224,7 @@
       <rect x="10" y="4.5" width="3" height="7" fill="currentColor" />
     </svg>
   </button>
+  {/if}
   {#if items.length > 0}
     <button
       type="button"

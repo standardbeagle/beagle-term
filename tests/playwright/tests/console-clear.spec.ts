@@ -16,11 +16,11 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { closeAllSessions, runCommand, textarea, addDesktop, tabs } from '../fixtures';
+import { closeAllSessions, runCommand, textarea, addDesktop, tabs, toggleShell } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const blocks = (page: Page) => page.locator(`${active} .execution-block`);
-const modeToggle = (page: Page) => page.locator(`${active} .mode-toggle`);
+const modeToggle = (page: Page) => page.locator(`${active} [data-testid="console-target"]`);
 
 type StoreProcess = { id: string; type: string; sessionManagerId?: string };
 type StoreDesktop = { id: string; processes: StoreProcess[]; foregroundProcessId: string | null };
@@ -91,8 +91,8 @@ async function consoleWithATileAheadOfIt(page: Page): Promise<{ consoleId: strin
 async function setMode(page: Page, mode: 'bash' | 'PS') {
   const toggle = modeToggle(page);
   await expect(toggle).toBeVisible({ timeout: 10_000 });
-  if ((await toggle.textContent())?.trim() !== mode) await toggle.click();
-  await expect(toggle).toHaveText(mode);
+  if (!((await toggle.textContent()) ?? '').includes(mode === 'bash' ? 'ps-bash' : 'pwsh')) await toggleShell(page);
+  await expect(toggle).toContainText(mode === 'bash' ? 'ps-bash' : 'pwsh');
 }
 
 /** Puts output on screen, clears with `command`, and asserts the console is empty and still works. */

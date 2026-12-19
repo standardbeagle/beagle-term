@@ -116,6 +116,14 @@ interface SmExecErrorPayload {
 export interface ExecutionTarget {
   desktopId: string;
   processId: string;
+  /**
+   * The CLI's machine this command runs on (docs/features/cli.md), when it is not the process's own: the
+   * machine shell's session manager, the machine's key, and the command's place in the CLI's order. The
+   * execution still belongs to `processId` (its list), but runs in this shell. Absent: the process's own shell.
+   */
+  shell?: { sessionManagerId: string; hostKey: string };
+  consoleSeq?: number;
+  acceptId?: string;
 }
 
 /**
@@ -349,7 +357,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       reportDroppedCommand(command);
       return false;
     }
-    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute);
+    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute,
+      target.shell || target.consoleSeq ? { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId } : undefined);
   }
 
   /**
@@ -377,18 +386,19 @@ export function createExecutionActions(ctx: DesktopContext) {
     bashMode: boolean,
     submittedAtMs?: number,
     onPtyRoute?: PtyRouteHandler,
-    opts?: { rerunOf?: string }
+    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
     // used to throw after the block was queued, leaving a "Running..." block nothing would ever
     // settle and nothing could cancel.
-    if (!proc.sessionManagerId) {
+    if (!proc.sessionManagerId && !opts?.shell) {
       reportDroppedCommand(command, 'no-session-manager');
       return false;
     }
-    const sessionManagerId = proc.sessionManagerId;
+    // A CLI command for another machine runs in that machine's shell, and stays in the CLI's list.
+    const sessionManagerId = opts?.shell?.sessionManagerId ?? proc.sessionManagerId!;
     const foregroundProcessId = proc.id;
 
     const trimmed = command.trim();
@@ -400,6 +410,8 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionId: proc.sessionId,
       sessionManagerId,
       startTime: new Date(),
+      ...(opts?.shell ? { hostKey: opts.shell.hostKey } : {}),
+      ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
       // A re-run after a server replace says so at the top of its block: the user did not type it this time.
       outputs: opts?.rerunOf
         ? [{ type: 'info', message: 'Run again automatically: the session server was replaced while this command ran.' }]
@@ -435,7 +447,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     perfCommandSubmitted(submittedAtMs);
     const routePty = onPtyRoute !== undefined;
     const rerunOf = opts?.rerunOf;
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty, ...(rerunOf ? { rerunOf } : {}) });
+    // A machine shell's manager is not this process's to rebind: a refusal there is reported, not retried here.
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(rerunOf ? { rerunOf } : {}) });
     if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
@@ -444,6 +457,9 @@ export function createExecutionActions(ctx: DesktopContext) {
       executionId: pendingId,
       ...(routePty ? { routePty: true } : {}),
       ...(rerunOf ? { rerunOf } : {}),
+      // The CLI's order: the machine's daemon keeps it on the command's history entry.
+      ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
+      ...(opts?.acceptId ? { acceptId: opts.acceptId } : {}),
       // The daemon X-rays the command if it is a pipeline it can capture (sm:xray), during the real run.
       ...(xrayEnabled.value ? { xray: true } : {})
     });
