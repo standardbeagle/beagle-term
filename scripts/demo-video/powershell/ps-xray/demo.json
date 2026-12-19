@@ -1,0 +1,76 @@
+{
+  "name": "ps-xray",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "fps": 25,
+  "captionBand": 100,
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
+  "setup": {
+    "upstream": "../../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "poster": 8,
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm · PowerShell",
+      "title": "Pipeline X-ray",
+      "sub": "See what every stage of a pipeline passed on, and what the next one dropped."
+    },
+    {
+      "id": "xray",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/xray.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "No more guessing what a pipe did",
+      "sub": "On for every pipeline, one click to hide · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Run a pipeline, and BeagleTerm draws a strip of its stages, with how many objects each one passed on."
+      },
+      {
+        "id": "n2",
+        "text": "Click a stage to see its objects: their type, their properties, and a few samples."
+      },
+      {
+        "id": "n3",
+        "text": "The number between two stages is how many objects the filter dropped."
+      },
+      {
+        "id": "n4",
+        "text": "It works on your own objects too, so you can see exactly where a filter bites."
+      }
+    ]
+  }
+}

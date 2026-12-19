@@ -9,6 +9,11 @@ import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 export interface TileStateFacts {
   /** The daemon's word for the terminal (`process.activity {state}`), when it has one. */
   daemon?: 'working' | 'needs-input' | 'idle' | 'unknown' | string;
+  /**
+   * The daemon holds it working only for work its agent left running behind a finished turn (`phase: 'background'`):
+   * the calm orb, as the rail and the Inbox draw it — never the spinner of a live turn.
+   */
+  background?: boolean;
   /** Gone quiet while working (the daemon's `quiet`), with when it began. */
   quietSince?: number | null;
   /** The terminal has ended. */
@@ -31,6 +36,9 @@ export interface TileState {
   label: string;
   tone: 'needs' | 'fail' | 'off' | 'muted' | 'done' | null;
 }
+
+/** The orb's words for a turn that is over with its agent's background work still running. */
+export const BACKGROUND_LABEL = 'working in background';
 
 /** Minutes, at the precision a header shows (`quiet 4m`). */
 function minutes(since: number, now: number): string {
@@ -58,6 +66,7 @@ export function tileState(f: TileStateFacts): TileState {
       const word = `quiet ${minutes(f.quietSince, f.now)}`;
       return { orb: 'stalled', word, label: word, tone: 'muted' };
     }
+    if (f.background) return { orb: 'running', word: null, label: BACKGROUND_LABEL, tone: null };
     return { orb: 'working', word: null, label: 'working', tone: null };
   }
   if (f.daemon === 'idle') return f.agent
@@ -88,8 +97,11 @@ export function machineLabel(f: { host: string; hostTitle?: string | null; home:
 /** A pane's state (the dock card's rule, `ActivityState`) as a header says it: shells at their prompt draw `›_`. */
 export function paneTileState(
   state: 'disconnected' | 'needs-input' | 'stalled' | 'working' | 'ready' | undefined,
-  kind: 'shell' | 'agent'
+  kind: 'shell' | 'agent',
+  /** Working only for its agent's background work (`phase: 'background'`): the calm orb. */
+  background = false
 ): TileState {
+  if (state === 'working' && background) return { orb: 'running', word: null, label: BACKGROUND_LABEL, tone: null };
   switch (state) {
     case 'needs-input': return { orb: 'needs', word: 'needs you', label: 'needs you', tone: 'needs' };
     case 'disconnected': return { orb: 'off', word: 'disconnected', label: 'disconnected', tone: 'off' };

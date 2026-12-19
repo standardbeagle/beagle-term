@@ -1305,11 +1305,15 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // pair stays bounded by two daemons' lifetimes of startup output.
             $"if [ -f \"{log}\" ]; then mv -f \"{log}\" \"{log}.1\" 2>/dev/null || rm -f \"{log}\"; fi; " +
             "_DPID=; " +
+            // Launched from / (RemoteHostLayout.NeutralDirectory), so the daemon never has ~ — this
+            // shell's directory — as its working directory; the shell goes back after the launch.
+            $"_LWD=$(pwd); cd {RemoteHostLayout.NeutralDirectory} 2>/dev/null || :; " +
             $"if command -v {setsid} >/dev/null 2>&1; then " +
             $"{setsid} {command} --daemon </dev/null >>\"{log}\" 2>&1 & _DPID=$!; " +
             "else " +
             $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
             "fi; " +
+            "cd \"$_LWD\" 2>/dev/null || :; " +
             // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
             // tick made it wait up to a quarter second past the bind. That second is the loop's
             // first four ticks (_i starts at 4), so the budget is unchanged, and the liveness scan

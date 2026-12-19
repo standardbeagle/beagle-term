@@ -1,0 +1,29 @@
+{
+  "name": "project-view",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 12,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {"upstream": "../start-demo-stack.mjs", "waitFor": "http://127.0.0.1:5373/", "upstreamReadyMs": 180000},
+  "segments": [
+    {"id": "card-intro", "type": "card", "dur": 3.2, "kicker": "BeagleTerm · project view",
+     "title": "What happened in this project today?",
+     "sub": "Time, agents, test and build history, and every prompt linked to what it did."},
+    {"id": "project", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
+     "script": "./segments/project.mjs", "keep": [["mark:go-0.2", "end"]]},
+    {"id": "card-outro", "type": "card", "dur": 3, "kicker": "BeagleTerm",
+     "title": "Every project at a glance", "sub": "Built from the terminals you already run"}
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
+    "segments": [
+      {"id": "n1", "at": "project+0.4", "text": "Two agents and a few test runs in one repository. BeagleTerm's Projects view sums it up as a project."},
+      {"id": "n2", "at": "project+mark:panel+0.2", "text": "Open it for the detail: how long agents worked and waited on you,"},
+      {"id": "n3", "at": "project+mark:project-resources+0.1", "text": "what its terminals use,"},
+      {"id": "n4", "at": "project+mark:project-checks+0.2", "text": "and the test and build history, with its trend and the test that failed once and then passed."},
+      {"id": "n5", "at": "project+mark:project-prompts+0.2", "text": "Every prompt is listed, linked to the files it wrote and the test runs it started."}
+    ]
+  }
+}

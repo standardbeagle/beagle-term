@@ -24,7 +24,7 @@ import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { stopControlFor } from '$lib/utils/execution-stop';
 import type { Execution } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
-import { endExecution } from './desktop-shared';
+import { endExecution, inlinePtyProcessOf } from './desktop-shared';
 
 /**
  * How long a Stop waits for the server to settle a block before the block offers Dismiss. A
@@ -232,7 +232,10 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
     } else if (execution.outputs.some((o) => o.type === 'pty')) {
       // A terminal block: stopping it is ending its process. One whose spawn was never answered
       // has nothing on the server to stop, so it is dismissable at once.
-      const live = ctx.getLiveInlinePtySession(id);
+      // The live binding, else the block's own record: a restored block not yet on screen has no
+      // live binding, and Stop used to go straight to Dismiss for it with nothing sent — the agent
+      // ran on in the daemon behind a block that said "Stopped" (inlinePtyProcessOf).
+      const live = inlinePtyProcessOf(ctx, execution);
       if (live) {
         // Named by the block's own session manager. The process store does not track inline
         // terminals, and an unknown process with no manager to address is refused without a

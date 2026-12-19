@@ -150,25 +150,35 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             // `path` is the absolute path an existing file resolved to on this host: the caller learns
             // the canonical path from the host instead of computing one, and addresses every later
             // request (serve, read) by it, so a later `cd` cannot move what it is looking at.
-            if (Directory.Exists(resolved))
+            //
+            // A link is described by its TARGET (FollowedLink): a symlinked video is the video's size,
+            // not the 64 bytes of link text lstat reports, and a ranged serve sized from this answer
+            // must match the bytes a read of the path returns. `path` stays the link's own path.
+            var followed = FollowedLink.Inspect(resolved);
+            if (followed.IsDirectory)
             {
                 await client.WriteResponseAsync(request.Id,
-                    new { exists = true, isDirectory = true, size = 0L, path = resolved }, cancellationToken);
+                    new { exists = true, isDirectory = true, size = 0L, path = resolved, isLink = followed.IsLink },
+                    cancellationToken);
                 return;
             }
 
             // A miss does not say where it looked — the same rule file.serve keeps for its not-found
-            // error: for a relative request that would hand back the session's cwd for any probe.
-            if (!File.Exists(resolved))
+            // error: for a relative request that would hand back the session's cwd for any probe. A
+            // link that leads nowhere is a miss too, flagged so the caller can say "broken link".
+            if (followed.Broken || !File.Exists(resolved))
             {
                 await client.WriteResponseAsync(request.Id,
-                    new { exists = false, isDirectory = false, size = 0L }, cancellationToken);
+                    followed.Broken
+                        ? new { exists = false, isDirectory = false, size = 0L, brokenLink = true }
+                        : (object)new { exists = false, isDirectory = false, size = 0L },
+                    cancellationToken);
                 return;
             }
 
-            var info = new FileInfo(resolved);
             await client.WriteResponseAsync(request.Id,
-                new { exists = true, isDirectory = false, size = info.Length, path = resolved }, cancellationToken);
+                new { exists = true, isDirectory = false, size = followed.Length, path = resolved, isLink = followed.IsLink },
+                cancellationToken);
         }
         catch (SessionPathException gone)
         {
@@ -228,7 +238,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
-            var size = new FileInfo(resolved).Length;
+            // The target's length when `resolved` is a link (FollowedLink): lstat's would be the link text.
+            var size = FollowedLink.LengthOf(resolved);
 
             // No caller ceiling and the file is over the hard cap: refuse outright rather than
             // silently handing back a truncated file the caller may write back over the original.
@@ -508,21 +519,23 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
-            var info = new FileInfo(resolved);
+            // The target's length when `resolved` is a link: every Content-Range and cap below is
+            // measured against the bytes a read returns, which open(2) takes from the target.
+            var length = FollowedLink.LengthOf(resolved);
 
             // A ranged serve is how a viewer streams a file bigger than the whole-file cap: media
             // elements ask for the bytes they are about to play, never the entire file.
             if (GetLongParam(request, "length") is { } rangeLength)
             {
-                await ServeRangeAsync(client, request, resolved, info.Length, GetLongParam(request, "offset") ?? 0,
+                await ServeRangeAsync(client, request, resolved, length, GetLongParam(request, "offset") ?? 0,
                     rangeLength, cancellationToken);
                 return;
             }
 
-            if (info.Length > MaxFileBytes)
+            if (length > MaxFileBytes)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"File exceeds the {MaxFileBytes / (1024 * 1024)} MB limit ({info.Length} bytes)",
+                    $"File exceeds the {MaxFileBytes / (1024 * 1024)} MB limit ({length} bytes)",
                     cancellationToken);
                 return;
             }
@@ -530,7 +543,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             // Held until the reply has been written: the bytes, their base64 and the serialized
             // reply all live until then.
             using var lease = await _budget.AcquireAsync(
-                ServeCostFactor * ChargedBytes(info.Length, MaxFileBytes), BudgetWait, cancellationToken);
+                ServeCostFactor * ChargedBytes(length, MaxFileBytes), BudgetWait, cancellationToken);
             if (lease is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,

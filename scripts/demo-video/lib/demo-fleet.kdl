@@ -1,0 +1,4 @@
+// The demo stack's machine inventory (FLEET_MACHINES_FILE): one machine, the stack's own box. Its
+// tman is lib/demo-tman.mjs (BEAGLE_TMAN), silent until a segment enables it. Nothing is polled
+// over ssh and no real machine is named.
+machine "devbox" { local #true; role "build"; host "devbox"; agent-slots 4 }

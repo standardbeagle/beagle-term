@@ -33,9 +33,15 @@ export function directoryObjects(entries: readonly FileTreeEntry[]): ObjectData[
         IsDirectory: isDir,
         ...(isDir ? {} : { SizeBytes: e.size }),
         LastModified: e.mtime,
-        ...(e.kind === 'symlink' ? { LinkType: 'SymbolicLink' } : {})
+        // A link is described by its target (the host followed it): it keeps the target's size,
+        // type and date, and carries only a link flag. `LinkFollowed` tells `toFileEntry` the row is
+        // the target's, so it is coloured as a video, not as a link; a broken one says so.
+        ...(e.link || e.kind === 'symlink' ? { LinkType: 'SymbolicLink' } : {}),
+        ...(e.link && !e.broken && e.kind !== 'symlink' ? { LinkFollowed: true } : {}),
+        ...(e.broken ? { LinkBroken: true } : {}),
+        ...(e.linkTarget ? { LinkTarget: e.linkTarget } : {})
       },
-      ...(isDir ? {} : { actions: FILE_ACTIONS })
+      ...(isDir || e.broken ? {} : { actions: FILE_ACTIONS })
     } as ObjectData;
   });
 }

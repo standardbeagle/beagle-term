@@ -860,6 +860,16 @@ the pump delivered before a resync's claim is still in flight when the window re
 cleared terminal, and a paint without its own reset was then drawn after it — a restarted shell's
 prompt twice on one line (`PtyOutputResyncPaintTests`).
 
+**The daemon's working directory is `/` (the system drive's root on Windows), set at launch.** Developer
+tools claim processes by working directory: agnt's duplicate scanner, started from `~`, grouped same-named
+commands (`dotnet`) under `~` and SIGTERMed all but the lowest pid, and a remote daemon launched from the
+SSH/WSL shell's `~` was one of them, taking every terminal with it. `LaunchDirectory.ForDaemon` is the one
+rule; `LocalSessionBridge`, the live-upgrade successor and the runspace hosts name it in their start info,
+`DaemonStartScript` launches between `cd /` and a `cd` back, the `--attach`/`--tcp-relay` relays start with
+`cd /;` (`RemoteHostLayout.FromNeutralDirectory`), and the daemon modes enter it themselves as a backstop.
+Nothing for the user runs there: a terminal starts at home or the folder it was asked for, and no fallback in
+the daemon may name `Environment.CurrentDirectory` (`LaunchDirectoryTests` fails on one).
+
 **Signal dispositions are inherited, and `SIG_IGN` survives `exec`.** The daemon is started as a
 background job over SSH/WSL, and a shell sets `SIGINT`/`SIGQUIT` to `SIG_IGN` for background
 jobs. An ignored disposition passes through `exec` — a *handler* does not, it is reset to the

@@ -278,6 +278,16 @@ export function processRingState(process: DesktopProcess, f: { chat?: AgentChatS
   });
 }
 
+/**
+ * The daemon holds this terminal working only for the background work its agent's finished turn left running
+ * (`process:activity {phase: 'background'}`). Every surface draws that the same way — the calm orb, a still ring — and
+ * never as a live turn (the rail's `inBackgroundOf` is the same fact for a rail node).
+ */
+export function processInBackground(process: DesktopProcess): boolean {
+  if (process.type !== 'pty' && process.type !== 'powershell') return false;
+  return processActivity.get(activityIdOf(process))?.phase === 'background';
+}
+
 /** An interruption, in the words a card shows for it. */
 export const INTERRUPTION_LABEL: Record<string, string> = {
   'daemon-restarted': 'session lost',

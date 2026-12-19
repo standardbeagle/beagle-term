@@ -203,4 +203,41 @@ public class AgentHandoverStateTests
         adopter.ReportHook(new AgentHook("PreToolUse", "toolu_0", "Read", null, null, now.AddSeconds(-25)));
         Assert.Equal(1, adopter.AgentWorkForTest.Tools);
     }
+    /// <summary>
+    /// Live hub, 2026-12-19: a terminal whose claude ended its turn with two background agents running read "working ·
+    /// background" at its Stop, and eight seconds later a plain live turn, for the rest of their 1h40m — every tool call
+    /// those agents made reported working as the terminal's own. They had started before the 16:11 live upgrade, and the
+    /// adopter had not been told their ids were subagents' (AgentWork's announced set), so ProcessRpcHandler took each
+    /// <c>agentState</c> for the main agent's. Running and ended subagents alike stay subagents across the upgrade.
+    /// </summary>
+    [Fact]
+    public void SubagentsAnnouncedBeforeALiveUpgrade_AreStillSubagents_OnTheAdopter()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportHook(new AgentHook("SubagentStart", null, null, "a-running", "general-purpose", now.AddSeconds(-60)));
+        donor.ReportHook(new AgentHook("SubagentStart", null, null, "a-ended", "Explore", now.AddSeconds(-50)));
+        donor.ReportHook(new AgentHook("SubagentStop", null, null, "a-ended", "Explore", now.AddSeconds(-40)));
+        Assert.True(donor.IsSubagent("a-running") && donor.IsSubagent("a-ended"));
+
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(OverTheWire(donor.DescribeActivity()), now);
+
+        Assert.True(adopter.IsSubagent("a-running"), "a subagent still running is a stranger to the adopter");
+        Assert.True(adopter.IsSubagent("a-ended"), "an ended subagent's late hooks are the terminal's turn on the adopter");
+        Assert.False(adopter.IsSubagent("reviewer-main"));
+    }
+
+    /// <summary>An older donor sends no announced set: a subagent it hands over as running is a subagent all the same.</summary>
+    [Fact]
+    public void ARunningSubagentFromAnOlderDonor_IsASubagent()
+    {
+        var now = DateTime.UtcNow;
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(new HandedActivity
+        {
+            Subagents = [new HandedWork("a-old", "general-purpose", now.AddMinutes(-5))],
+        }, now);
+        Assert.True(adopter.IsSubagent("a-old"));
+    }
 }

@@ -6,7 +6,7 @@ export default async (d) => {
   await installCursor(page);
   await openApp(page, d.env.UPSTREAM_URL + '?auto-session');
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
-  await d.mark('ready');
+  await d.mark('go');
   await d.sleep(600);
   await runCommand(page, 'Get-ChildItem');
   await d.sleep(2200);

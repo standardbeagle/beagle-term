@@ -4,6 +4,7 @@
   import { createBridgeClient, normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { openPage } from '$lib/stores/browser-open';
   import PaneControls from './PaneControls.svelte';
+  import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
 
   interface Props {
     panel: BrowserPanel;
@@ -124,6 +125,11 @@
           fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
     </button>
+    {#if servedPageLinks.get(panel.id)}
+      <!-- A served local HTML page (served-html.ts): its source is the file, not what the page shows. -->
+      <button type="button" class="view-source" title="Show the page's HTML source" data-testid="browser-panel-source"
+        onclick={() => servedPageLinks.viewSource(panel.id)}>Source</button>
+    {/if}
     {#if desktopId}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
     <!-- A press on ✕ does not focus the pane first (the slot's pointerdown): the focus stays where
          the user had it, so closing the page changes nothing else on screen. -->

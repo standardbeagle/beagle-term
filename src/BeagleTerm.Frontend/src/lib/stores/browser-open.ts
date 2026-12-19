@@ -285,6 +285,16 @@ export function openPage(request: UrlRequestedPayload): Promise<string | null> {
   return Promise.resolve(null);
 }
 
+/**
+ * Makes a host's page reachable here (its localhost port forwarded, the address moved onto the local
+ * port) for a caller that places the panel itself and needs its id — a served HTML page, whose server
+ * is tied to that panel (served-html.ts). Before the opener has started, the address is used as is.
+ */
+export function reachPage(url: string, sessionManagerId: string | null | undefined): Promise<Reached> {
+  if (!active) return Promise.resolve({ url, forwarded: false, notes: [], trouble: false });
+  return reachUrl(url, sessionManagerId, active.ensurePort);
+}
+
 /** `window.open` as the WebView had it, before `installWindowOpenGuard` replaced it. */
 let nativeOpen: typeof window.open | null = null;
 

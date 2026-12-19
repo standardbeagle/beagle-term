@@ -22,10 +22,11 @@ import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
+import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
-import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, type EndReason } from './desktop-shared';
+import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
@@ -152,8 +153,12 @@ export { STOP_ESCALATION_MS } from './execution-stops.svelte';
 
 export function createExecutionActions(ctx: DesktopContext) {
 
-  /** Retention must not evict a block whose inline PTY is still running — see appendExecution. */
-  const holdsLiveInlinePty = (executionId: string) => ctx.getLiveInlinePtySession(executionId) !== undefined;
+  /**
+   * Retention must not evict a block whose inline PTY is still running — see appendExecution. A
+   * restored block not on screen since has no live binding yet but runs its terminal all the same.
+   */
+  const holdsLiveInlinePty = (executionId: string) =>
+    ctx.getLiveInlinePtySession(executionId) !== undefined || recordedInlinePty(executionId) !== undefined;
 
   /**
    * THE way executions leave a process's transcript. Every path that empties or trims the list
@@ -223,6 +228,15 @@ export function createExecutionActions(ctx: DesktopContext) {
     for (const [id, entry] of clearedPending) if (entry.processId === processId) clearedPending.delete(id);
   });
 
+  /** The process an unended inline block records, when the page holds no live binding for it. */
+  function recordedInlinePty(executionId: string): string | undefined {
+    for (const [, state] of ctx.processStateEntries()) {
+      const execution = state.executions.find((e) => e.id === executionId);
+      if (execution) return inlinePtyProcessOf({ getLiveInlinePtySession: () => undefined }, execution);
+    }
+    return undefined;
+  }
+
   /**
    * Ends the inline PTY a block holds, if it holds a live one: the process is killed and its
    * restore record retired — otherwise the next reload reattaches a terminal to a process we just
@@ -233,7 +247,10 @@ export function createExecutionActions(ctx: DesktopContext) {
     // Read before the block lets go of its terminal: the kill must name the process's own session
     // manager, or the process store refuses it unsent and the PTY runs on, unreachable.
     const sessionManagerId = stops.ptySessionManagerFor(executionId);
-    const sessionId = ctx.takeLiveInlinePtySession(executionId);
+    // The block's own record when the page holds no live binding for it (inlinePtyProcessOf): a
+    // restored block not yet on screen is still the user's terminal, and ending it ends its process.
+    const recorded = recordedInlinePty(executionId);
+    const sessionId = ctx.takeLiveInlinePtySession(executionId) ?? recorded;
     if (!sessionId) return;
     void processStore.killProcess(sessionId, { sessionManagerId });
     send('desktop:forgetAttachment', { id: sessionId });
@@ -949,6 +966,16 @@ export function createExecutionActions(ctx: DesktopContext) {
    *
    * So `git status`, `cd ../other`, `git status` yields two panels, not one that changed meaning.
    */
+  /**
+   * A row as the block shows it. The smart cd's jump to another host (smart-cd-jumps.ts) is handed to the console that
+   * owns the process — which retargets it and runs the cd there — and shown as the one line saying where it went.
+   */
+  function rowOrJump(processId: string, data: ObjectData): TerminalOutput {
+    const jump = jumpOf(data);
+    if (!jump || !requestSmartCdJump(processId, data)) return { type: 'object', data };
+    return { type: 'text', block: { content: `\u2192 ${jump.display}`, stream: 'stdout', timestamp: new Date().toISOString() } };
+  }
+
   function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData): void {
     const kind = object.widget;
     if (!kind) return;
@@ -1302,9 +1329,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
-        bufferOutput(processId, payload.executionId, [
-          { type: 'object', data: payload.data }
-        ]);
+        bufferOutput(processId, payload.executionId, [rowOrJump(processId, payload.data)]);
         spawnWidgetPanel(payload.sessionId, processId, payload.data);
       })
     );
@@ -1321,7 +1346,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
         const rows = expandObjectsBatch(payload);
-        bufferOutput(processId, payload.executionId, rows.map((data) => ({ type: 'object' as const, data })));
+        bufferOutput(processId, payload.executionId, rows.map((data) => rowOrJump(processId, data)));
         for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
       })
     );

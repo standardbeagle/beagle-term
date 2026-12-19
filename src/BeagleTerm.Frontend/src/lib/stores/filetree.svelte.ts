@@ -18,6 +18,16 @@ export interface FileTreeEntry {
   size: number;
   /** ISO-8601 round-trip ("O") UTC timestamp. */
   mtime: string;
+  /**
+   * The entry is a link (symlink, or a Windows junction). `kind`, `size` and `mtime` are then the
+   * TARGET's — a symlinked video is a file of the video's size — except for a `broken` link, which
+   * keeps kind 'symlink'.
+   */
+  link?: boolean;
+  /** A link whose target does not exist (or that loops). */
+  broken?: boolean;
+  /** The link text, for a link. */
+  linkTarget?: string | null;
 }
 
 /** Backend → frontend payload for `filetree:listResult`. */

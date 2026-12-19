@@ -85,11 +85,17 @@
     onOpenFromFolder?: (path: string) => void;
     /** The overlay's "Open in panel": show this path beside the terminal instead, by absolute path. */
     onPanel?: (path: string) => void;
+    /**
+     * Show an HTML page as a SERVED page in a browser panel (served-html.ts): a page read as file
+     * contents cannot load its relative assets. On success this viewer closes — the browser panel
+     * took its place; on failure it falls back to the inert rendering and says why.
+     */
+    onServeHtml?: (path: string, sessionManagerId: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
   }
 
   let {
     filePath, sessionId = null, host = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
-    onOpenFile, onEdit, panel = false, onOpenFromFolder, onPanel,
+    onOpenFile, onEdit, panel = false, onOpenFromFolder, onPanel, onServeHtml,
   }: Props = $props();
   // Fixed for the instance's life: a panel never becomes an overlay.
   const asPanel = untrack(() => panel);
@@ -147,6 +153,39 @@
   let fileSize = $state<number | null>(mountedCache?.totalSize ?? null);
   /** An HTML page shown as its source, or a binary file the user asked to read as text anyway. */
   let asText = $state(false);
+  /** An HTML page being opened as a served page (a static server starting, its port forwarded). */
+  let serving = $state(false);
+  /** Why an HTML page is shown inert instead of served (no static server on the host, a failed start). */
+  let serveNote = $state<string | null>(null);
+  let serveAttempted = false;
+  let destroyed = false;
+  onMount(() => () => { destroyed = true; });
+
+  async function serveHtml(): Promise<void> {
+    const serve = onServeHtml;
+    const owner = sessionId;
+    if (!serve || !owner) return;
+    serving = true;
+    serveNote = null;
+    const outcome = await serve(resolvedPath, owner).catch((err: unknown) =>
+      ({ ok: false as const, reason: err instanceof Error ? err.message : String(err) }));
+    if (destroyed) return;
+    serving = false;
+    // The page is in a browser panel now; this viewer gives way — unless the user turned to the source meanwhile.
+    if (outcome.ok) {
+      if (!asText) handleClose();
+    } else {
+      serveNote = outcome.reason;
+    }
+    flushSync();
+  }
+
+  // Every HTML page is opened served (served-html.ts says why), once per viewer: a cached viewer too.
+  $effect(() => {
+    if (resolvedViewer !== 'html' || serveAttempted || !onServeHtml || !sessionId) return;
+    serveAttempted = true;
+    untrack(() => { void serveHtml(); });
+  });
   /** The path is a folder: its entries, drawn as the listing `ls` shows. Never cached — a folder changes. */
   let folderRows = $state<ObjectData[] | null>(null);
   let folderTruncated = $state(false);
@@ -486,12 +525,21 @@
       />
     {:else if resolvedViewer && isMediaViewer(resolvedViewer)}
       <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} onPanel={panelHandler} />
+    {:else if resolvedViewer === 'html' && serving}
+      <div class="loading-state" role="status" data-testid="viewer-html-serving">
+        <span class="loading-spinner"></span>
+        <span>Serving {fileName} from its folder, to open it in a browser panel…</span>
+        <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
+      </div>
     {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
       <div class="iframe-viewer">
         <div class="viewer-header">
           <span class="file-name" title={resolvedPath}>{fileName}</span>
           <span class="hdr-actions">
             {#if resolvedViewer === 'html'}
+              {#if onServeHtml && sessionId}
+                <button type="button" class="close-btn" data-testid="viewer-html-serve" title="Serve the page from its folder and open it in a browser panel, where its images, videos and scripts load" onclick={() => void serveHtml()}>Open served</button>
+              {/if}
               <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
             {/if}
             {#if panelHandler}
@@ -501,6 +549,11 @@
             <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
           </span>
         </div>
+        {#if resolvedViewer === 'html' && serveNote}
+          <div class="serve-note" role="status" data-testid="viewer-html-serve-note">
+            Shown from the file, so its relative images, videos and scripts do not load: {serveNote}
+          </div>
+        {/if}
         <iframe
           src={iframeUrl}
           title={fileName}
@@ -587,6 +640,13 @@
   }
 
   .loading-state,
+  .serve-note {
+    padding: 6px 12px;
+    font-size: 0.85em;
+    color: var(--fg-secondary);
+    border-bottom: 1px solid var(--border-color);
+  }
+
   .folder-view {
     display: flex;
     flex-direction: column;

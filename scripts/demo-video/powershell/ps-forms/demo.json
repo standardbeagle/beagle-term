@@ -1,0 +1,80 @@
+{
+  "name": "ps-forms",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "fps": 25,
+  "captionBand": 100,
+  "brand": {
+    "image": "../../assets/sb-logo-light.png",
+    "position": "band"
+  },
+  "cardBrand": {
+    "name": "BeagleTerm",
+    "sub": "standard beagle"
+  },
+  "setup": {
+    "upstream": "../../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/"
+  },
+  "poster": 8,
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.4,
+      "kicker": "BeagleTerm · PowerShell",
+      "title": "Any command as a form",
+      "sub": "A field for every parameter, read from the command itself."
+    },
+    {
+      "id": "forms",
+      "type": "browser",
+      "raw": true,
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/forms.mjs",
+      "keep": [
+        [
+          "mark:ready-0.3",
+          "end"
+        ]
+      ]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm",
+      "title": "Learn a command by filling it in",
+      "sub": "Cmdlets, functions and your own scripts · standardbeagle.com"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {
+        "id": "n1",
+        "text": "Type a command, and BeagleTerm pops up its help. Press Form, and it becomes a form."
+      },
+      {
+        "id": "n2",
+        "text": "Every parameter gets a field, with its type and its help, read from the command itself."
+      },
+      {
+        "id": "n3",
+        "text": "The exact command line builds as you fill it in."
+      },
+      {
+        "id": "n4",
+        "text": "Run it, and it runs like anything you typed."
+      },
+      {
+        "id": "n5",
+        "text": "The Form button on a result reopens that line, filled in, ready to change and run again."
+      }
+    ]
+  }
+}

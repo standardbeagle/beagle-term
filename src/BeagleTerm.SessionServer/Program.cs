@@ -191,6 +191,9 @@ static void ConfigurePtyHost() =>
 static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Outside every user project (LaunchDirectory.ForDaemon): the launch already put it there; this
+    // covers a launcher that did not.
+    LaunchDirectory.EnterDaemonDirectory();
     // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
     // matching `dotnet` — what builds are called — must be able to tell this process apart.
     ProcessTitle.Set(ProcessTitle.Daemon);
@@ -312,13 +315,14 @@ static async Task<int> RunDaemonAsync(string[] args)
             // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
             // the next boot line otherwise follows the last request with nothing to say why.
             ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            server.SaveState();
+            // The ledger first: the sender may not wait for dispose (RecordAndSaveOnSignal).
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
         sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
         {
             Console.Error.WriteLine("Received SIGINT, saving state...");
-            server.SaveState();
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
     }
@@ -417,6 +421,7 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     SessionServer.LaunchArgs = args;
@@ -456,6 +461,8 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     if (port == 0) ConfigurePtyHost();
+    // The smart cd's record and zoxide link (SmartCdEngine): a real daemon's only, so no test writes the user's history.
+    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.Current = BeagleTerm.SessionServer.SmartCd.SmartCdEngine.CreateForDaemon();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
@@ -573,9 +580,14 @@ static async Task<int> RunLocalAsync(string[] args)
         sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
         {
             ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
-        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ => shutdownCts.Cancel());
+        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
+        {
+            server.RecordAndSaveOnSignal();
+            shutdownCts.Cancel();
+        });
     }
     catch (PlatformNotSupportedException)
     {
@@ -855,7 +867,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
             }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            using (var jobs = new BeagleJobManager(() => Environment.CurrentDirectory))
+            using (var jobs = new BeagleJobManager(LaunchDirectory.ForChildren))
             using (var host = PowerShellWarmup.Serialize("prewarm", () =>
                 new PowerShellHost("prewarm", jobs,
                     converters: BeagleServices.Converters,

@@ -36,3 +36,27 @@ describe('machineLabel — one host name per machine (Decision 3)', () => {
       .toEqual({ text: 'devbox › stage3', chip: true, title: 'stage3, reached via ssh from devbox' });
   });
 });
+
+describe('a turn that is over with background work running (the daemon\'s phase: background)', () => {
+  // The rail and the Inbox drew it with the calm orb; the tile header, the pane header and the dock spun the live-turn
+  // spinner for it, so every agent that left a shell or a subagent running behind its answer looked mid-turn on screen.
+  it('the tile header draws the calm orb, never the spinner, and says why', () => {
+    const s = tileState({ daemon: 'working', background: true, ended: false, now });
+    expect(s.orb).toBe('running');
+    expect(s.label).toBe('working in background');
+    expect(tileState({ daemon: 'working', ended: false, now }).orb).toBe('working');
+  });
+
+  it('gone quiet, needs you and ended still outrank it', () => {
+    expect(tileState({ daemon: 'working', background: true, quietSince: now - 5 * 60_000, ended: false, now }).orb).toBe('stalled');
+    expect(tileState({ daemon: 'needs-input', background: true, ended: false, now }).orb).toBe('needs');
+    expect(tileState({ daemon: 'working', background: true, ended: true, exitCode: 0, now }).orb).toBe('done');
+  });
+
+  it('the pane header follows the same rule, only for a working state', () => {
+    expect(paneTileState('working', 'agent', true).orb).toBe('running');
+    expect(paneTileState('working', 'agent').orb).toBe('working');
+    expect(paneTileState('needs-input', 'agent', true).orb).toBe('needs');
+    expect(paneTileState('ready', 'agent', true).orb).toBe('idle');
+  });
+});

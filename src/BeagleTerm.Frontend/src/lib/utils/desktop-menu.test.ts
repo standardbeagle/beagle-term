@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDesktopMenu,
+  closeDesktopQuestion,
   type DesktopMenuActs,
   type DesktopMenuDesktop,
   type DesktopMenuFacts,
@@ -130,7 +131,10 @@ describe('buildDesktopMenu', () => {
     const declined = recorder(false);
     const f = facts({ desktops: [desk('a'), desk('b', 2)] });
     item(buildDesktopMenu(f, declined.acts), 'Close').action();
-    expect(declined.confirms).toEqual(['"desk-b" has 2 running process(es). Close anyway?']);
+    expect(declined.confirms).toEqual([closeDesktopQuestion('desk-b', 2)]);
+    // A close is a detach, and the question says so — never read as the act that ends the work.
+    expect(declined.confirms[0]).toContain('keep running');
+    expect(declined.confirms[0]).toContain('Shut Down');
     expect(declined.calls).toEqual([]);
 
     const accepted = recorder(true);
@@ -147,7 +151,7 @@ describe('buildDesktopMenu', () => {
     const busy = facts({ desktops: [desk('a', 1), desk('b'), desk('c', 4)] });
     const declined = recorder(false);
     item(buildDesktopMenu(busy, declined.acts), 'Close All Others').action();
-    expect(declined.confirms).toEqual(['2 other desktop(s) have running processes. Close all others anyway?']);
+    expect(declined.confirms).toEqual(['2 other desktop(s) have running processes. Closing detaches them: they keep running, listed under Detached. Close all others anyway?']);
     expect(declined.calls).toEqual([]);
 
     const accepted = recorder(true);

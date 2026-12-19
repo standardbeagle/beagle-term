@@ -165,13 +165,15 @@ internal sealed class RunspaceHostLauncher
 
     private Process Start(string dir, string pipe, string sessionId, string hostId, SpareHostSpec spec, UserShellEnvironment.Snapshot? shell)
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var psi = new ProcessStartInfo
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            // Never an install directory (it would pin it), as the successor of a live upgrade.
-            WorkingDirectory = Directory.Exists(home) ? home : Path.GetTempPath(),
+            // Where the daemon runs (LaunchDirectory.ForDaemon), as the successor of a live upgrade: never an
+            // install directory (it would pin it), never under ~ (a tool claiming same-named processes by
+            // working directory would stop all but one of these). The session's own location is home, set
+            // by PowerShellHost, and its native commands start there.
+            WorkingDirectory = LaunchDirectory.ForDaemon(),
             // Our ends are closed at once: the host writes to no console, and must not hold the
             // daemon's (a bridge reading the daemon's stdout would never see it end).
             RedirectStandardInput = true,

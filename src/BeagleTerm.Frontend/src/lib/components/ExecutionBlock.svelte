@@ -276,6 +276,7 @@
     const sm = sessionManagerStore.getSessionManager(pty?.sessionManagerId ?? execution.sessionManagerId ?? '');
     const state = tileState({
       daemon: activity?.state,
+      background: activity?.phase === 'background',
       quietSince: activity?.quiet?.since ?? null,
       ended: !!execution.endTime,
       exitCode: execution.exitCode ?? null,

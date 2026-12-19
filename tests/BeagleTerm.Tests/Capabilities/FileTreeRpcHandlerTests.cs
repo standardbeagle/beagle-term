@@ -248,6 +248,103 @@ public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirector
     /// Dispatches a request through the handler and returns the JSON-RPC <c>result</c> element.
     /// Fails the test if the handler wrote an error instead.
     /// </summary>
+    // --- links are listed as their target ------------------------------------
+
+    private static bool TryLink(string link, string target, bool directory = false)
+    {
+        try
+        {
+            if (directory) Directory.CreateSymbolicLink(link, target);
+            else File.CreateSymbolicLink(link, target);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    [Fact]
+    public async Task List_SymlinkToAFile_ShowsTheTargetsKindSizeAndMtime_FlaggedLink()
+    {
+        var target = Path.Combine(_root, "alpha", "nested.txt");
+        var when = new DateTime(2024, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(target, when);
+        var link = Path.Combine(_root, "nested-link.txt");
+        if (!TryLink(link, target)) return;
+
+        var byName = ToEntryMap((await InvokeAsync("filetree.list", new { path = _root, depth = 1 })).GetProperty("entries"));
+        var entry = byName["nested-link.txt"];
+
+        Assert.Equal("file", entry.GetProperty("kind").GetString());
+        Assert.Equal(4, entry.GetProperty("size").GetInt64()); // "deep", not the link text's length
+        Assert.Equal(when, DateTime.Parse(entry.GetProperty("mtime").GetString()!).ToUniversalTime());
+        Assert.True(entry.GetProperty("link").GetBoolean());
+        Assert.False(entry.GetProperty("broken").GetBoolean());
+        Assert.Equal(target, entry.GetProperty("linkTarget").GetString());
+        Assert.False(byName["one.txt"].GetProperty("link").GetBoolean());
+    }
+
+    [Fact]
+    public async Task List_BrokenSymlink_IsListedAsBroken()
+    {
+        var link = Path.Combine(_root, "dangling");
+        if (!TryLink(link, Path.Combine(_root, "never-was"))) return;
+
+        var byName = ToEntryMap((await InvokeAsync("filetree.list", new { path = _root, depth = 1 })).GetProperty("entries"));
+        var entry = byName["dangling"];
+
+        Assert.Equal("symlink", entry.GetProperty("kind").GetString());
+        Assert.True(entry.GetProperty("link").GetBoolean());
+        Assert.True(entry.GetProperty("broken").GetBoolean());
+        Assert.Equal(0, entry.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task List_SymlinkToADirectory_IsADirectory_ButIsNotDescendedThrough()
+    {
+        var link = Path.Combine(_root, "alpha-link");
+        if (!TryLink(link, Path.Combine(_root, "alpha"), directory: true)) return;
+        // A link back up the tree: a deep listing must not walk the cycle.
+        var loop = Path.Combine(_root, "alpha", "up");
+        if (!TryLink(loop, _root, directory: true)) return;
+
+        var result = await InvokeAsync("filetree.list", new { path = _root, depth = 4 });
+        var entries = result.GetProperty("entries").EnumerateArray().ToList();
+        var linked = entries.Single(e => e.GetProperty("path").GetString() == link);
+
+        Assert.Equal("dir", linked.GetProperty("kind").GetString());
+        Assert.True(linked.GetProperty("link").GetBoolean());
+        Assert.DoesNotContain(entries, e => e.GetProperty("path").GetString()!.StartsWith(link + Path.DirectorySeparatorChar));
+        Assert.DoesNotContain(entries, e => e.GetProperty("path").GetString()!.StartsWith(loop + Path.DirectorySeparatorChar));
+
+        // Listing the link itself lists the target's children.
+        var inside = ToEntryMap((await InvokeAsync("filetree.list", new { path = link, depth = 1 })).GetProperty("entries"));
+        Assert.True(inside.ContainsKey("nested.txt"));
+    }
+
+    [Fact]
+    public async Task Stat_BrokenSymlink_IsFound_AsBroken()
+    {
+        var link = Path.Combine(_root, "dangling-stat");
+        if (!TryLink(link, Path.Combine(_root, "nowhere"))) return;
+
+        var result = await InvokeAsync("filetree.stat", new { path = link });
+
+        Assert.True(result.GetProperty("found").GetBoolean());
+        Assert.True(result.GetProperty("entry").GetProperty("broken").GetBoolean());
+    }
+
+    [Fact]
+    public async Task List_WindowsJunction_IsADirectory_FlaggedLink()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var junction = Path.Combine(_root, "alpha-junction");
+        if (!BeagleTerm.PowerShell.WindowsJunction.TryCreate(junction, Path.Combine(_root, "alpha"))) return;
+
+        var byName = ToEntryMap((await InvokeAsync("filetree.list", new { path = _root, depth = 1 })).GetProperty("entries"));
+
+        Assert.Equal("dir", byName["alpha-junction"].GetProperty("kind").GetString());
+        Assert.True(byName["alpha-junction"].GetProperty("link").GetBoolean());
+    }
+
     private async Task<JsonElement> InvokeAsync(string method, object parameters)
     {
         var response = await DispatchAsync(method, parameters);

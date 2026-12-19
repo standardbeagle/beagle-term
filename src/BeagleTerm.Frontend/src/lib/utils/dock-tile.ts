@@ -143,9 +143,11 @@ export function dockOrb(f: {
   exited: boolean;
   exitCode?: number | null;
   agent: boolean;
+  /** The daemon's `phase: 'background'`: working only for work a finished turn left running. */
+  background?: boolean;
 }): OrbState {
   if (f.exited) return tileState({ ended: true, exitCode: f.exitCode, now: 0 }).orb;
-  return paneTileState(f.state, f.agent ? 'agent' : 'shell').orb;
+  return paneTileState(f.state, f.agent ? 'agent' : 'shell', f.background).orb;
 }
 
 /** The status keys the orb badge already draws: the corner glyph is kept for the others (interrupted, failed to run, suspended). */

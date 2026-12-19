@@ -118,6 +118,8 @@ public static class DaemonStartScriptShellTests
             };
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add(script);
+            // In ~, where an SSH exec channel or a WSL shell lands: the start must not hand it to the daemon.
+            psi.WorkingDirectory = _home;
             // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
             psi.Environment["HOME"] = _home;
             psi.Environment["XDG_RUNTIME_DIR"] = xdgRuntimeDir;
@@ -295,8 +297,12 @@ public static class DaemonStartScriptShellTests
 
             Assert.Contains(RemoteConnectionBase.DaemonStartedMarker, output);
             Assert.False(RemoteConnectionBase.DaemonStartStoppedUnbound(output), output);
-            Assert.Single(StubPids());
+            var pid = Assert.Single(StubPids());
             Assert.True(File.Exists(_socketPath));
+
+            // Launched from a shell in ~, running in /: a tool that claims same-named processes by working
+            // directory (agnt's duplicate scanner, started from ~) must never find the daemon under ~.
+            Assert.Equal(RemoteHostLayout.NeutralDirectory, new DirectoryInfo($"/proc/{pid}/cwd").LinkTarget);
         }
     }
 
