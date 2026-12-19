@@ -4,6 +4,8 @@
  * these only phrase it.
  */
 import type { Post, PostQuestion } from '$lib/stores/posts.svelte';
+import { whereSettled } from '$lib/stores/post-model';
+import type { Draft, InterviewQuestion } from '$lib/components/surfaces/interview/interview-model';
 
 /** The choices an answer starts from: the poster's recommendation, so Answer alone accepts it. */
 export function initialChoices(q: PostQuestion | null): string[] {
@@ -30,15 +32,59 @@ export function answerSummary(p: Post): string | null {
     ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
   ].join(' — ');
   const how = a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
-  return `You answered${what ? `: ${what}` : ''} (${how}).`;
+  // Where, when the daemon knows: the same post is shown in every window and on the phone.
+  const where = whereSettled(p.resolved?.on);
+  return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
 }
 
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
   if (p.round) return null;
   if (p.answer || (!p.question && !p.surface && !p.replyable && !p.resolved)) return null;
-  if (p.state === 'dismissed') return 'Dismissed without an answer.';
+  if (p.state === 'dismissed') {
+    const where = whereSettled(p.resolved?.on);
+    return where ? `Dismissed ${where} without an answer.` : 'Dismissed without an answer.';
+  }
   if (p.state === 'withdrawn') return 'Withdrawn by the agent that asked.';
   if (p.resolved?.reason === 'poster-gone') return 'Its terminal ended, so nobody is left to hear an answer.';
   return null;
+}
+
+/**
+ * A post's question as an interview question, so it is drawn by the interview's option cards
+ * (`ChoiceKind`: recommendation, previews side by side, number keys) — the one renderer for a choice the
+ * user makes. Free text stays the post's own reply box, so "something else" is not offered twice.
+ */
+export function interviewQuestionOf(p: Post, title: string): InterviewQuestion | null {
+  const q = p.question;
+  if (!q || q.options.length === 0) return null;
+  const known = q.recommended.filter((id) => q.options.some((o) => o.id === id));
+  return {
+    id: p.id,
+    title,
+    kind: q.multiple ? 'multi' : 'choice',
+    options: q.options.map((o) => ({
+      id: o.id,
+      label: o.label,
+      ...(o.detail ? { detail: o.detail } : {}),
+      ...(o.preview ? { preview: o.preview } : {}),
+      ...(o.previewMarkdown ? { previewMarkdown: o.previewMarkdown } : {})
+    })),
+    buckets: [],
+    states: [],
+    arrows: [],
+    recommended: q.multiple ? known : known[0],
+    allowOther: false
+  };
+}
+
+/** The interview draft that shows `choices` picked. */
+export function draftOfChoices(choices: readonly string[], multiple: boolean): Draft {
+  return multiple ? { choices: [...choices] } : choices[0] ? { choice: choices[0] } : {};
+}
+
+/** The choices an interview draft holds. */
+export function choicesOfDraft(d: Draft, multiple: boolean): string[] {
+  if (multiple) return [...(d.choices ?? [])];
+  return d.choice && d.choice !== 'other' ? [d.choice] : [];
 }

@@ -129,10 +129,10 @@ describe('fleet runs as info lines under their project (§6.6)', () => {
     docsProject();
     fleetAllocationStore.apply({
       rev: 1, instanceId: 'i1',
-      machines: [{ name: 'build3', role: 'runner', state: 'ok', host: 'build3' } as never],
+      machines: [{ name: 'buildhost3', role: 'runner', state: 'ok', host: 'buildhost3' } as never],
       allocations: [
-        { id: 'a1', machine: 'build3', kind: 'test', state: 'running', name: 'proj-info', group: 'test', repo: 'docs', admittedAt: Date.now() - 60_000 },
-        { id: 'a2', machine: 'build3', kind: 'agent', state: 'running', name: 'claude', repo: 'docs' }
+        { id: 'a1', machine: 'buildhost3', kind: 'test', state: 'running', name: 'proj-info', group: 'test', repo: 'docs', admittedAt: Date.now() - 60_000 },
+        { id: 'a2', machine: 'buildhost3', kind: 'agent', state: 'running', name: 'claude', repo: 'docs' }
       ],
       agents: []
     });
@@ -140,11 +140,11 @@ describe('fleet runs as info lines under their project (§6.6)', () => {
     const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="project-run"]')];
     expect(lines).toHaveLength(1);
     expect(lines[0].textContent).toContain('proj-info');
-    expect(lines[0].textContent).toContain('on build3');
+    expect(lines[0].textContent).toContain('on buildhost3');
     lines[0].click();
     await settle();
     expect(fleetPanel.isOpen).toBe(true);
-    expect(fleetPanel.host).toBe('build3');
+    expect(fleetPanel.host).toBe('buildhost3');
     // The Fleet panel opens over the window: the work area is not where focus goes.
     expect(onFocusWork).not.toHaveBeenCalled();
   });

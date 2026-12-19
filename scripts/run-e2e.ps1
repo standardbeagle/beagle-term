@@ -24,6 +24,14 @@
 # which breaks forwarding things like `--grep "..."`. With no param block every
 # argument lands in $args untouched.
 
+# Off Windows, the specs that can run here are the linux tier (tests/playwright/e2e-platforms.json), and
+# scripts/run-e2e-linux.ps1 runs them on a stack of its own; this script drives WSL, Docker-in-WSL and the
+# Windows process table throughout. Windows runs every spec.
+if (-not $IsWindows) {
+    & (Join-Path $PSScriptRoot 'run-e2e-linux.ps1') @args
+    exit $LASTEXITCODE
+}
+
 $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
 # BEAGLE_FRONTEND_PORT moves this run's frontend off 5273 when another checkout's dev server holds
 # it on a shared box (that server is not ours to stop). The `frontend` alias reads the same
@@ -114,6 +122,9 @@ function Write-DistroNotice {
 }
 
 $playwrightDir = Join-Path $repo 'tests\playwright'
+# The agent-CLI stand-ins backend-e2e puts first on its PATH (start-backend.ps1 -AcpMock). The specs read the
+# same variable to know they are there (acp-builtin-agents.spec.ts skips without it).
+$env:BEAGLE_E2E_AGENT_SHIMS = Join-Path $playwrightDir 'fixtures\agent-shims'
 $pnpm = (Get-Command pnpm -ErrorAction SilentlyContinue)?.Source
 if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
@@ -229,7 +240,8 @@ function Restart-LaneBackends {
         $down = @($down | Where-Object { -not (Test-Url "http://127.0.0.1:$($_.BackendPort)/health") })
     }
     if ($down.Count -gt 0) {
-        Write-Host "[e2e] lane backend(s) did not come up: $(($down | ForEach-Object { "$($_.BackendName) (:$($_.BackendPort), .tman\$($_.BackendAlias).log)" }) -join ', ')" -ForegroundColor Red
+        Write-Host "[e2e] lane backend(s) did not come up: $(($down | ForEach-Object { "$($_.BackendName) (:$($_.BackendPort))" }) -join ', ')" -ForegroundColor Red
+        foreach ($l in $down) { [void](Get-BackendFailure $l.Instance) }
         return $false
     }
     Write-Host ("[e2e] {0} lane backend(s) healthy after {1:n0}s" -f $extra.Count, ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
@@ -340,7 +352,49 @@ function New-BatchPlan([string[]]$Specs, [int]$Size, [int]$Lanes) {
 # through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
 # of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
 # rest start that same build (-NoBuild), and health is polled every second, not every five.
-$script:backendBuilt = $false
+#
+# BEAGLE_E2E_PREBUILT=1 says the caller has just built this tree (`tman build-e2e`, the E2E runner on
+# the Windows boxes), so even the first start is -NoBuild: a second build of the same tree found
+# nothing to do and still cost a restore and an MSBuild pass. A start that finds no build on disk
+# fails rather than builds, and the run stops on it, as for any backend that will not come up.
+$script:backendBuilt = $env:BEAGLE_E2E_PREBUILT -eq '1'
+# Where a backend that did not come up says why: the instance's own debug log, found by asking the
+# code that decides it (`SessionServer --paths`, BeagleTermPaths) rather than spelling the path here.
+# Prints the newest log's last FATAL / exception lines and returns "<log> - <first such line>" for the
+# run's stop reason. The message used to name `.tman\backend.log`, which bt-e2e runs never write, and on
+# a shared box the newest file of that name was another checkout's from weeks before - the cause it
+# hid was a SessionStoreSchemaTooNewException on the first line of the real log.
+function Get-BackendFailure([string]$Instance) {
+    $dir = $env:BEAGLE_DEBUG_LOG_DIR
+    if (-not $dir) {
+        $dll = Join-Path $repo 'src\BeagleTerm.SessionServer\bin\Debug\net10.0\BeagleTerm.SessionServer.dll'
+        if (Test-Path $dll) {
+            $saved = $env:BEAGLETERM_INSTANCE
+            try {
+                $env:BEAGLETERM_INSTANCE = $Instance
+                $line = @(& dotnet $dll --paths 2>$null) | Where-Object { $_ -match '^logs\s' } | Select-Object -First 1
+                if ($line -match '^logs\s+(.+?)\s+\[') { $dir = $Matches[1] }
+            } catch { } finally { $env:BEAGLETERM_INSTANCE = $saved }
+        }
+    }
+    if (-not $dir) { return "instance $Instance's debug log (its directory could not be resolved: no built SessionServer to ask)" }
+    $log = Get-ChildItem -LiteralPath $dir -Filter 'debug-*.log' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $log) { return "no debug log in $dir (the backend never started far enough to write one)" }
+    $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'FATAL|Unhandled|Exception' -ErrorAction SilentlyContinue |
+        Select-Object -Last 8 | ForEach-Object { $_.Line })
+    Write-Host "[e2e] backend log $($log.FullName) ($($log.LastWriteTime.ToString('HH:mm:ss')))" -ForegroundColor Red
+    if ($hits.Count -eq 0) {
+        Write-Host '[e2e]   no FATAL or exception in it; its last lines:' -ForegroundColor Red
+        Get-Content -LiteralPath $log.FullName -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[e2e]   $_" -ForegroundColor Red }
+        return "$($log.FullName) (no FATAL or exception in it)"
+    }
+    $hits | ForEach-Object { Write-Host "[e2e]   $($_.Substring(0, [math]::Min(400, $_.Length)))" -ForegroundColor Red }
+    $first = $hits | Where-Object { $_ -match 'FATAL' } | Select-Object -First 1
+    if (-not $first) { $first = $hits[-1] }
+    return "$($log.FullName) - $($first.Trim().Substring(0, [math]::Min(300, $first.Trim().Length)))"
+}
+
 function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
@@ -422,6 +476,39 @@ function Clear-OrphanedDeployLocks {
     if ($distro -and $distro -ne 'default') {
         $paths = ($lockNames | ForEach-Object { "`"`$HOME/$_`"" }) -join ' '
         & wsl.exe -d $distro -- sh -c "rm -rf $paths" *> $null
+    }
+}
+
+# The dedicated distro's session daemon keeps its databases (desktops.db and the rest) and transcripts in its
+# data directory, and that used to outlive the run: every commit any agent tested on the box migrated the same
+# ~/.config/beagleterm/instances/e2e/desktops.db. A build whose migrations were numbered differently (a branch)
+# left it with a column its version number says it lacks, and from then on every daemon start on that box died in
+# the migration (`SQLite Error 1: 'duplicate column name: always_show'`), so every WSL spec failed as "active tab
+# never bound to wsl://beagle-e2e" (one Windows box, 2026-12-19). The Windows side already gets a fresh data
+# directory per run (bt-e2e); this gives the distro's daemon the same: `data` in the distro's paths.conf names a
+# directory of this run, the e2e instances' daemons are stopped so the next connect starts one that reads it, and
+# all but the newest few run directories are removed. Only the dedicated distro, which this runner owns (never a
+# default one): paths.conf there is the e2e user's, and only e2e instances run in it.
+function Reset-DistroDaemonData([string]$RunId) {
+    $distro = $env:BEAGLE_E2E_WSL_DISTRO
+    if (-not $distro -or $distro -eq 'default') { return }
+    $keep = if ($env:BEAGLE_E2E_DISTRO_DATA_KEEP) { [int]$env:BEAGLE_E2E_DISTRO_DATA_KEEP } else { 5 }
+    # Sent base64-encoded through --exec: `wsl.exe -- <args>` runs them through the distro's login shell, which
+    # re-parsed this script's quotes and $ before sh saw them (`mkdir: cannot create directory ''`), and a script
+    # piped to wsl.exe from PowerShell arrives with CRLF line ends.
+    $sh = 'set -e; root="$HOME/.local/share/bt-e2e-runs"; dir="$root/' + $RunId + '"; ' +
+        'conf="$HOME/.config/beagleterm/paths.conf"; mkdir -p "$dir" "$(dirname "$conf")"; ' +
+        '{ grep -v "^[[:space:]]*data[[:space:]]*=" "$conf" 2>/dev/null || true; printf "data = %s
+" "$dir"; } > "$conf.tmp"; mv "$conf.tmp" "$conf"; ' +
+        "pkill -f '[.]beagle-term-e2e[^/]*/workspace-server --daemon' 2>/dev/null || true; " +
+        "pkill -f '[.]beagle-term-e2e[^/]*/BeagleTerm[.]SessionServer[.]dll --daemon' 2>/dev/null || true; " +
+        'ls -1dt "$root"/*/ 2>/dev/null | tail -n +' + ($keep + 1) + ' | while read -r old; do rm -rf "$old"; done; echo "$dir"'
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sh))
+    $out = (& wsl.exe -d $distro --exec sh -c "echo $b64 | base64 -d | sh" 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[e2e] the '$distro' daemon's data for this run: $out (paths.conf data; older runs kept: $keep)" -ForegroundColor DarkGray
+    } else {
+        Write-Host "[e2e] could not give the '$distro' daemon fresh data for this run (exit $LASTEXITCODE): $out" -ForegroundColor Yellow
     }
 }
 
@@ -600,7 +687,7 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     # every test fail in a way that reads as a product bug, so say so before running any.
     $down = @()
     # The specs need the E2E backend, not just A backend: the plain dev one answers /health the
-    # same, but has no mock agents (the /ai specs then talked to the real Copilot and timed out on
+    # same, but has no mock agents (the agent-chat specs then talked to a real agent and timed out on
     # its answer), runs the `dev` instance's database, and cannot approve a server replacement
     # headless. Both are named `backend` and the port's owner is System, so ask the processes.
     $e2eBackend = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
@@ -610,7 +697,7 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
         if (Restart-Backend $why) {
             Clear-OrphanedDeployLocks
         } else {
-            $down += "backend-e2e did not come up healthy. Start it with:`n    $backendCommand"
+            $down += "backend-e2e did not come up healthy ($(Get-BackendFailure $E2eInstance)). Start it with:`n    $backendCommand"
         }
     }
     # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
@@ -852,6 +939,17 @@ if ($modes.Contains('resume')) {
         $patterns = @($env:BEAGLE_E2E_SPECS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
     }
+    # BEAGLE_E2E_TIER=windows|linux keeps the specs tests/playwright/e2e-platforms.json puts there (an unlisted
+    # spec is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
+    # in a --specs list, and the box applies the same filter to the same list before any shard split.
+    if ($env:BEAGLE_E2E_TIER) {
+        if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }
+        . (Join-Path $PSScriptRoot 'e2e-platforms.ps1')
+        $platforms = Read-E2ePlatforms $playwrightDir
+        $before = $specs.Count
+        $specs = @($specs | Where-Object { (Get-E2eTier $platforms (Split-Path $_ -Leaf)) -eq $env:BEAGLE_E2E_TIER })
+        Write-Host "[e2e] tier $($env:BEAGLE_E2E_TIER): $($specs.Count) of $before selected spec(s)" -ForegroundColor Cyan
+    }
     if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
     # BEAGLE_E2E_SHARD=i/n: this box runs shard i of n (see Select-Shard). After the subset filter,
     # so every box applies the same filter to the same list before splitting it.
@@ -934,22 +1032,97 @@ function Wait-ForMemory {
     return $free
 }
 
+$script:fixtureState = 'not set up'
+$script:dockerProbeSeconds = 30
+
+# Whether `docker info` answers in the default WSL distro, bounded: a stuck WSL service
+# (Wsl/Service/WSAETIMEDOUT) made the bare probe hang past 40s.
+function Test-WslDocker {
+    $out = [System.IO.Path]::GetTempFileName()
+    try {
+        $p = Start-Process -FilePath wsl.exe -ArgumentList 'docker', 'info' -NoNewWindow -PassThru `
+            -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+        if (-not $p.WaitForExit($script:dockerProbeSeconds * 1000)) {
+            try { $p.Kill($true) } catch { }
+            return $false
+        }
+        return $p.ExitCode -eq 0
+    } finally {
+        Remove-Item -LiteralPath $out, "$out.err" -ErrorAction SilentlyContinue
+    }
+}
+
+# What makes a spec need the Docker fixtures: a fixture helper from fixtures/index.ts (the SSH auth-matrix
+# probes, the workspace/docker session helpers, the tarpit), a fixture host alias (beagle-test-ssh*), or a
+# remote URI of a kind only the fixtures serve. Without them such a spec skips, and its batch still reads
+# green. Over-matching costs a setup; missing one skips tests. scripts/e2e-platforms.ps1 keeps the same list.
+$fixturePattern = 'checkSshFixture|checkDockerFixture|checkNoDotnetFixture|checkWorkspaceServer|setupSshWorkspaceSession|setupDockerSession|gotoWorkspaceApp|gotoDockerApp|startSshTarpit|beagle-test-ssh|workspace://|docker://|ssh://'
+function Get-FixtureSpecs([string[]]$Specs) {
+    @($Specs | Where-Object {
+        $text = Get-Content (Join-Path $playwrightDir $_) -Raw -ErrorAction SilentlyContinue
+        $text -and $text -match $fixturePattern
+    })
+}
+
+# Fixtures are REQUIRED by default: a run whose specs need them (a full run always does) stops with
+# exit 2 when Docker or the fixtures are not up, rather than finishing green with those specs skipped.
+# BEAGLE_E2E_REQUIRE_FIXTURES=0 is the opt-out for a local run on a machine without Docker in WSL;
+# =1 requires them even for a subset that does not need them.
+function Get-FixturesRequired([string[]]$Specs) {
+    switch ($env:BEAGLE_E2E_REQUIRE_FIXTURES) {
+        '0' { return [pscustomobject]@{ Required = $false; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=0' } }
+        '1' { return [pscustomobject]@{ Required = $true; Why = 'BEAGLE_E2E_REQUIRE_FIXTURES=1' } }
+    }
+    $need = @(Get-FixtureSpecs $Specs)
+    if ($need.Count -eq 0) { return [pscustomobject]@{ Required = $false; Why = 'no spec in this run needs them' } }
+    $names = @($need | Select-Object -First 3 | ForEach-Object { Split-Path $_ -Leaf })
+    $more = if ($need.Count -gt 3) { " and $($need.Count - 3) more" } else { '' }
+    [pscustomobject]@{ Required = $true; Why = "$($need.Count) spec(s) need them: $($names -join ', ')$more" }
+}
+
 function Initialize-Fixtures {
     # ONCE per run, here, instead of once per playwright process in global-setup. Setup
     # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
     # so doing it per batch cost minutes and memory ten times over — and its failure was
     # non-blocking there, surfacing as skips and 0-2ms failures somewhere down the run.
+    #
+    # What it decided is recorded as run.fixtures and repeated in the run's last line. A run without
+    # them still ends "finished" with the SSH and Docker-PTY specs skipped, and for three days of
+    # 2026-12 every run on both Windows E2E boxes did exactly that: WSL's Docker had stopped
+    # answering, the one yellow line saying so scrolled away, and the journal said nothing.
+    # Required by default (Get-FixturesRequired): a missing Docker stops the run instead (exit 2).
+    $req = Get-FixturesRequired $specs
+    $optOut = 'BEAGLE_E2E_REQUIRE_FIXTURES=0 runs without them (their specs skip)'
     if ($env:BEAGLE_SKIP_FIXTURE_SETUP -eq 'true') {
+        # Set up by someone else: fine when they are answering, a stop when they are required and not.
         Write-Host '[e2e] fixture setup skipped (BEAGLE_SKIP_FIXTURE_SETUP=true)' -ForegroundColor Yellow
+        $script:fixtureState = 'skipped: BEAGLE_SKIP_FIXTURE_SETUP=true'
+        if ($req.Required -and -not ((Test-WslDocker) -and (Test-FixturesUp))) {
+            Stop-Run "fixtures are required ($($req.Why)) but BEAGLE_SKIP_FIXTURE_SETUP=true and they are not up. Run ``tman fixtures``, or $optOut"
+        }
         return $false
     }
     $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
 
-    & wsl.exe docker info *> $null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host '[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip' -ForegroundColor Yellow
+    # Only when a spec of this run drives them. Setup rebuilds eight containers and deploys the session
+    # server into six: most of a targeted run's setup minutes, paid by runs of `dock` or `split-panes`
+    # that never open an SSH or Docker session. A spec that does names a fixture helper or a remote URI.
+    # BEAGLE_E2E_REQUIRE_FIXTURES=1 sets them up regardless.
+    if (-not $req.Required -and @(Get-FixtureSpecs $specs).Count -eq 0) {
+        $script:fixtureState = 'not needed: no selected spec uses the SSH or Docker fixtures'
+        Write-Host "[e2e] fixtures not set up: no selected spec uses them" -ForegroundColor DarkGray
         return $false
     }
+
+    if (-not (Test-WslDocker)) {
+        $script:fixtureState = "unavailable: Docker did not answer in the default WSL distro within $($script:dockerProbeSeconds)s"
+        if ($req.Required) {
+            Stop-Run "fixtures are required ($($req.Why)), and $($script:fixtureState). ``wsl.exe docker info`` must answer from this (non-elevated) session: start Docker in the default distro, or $optOut"
+        }
+        Write-Host "[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip (fixtures not required: $($req.Why))" -ForegroundColor Yellow
+        return $false
+    }
+    $script:fixtureState = 'up'
 
     $script:fixturesManaged = $true
     Start-DockerDistroKeepAlive
@@ -957,13 +1130,50 @@ function Initialize-Fixtures {
     # belong to that run, which tman reaps under this one. setup.sh replaces them (or waits, while
     # their run is still live) and reuses only containers this run already owns.
     Invoke-FixtureSetup
+    Confirm-FixturesReachableFromWindows
     # Setup restarted the containers under any connection the backend was holding.
     return $true
 }
 
+# Whether the fixtures' SSH servers answer where the APP connects from: an SSH banner read at 127.0.0.1:<port>
+# from Windows. Setup and Test-FixturesUp ask inside WSL, which says yes whenever the containers run; the backend
+# dials the Windows side, and a machine whose WSL does not carry Docker's published ports there (localhost
+# forwarding / mirrored networking) failed every SSH connect spec opaquely after its connect budget (#463).
+# Returns the ports that gave no banner.
+function Get-FixturePortsUnreachableFromWindows {
+    $missing = [System.Collections.Generic.List[int]]::new()
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230) {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $ok = $false
+        try {
+            if ($client.ConnectAsync('127.0.0.1', $port).Wait(3000)) {
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = 3000
+                $buf = [byte[]]::new(4)
+                $n = 0
+                while ($n -lt 4) { $r = $stream.Read($buf, $n, 4 - $n); if ($r -le 0) { break }; $n += $r }
+                $ok = $n -eq 4 -and [System.Text.Encoding]::ASCII.GetString($buf) -eq 'SSH-'
+            }
+        } catch { $ok = $false } finally { $client.Dispose() }
+        if (-not $ok) { $missing.Add($port) }
+    }
+    return $missing.ToArray()
+}
+
+# Says, before any spec runs, that the SSH fixtures are up in WSL but out of the app's reach, and records it as the
+# run's fixture state so the verdict says what it does not cover. The SSH specs skip on the same probe
+# (fixtures/index.ts checkSshFixturePort) and name the reason.
+function Confirm-FixturesReachableFromWindows {
+    if (-not $IsWindows -and $env:OS -ne 'Windows_NT') { return }
+    $missing = @(Get-FixturePortsUnreachableFromWindows)
+    if ($missing.Count -eq 0) { return }
+    $script:fixtureState = "unreachable from Windows: SSH fixture port(s) $($missing -join ', ') answer inside WSL but give no SSH banner at 127.0.0.1 on the Windows side, where the app connects (WSL localhost forwarding / mirrored networking)"
+    Write-Host "[e2e] FIXTURES $($script:fixtureState); the SSH specs will skip naming it" -ForegroundColor Yellow
+}
+
 # Whether every fixture container is answering. Each SSH port, and the PTY container running.
 function Test-FixturesUp {
-    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229) {
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230) {
         & wsl.exe bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port' 2>/dev/null"
         if ($LASTEXITCODE -ne 0) { return $false }
     }
@@ -979,6 +1189,7 @@ function Repair-FixturesIfDown {
     if (Test-FixturesUp) { return $false }
     Write-Host '[e2e] fixtures are down before this batch; setting them up again' -ForegroundColor Yellow
     Invoke-FixtureSetup
+    Confirm-FixturesReachableFromWindows
     return $true
 }
 
@@ -1031,6 +1242,7 @@ function Get-TestTimings($Suite, [string]$File) {
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
+Reset-DistroDaemonData $run.runId
 Write-Host "[e2e] run $($run.runId)$(if ($run.shard) { " (shard $($run.shard.index)/$($run.shard.count))" }): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted $(if ($restartMode -eq 'auto') { 'when its session counts grow (BEAGLE_E2E_RESTART=auto)' } else { 'between each' }); journal in $runDir" -ForegroundColor Cyan
 if ($lanes -gt 1) {
     $parallelBatches = @($plan | Where-Object { $_.workers -gt 1 })
@@ -1059,7 +1271,13 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
+$fixtureStart = Get-Date
 [void](Initialize-Fixtures)
+$run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
+# How long the fixtures took to set up (0 when no spec needed them): the journal's own measure of setup cost.
+$run | Add-Member -NotePropertyName fixtureSeconds -NotePropertyValue ([math]::Round(((Get-Date) - $fixtureStart).TotalSeconds)) -Force
+if ($run.fixtureSeconds -gt 0) { Write-Host ("[e2e] fixture setup took {0:n0}s" -f $run.fixtureSeconds) -ForegroundColor DarkGray }
+Write-Run $runDir $run
 
 Set-Location $playwrightDir
 $firstBatch = $true
@@ -1083,7 +1301,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         if (-not (Restart-Backend $why)) {
             # Once more before giving up: a restart can lose a race with the port's last holder.
             if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
-                Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
+                Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: $(Get-BackendFailure $E2eInstance)"
             }
         }
         Clear-OrphanedDeployLocks
@@ -1188,6 +1406,11 @@ Write-Run $runDir $run
 
 $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
+# 'not needed' is no gap in the verdict: no selected spec drives the fixtures.
+if ($script:fixtureState -ne 'up' -and $script:fixtureState -notlike 'not needed*') {
+    $notRun = if ($script:fixtureState -like 'unreachable*') { 'the SSH specs skipped' } else { 'the SSH and Docker-PTY specs did not run' }
+    Write-Host "[e2e] FIXTURES $($script:fixtureState): $notRun, so this verdict does not cover them" -ForegroundColor Yellow
+}
 if ($failedBatches) {
     foreach ($b in ($failedBatches | Sort-Object batch)) {
         foreach ($f in @($b.failures)) { Write-Host "  x batch $($b.batch): $($f.file) > $($f.title)" -ForegroundColor Red }

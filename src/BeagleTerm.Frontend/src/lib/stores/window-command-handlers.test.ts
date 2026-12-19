@@ -68,7 +68,7 @@ function setup() {
       }),
       closeViewer: vi.fn((o) => { (o as ReturnType<typeof fakeOverlay>).viewerFilePath = null; }),
       handlePtyRequest: vi.fn((o, event) => {
-        const kind = event.type === 'pilot' ? 'copilot' : event.type;
+        const kind = event.type;
         (o as ReturnType<typeof fakeOverlay>).chats.push({
           id: `slot-${++slotCounter}`, kind, ownerProcessId: 'a', processId: `agentproc-${slotCounter}`,
           session: { sessionId: null }, restarting: false
@@ -97,6 +97,9 @@ function setup() {
     browsers: { panelsFor: (d) => (d === 'd1' ? [{ id: 'browser-1', url: 'http://x', title: 'X' }] : []) },
     dock: {
       dockedFor: (d) => (d === 'd2' ? ['s'] : []),
+      columnsFor: () => [{ id: 'main', type: 'preview' as const }, { id: 'icons', type: 'compact' as const }],
+      columnOf: () => 'main',
+      moveToColumn: vi.fn(),
       get visible() { return dockVisible; },
       open: vi.fn(() => { dockVisible = true; }),
       toggleVisible: vi.fn(() => { dockVisible = !dockVisible; })
@@ -253,10 +256,51 @@ describe('viewer', () => {
     const t = setup();
     expect(await t.call('viewer', 'open', { path: '/r.md' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
       .toMatchObject({ ok: true, result: { id: 'viewer:d2', path: '/r.md', desktop: 'd2' } });
-    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's', focus: false });
+    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's', hostKey: 'me@box:22', focus: false });
     expect(await t.call('viewer', 'list')).toMatchObject({ result: { viewers: [{ id: 'viewer:d2', path: '/r.md', desktop: 'd2' }] } });
     expect(await t.call('viewer', 'close', { path: 'r.md' })).toMatchObject({ ok: true, result: { id: 'viewer:d2', closed: true } });
     expect(await t.call('viewer', 'close', { id: 'viewer:d2' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
+  it('with panel: true opens a pane beside the caller\'s terminal, lists it and closes it by id or path', async () => {
+    const t = setup();
+    const d2 = t.desktops.find((d) => d.id === 'd2')!;
+    t.deps.viewerPanels = {
+      open: vi.fn((_desktopId: string, path: string, opts: { owner: string }) => {
+        d2.processes.push(proc('viewer-1', 'me@box:22', { type: 'viewer', command: path, viewerOwnerProcessId: opts.owner, sessionManagerId: undefined }));
+        return 'viewer-1';
+      }),
+      close: vi.fn((_d: string, id: string) => { d2.processes.splice(d2.processes.findIndex((p) => p.id === id), 1); })
+    };
+    const domains = createWindowCommandDomains(t.deps);
+    const call = (cmd: string, args: Record<string, unknown>, c: Partial<WindowCallContext> = {}) =>
+      runWindowCall(domains, { correlationId: 'c', domain: 'viewer', cmd, args, host: c.host ?? 'local', callerProcessId: c.callerProcessId ?? null });
+
+    expect(await call('open', { path: '/clips', panel: true }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: true, result: { id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true } });
+    // The panel records the CALLER's host (the daemon that took the call), not one re-derived later.
+    expect(t.deps.viewerPanels.open).toHaveBeenCalledWith('d2', '/clips', { owner: 's', beside: 's', hostKey: 'me@box:22' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
+    expect(await call('list', {})).toMatchObject({ result: { viewers: [{ id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true }] } });
+    expect(await call('close', { path: 'clips' })).toMatchObject({ ok: true, result: { id: 'viewer-1', closed: true } });
+    expect(t.deps.viewerPanels.close).toHaveBeenCalledWith('d2', 'viewer-1');
+  });
+
+  it('a panel flag that is not a boolean is refused, never read as an overlay', async () => {
+    // An agent sent `panel: "true"`; the window opened the overlay and answered `viewer:<desktop>`.
+    const t = setup();
+    t.deps.viewerPanels = { open: vi.fn(() => 'viewer-1'), close: vi.fn() };
+    expect(await t.call('viewer', 'open', { path: '/clips', panel: 'true' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
+    expect(t.deps.viewerPanels.open).not.toHaveBeenCalled();
+  });
+
+  it('with panel: true in a window that has no viewer panels is unsupported, not an overlay', async () => {
+    const t = setup();
+    expect(await t.call('viewer', 'open', { path: '/r.mp4', panel: true }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
   });
 });
 
@@ -304,13 +348,58 @@ describe('panel', () => {
 describe('chat', () => {
   it('opens through the same path as typing the command, on the host session', async () => {
     const t = setup();
-    expect(await t.call('chat', 'open', { kind: 'copilot' }, { host: 'wsl:Ubuntu' })).toMatchObject({
-      ok: true, result: { id: 'slot-1', kind: 'copilot', desktop: 'd1' }
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'copilot' }, { host: 'wsl:Ubuntu' })).toMatchObject({
+      ok: true, result: { id: 'slot-1', kind: 'acp', desktop: 'd1' }
     });
     expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'), {
-      type: 'pilot', args: [], command: undefined, sessionManagerId: 'sm-w'
+      type: 'acp', args: [], command: 'copilot', sessionManagerId: 'sm-w', openedByCaller: true
     }, { focus: false });
     expect(await t.call('chat', 'open', { kind: 'gpt' })).toMatchObject({ ok: false, reason: 'invalid' });
+  });
+
+  it('passes a requested permission level to the chat, with the host’s consent stamp', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'accept-edits' })).toMatchObject({ ok: true });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenLastCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: 'agy', permission: 'accept-edits', openedByCaller: true }), { focus: false });
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'allow-all', permissionConsent: 'user' }))
+      .toMatchObject({ ok: true });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenLastCalledWith(t.overlays.get('d1'),
+      expect.not.objectContaining({ openedByCaller: true }), { focus: false });
+  });
+
+  it('refuses Allow all the user did not consent to, rather than opening at another level', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent: 'agy', permission: 'allow-all' }))
+      .toMatchObject({ ok: false, reason: 'refused' });
+    expect(await t.call('chat', 'open', { kind: 'claude', permission: 'ask' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.handlePtyRequest).not.toHaveBeenCalled();
+  });
+
+  // Every built-in ACP agent, and a full command line, reaches the chat as its command: an agent
+  // named through the window API must start that agent, never the default one.
+  it.each(['copilot', 'agy', 'opencode', 'codex', 'cursor', 'agy acp'])('opens the acp agent %s it was asked for', async (agent) => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp', agent })).toMatchObject({
+      ok: true, result: { id: 'slot-1', kind: 'acp', agent }
+    });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: agent }), { focus: false });
+  });
+
+  it('says when no agent was named and the default one starts', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'acp' })).toMatchObject({ ok: true, result: { agent: 'default' } });
+    expect(t.deps.overlays.handlePtyRequest).toHaveBeenCalledWith(t.overlays.get('d1'),
+      expect.objectContaining({ type: 'acp', command: undefined }), { focus: false });
+    // `command` is the older name of `agent`.
+    expect(await t.call('chat', 'open', { kind: 'acp', command: 'agy' })).toMatchObject({ ok: true, result: { agent: 'agy' } });
+  });
+
+  it('no longer opens a copilot chat: Copilot CLI is the acp agent `copilot`', async () => {
+    const t = setup();
+    expect(await t.call('chat', 'open', { kind: 'copilot' })).toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.handlePtyRequest).not.toHaveBeenCalled();
   });
 
   it('lists and closes', async () => {
@@ -348,10 +437,18 @@ describe('overlay and dock', () => {
     expect(t.overlays.get('d1')!.selectChat).not.toHaveBeenCalled();
   });
 
+  it('moves a terminal to a dock column named by id, position or type', async () => {
+    const t = setup();
+    expect(await t.call('dock', 'move', { process: 'proc-s', column: 'compact' }))
+      .toMatchObject({ result: { processId: 's', desktop: 'd2', column: 'icons', type: 'compact' } });
+    expect(t.deps.dock.moveToColumn).toHaveBeenCalledWith('d2', 's', 'icons');
+    expect(await t.call('dock', 'move', { process: 's', column: '9' })).toMatchObject({ ok: false, reason: 'not-found' });
+  });
+
   it('lists the dock and shows and hides it', async () => {
     const t = setup();
     expect(await t.call('dock', 'list')).toMatchObject({
-      result: { docked: [{ processId: 's', daemonProcessId: 'proc-s', desktop: 'd2', label: 's' }], visible: false }
+      result: { docked: [{ processId: 's', daemonProcessId: 'proc-s', desktop: 'd2', label: 's', column: 'main' }], visible: false }
     });
     expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });
     expect(await t.call('dock', 'show')).toMatchObject({ result: { visible: true } });

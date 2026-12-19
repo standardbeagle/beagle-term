@@ -82,3 +82,27 @@ export function createPageVisibility(doc: Document | undefined = typeof document
 }
 
 export const pageVisibility = createPageVisibility();
+
+/**
+ * Runs `tick` every `ms` while the page can be seen, and once on becoming visible. While it cannot (the document
+ * hidden or the window minimized) there is no timer at all, so a minimized window wakes nobody up: a poll that only
+ * checked `document.visibilityState` in its callback kept firing while minimized, because WebView2 leaves the
+ * document "visible" then. Returns a stop.
+ */
+export function whileVisible(tick: () => void, ms: number, source: VisibilitySource = pageVisibility): () => void {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const arm = (visible: boolean) => {
+    if (visible && timer === undefined) timer = setInterval(tick, ms);
+    else if (!visible && timer !== undefined) { clearInterval(timer); timer = undefined; }
+  };
+  const unsubscribe = source.subscribe((visible) => {
+    arm(visible);
+    if (visible) tick();
+  });
+  arm(source.isVisible());
+  return () => {
+    unsubscribe();
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+  };
+}

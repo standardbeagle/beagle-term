@@ -90,7 +90,7 @@ async function waitForRestoredSession(page: Page): Promise<void> {
 
 /** Opens an inline PTY and writes a unique marker into its scrollback. */
 async function openPtyWithMarker(page: Page, marker: string): Promise<void> {
-  await textarea(page).fill('/x pwsh');
+  await textarea(page).fill('/x pwsh -NoProfile');
   await textarea(page).press('Enter');
   await expect(xtermContainer(page), 'the inline PTY never appeared').toBeVisible({
     timeout: 20_000,
@@ -278,7 +278,7 @@ test.describe('restore robustness', () => {
         await openPtyWithMarker(page, marker);
         await waitForLayoutSave(page, 'pty');
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         await page.goto('/');
@@ -339,7 +339,7 @@ test.describe('restore robustness', () => {
         await openPtyWithMarker(page, marker);
         await waitForLayoutSave(page, 'pty');
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         await page.goto('/');
@@ -381,7 +381,7 @@ test.describe('restore robustness', () => {
         await waitForLayoutSave(page, 'pty');
         await expect(ptyBlocks(page)).toHaveCount(1);
 
-        const killed = await restartSessionDaemon();
+        const killed = await restartSessionDaemon(undefined, { endTerminals: true });
         expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
 
         // No page.goto, no keyboard: the daemon the PTY was recorded against is gone, and the

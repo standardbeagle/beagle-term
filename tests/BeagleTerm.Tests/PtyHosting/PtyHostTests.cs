@@ -159,6 +159,74 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.Equal(7, connection.ExitCode);
     }
 
+    /// <summary>
+    /// More quiet terminals than the pool has threads at once, beside one that writes all the time (so the pool sees progress
+    /// and adds none). Each held a thread, and the host left requests unanswered past their 10 s: a terminal's saved state was
+    /// not written, and after a crash the next server could not take the terminals over.
+    /// </summary>
+    [Fact]
+    public async Task WithMoreQuietTerminalsThanCores_TheHostStillAnswers()
+    {
+        var (_, client) = await StartHostAsync();
+        var terminals = new List<HostPtyConnection> { await client.SpawnAsync(Ticker(), CancellationToken.None) };
+        try
+        {
+            for (var i = 0; i < Environment.ProcessorCount + 4; i++)
+                terminals.Add(await client.SpawnAsync(Shell(OperatingSystem.IsWindows() ? "Start-Sleep 600" : "sleep 600"), CancellationToken.None));
+            for (var i = 0; i < 30; i++)
+            {
+                Assert.Equal(terminals.Count, (await client.ListAsync(CancellationToken.None)).Count); // throws when not answered
+                await Task.Delay(100);
+            }
+        }
+        finally { foreach (var t in terminals) t.Dispose(); }
+    }
+
+    [Fact]
+    public async Task AStdioChild_ReadsItsStdin_AndOutlivesItsClient_WithNoByteLostOrDoubled()
+    {
+        // A pipes process (a /claude chat) in the host: no pseudoconsole — so no echo and no CR translation — and the
+        // same ring and offsets as a terminal, so the next daemon resumes the line protocol exactly where it stopped.
+        var (options, first) = await StartHostAsync();
+        Assert.True(first.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio));
+        var (app, args) = OperatingSystem.IsWindows()
+            ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile", "-Command",
+                "while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine(\"got:$l\"); [Console]::Error.WriteLine('err'); [Console]::Out.Flush() }" })
+            : ("/bin/sh", new[] { "-c", "while IFS= read -r l; do echo \"got:$l\"; echo err >&2; done" });
+        var connection = await first.SpawnStdioAsync(app, args, Path.GetTempPath(), null, CancellationToken.None);
+        var pid = connection.Pid;
+        connection.WriterStream.Write("one\n"u8);
+        // Exactly what the child wrote — its own line ending, never a terminal's echo of the input or its CR translation.
+        var read = await ReadUntilAsync(connection, new StringBuilder(), s => s.EndsWith('\n'), "the child's answer");
+        Assert.Equal("got:one" + Environment.NewLine, read);
+        var consumed = connection.Consumed;
+
+        await first.DisposeAsync();
+        await Task.Delay(300);
+        Assert.True(IsAlive(pid), $"child {pid} outlived the client that spawned it");
+
+        var second = await ConnectAsync(options.PipeName);
+        var resumed = await second.AttachAsync(connection.Session, consumed, pid, CancellationToken.None);
+        resumed.WriterStream.Write("two\n"u8);
+        var after = await ReadUntilAsync(resumed, new StringBuilder(), s => s.EndsWith('\n'), "the answer after the resume");
+        Assert.Equal("got:two" + Environment.NewLine, after);
+
+        resumed.Dispose();
+        var sw = Stopwatch.StartNew();
+        while (IsAlive(pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
+        Assert.False(IsAlive(pid), "closing the session ended the stdio child");
+    }
+
+    [Fact]
+    public async Task AHostWithoutStdio_IsNeverAskedForOne()
+    {
+        // An older host would start a pseudoconsole for spawn {stdio: true}: the daemon must not send it.
+        var (_, client) = await StartHostAsync("--advertise-features", "list,kill-tree,detach");
+        Assert.False(client.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio));
+        await Assert.ThrowsAsync<PtyHostRequestException>(() =>
+            client.SpawnStdioAsync("/bin/sh", ["-c", "true"], null, null, CancellationToken.None));
+    }
+
     [Fact]
     public async Task AClientThatGoes_EndsNothing_AndTheNextResumesWhereItStopped()
     {
@@ -249,7 +317,7 @@ public sealed class PtyHostTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Routing_PutsTheDaemonsTerminalsInTheHost_AndTheOrphanSweepEndsUnheldOnes()
+    public async Task Routing_PutsTheDaemonsTerminalsInTheHost_AndADroppedConnectionLeavesThemRunningUnheld()
     {
         var options = NewOptions(_root);
         _pipes.Add(options.PipeName);
@@ -259,16 +327,39 @@ public sealed class PtyHostTests : IAsyncLifetime
         var hosted = Assert.IsType<HostPtyConnection>(connection);
         await ReadUntilAsync(hosted, new StringBuilder(), s => MaxTick(s) >= 1, "ticks through routing");
 
-        // The daemon dies without a word (the routing connection goes, the terminal stays unheld) and a
-        // fresh daemon starts: what nobody holds is a crash's leftover, and the sweep ends it.
-        hosted.Release();
-        await PtyHostRouting.ResetForTestsAsync();
+        // The daemon dies without a word. What becomes of the terminal is the next daemon's decision (CrashRecoveryTests).
+        await PtyHostRouting.DropConnectionForTestsAsync();
         Assert.True(IsAlive(hosted.Pid), "the terminal outlived its daemon's connection");
-        PtyHostRouting.Configure(options);
-        await PtyHostRouting.SweepOrphansAsync(CancellationToken.None);
-
+        var client = await ConnectAsync(options.PipeName);
+        // The host lets go when it reads the end of the old connection, which can be after it has answered the new one.
         var sw = Stopwatch.StartNew();
-        while (IsAlive(hosted.Pid) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
-        Assert.False(IsAlive(hosted.Pid), "the sweep ended the orphaned terminal");
+        var session = Assert.Single(await client.ListAsync(CancellationToken.None));
+        while (session.Attached && sw.Elapsed < TestTimeouts.Hang)
+        {
+            await Task.Delay(50);
+            session = Assert.Single(await client.ListAsync(CancellationToken.None));
+        }
+        Assert.False(session.Attached);
+        Assert.False(session.Noted);
+    }
+
+    [Fact]
+    public async Task ANote_IsTheHolders_OutlivesIt_AndSaysHowFarOutputWasSent()
+    {
+        var (options, first) = await StartHostAsync();
+        var held = await first.SpawnAsync(Ticker(), CancellationToken.None);
+        await ReadUntilAsync(held, new StringBuilder(), s => MaxTick(s) >= 2, "ticks");
+        Assert.True(await first.NoteAsync(held.Session, "one", CancellationToken.None));
+        Assert.True(await first.NoteAsync(held.Session, "two", CancellationToken.None));
+        Assert.False(await first.NoteAsync(held.Session, new string('x', BeagleTerm.PtyHost.Protocol.PtyHostProtocol.MaxNoteChars + 1), CancellationToken.None));
+
+        var second = await ConnectAsync(options.PipeName);
+        Assert.False(await second.NoteAsync(held.Session, "not yours", CancellationToken.None));
+        var consumed = held.Consumed;
+        await first.DisposeAsync();
+
+        var note = await second.ReadNoteAsync(held.Session, CancellationToken.None);
+        Assert.Equal("two", note?.Note);
+        Assert.True(note!.SentTo >= consumed, $"sent to {note.SentTo}, consumed {consumed}");
     }
 }

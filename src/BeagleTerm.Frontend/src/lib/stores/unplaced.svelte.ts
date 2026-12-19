@@ -14,6 +14,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { connectedHosts, hostDesktopsStore } from './host-desktops.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -43,7 +44,7 @@ export const UNPLACED_POLL_MS = 15_000;
 function createUnplacedStore() {
   let hosts = $state<Record<string, UnplacedHost>>({});
   let polling = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
   let again = false;
   let stopEvents: (() => void) | undefined;
@@ -68,7 +69,8 @@ function createUnplacedStore() {
     const asking = hostsToAsk();
     const placed = collectPlaced(
       desktopStore.desktops,
-      Object.values(hostDesktopsStore.listings).flatMap((l) => l.desktops.map((d) => d.record))
+      Object.values(hostDesktopsStore.listings).flatMap((l) => l.desktops.map((d) => d.record)),
+      desktopStore.inlineTerminalIds()
     );
     // A host no longer connected has nothing to offer: its terminals cannot be shown or ended from here.
     const keep = new Set(asking.map((h) => h.key));
@@ -90,7 +92,7 @@ function createUnplacedStore() {
    * running — that one asked before the change — but runs once more after it.
    */
   function onChanged() {
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return; // asked on becoming visible
+    if (!pageVisibility.isVisible()) return; // asked on becoming visible
     if (!inFlight) { void refresh(); return; }
     if (again) return;
     again = true;
@@ -110,27 +112,25 @@ function createUnplacedStore() {
   }
 
   function onVisible() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   /** Starts the poll; the returned function stops this caller's share of it. */
   function start(): () => void {
     if (polling++ === 0) {
       void refresh();
-      timer = setInterval(onVisible, UNPLACED_POLL_MS);
+      stopPoll = whileVisible(onVisible, UNPLACED_POLL_MS);
       stopEvents = on('process:unplacedChanged', onChanged);
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--polling === 0) {
-        clearInterval(timer);
-        timer = undefined;
+        stopPoll?.();
+        stopPoll = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       }
     };
   }

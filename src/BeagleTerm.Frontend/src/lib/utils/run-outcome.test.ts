@@ -1,0 +1,39 @@
+import { describe, it, expect } from 'vitest';
+import { causeWords, outcomeAlerts, outcomeTone, parseRunOutcome } from './run-outcome';
+
+describe('the daemon\'s run outcome', () => {
+  it('is read off the wire, and anything else is no outcome', () => {
+    expect(parseRunOutcome({ outcome: 'failed-verdict', cause: 'tests-failed', alerts: false }))
+      .toEqual({ outcome: 'failed-verdict', cause: 'tests-failed', cancelledBy: null, alerts: false });
+    expect(parseRunOutcome({ outcome: 'exploded' })).toBeUndefined();
+    expect(parseRunOutcome(null)).toBeUndefined();
+    expect(parseRunOutcome('passed')).toBeUndefined();
+  });
+
+  it('alarms only for what the daemon said is the machinery\'s fault', () => {
+    expect(outcomeAlerts({ outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe(true);
+    expect(outcomeAlerts({ outcome: 'cancelled', cancelledBy: 'system', alerts: true })).toBe(true);
+    // Failing tests: the run did its job. Never an alarm.
+    expect(outcomeAlerts({ outcome: 'failed-verdict', cause: 'tests-failed', alerts: false })).toBe(false);
+    expect(outcomeAlerts({ outcome: 'unknown', alerts: false })).toBe(false);
+    // No outcome (an older daemon, history): the window does not invent one from the exit code.
+    expect(outcomeAlerts(undefined)).toBe(false);
+  });
+
+  it('is drawn as success, a finding, an alarm, or muted', () => {
+    expect(outcomeTone({ outcome: 'passed', alerts: false })).toBe('success');
+    expect(outcomeTone({ outcome: 'failed-verdict', alerts: false })).toBe('finding');
+    expect(outcomeTone({ outcome: 'infra-failed', alerts: true })).toBe('alarm');
+    expect(outcomeTone({ outcome: 'cancelled', cancelledBy: 'owner', alerts: false })).toBe('muted');
+    expect(outcomeTone({ outcome: 'unknown', alerts: false })).toBe('muted');
+    expect(outcomeTone(undefined)).toBe('muted');
+  });
+
+  it('says its cause in words', () => {
+    expect(causeWords({ outcome: 'failed-verdict', cause: 'tests-failed', alerts: false })).toBe('tests failed');
+    expect(causeWords({ outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('program not found');
+    expect(causeWords({ outcome: 'failed-verdict', cause: 'exit-3', alerts: false })).toBe('exit 3');
+    expect(causeWords({ outcome: 'unknown', cause: 'signal-6', alerts: false })).toBe('signal 6');
+    expect(causeWords({ outcome: 'passed', alerts: false })).toBeNull();
+  });
+});

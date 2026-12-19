@@ -52,6 +52,7 @@ internal sealed class SessionHostTerminal : IHostTerminal
         if (execution.ProcessId is { } processId)
         {
             environment[SessionManagerInstance.ProcessIdEnvVar] = processId;
+            Provenance.OriginStamp.Apply((k, v) => environment[k] = v, processId);
             environment[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
             var question = new Dictionary<string, string>(StringComparer.Ordinal);
             PtyEnvironment.ApplyProgramQuestion(question, processId);

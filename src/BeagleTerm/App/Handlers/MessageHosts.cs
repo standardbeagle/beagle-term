@@ -10,7 +10,7 @@ namespace BeagleTerm.App.Handlers;
 /// <para>
 /// A remote host is labelled by its <c>ConnectionKey</c> (<c>user@host:22</c>, a distro) — unique and stable
 /// across reconnects, and what the page keys terminals by. This computer is labelled by its machine name. A
-/// name resolves by, in order: the bridge key, the connection key, then the host name alone (<c>build3</c>)
+/// name resolves by, in order: the bridge key, the connection key, then the host name alone (<c>buildhost3</c>)
 /// (the connection key's host, never an ssh-config resolution) or <c>local</c> / the machine name — all case-insensitive. Two hosts that answer to the same short name are
 /// <c>ambiguous</c>, never "the first": a message to the wrong host is worse than none.
 /// </para>
@@ -40,7 +40,7 @@ internal static class MessageHosts
     }
 
     /// <summary>
-    /// The host part of a connection key (<c>me@build3:22</c> → <c>build3</c>; a distro key is itself), as the
+    /// The host part of a connection key (<c>me@buildhost3:22</c> → <c>buildhost3</c>; a distro key is itself), as the
     /// user wrote it. Never <c>HostLabel</c>: that resolves the alias through <c>~/.ssh/config</c>, so the name a
     /// user types would stop matching on a machine whose config maps it to an address.
     /// </summary>

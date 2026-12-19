@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeShrinkHeight, computeLiveFitHeight, nextMaxCursorY, hasDrawn, type ShrinkBuffer } from './pty-shrink';
+import { computeShrinkHeight, computeLiveFitHeight, nextMaxCursorY, hasDrawn, cardWindow, type ShrinkBuffer } from './pty-shrink';
 
 describe('nextMaxCursorY', () => {
   it('tracks the furthest row on the normal screen', () => {
@@ -170,5 +170,27 @@ describe('hasDrawn', () => {
 
   it('counts the alternate screen as drawn: a full-screen program paints coloured blanks', () => {
     expect(hasDrawn(buffer(['   ', '   '], 'alternate'))).toBe(true);
+  });
+});
+
+describe('cardWindow', () => {
+  it('shows a short screen whole, with nothing slid away', () => {
+    expect(cardWindow({ rows: 30, usedLines: 4, baseY: 0, cursorY: 3 }, 10, 300)).toEqual({ heightPx: 40, offsetPx: 0 });
+  });
+
+  it('a glance of three rows keeps the last drawn rows and the cursor at its bottom', () => {
+    // 20 rows drawn, cursor on row 19: rows 17-19 show.
+    expect(cardWindow({ rows: 30, usedLines: 20, baseY: 0, cursorY: 19 }, 10, 30)).toEqual({ heightPx: 30, offsetPx: 170 });
+    // The cursor below the drawn text (a prompt box being redrawn) wins.
+    expect(cardWindow({ rows: 30, usedLines: 5, baseY: 0, cursorY: 12 }, 10, 30)).toEqual({ heightPx: 30, offsetPx: 100 });
+  });
+
+  it('counts drawn rows on the live screen, not in the scrollback above it', () => {
+    expect(cardWindow({ rows: 30, usedLines: 130, baseY: 100, cursorY: 29 }, 10, 30)).toEqual({ heightPx: 30, offsetPx: 270 });
+  });
+
+  it('never slides past the terminal, and its ceiling is whole rows, at least one', () => {
+    expect(cardWindow({ rows: 30, usedLines: 400, baseY: 0, cursorY: 0 }, 10, 35)).toEqual({ heightPx: 30, offsetPx: 270 });
+    expect(cardWindow({ rows: 30, usedLines: 3, baseY: 0, cursorY: 2 }, 10, 4)).toEqual({ heightPx: 10, offsetPx: 20 });
   });
 });

@@ -1,6 +1,8 @@
 import { on } from '$lib/stores/messages';
 import { tryRequest, RpcError } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
+import { hostAliases } from '$lib/stores/host-aliases.svelte';
+import { pinnedHosts } from '$lib/stores/pinned-hosts.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type {
@@ -59,6 +61,12 @@ function connectFailureMessage(name: string | undefined, error: RpcError): strin
 
 function createSessionStore() {
   let profiles = $state<ConnectionProfile[]>([]);
+  // The names profiles give their hosts feed the one host-name rule (host-name.ts).
+  hostAliases.source(() => profiles);
+  // The profiles the user pinned: their hosts are always in the rail, in profile order.
+  pinnedHosts.register('profiles', () => profiles
+    .filter((p) => p.alwaysShow && p.connectionKey && p.uri)
+    .map((p) => ({ uri: p.uri!, key: p.connectionKey!, label: p.name })), { rank: 0 });
   let recentConnections = $state<ConnectionHistoryEntry[]>([]);
   let unsubscribes: (() => void)[] = [];
 
@@ -114,6 +122,20 @@ function createSessionStore() {
   }
 
   /**
+   * Pins (or unpins) a profile's host in the rail. Its own request because an imported profile
+   * refuses `profile:update`; the list is updated by the `profile:updated` subscription.
+   */
+  async function setAlwaysShow(id: string, alwaysShow: boolean, opts: ProfileOpOptions = {}): Promise<ProfileOpOutcome<ConnectionProfile>> {
+    const outcome = await tryRequest<ProfileUpdatedPayload>('profile:pin', { id, alwaysShow }, {
+      resultTypes: ['profile:updated'],
+      errorTypes: PROFILE_ERROR,
+      signal: opts.signal
+    });
+    if (!outcome.ok) return outcome;
+    return { ok: true, value: outcome.value.profile };
+  }
+
+  /**
    * Optimistic removal with a rollback tied to THIS delete. The previous version subscribed to
    * `profile:error` for five seconds and rolled back on anything that arrived — so an unrelated
    * failure resurrected a profile the user had deleted, and a delete that failed after the window
@@ -152,16 +174,20 @@ function createSessionStore() {
    * WSL enumeration shells out on the host and is routinely slow on a cold distro, which is why
    * this leans on the deadline-on-silence budget rather than a fixed one.
    */
-  async function detectWslDistros(): Promise<string[]> {
+  async function detectWsl(): Promise<{ distros: string[]; message: string | null }> {
     const outcome = await tryRequest<ProfileWslResultPayload>('profile:detect-wsl', {}, {
       resultTypes: ['profile:wsl:result'],
       errorTypes: PROFILE_ERROR
     });
     if (!outcome.ok) {
       reportFailure('profile:detect-wsl', outcome.error);
-      return [];
+      return { distros: [], message: null };
     }
-    return outcome.value.distros;
+    return { distros: outcome.value.distros, message: outcome.value.wslMessage ?? null };
+  }
+
+  async function detectWslDistros(): Promise<string[]> {
+    return (await detectWsl()).distros;
   }
 
   async function detectDockerContainers(): Promise<string[]> {
@@ -200,6 +226,24 @@ function createSessionStore() {
     return outcome;
   }
 
+  /**
+   * Connects a saved profile INTO the current desktop's console (docs/features/cli.md, Decision 7): the backend
+   * validates it, records it under Recent and answers its URI exactly as for a tab, but the reply says `into:
+   * console`, so the subscription below opens no tab — the caller adds the machine to the console instead. Null
+   * when it was refused (the toast says why, as for a tab).
+   */
+  async function connectProfileIntoConsole(id: string): Promise<ProfileConnectingPayload | null> {
+    const outcome = await tryRequest<ProfileConnectingPayload>('profile:connect', { id, into: 'console' }, {
+      resultTypes: ['profile:connecting'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (outcome.ok) return outcome.value;
+    const name = profiles.find((p) => p.id === id)?.name;
+    notificationStore.showToast('Connection failed', connectFailureMessage(name, outcome.error), 'error',
+      { demand: 'Decide', groupKey: 'connection:failed' });
+    return null;
+  }
+
   async function loadRecentConnections(limit?: number): Promise<void> {
     const outcome = await tryRequest<HistoryRecentResultPayload>(
       'history:recent',
@@ -209,6 +253,23 @@ function createSessionStore() {
     if (!outcome.ok) return reportFailure('history:recent', outcome.error);
     recentConnections = outcome.value.entries;
     flushSync();
+  }
+
+  /**
+   * A host typed into the picker's Host box connected: record it so it comes back under Recent,
+   * where it can be connected again or saved by name. Best effort — a failure loses a suggestion,
+   * never a connection — so it is logged, not raised.
+   */
+  async function recordTypedHost(sourceUri: string): Promise<void> {
+    const outcome = await tryRequest('history:add', { sourceUri }, {
+      resultTypes: ['history:added'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) {
+      console.warn('[session] history:add failed:', outcome.error.message);
+      return;
+    }
+    await loadRecentConnections();
   }
 
   async function clearHistory(): Promise<void> {
@@ -255,6 +316,8 @@ function createSessionStore() {
 
     unsubscribes.push(
       on<ProfileConnectingPayload>('profile:connecting', (payload) => {
+        // A connect into the console: its caller adds the machine to the console (connectProfileIntoConsole).
+        if (payload.into === 'console') return;
         const targetDesktopId = payload.desktopId ?? desktopStore.activeDesktopId;
         if (!targetDesktopId) return;
 
@@ -303,11 +366,15 @@ function createSessionStore() {
     loadProfiles,
     createProfile,
     updateProfile,
+    setAlwaysShow,
     deleteProfile,
     importSshConfig,
     detectWslDistros,
+    detectWsl,
     detectDockerContainers,
     connectProfile,
+    connectProfileIntoConsole,
+    recordTypedHost,
     loadRecentConnections,
     clearHistory,
     initialize,

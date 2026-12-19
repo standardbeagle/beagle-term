@@ -41,6 +41,9 @@ public static class PtyHostProtocol
     /// <summary>Output is forwarded in pieces of at most this many bytes.</summary>
     public const int MaxOutputChunk = 64 * 1024;
 
+    /// <summary>The longest note a session keeps, in characters (a frame must carry it back in a <c>list</c>). A longer one is refused, and the last one stays.</summary>
+    public const int MaxNoteChars = 1024 * 1024;
+
     /// <summary>What a version-1 host can do beyond the core (<c>hello/spawn/attach/input/resize/kill/close</c>).</summary>
     public static class Features
     {
@@ -51,7 +54,25 @@ public static class PtyHostProtocol
         /// <summary><c>detach</c>: give a session up without ending it.</summary>
         public const string Detach = "detach";
 
-        public static readonly string[] All = [List, KillTree, Detach];
+        /// <summary>
+        /// <c>spawn {stdio: true}</c>: a child over plain stdin/stdout/stderr pipes instead of a pseudoconsole (a
+        /// line-protocol agent such as <c>/claude</c>). Its stdout is the session's output, with the same offsets,
+        /// ring, <c>attach</c>/<c>gap</c>/<c>taken</c>/<c>detach</c>/<c>kill</c>; input frames go to its stdin; each
+        /// stderr line goes to the holder as <c>{op: "stderr", session, line}</c>; <c>resize</c> does nothing. A host
+        /// without it would start a PTY for the same request, so a daemon sends it only to a host that lists it.
+        /// </summary>
+        public const string Stdio = "stdio";
+
+        /// <summary>
+        /// <c>note {session, note}</c>: the holder leaves a string beside the session, replacing the one before it; and
+        /// <c>list {notes: true}</c> returns it with <c>sent</c>, the offset up to which output was sent to the last
+        /// holder. The host never reads it. It is how a session server that CRASHED hands its terminals on: what the
+        /// next one needs to know about a terminal lives exactly as long as the terminal, in the process that has it,
+        /// and is written to no disk (it carries the terminal's tokens). Docs: live-upgrade.md §10.7.
+        /// </summary>
+        public const string Note = "note";
+
+        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note];
     }
 
     /// <summary>

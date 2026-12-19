@@ -19,7 +19,14 @@ internal sealed record FleetMachineWire(
     string Name, string Role, string Reach, string State, string? Error, long? PolledAt,
     string Host, string Os, string Surface, string? Kind, string? Fit,
     FleetCostWire? Capacity, FleetCostWire? UserReserve,
-    List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null);
+    List<FleetQueueWire> Queues, List<FleetLeaseResourceWire>? Leases, int? AgentSlots = null,
+    // The inventory's ssh destination for it: what the window connects to when the user opens the
+    // machine from the rail. Absent when the inventory names none.
+    string? Ssh = null,
+    // The filesystem holding its home, with HostHealth's level (FleetDisk); absent when not known — unknown, not fine.
+    List<BeagleTerm.Capabilities.HostVolume>? Volumes = null,
+    // The daemon's verdict on it: a `disk` alert (warning / error) when that volume is under the floor; absent when none.
+    List<BeagleTerm.Capabilities.HostAlert>? Alerts = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -39,14 +46,36 @@ internal sealed record FleetAllocationWire(
     FleetOveruseWire? Overuse = null,
     // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
     string? Group = null, string? Attention = null,
-    string? Repo = null);
+    string? Repo = null,
+    // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
+    FleetOriginWire? Origin = null,
+    // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
+    [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null,
+    // The tman run this one is nested in, so the over-use check charges it to that booking (OveruseRule.Subjects).
+    [property: System.Text.Json.Serialization.JsonIgnore] string? TmanParentId = null,
+    // The `tman run` process that supervises it: where its process ancestry starts (OveruseRule's nesting by tree).
+    [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null);
+
+/// <summary>
+/// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
+/// the host and terminal (its pane, its agent, its project), and the window's key for that host.
+/// </summary>
+internal sealed record FleetOriginWire(string Method, string? Host = null, string? ProcessId = null, string? Pane = null,
+    string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null);
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
-/// and how far the episode has gone — <c>told</c> (its agent was messaged), <c>asked</c> (the user was asked),
-/// <c>left</c> (the user chose to leave it), <c>cancelling</c>. <c>owner</c> is the terminal told, if any.
+/// its memory against what it booked when that is over too (<c>reasons</c>: <c>cores</c>, <c>memory</c>), and how far
+/// the incident has gone — <c>told</c> (its agent was messaged), <c>replied</c> (the agent answered: <c>reply</c>),
+/// <c>asked</c> (the user was asked: <c>escalated</c> says why), <c>left</c>, <c>raised</c> (its booking was raised),
+/// <c>watching</c> (nobody to tell, not severe: left running), <c>cancelling</c>. <c>auto</c>: BeagleTerm decided it
+/// without asking anyone (FleetOveruse.AutoHandlingOf). <c>owner</c> is the terminal told on this daemon; <c>ownerAddress</c> a message address on
+/// another host. <c>incident</c> is what the agent's reply names.
 /// </summary>
-internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null);
+internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null,
+    string? Incident = null, List<string>? Reasons = null, long? BookedMemMb = null, long? MemMb = null, bool Severe = false,
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null, bool Auto = false);
 
 internal sealed record FleetAgentWire(
     string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
@@ -75,7 +104,8 @@ internal sealed record FleetFacts(
     IReadOnlyDictionary<string, string> WrappedRuns,  // btop label → this daemon's process id
     string? InventoryProblem = null,
     FleetUsageHistory? Usage = null,     // recent use per machine (FleetUsage.cs); the snapshot buckets it per minute
-    TimeSpan? StalledAfter = null);      // how long a run waits before it is `stalled` (FleetLiveRuns.StalledAfter when null)
+    TimeSpan? StalledAfter = null,       // how long a run waits before it is `stalled` (FleetLiveRuns.StalledAfter when null)
+    BeagleTerm.SessionServer.Capabilities.HostHealthThresholds? DiskThresholds = null); // a machine's free disk is judged by these (HostHealthThresholds.Default when null)
 
 /// <summary>
 /// Builds the <c>FleetSnapshot</c> from facts — a pure function, so the merge rules are tested
@@ -93,6 +123,7 @@ internal static class FleetAggregator
         var machines = new List<FleetMachineWire>();
         var allocations = new List<FleetAllocationWire>();
         var holdsById = f.Holds.ToDictionary(h => h.Id, StringComparer.Ordinal);
+        var diskBars = f.DiskThresholds ?? BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.Default;
 
         foreach (var (spec, poll) in f.Machines)
         {
@@ -108,15 +139,19 @@ internal static class FleetAggregator
                     f.Leases.Where(l => l.State == "queued" && (Same(l.Resource, res.Name) || Same(l.Target, res.Name) || Same(l.Target, res.Kind)))
                         .Select(l => l.Id).ToList()))
                 .ToList();
+            var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
+            var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
-                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots));
+                capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
+                volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
-            foreach (var e in q?.Queues.SelectMany(x => x.Entries) ?? []) byId[e.Id] = e;
+            foreach (var e in q?.Queues.SelectMany(x => x.Entries) ?? [])
+                byId[e.Id] = byId.TryGetValue(e.Id, out var seen) ? Booking(seen, e) : e;
             foreach (var run in poll.Runs ?? [])
-                byId[run.Id] = byId.TryGetValue(run.Id, out var fromQueue) ? Merge(fromQueue, run) : run;
+                byId[run.Id] = byId.TryGetValue(run.Id, out var fromQueue) ? Merge((q is null ? null : PrimaryOf(q, run)) ?? fromQueue, run) : run;
             foreach (var e in byId.Values)
             {
                 if (e.Labels.TryGetValue("bthold", out var mine) && holdsById.ContainsKey(FleetHolds.ParseLabel(mine).Id)) continue; // ours (any booking of it), below
@@ -128,7 +163,8 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo));
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
+                    TmanParentId: e.ParentId, RunnerPid: e.RunnerPid));
             }
         }
 
@@ -250,6 +286,20 @@ internal static class FleetAggregator
     internal static string KindOf(TmanEntry e) =>
         e.Labels.TryGetValue("kind", out var k) && FleetKinds.Shown.Contains(k) ? k : "other";
 
+    /// <summary>
+    /// One run listed in two queues — <c>--also-queue</c> (tman 0.19) admits it in its machine queue and in a slots
+    /// queue at once — is two entries with one id: its booking in its own queue, and a slot at zero cores and memory
+    /// in the other. Keeping whichever queue was listed last read every five <c>test-run</c> as "booked 0 cores/0M"
+    /// (its <c>five-pg</c> slot), and the over-use check asked the user about each (runner-a, 2026-12-16). The run's
+    /// booking is the entry in the queue <c>tman ls</c> names (<see cref="PrimaryOf"/>); without that, the larger.
+    /// </summary>
+    internal static TmanEntry Booking(TmanEntry a, TmanEntry b) =>
+        (b.Cores ?? 0) > (a.Cores ?? 0) || ((b.Cores ?? 0) == (a.Cores ?? 0) && (b.MemMb ?? 0) > (a.MemMb ?? 0)) ? b : a;
+
+    /// <summary>The run's entry in the queue its own record names (<c>tman ls</c>'s <c>queue</c>), if that queue lists it.</summary>
+    private static TmanEntry? PrimaryOf(TmanQueueReport report, TmanEntry fromLs) =>
+        fromLs.Queue is { } own ? report.Queues.FirstOrDefault(x => x.Name == own)?.Entries.FirstOrDefault(e => e.Id == fromLs.Id) : null;
+
     private static TmanEntry Merge(TmanEntry fromQueue, TmanEntry fromLs) => fromQueue with
     {
         AgentSession = fromQueue.AgentSession ?? fromLs.AgentSession,
@@ -261,6 +311,9 @@ internal static class FleetAggregator
         CurrentCores = fromQueue.CurrentCores ?? fromLs.CurrentCores,
         CpuSeconds = fromQueue.CpuSeconds ?? fromLs.CpuSeconds,
         Repo = fromQueue.Repo ?? fromLs.Repo,
+        RunnerPid = fromQueue.RunnerPid ?? fromLs.RunnerPid,
+        CurrentMemMb = fromQueue.CurrentMemMb ?? fromLs.CurrentMemMb,
+        ParentId = fromQueue.ParentId ?? fromLs.ParentId,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,

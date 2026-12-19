@@ -993,6 +993,10 @@ Start with 3-5 questions; each answer says the active "seconds" it took, and "ne
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
+func init() {
+	declareTargets("interview", map[string]int{"ask": 1, "wait": 1, "summary": 1, "close": 1}, "--id")
+}
+
 func cmdInterview(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, interviewUsage)
@@ -1007,7 +1011,9 @@ func cmdInterview(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runInterviewCLI(c, args[0], rest, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runInterviewCLI(f, args[0], rest, readStdin, os.Stdout, os.Stderr))
 }
 
 func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, error), out, errOut io.Writer) int {
@@ -1163,7 +1169,9 @@ func interviewMCPTools() []mcpTool {
 		{
 			Name: "interview_ask",
 			Description: "Ask the user a round of questions in a page beside your terminal and wait for the answers, which " +
-				"come straight back to you, from any host. Start with a small round (3-5 questions, the most important " +
+				"come straight back to you, from any host. The form for any update that needs two or more decisions: one card " +
+				"per decision (a yes/no is kind confirm), the title the question itself (under ~80 characters), recommended set, " +
+				"and why in one line - never a \"Decide\" list in a notice body or numbered questions in your reply. Start with a small round (3-5 questions, the most important " +
 				"decisions first), each with your recommendation, and keep facts for yourself to look up; then size each " +
 				"next round by nextRoundHint (at most 12). The user can pick, rank, sort into buckets, slide, write their own " +
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
@@ -1249,7 +1257,9 @@ func interviewMCPTools() []mcpTool {
 
 func interviewCall(s *mcpServer, a map[string]any, req interviewRequest) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		res, err := runInterview(c, req)
+		f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+		defer f.Close()
+		res, err := runInterview(f, req)
 		if err != nil {
 			return "", err
 		}

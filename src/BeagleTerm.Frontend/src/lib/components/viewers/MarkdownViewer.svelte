@@ -31,13 +31,15 @@
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose?: () => void;
+    /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
+    onSave?: () => void;
     /** Open an http(s) URL somewhere that is not the app window. */
     onOpenUrl?: (url: string) => void;
     /** Open another file on the same host, by absolute path. */
     onOpenFile?: (path: string) => void;
   }
 
-  let { filePath, sessionId = null, cache, onCacheChange, onClose, onOpenUrl, onOpenFile }: Props = $props();
+  let { filePath, sessionId = null, cache, onCacheChange, onClose, onOpenUrl, onOpenFile, onSave }: Props = $props();
 
   // Initial values from the cache: a desktop switch remounts this, and must not refetch. Read once
   // on purpose — the parent keys this component on (owner, path), so a new file is a new instance.
@@ -201,6 +203,7 @@
       >
         {raw ? 'Rendered' : 'Raw'}
       </button>
+      {#if onSave}<button type="button" class="viewer-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
       <button type="button" class="viewer-btn close-btn" onclick={() => onClose?.()} title="Close (Esc)">
         Close
       </button>

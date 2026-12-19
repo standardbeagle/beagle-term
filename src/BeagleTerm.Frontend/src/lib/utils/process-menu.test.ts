@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProcessMenu, type ProcessMenuActs, type ProcessMenuFacts } from './process-menu';
+import { buildProcessMenu, closeItem, type ProcessMenuActs, type ProcessMenuFacts } from './process-menu';
 
 function facts(over: Partial<ProcessMenuFacts> = {}): ProcessMenuFacts {
   return { type: 'powershell', docked: false, remote: false, disconnected: false, connecting: false, ...over };
@@ -22,6 +22,15 @@ const labels = (f: ProcessMenuFacts) => buildProcessMenu(f, recorder().acts).map
 describe('buildProcessMenu', () => {
   it('offers Rename, Dock and Close for a local process', () => {
     expect(labels(facts())).toEqual(['Rename', 'Dock to right rail', 'Close']);
+  });
+
+  // Decision 2: the place card is in the rail row's context menu, as `⋯ → Location…` is on the tile.
+  it('offers Location… after Rename when the row can open the place card', () => {
+    const r = recorder();
+    const items = buildProcessMenu(facts(), { ...r.acts, location: () => { r.calls.push('location'); } });
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Location…', 'Dock to right rail', 'Close']);
+    items[1].action();
+    expect(r.calls).toEqual(['location']);
   });
 
   it('says Restore from dock for a docked process', () => {
@@ -57,5 +66,22 @@ describe('buildProcessMenu', () => {
     items[2].action();
     items[3].action();
     expect(r.calls).toEqual(['clear', 'close']);
+  });
+});
+
+describe('closeItem', () => {
+  it('is the same line the menu ends with, for every kind', () => {
+    for (const f of [facts(), facts({ type: 'agent' }), facts({ connecting: true }),
+      facts({ clear: { label: 'Close — remove this ended process from the desktop', removesProcess: true } })]) {
+      expect(closeItem(f, recorder().acts).label).toBe(labels(f).at(-1));
+    }
+  });
+
+  it('clears an ended process and ends a live one', () => {
+    const r = recorder();
+    closeItem(facts({ clear: { label: 'x', removesProcess: true } }), r.acts).action();
+    closeItem(facts({ clear: { label: 'x', removesProcess: false } }), r.acts).action();
+    closeItem(facts(), r.acts).action();
+    expect(r.calls).toEqual(['clear', 'close', 'close']);
   });
 });

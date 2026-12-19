@@ -81,9 +81,44 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         endTime = job.EndTime
     };
 
+    private static object JobInfo(RunspaceHost.JobSnapshot job) => new
+    {
+        id = job.Id,
+        instanceId = job.InstanceId.ToString(),
+        name = job.Name,
+        state = job.State,
+        hasMoreData = job.HasMoreData,
+        command = Secrets.SecretText.RedactOrNull(job.Command),
+        startTime = job.StartTime,
+        endTime = job.EndTime
+    };
+
+    /// <summary>
+    /// The job a request names, as the runspace host is asked for it: by <c>instanceId</c>, else <c>id</c>.
+    /// False when the request names none, or an <c>instanceId</c> that is not one.
+    /// </summary>
+    private static bool HostedJobRef(JsonRpcRequest request, out Guid? instanceId, out int? id)
+    {
+        instanceId = null;
+        id = null;
+        if (request.GetStringParam("instanceId") is { } instance)
+        {
+            if (!Guid.TryParse(instance, out var guid)) return false;
+            instanceId = guid;
+            return true;
+        }
+        id = GetIntParam(request, "id");
+        return id is not null;
+    }
+
     private Task HandleJobsList(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
         {
+            if (sm.Hosted is { } hosted)
+            {
+                await client.WriteResponseAsync(request.Id, new { jobs = hosted.ListJobs().Select(JobInfo).ToList() }, ct);
+                return;
+            }
             var jobs = sm.JobManager.GetJobs().Select(JobInfo).ToList();
             await client.WriteResponseAsync(request.Id, new { jobs }, ct);
         });
@@ -91,6 +126,31 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
     private Task HandleJobsOutput(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
         {
+            if (sm.Hosted is { } hosted)
+            {
+                var read = HostedJobRef(request, out var hostedInstance, out var hostedId)
+                    ? hosted.ReadJobOutput(hostedInstance, hostedId, ReadCursor(request.GetParam("after")),
+                        request.GetParam("keep") is { ValueKind: JsonValueKind.True })
+                    : null;
+                if (read is not { } r)
+                {
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                    return;
+                }
+                var o = r.Output;
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    instanceId = r.Job.InstanceId.ToString(),
+                    output = o.Output.Select(item => Secrets.SecretText.RedactValue(ProjectOutputItem(item))).ToList(),
+                    errors = Secrets.SecretText.Redact(o.Errors),
+                    warnings = Secrets.SecretText.Redact(o.Warnings),
+                    hasMoreData = o.HasMoreData,
+                    droppedCount = o.DroppedCount,
+                    next = o.Next is { } n ? new { output = n.Output, errors = n.Errors, warnings = n.Warnings } : null,
+                    droppedTotal = o.Next is null ? (int?)null : o.DroppedCount
+                }, ct);
+                return;
+            }
             var jobs = sm.JobManager;
             var job = FindJob(jobs, request);
             if (job is null)
@@ -145,6 +205,15 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
     private Task HandleJobsStop(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
         {
+            if (sm.Hosted is { } hosted)
+            {
+                var stopped = HostedJobRef(request, out var hostedInstance, out var hostedId) ? hosted.StopJob(hostedInstance, hostedId) : null;
+                if (stopped is not { } st)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                else
+                    await client.WriteResponseAsync(request.Id, new { instanceId = st.InstanceId, success = st.Success }, ct);
+                return;
+            }
             var job = FindJob(sm.JobManager, request);
             if (job is null)
             {
@@ -160,6 +229,17 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
     private Task HandleJobsRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
         {
+            if (sm.Hosted is { } hosted)
+            {
+                var removed = HostedJobRef(request, out var hostedInstance, out var hostedId)
+                    ? hosted.RemoveJob(hostedInstance, hostedId, request.GetParam("force") is { ValueKind: JsonValueKind.True })
+                    : null;
+                if (removed is not { } rm)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                else
+                    await client.WriteResponseAsync(request.Id, new { instanceId = rm.InstanceId, success = rm.Success }, ct);
+                return;
+            }
             var job = FindJob(sm.JobManager, request);
             if (job is null)
             {
@@ -250,8 +330,8 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
                 // Whether THIS manager's runspace loaded PsBash — the one its bash-mode commands
                 // are transpiled for and run on. The GUI's bash toggle warns from this; it used to
                 // read a GUI-side runspace no command ran on. Fixed at construction, so no gate.
-                psBashLoaded = sm.Host.PsBashModuleLoaded,
-                psBashError = sm.Host.PsBashLoadError
+                psBashLoaded = sm.PsBashModuleLoaded,
+                psBashError = sm.PsBashLoadError
             }, ct);
         });
 

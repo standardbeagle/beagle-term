@@ -25,6 +25,8 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
     private readonly AnonymousPipeClientStream _clientToServerWrite;
 
     private int _disposed;
+    private readonly List<IDisposable> _extra = [];
+    private readonly List<Task> _extraTasks = [];
 
     /// <summary>The server itself, for a test that checks an answer against the daemon's own state.</summary>
     public SessionServer.SessionServer Server => _server;
@@ -97,12 +99,42 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
         return (wrapper, bridge);
     }
 
+    /// <summary>
+    /// Another client of the same daemon (a second window, a phone's web host), authenticated and reading. Its pipes
+    /// and its handler end with this server.
+    /// </summary>
+    public async Task<ISessionBridge> ConnectAnotherAsync()
+    {
+        var serverToClientPipe = new AnonymousPipeServerStream(PipeDirection.Out);
+        var serverToClientRead = new AnonymousPipeClientStream(PipeDirection.In, serverToClientPipe.ClientSafePipeHandle);
+        var clientToServerPipe = new AnonymousPipeServerStream(PipeDirection.In);
+        var clientToServerWrite = new AnonymousPipeClientStream(PipeDirection.Out, clientToServerPipe.ClientSafePipeHandle);
+        var serverClient = new SessionServer.ServerClient(new StreamReader(clientToServerPipe),
+            new StreamWriter(serverToClientPipe) { AutoFlush = true });
+        var bridge = new SessionBridge(new StreamReader(serverToClientRead),
+            new StreamWriter(clientToServerWrite) { AutoFlush = true }, "in-process-" + _extra.Count);
+        bridge.StartReading();
+        lock (_extra)
+        {
+            _extra.AddRange([bridge, clientToServerWrite, serverToClientRead, serverToClientPipe, clientToServerPipe]);
+            _extraTasks.Add(_server.HandleStreamClientAsync(serverClient, _cts.Token));
+        }
+        var auth = await bridge.SendRequestAsync("auth", new { key = _server.AuthKey });
+        if (auth.IsError) throw new InvalidOperationException($"In-process auth failed: {auth.Error?.Message}");
+        return bridge;
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         // Signal the server to stop processing
         await _cts.CancelAsync();
+
+        lock (_extra)
+            foreach (var d in _extra) { try { d.Dispose(); } catch { } }
+        try { await Task.WhenAll(_extraTasks).WaitAsync(TestTimeouts.Hang); }
+        catch { }
 
         // Dispose the bridge (closes read loop, cancels pending requests)
         _bridge.Dispose();

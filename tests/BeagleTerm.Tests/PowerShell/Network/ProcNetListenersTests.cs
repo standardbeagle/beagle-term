@@ -66,4 +66,13 @@ public class ProcNetListenersTests
     {
         Assert.Empty(ProcNetListeners.Parse(table, NetworkProtocol.Tcp));
     }
+
+    [Fact]
+    public void ReadTcp_OnLinux_ReadsTheKernelTables_WithoutUdp()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var entries = ProcNetListeners.ReadTcp();
+        Assert.NotNull(entries);
+        Assert.All(entries!, e => Assert.True(e.Protocol is NetworkProtocol.Tcp or NetworkProtocol.Tcp6));
+    }
 }

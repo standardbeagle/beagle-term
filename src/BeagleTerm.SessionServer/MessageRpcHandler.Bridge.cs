@@ -228,6 +228,32 @@ internal sealed partial class MessageRpcHandler
         }, ct);
     }
 
+    /// <summary>
+    /// A note from BeagleTerm itself into a terminal on ANOTHER host's daemon (<paramref name="host"/> as the window
+    /// names it): relayed through a window as any cross-host mail is, signed <paramref name="senderName"/>. True when
+    /// that daemon took it into the terminal's mailbox. Daemons never reach each other directly.
+    /// </summary>
+    internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
+    {
+        if (_forwards is null || _feed is not { HasWindow: true }) return false;
+        if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(processId) || processId.Length > 128) return false;
+        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
+        var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
+        var answer = await _forwards.SendAsync("msg.forwardRequested", forwardId => new
+        {
+            forwardId,
+            op = "send",
+            host,
+            @params = new { to = processId, text = body },
+            from = SenderWire(sender),
+        }, ForwardTimeout, preferWindow: null, ct).ConfigureAwait(false);
+        var ok = answer is { Ok: true, Result: { ValueKind: JsonValueKind.Object } r }
+            && r.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array
+            && results.EnumerateArray().Any(x => x.TryGetProperty("delivered", out var d) && d.ValueKind == JsonValueKind.True);
+        ServerLog.Log($"msg.daemonNote: -> {host}/{processId} relayed delivered={ok}{(answer is { Ok: false } ? " reason=" + answer.Reason : "")}");
+        return ok;
+    }
+
     private static string? Detail(string? d) =>
         d is null ? null : new string(d.Where(c => !char.IsControl(c)).Take(MaxDetailChars).ToArray());
 
@@ -449,6 +475,13 @@ internal sealed partial class MessageRpcHandler
         if (caller.ProcessId is not { } pid || Resolve(pid) is not { } peer || peer.Id != pid)
         {
             await RefuseAsync(client, request, new(CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }), ct);
+            return;
+        }
+        // Only the Claude plugin's SessionStart hook registers an inbox; one run by a Claude the terminal's agent started
+        // must not take the terminal's mail into that Claude (ClaudeHookScope).
+        if (peer.Process is { } owner && !ClaudeHookScope.SpeaksFor(owner, "an inbox"))
+        {
+            await client.ReplyAsync(request, new { registered = false, outcome = "nested-agent", enabled = Inbox.Enabled }, ct);
             return;
         }
         var outcome = await Inbox.RegisterAsync(peer, request.GetStringParam("socket"), ct);

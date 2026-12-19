@@ -7,6 +7,7 @@
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import ObjectResult from './object-grid/ObjectResult.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
+  import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
@@ -15,14 +16,28 @@
   import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { remoteTargetOf } from '$lib/utils/remote-terminal-command';
+  import { hostWorthShowing } from '$lib/utils/card-identity';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { titleWorthShowing } from '$lib/utils/terminal-context';
   import { groupOutputs } from './output-groups';
   import { checksStore } from '$lib/stores/checks.svelte';
   import { countsLabel } from '$lib/utils/checks';
+  import { causeWords, outcomeTone } from '$lib/utils/run-outcome';
   import { openChecksPanel } from '$lib/utils/checks-open';
   import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
+  import { terminalPlaceOf } from '$lib/stores/process-identity';
+  import PlaceCwd from './PlaceCwd.svelte';
+  import TileHeader from './TileHeader.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { portal } from '$lib/actions/portal';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { copyText } from '$lib/utils/terminal-copy';
+  import { machineLabel, tileState } from '$lib/utils/tile-header';
+  import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -64,24 +79,102 @@
      * main panel — for a PTY tile's block and for an inline terminal in a shell's transcript alike,
      * drawn in the header in place of the block's own Dock button.
      */
-    placementControls?: Snippet;
+    placementControls?: Snippet<[ContextMenuItem[]]>;
+    /**
+     * The × that closes the process this block is the terminal of (a tile's PaneCloseButton), last
+     * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
+     */
+    closeControl?: Snippet;
+    /**
+     * What is left to do with the process once this block's program has ended — an exited tile's
+     * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
+     * an ended block gets no drag or split.
+     */
+    endedControls?: Snippet;
+    /**
+     * The block's whole header is its process's handle (a terminal tile's): a press that moves past
+     * the drag slop picks the tile up (process-drag.svelte.ts) — onto another pane, the dock or a
+     * desktop — the way a Visual Studio tool window is dragged by its title bar. A press on a
+     * control in the header stays that control's; a click stays a click.
+     */
+    onHeaderDrag?: (e: PointerEvent, header: HTMLElement) => void;
     /**
      * The block is the live terminal of a pane in a desktop's pane layout: it fills the pane edge to
      * edge, as a full-screen block fills the terminal area, with no Fullscreen toggle of its own.
      */
     fillsPane?: boolean;
+    /**
+     * The agent detail view (Terminal.svelte): the block is its pane's agent terminal, as wide and as tall as
+     * what the pane's carousel leaves, in its place in the transcript (which scrolls past it). Unlike `fillsPane` it keeps Fullscreen, which still covers the whole view.
+     */
+    stretched?: boolean;
+    /** Switches an agent terminal between stretched and the standard block size; absent for any other block. */
+    onToggleStretch?: () => void;
+    /** The terminal is all its pane shows and there is output above it: scrolls the pane up to that. */
+    onShowEarlier?: () => void;
+    /** Its pane has the focus: the header's focus treatment (one step lighter, a heavier name, a neutral rule). */
+    focused?: boolean;
+    /** The desktop's home machine (Decision 3): the machine slot is plain text there, a chip anywhere else. */
+    homeHost?: string | null;
+    /** The header is its pane's only header (a terminal tile in a split): it keeps the pane title's test id. */
+    headerTestId?: string;
+    /** The pane's unread-mail mark, drawn after the name when this header is the pane's. */
+    mail?: Snippet;
+    /** The desktop and process the place card's "Open folder in panel" opens on and reads through. */
+    desktopId?: string | null;
+    ownerProcessId?: string | null;
+    /**
+     * Drawn in a shell's transcript (its owner is a console pane, not a terminal tile): a terminal block is then a
+     * container of its own NESTED in the shell's frame — an inset card with its own header bar — so the CLI wrapper
+     * and the terminal running in it read as two things, never one.
+     */
+    inShell?: boolean;
+    /**
+     * The CLI's list (docs/features/cli.md, Decision 2): the rule says this finished row is collapsed (a newer
+     * command has started). The user's own toggle wins and is reported with `onUserToggle`.
+     */
+    autoCollapsed?: boolean;
+    onUserToggle?: (open: boolean) => void;
+    /** The machine it ran on, shown in a fixed column when the CLI has two or more machines. */
+    rowMachine?: string | null;
+    /** Collapsed: the last output line, faint; a failure's last three lines stay in view. */
+    lastLine?: string;
+    failureTail?: string[];
+    /** While other live items exist, a running command's tail is capped at this many lines, in a box of fixed height. */
+    capLines?: number;
+    /** An inline terminal that needs you: amber bar and outline, never collapsed while it does. */
+    needsYou?: boolean;
+    /** The console's card size for its inline terminal (InlinePtyTerminal `cardSize`); null leaves it as tall as it is. */
+    cardSize?: { size: 'focus' | 'glance'; focusPx: number } | null;
+    /** The user sized the inline terminal themselves (dragged its edge). */
+    onCardUserSized?: () => void;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, fillsPane = false, hiddenAttention = 0
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    stretched = false, onToggleStretch, onShowEarlier,
+    focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
+    inShell = false,
+    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false,
+    cardSize = null, onCardUserSized
   }: Props = $props();
 
-  // Drawn full size: the user's Fullscreen, or a pane the block fills.
-  const filled = $derived(isFullscreen || fillsPane);
+  // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
+  const filled = $derived(isFullscreen || fillsPane || stretched);
 
   let collapsed = $state(false);
+  // `Show all N lines` lifts the running box's cap for this block.
+  let capLifted = $state(false);
+  const capped = $derived(capLines > 0 && !capLifted && !execution.endTime && !hasPtyEarly());
+  function hasPtyEarly(): boolean { return execution.outputs.some((o) => o.type === 'pty'); }
+  // The list's rule collapses a finished row until the user opens or closes it themselves.
+  let userToggled = $state(false);
+  $effect(() => {
+    const auto = autoCollapsed;
+    if (!userToggled) collapsed = auto && !needsYou;
+  });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
   const stopControl = $derived(onStop ? stopControlFor(execution) : null);
@@ -98,22 +191,56 @@
    * session's own platform rules) and the program's title when it says more than the command does.
    * All read off the execution, so a dock, a remount or a desktop switch shows the same thing.
    */
+  /** The hosts the window's sessions are on: what a header's host chip is weighed against. */
+  function otherHostKeys(): string[] {
+    const keys: string[] = [];
+    for (const m of sessionManagerStore.sessionManagers?.values?.() ?? []) {
+      const k = managerConnectionKey(m);
+      if (k) keys.push(k);
+    }
+    return keys;
+  }
+
   const ptyContext = $derived.by(() => {
-    const pty = execution.outputs.find(o => o.type === 'pty');
-    if (!pty || pty.type !== 'pty') return null;
-    const sm = sessionManagerStore.getSessionManager(pty.sessionManagerId ?? execution.sessionManagerId ?? '');
-    const rawCwd = execution.renderState?.cwd ?? pty.cwd;
+    const found = execution.outputs.find(o => o.type === 'pty');
+    const pty = found?.type === 'pty' ? found : undefined;
+    // A tombstone (a terminal lost with its daemon) has no terminal left, but its record says where
+    // it ran (createLostSessionExecution): the header shows that as the live block's did.
+    if (!pty && !execution.lostSessionId) return null;
+    const smId = pty?.sessionManagerId ?? execution.sessionManagerId ?? '';
+    const sm = sessionManagerStore.getSessionManager(smId);
+    // The terminal's place by the one accessor (terminalPlaceOf: the daemon's order — the running program's own
+    // directory first, unknown behind ssh), with what the page recorded as where it started for an older daemon.
+    const place = terminalPlaceOf(ptyProcessId, {
+      startCwd: execution.renderState?.cwd ?? pty?.cwd ?? null,
+      ended: !!execution.endTime,
+      sessionManagerId: smId
+    });
+    const rawCwd = place.cwd ?? undefined;
     const cwd = rawCwd
       ? collapseHome(rawCwd, sm?.env?.home, isCaseInsensitivePlatform(sm?.env?.platform)) || rawCwd
       : undefined;
-    // The host by THE host-name rule: the computer's name (`beagle-inspiron`), never the address
-    // the connection was made with; the address is in the tooltip.
+    // The host by THE host-name rule: its alias (`buildhost2`), else the computer's name, never the address the
+    // connection was made with; the address and the system's name are in the tooltip.
     const key = sm ? managerConnectionKey(sm) : undefined;
-    const where = key ? hostLabelOf(key, sm?.hostLabel) : undefined;
-    const whereTitle = key ? hostTitleOf(key, sm?.hostLabel) : undefined;
+    // Named only when it tells the user something (docs/design/terminal-names.md, Decision 3): not on this computer,
+    // and not when every session the window holds is on this one host — then the alias, never the system's name.
+    const runsOn = key && hostWorthShowing([key, ...otherHostKeys()], 'local')(key) ? hostLabelOf(key, sm?.hostLabel) : undefined;
+    // An ssh or docker terminal is on its target, always named: the host its client runs on is only where it left from.
+    const target = remoteTargetOf(pty?.command, pty?.args);
+    const where = target?.name ?? runsOn;
+    const whereTitle = target
+      ? `${target.full}, from ${key ? hostLabelOf(key, sm?.hostLabel) : 'this computer'}`
+      : key ? hostTitleOf(key, sm?.hostLabel) : undefined;
     const title = titleWorthShowing(execution.renderState?.title, execution.command);
-    if (!where && !cwd && !title) return null;
-    return { where, whereTitle, cwd, rawCwd, title };
+    const known = place.source !== null;
+    if (!where && !cwd && !title && !known) return null;
+    // An ssh or docker terminal's directory is on its target: where its local client started is never offered in its
+    // stead, so until the daemon has a report from the far side the place is not known.
+    const shown = target && !['remote', 'unknown', 'pending'].includes(place.source ?? '')
+      ? { ...place, cwd: null, project: null, branch: null, source: 'pending' as const }
+      : place;
+    return { where, whereTitle, cwd, rawCwd, title, place: shown };
   });
 
   /**
@@ -124,6 +251,90 @@
     const pty = execution.outputs.find(o => o.type === 'pty');
     return liveSessionId ?? (pty && pty.type === 'pty' ? pty.attachSessionId : undefined);
   });
+  /**
+   * What the daemon calls this terminal (docs/design/terminal-names.md): the header leads with it, as every other
+   * surface does, and the command line it runs is the tooltip. A name that is only the command leaves the command.
+   */
+  const daemonName = $derived.by(() => {
+    if (!hasPty) return undefined;
+    const named = processActivity.nameOf(ptyProcessId);
+    return named && named.nameSource !== 'command' && named.name !== execution.command ? named : undefined;
+  });
+  /**
+   * A terminal's header is the one-row tile header (core-state UI, Decision 2) while it runs, and for an ended tile
+   * (which keeps its Resume / Dismiss); a finished inline block keeps the compact history header.
+   */
+  const tileMode = $derived(hasPty && (!execution.endTime || !!endedControls));
+  // The daemon's name when it says more than the command line (the rule the history header has always used), else the
+  // command as typed: a block is found by what was run.
+  const tileName = $derived(daemonName?.name ?? execution.command);
+  const tileFacts = $derived.by(() => {
+    if (!tileMode) return null;
+    const activity = processActivity.get(ptyProcessId);
+    const found = execution.outputs.find(o => o.type === 'pty');
+    const pty = found?.type === 'pty' ? found : undefined;
+    const sm = sessionManagerStore.getSessionManager(pty?.sessionManagerId ?? execution.sessionManagerId ?? '');
+    const state = tileState({
+      daemon: activity?.state,
+      quietSince: activity?.quiet?.since ?? null,
+      ended: !!execution.endTime,
+      exitCode: execution.exitCode ?? null,
+      exitKnown: execution.exitCode !== undefined,
+      disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
+      agent: !!activity?.agent,
+      now: activityClock.now
+    });
+    const place = ptyContext?.place ?? null;
+    const key = sm ? managerConnectionKey(sm) : undefined;
+    const target = remoteTargetOf(pty?.command, pty?.args);
+    const host = hostLabelOf(key, sm?.hostLabel);
+    const machine = machineLabel({
+      host, hostTitle: key ? hostTitleOf(key, sm?.hostLabel) : null, home: homeHost,
+      remote: place?.remoteHost ?? target?.name ?? null
+    });
+    // The tooltip: the command as run, the program's own title when it says more, and the terminal's name (the
+    // default title leads with the project, so the name lives here and in the accessible name).
+    const nameTitle = [...new Set([
+      execution.command,
+      ptyContext?.title && daemonName?.nameSource !== 'title' ? ptyContext.title : null,
+      tileName
+    ].filter((x): x is string => !!x))].join('\n');
+    // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
+    const title = formatTileTitle(settingsStore.tileTitleTerminal, {
+      name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
+      process: programOf(pty?.command ?? execution.command), state
+    });
+    const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
+    return { state, place, machine, nameTitle, title, label };
+  });
+
+  // The tile header's ⋯ menu: everything the header used to show as text buttons, and the place card.
+  let tileHeader: { showPlaceCard(): void } | undefined = $state();
+  let menuButton: HTMLButtonElement | undefined = $state();
+  let menuAt = $state<{ x: number; y: number } | null>(null);
+  const menuItems = $derived.by((): ContextMenuItem[] => {
+    if (!tileMode) return [];
+    const out: ContextMenuItem[] = [];
+    if (stopControl && onStop) out.push({ label: stopControlLabel(stopControl), testId: 'menu-stop', disabled: stopControl === 'stopping', action: onStop });
+    if (!fillsPane && onToggleFullscreen) out.push({ label: isFullscreen ? 'Standard size' : 'Fullscreen', testId: 'menu-fullscreen', action: onToggleFullscreen });
+    if (onToggleStretch && !isFullscreen) out.push({ label: stretched ? 'Inline' : 'Stretch', testId: 'menu-stretch', action: onToggleStretch });
+    if (onShowEarlier && !isFullscreen) out.push({ label: 'Earlier output', testId: 'menu-earlier-output', action: onShowEarlier });
+    if (!placementControls && onDock && liveSessionId && !execution.endTime) out.push({ label: 'Dock', testId: 'menu-dock', action: onDock });
+    const cwd = tileFacts?.place?.cwd;
+    out.push({ label: 'Location…', testId: 'menu-location', action: () => tileHeader?.showPlaceCard() });
+    if (cwd) out.push({ label: 'Copy path', testId: 'menu-copy-path', action: () => { void copyText(cwd); } });
+    return out;
+  });
+  function toggleMenu() {
+    if (menuAt) { closeMenu(); return; }
+    const r = menuButton?.getBoundingClientRect();
+    if (r) menuAt = { x: r.left, y: r.bottom + 2 };
+  }
+  function closeMenu() {
+    menuButton?.focus({ preventScroll: true });
+    menuAt = null;
+  }
+
   const readonlyState = $derived(readonlyTerminals.stateOf(ptyProcessId));
   const readonlyHint = $derived(readonlyTerminals.hinting(ptyProcessId));
 
@@ -171,8 +382,13 @@
   class="execution-block"
   class:fullscreen={filled}
   class:fills-pane={fillsPane}
+  class:stretched={stretched && !isFullscreen}
+  class:running-terminal={hasPty && !execution.endTime}
+  class:xterm-card={inShell && hasPty}
   class:recovered={!!execution.recovered}
+  class:needs-you={needsYou}
   data-execution-id={execution.id}
+  data-command={execution.command}
   data-session-manager-id={execution.sessionManagerId || undefined}
 >
   <!--
@@ -180,32 +396,7 @@
     (Alt+Up from the input, then arrows) and acts on the controls inside the focused one.
     data-live marks a block still doing something, so `n` / `p` can jump between those.
   -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div
-    class="command-header"
-    class:has-content={hasContent}
-    tabindex="0"
-    role="group"
-    aria-label={`Command: ${execution.command}`}
-    data-block-header
-    data-live={!execution.endTime ? '' : undefined}
-  >
-    <button
-      type="button"
-      class="collapse-toggle"
-      onclick={() => { collapsed = !collapsed; }}
-      title={collapsed ? 'Expand' : 'Collapse'}
-    >
-      {collapsed ? '\u25B8' : '\u25BE'}
-    </button>
-    <span class="prompt">$</span>
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
-      {execution.command}
-      {#if showHelpCard}
-        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
-      {/if}
-    </span>
+  {#snippet lifecycleBadge()}
     {#if execution.dismissed === 'not-found'}
       <!-- The cancel was answered not-found: nothing on the server will ever complete it. -->
       <span
@@ -233,15 +424,9 @@
       <span class="badge cancelled">(cancelled)</span>
     {:else if execution.backgrounded}
       <span class="badge backgrounded">(backgrounded)</span>
-    {:else if execution.endTime && execution.exitCode !== undefined}
-      {#if execution.exitCode === 0}
-        <span class="badge success">✓</span>
-      {:else}
-        <span class="badge exit-code">✗ {execution.exitCode}</span>
-      {/if}
-    {:else if execution.endTime}
-      <span class="badge exit-unknown">&#x2014;</span>
     {/if}
+  {/snippet}
+  {#snippet stateBadges()}
     {#if execution.recovered}
       <!--
         Read back from a transcript the previous session daemon persisted. Additive to the
@@ -267,15 +452,150 @@
     {#if readonlyHint}
       <span class="readonly-hint" role="status" data-testid="readonly-hint">{READONLY_KEY_HINT}</span>
     {/if}
+  {/snippet}
+  {#snippet tileBadges()}
+    {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}{@render lifecycleBadge()}{/if}
+    {@render stateBadges()}
+  {/snippet}
+  {#snippet tileStatus()}
+    {#if isFullscreen && hiddenAttention > 0}
+      <button type="button" class="ctrl-btn attention-btn" data-testid="hidden-attention" onclick={onToggleFullscreen}
+        title="Leave full screen to see them">
+        {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
+      </button>
+    {/if}
+    {#if check}
+      <button type="button" class="ctrl-btn check-chip" data-testid="execution-checks-chip" data-state={check.state}
+        data-tone={outcomeTone(check.outcome)}
+        onclick={() => openChecksPanel(check)}
+        title="Open the Checks panel for {check.repoRoot ?? check.cwd ?? 'this repository'}">
+        <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
+      </button>
+    {/if}
+  {/snippet}
+  {#snippet tileHover()}
+    {#if stopControl}
+      <!-- Mouse / pen: on hover. Touch: only the focused tile draws it (touch-focused-only); the rest reach it by ⋯. -->
+      <button type="button" class="header-icon stop-icon" class:touch-focused-only={!focused}
+        class:dismiss={stopControl === 'dismiss'}
+        data-testid="execution-stop" data-state={stopControl} disabled={stopControl === 'stopping'} onclick={onStop}
+        title={stopControl === 'stop' ? 'Stop: end this terminal\'s process' : stopControl === 'stopping'
+          ? 'Waiting for the server to stop it' : 'The server did not confirm the stop — dismiss this block here'}
+      >{#if stopControl === 'stop'}<span aria-hidden="true">■</span><span class="visually-hidden-text">{stopControlLabel(stopControl)}</span>{:else}{stopControlLabel(stopControl)}{/if}</button>
+    {/if}
+    {#if onShowEarlier && !isFullscreen && !fillsPane}
+      <button type="button" class="header-icon" data-testid="earlier-output" onclick={onShowEarlier}
+        title="Earlier output: scroll up to the output above this terminal"><span aria-hidden="true">↑</span><span class="visually-hidden-text">Earlier output</span></button>
+    {/if}
+    {#if !fillsPane}
+      <button type="button" class="header-icon" data-action="fullscreen" onclick={onToggleFullscreen}
+        title={isFullscreen ? 'Standard size (double-click the header)' : 'Fullscreen (double-click the header)'}
+      ><span aria-hidden="true">{isFullscreen ? '⤡' : '⤢'}</span><span class="visually-hidden-text">{isFullscreen ? 'Standard' : 'Fullscreen'}</span></button>
+    {/if}
+  {/snippet}
+  {#snippet tileTrailing()}
+    {#if placementControls && !execution.endTime}
+      {@render placementControls(menuItems)}
+    {:else if menuItems.length > 0}
+      <button type="button" class="header-icon" data-testid="header-more" bind:this={menuButton}
+        aria-haspopup="menu" aria-expanded={menuAt !== null} title="More" aria-label="More actions" onclick={toggleMenu}>⋯</button>
+    {/if}
+    {#if closeControl && !execution.endTime}
+      {@render closeControl()}
+    {:else if endedControls && execution.endTime}
+      {@render endedControls()}
+    {/if}
+  {/snippet}
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="command-header"
+    class:pane-reveal-host={!!placementControls || tileMode}
+    class:draggable={!!onHeaderDrag}
+    class:has-content={hasContent}
+    class:tile-row={tileMode}
+    class:focused={tileMode && focused}
+    class:needs={tileMode && tileFacts?.state.tone === 'needs'}
+    data-testid={tileMode ? headerTestId : undefined}
+    data-process-id={tileMode && headerTestId ? ownerProcessId : undefined}
+    data-state={tileFacts?.state.orb}
+    onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
+    ondblclick={tileMode && !fillsPane && onToggleFullscreen ? (e) => {
+      if (!(e.target as HTMLElement).closest('button, a, input, [role="button"], [role="dialog"]')) onToggleFullscreen();
+    } : undefined}
+    tabindex="0"
+    role="group"
+    aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
+    data-block-header
+    data-live={!execution.endTime ? '' : undefined}
+  >
+    {#if tileMode && tileFacts}
+      <TileHeader bind:this={tileHeader}
+        title={tileFacts.title}
+        nameTitle={tileFacts.nameTitle}
+        headerState={tileFacts.state}
+        place={tileFacts.place}
+        machine={tileFacts.machine}
+        {desktopId}
+        {ownerProcessId}
+        badges={tileBadges}
+        mail={mail}
+        status={tileStatus}
+        hover={tileHover}
+        trailing={tileTrailing} />
+    {:else}
+    <button
+      type="button"
+      class="collapse-toggle"
+      onclick={() => { collapsed = !collapsed; userToggled = true; onUserToggle?.(!collapsed); }}
+      title={collapsed ? 'Expand' : 'Collapse'}
+      aria-label={collapsed ? 'Expand the output' : 'Collapse the output'}
+      aria-expanded={!collapsed}
+    >
+      {collapsed ? '\u25B8' : '\u25BE'}
+    </button>
+    <span class="prompt">$</span>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+      {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
+      {#if showHelpCard}
+        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
+      {/if}
+    </span>
+    {#if collapsed && lastLine && !failureTail.length}
+      <span class="last-line" title={lastLine}>{lastLine}</span>
+    {/if}
+    {#if rowMachine}
+      <span class="machine-col" data-testid="row-machine" title={rowMachine}>{rowMachine}</span>
+    {/if}
+    {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}
+      {@render lifecycleBadge()}
+    {:else if execution.endTime && execution.exitCode !== undefined}
+      {#if execution.exitCode === 0}
+        <span class="badge success">✓</span>
+      {:else if outcomeTone(execution.outcome) === 'alarm'}
+        <!-- The machinery failed (the daemon's outcome): a missing program, a kill, a lost link. -->
+        <span class="badge exit-code" data-testid="execution-exit" data-tone="alarm"
+          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>✗ {execution.exitCode}</span>
+      {:else}
+        <!-- It ran and gave its result (failing tests, a finding): a verdict to read, not an error of the terminal. -->
+        <span class="badge exit-finding" data-testid="execution-exit" data-tone={outcomeTone(execution.outcome)}
+          title={causeWords(execution.outcome) ?? `exit ${execution.exitCode}`}>exit {execution.exitCode}</span>
+      {/if}
+    {:else if execution.endTime}
+      <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
+           live upgrade — or a block ended for it): no verdict, never a ✗. -->
+      <span class="badge exit-unknown" data-testid="exit-unknown" title="Ended — its exit status is not known">ended</span>
+    {/if}
+    {@render stateBadges()}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
         {#if ptyContext.where}
           <span class="pty-host" data-testid="pty-host" title={`Running on ${ptyContext.whereTitle}`}>{ptyContext.where}</span>
         {/if}
-        {#if ptyContext.cwd}
-          <span class="pty-cwd" data-testid="pty-cwd" title={ptyContext.rawCwd}><bdi>{ptyContext.cwd}</bdi></span>
+        {#if ptyContext.place.source !== null}
+          <PlaceCwd place={ptyContext.place} hostLine={ptyContext.whereTitle ?? null} />
         {/if}
-        {#if ptyContext.title}
+        {#if ptyContext.title && daemonName?.nameSource !== 'title'}
           <span class="pty-title" data-testid="pty-title" title={ptyContext.title}>{ptyContext.title}</span>
         {/if}
       </span>
@@ -305,6 +625,7 @@
       {/if}
       {#if check}
         <button type="button" class="ctrl-btn check-chip" data-testid="execution-checks-chip" data-state={check.state}
+          data-tone={outcomeTone(check.outcome)}
           onclick={() => openChecksPanel(check)}
           title="Open the Checks panel for {check.repoRoot ?? check.cwd ?? 'this repository'}">
           <span class="check-dot" aria-hidden="true"></span>Checks{check.state === 'running' ? '' : ` · ${countsLabel(check)}`}
@@ -330,7 +651,7 @@
           title="Open this command as a form, filled in as it ran">Form</button>
       {/if}
       {#if hasPty && placementControls && !execution.endTime}
-        {@render placementControls()}
+        {@render placementControls([])}
       {:else if hasPty && onDock && liveSessionId && !execution.endTime}
         <button type="button" class="ctrl-btn" data-testid="execution-dock" onclick={onDock}
           title="Dock this terminal to the right rail — it keeps running">
@@ -344,6 +665,19 @@
             {hiddenAttention === 1 ? '1 terminal needs you' : `${hiddenAttention} terminals need you`}
           </button>
         {/if}
+        {#if onShowEarlier && !isFullscreen}
+          <button type="button" class="ctrl-btn earlier-btn" data-testid="earlier-output" onclick={onShowEarlier}
+            title="Scroll up to the output above this terminal">
+            <span aria-hidden="true">↑</span> Earlier output
+          </button>
+        {/if}
+        {#if onToggleStretch && !isFullscreen}
+          <button type="button" class="ctrl-btn" data-action="stretch" data-stretched={stretched ? '' : undefined}
+            onclick={onToggleStretch}
+            title={stretched ? 'Show this agent at the standard block size, with more of the transcript around it' : 'Stretch this agent to fill the pane'}>
+            {stretched ? 'Inline' : 'Stretch'}
+          </button>
+        {/if}
         {#if isFullscreen}
           <button type="button" class="ctrl-btn" data-action="fullscreen" onclick={onToggleFullscreen} title="Standard size">
             Standard
@@ -354,8 +688,20 @@
           </button>
         {/if}
       {/if}
+      {#if hasPty && closeControl && !execution.endTime}
+        {@render closeControl()}
+      {:else if hasPty && endedControls && execution.endTime}
+        {@render endedControls()}
+      {/if}
     </div>
+    {/if}
   </div>
+
+  {#if menuAt}
+    <div use:portal data-testid="header-menu">
+      <ContextMenu items={menuItems} x={menuAt.x} y={menuAt.y} label="Terminal" onClose={closeMenu} />
+    </div>
+  {/if}
 
   <!--
     Collapse hides the content via CSS rather than unmounting it. An unmount no longer kills the
@@ -363,8 +709,26 @@
     collapsed is still cheaper than a re-attach round trip and a screen repaint on expand.
     Non-PTY outputs are cheap to keep mounted while hidden.
   -->
-  {#if hasPty || !collapsed}
-    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
+  {#if capped}
+    <button type="button" class="show-all" data-testid="show-all-lines" onclick={() => (capLifted = true)}>Show all lines</button>
+  {/if}
+  {#if collapsed && failureTail.length > 0}
+    <pre class="failure-tail" data-testid="failure-tail">{failureTail.join('\n')}</pre>
+  {/if}
+  <!-- A row the list's rule collapsed stays mounted (hidden): its output is still the block's text, for find, copy and
+       anything that reads the transcript; only a row the user collapsed is unmounted, as before. -->
+  {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
+    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}
+      class:capped style:--cap-lines={capped ? capLines : undefined}>
+      {#if tileMode && onShowEarlier && !isFullscreen}
+        <!-- Decision 2: a 20 px fade at the tile's top edge says there is earlier output above it; pressing its words
+             goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
+             rows stay the terminal's. -->
+        <div class="earlier-fade" data-testid="earlier-fade">
+          <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
+            title="Earlier output: scroll up to the output above this terminal">earlier output</button>
+        </div>
+      {/if}
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
       {/if}
@@ -395,15 +759,17 @@
               >{copyLabel}</button>
             {/if}
           </div>
+        {:else if group.type === 'prompt'}
+          <ConsolePrompt promptId={group.promptId} />
         {:else if group.type === 'pty'}
           <InlinePtyTerminal
             command={group.command}
             args={group.args}
-            host={group.host}
             psSessionId={group.psSessionId}
             attachSessionId={group.attachSessionId ?? liveSessionId}
             sessionManagerId={group.sessionManagerId}
             cwd={group.cwd}
+            cwdOf={group.cwdOf}
             respawnOf={group.respawnOf}
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
@@ -415,6 +781,8 @@
             onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
             onFocus={onPtyFocus}
             onBlur={onPtyBlur}
+            cardSize={filled ? null : cardSize}
+            onUserSized={onCardUserSized}
           />
         {/if}
       {/each}
@@ -434,10 +802,22 @@
 </div>
 
 <style>
+  .visually-hidden-text {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .stop-icon { color: var(--fg-secondary); }
+  .stop-icon.dismiss { color: var(--state-fail); font-size: 11px; }
+  /* A tile's header is one 28 px row (`.tile-row`, global.css): no rounded corners or gap of a history block's. */
+  .command-header.tile-row { border-radius: 0; gap: 8px; margin-bottom: 0; }
+  .running-terminal > .command-header.tile-row { background: var(--bg-secondary); }
+  .running-terminal > .command-header.tile-row.focused { background: var(--bg-elevated); }
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }
-  .check-chip[data-state='failed'] .check-dot { background: var(--intent-error); }
+  /* Red only for the machinery's fault (the daemon's outcome); failing tests are a finding. */
+  .check-chip[data-state='failed'] .check-dot { background: var(--intent-info); }
+  .check-chip[data-tone='alarm'] .check-dot { background: var(--intent-error); }
   .check-chip[data-state='passed'] .check-dot { background: var(--intent-success); }
   .execution-block {
     margin-bottom: var(--spacing-xs);
@@ -448,7 +828,10 @@
     margin-bottom: var(--spacing-sm);
   }
 
-  .execution-block.fullscreen {
+  /* `:has(...)` too: the spacing rule above outranks a plain `.fullscreen`, and a bottom margin on a box placed
+     with inset 0 is a strip of the page left under the terminal (8px under every full-size terminal with a header). */
+  .execution-block.fullscreen,
+  .execution-block.fullscreen:has(.command-header.has-content) {
     position: absolute;
     inset: 0;
     z-index: 5;
@@ -458,8 +841,154 @@
     flex-direction: column;
   }
 
+  /* One view tall and edge to edge, but in the flow: the transcript scrolls past it, above and below.
+     The scroller's side padding is undone here rather than removed there, so the blocks around keep it.
+     --shelf-took: Terminal.svelte, shelfChanged. */
+  .execution-block.fullscreen.stretched,
+  .execution-block.fullscreen.stretched:has(.command-header.has-content) {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    box-sizing: border-box;
+    height: calc(100% + var(--shelf-took, 0px));
+    margin: 0 calc(-1 * var(--view-pad, 0px));
+  }
+
+  /* A running terminal can be taller than its pane: its name, state and controls stay in sight while any
+     of it is. Above the terminal's own layers (InlinePtyTerminal's go up to 6). */
+  .running-terminal > .command-header {
+    position: sticky;
+    top: 0;
+    z-index: 7;
+    background: var(--bg-primary);
+  }
+
+  .running-terminal.fullscreen > .command-header {
+    background: var(--bg-tertiary);
+  }
+
+  /* A terminal in a shell's transcript is a container nested in the shell's frame (inShell): an inset card one
+     border in, its own header bar on top, the terminal's background below. Neutral greys only (focus is not state);
+     the needs-you bar stays the header's own. */
+  .execution-block.xterm-card {
+    border: 1px solid var(--border-strong, var(--border-color));
+    border-radius: 6px;
+    background: var(--term-bg, var(--bg-primary));
+    overflow: clip;
+    margin: var(--spacing-xs) 0 var(--spacing-sm);
+  }
+  .execution-block.xterm-card > .command-header { background: var(--bg-secondary); }
+  .execution-block.xterm-card > .command-header:not(.tile-row) { padding: 2px var(--spacing-sm); border-bottom: 1px solid var(--border-color); border-radius: 0; }
+  .execution-block.xterm-card > .command-header.tile-row.focused { background: var(--bg-elevated); }
+  .execution-block.xterm-card:focus-within { border-color: var(--border-focus); }
+  /* Full size it is still a card in the shell's frame: inset, the frame's edge in sight around it. */
+  .execution-block.xterm-card.fullscreen:not(.stretched),
+  .execution-block.xterm-card.fullscreen:not(.stretched):has(.command-header.has-content) {
+    inset: var(--spacing-xs);
+    margin: 0;
+    /* The strip between the card and the frame is the frame's, not the transcript showing through. */
+    box-shadow: 0 0 0 var(--spacing-xs) var(--bg-primary);
+  }
+  .execution-block.xterm-card.fullscreen.stretched,
+  .execution-block.xterm-card.fullscreen.stretched:has(.command-header.has-content) {
+    margin: 0;
+  }
+
+  .earlier-btn {
+    white-space: nowrap;
+  }
+
+  .running-terminal > .content { position: relative; }
+  .earlier-fade {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 20px;
+    z-index: 7;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    pointer-events: none;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--term-bg, var(--bg-primary)) 92%, transparent), transparent);
+  }
+  .earlier-fade-label {
+    pointer-events: auto;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 0 0 4px 4px;
+    background: none;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 10.5px;
+    line-height: 14px;
+    cursor: pointer;
+  }
+  .earlier-fade-label:hover,
+  .earlier-fade-label:focus-visible { color: var(--fg-secondary); background: var(--surface-hover-scrim); outline: none; }
+
+  .content.capped {
+    height: calc(var(--cap-lines) * 1.35em + 8px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .show-all {
+    margin-left: 24px;
+    background: transparent;
+    border: 0;
+    color: var(--fg-muted, #9aa0a6);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .execution-block.needs-you {
+    border-left: 3px solid var(--state-needs, #e5a50a);
+    outline: 1px solid var(--state-needs, #e5a50a);
+  }
+
+  .last-line {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--fg-faint, #6f7378);
+  }
+
+  .machine-col {
+    flex: 0 0 76px;
+    width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 12px;
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .failure-tail {
+    margin: 0 0 0 24px;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: var(--fg-faint, #6f7378);
+    border-left: 1px solid var(--state-fail, #e06c75);
+    white-space: pre-wrap;
+  }
+
   .content.collapsed {
     display: none;
+  }
+
+  /* A tile's header is its handle (onHeaderDrag): grabbed anywhere but its controls. */
+  .command-header.draggable {
+    cursor: grab;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: none;
   }
 
   .command-header {
@@ -487,6 +1016,8 @@
     flex-shrink: 0;
     margin-bottom: 0;
   }
+  .fullscreen .command-header.tile-row { padding: 0 6px 0 5px; background: var(--bg-secondary); }
+  .fullscreen .command-header.tile-row.focused { background: var(--bg-elevated); border-bottom-color: var(--border-focus); }
 
   /* The header's chrome is not the command: a selection shows, and copies, "$ command" and nothing else. */
   .collapse-toggle, .badge, .pty-context, .no-output, .controls {
@@ -515,6 +1046,17 @@
   .command {
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
+    min-width: 0;
+    display: flex;
+  }
+
+  /* One line, however long the command: a long script path wrapped the header onto three lines and pushed the
+     terminal down. The whole line is its tooltip. */
+  .command-text {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .badge {
@@ -527,7 +1069,7 @@
     align-items: center;
     gap: var(--spacing-xs);
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     overflow: hidden;
     font-size: 0.8em;
     color: var(--fg-muted);
@@ -545,13 +1087,6 @@
     padding: 0 4px;
     border: 1px solid var(--border-color);
     border-radius: 3px;
-  }
-
-  /* A long path keeps its tail — the directory you are in — and loses its head. */
-  .pty-cwd {
-    direction: rtl;
-    text-align: left;
-    color: var(--accent-cyan);
   }
 
   .pty-title {
@@ -580,6 +1115,14 @@
 
   .badge.exit-unknown {
     color: var(--fg-muted);
+  }
+
+  .badge.exit-finding {
+    color: var(--fg-muted);
+  }
+
+  .badge.exit-finding[data-tone='finding'] {
+    color: var(--intent-info);
   }
 
   .badge.dismissed {

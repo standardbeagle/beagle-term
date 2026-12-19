@@ -10,8 +10,18 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
+const rpcCalls = vi.hoisted(() => [] as { method: string; payload: unknown }[]);
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: (method: string, payload: unknown) => {
+    rpcCalls.push({ method, payload });
+    return Promise.resolve({ ok: true, value: { started: true } });
+  },
+  request: () => Promise.resolve({})
+}));
+
 import { mount, unmount, tick } from 'svelte';
 import DesktopRow from './DesktopRow.svelte';
+import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -46,6 +56,7 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
 
 /** What the tile's corner draws: the orb's shape, or null when quiet. */
 const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
+const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
 const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
 
 describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
@@ -109,7 +120,8 @@ describe('a desktop row names what it shows (WCAG 2.5.3, axe label-content-name-
 
   it('carries the meta line\'s branch and path, in the order shown', async () => {
     const row = await rowFor({ gitBranch: 'main', cwd: '~/work/app' });
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, main, ~/work/app, Enter to open, Delete to close');
+    // The state first, always (core-state UI Decision 7): an idle desktop says so.
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, main, ~/work/app, Enter to open, Delete to close');
   });
 });
 
@@ -123,7 +135,23 @@ describe('a desktop row says where it runs', () => {
     const tag = row.querySelector('.connection-badge')!;
     expect(tag.textContent?.trim()).toBe('devbox');
     expect(tag.getAttribute('data-c')).toBe('ok');
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, devbox, Enter to open, Delete to close');
+    // Decision 3/7: the state first, the machine once at the end of the meta line.
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, devbox, Enter to open, Delete to close');
+    const meta = [...row.querySelectorAll('.m .sg')].map((e) => e.textContent?.trim());
+    expect(meta).toEqual(['idle', 'devbox']);
+  });
+
+  it('a desktop at home on this computer names it in plain text at the end, never as a connection badge', async () => {
+    const row = await rowFor({ home: { label: 'buildhost2', title: 'buildhost2 · this computer' }, gitBranch: 'main' });
+    expect(row.querySelector('.connection-badge')).toBeNull();
+    expect(row.querySelector('[data-testid="desktop-home-host"]')?.textContent).toBe('buildhost2');
+    // The machine stays ahead of the phrases a full line drops first (a branch, a path).
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, buildhost2, main, Enter to open, Delete to close');
+  });
+
+  it('counts quiet terminals apart from working ones', async () => {
+    const row = await rowFor({ aggregate: agg({ total: 3, working: 1, quiet: 2 }) });
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, 2 quiet, 1 working, Enter to open, Delete to close');
   });
 
   it('a reconnecting host is dashed, a lost one is down', async () => {
@@ -139,7 +167,7 @@ describe('a desktop row says where it runs', () => {
   it('a phrase after the host tag carries a separator; the first phrase never does', async () => {
     const row = await rowFor({ gitBranch: 'main', cwd: '~/src' });
     const phrases = [...row.querySelectorAll('.m .sg')];
-    expect(phrases.map((p) => p.textContent)).toEqual(['main', '~/src']);
+    expect(phrases.map((p) => p.textContent)).toEqual(['idle', 'main', '~/src']);
     expect(phrases[0].classList).not.toContain('d');
     expect(phrases[1].classList).toContain('d');
   });
@@ -159,8 +187,6 @@ describe('a desktop row keeps the card contracts (§9.1)', () => {
 });
 
 describe('a desktop row is a tree item (spec §5.3)', () => {
-  const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
-
   it('is level 1, selected when it is the open desktop, and holds the tab stop only when told', async () => {
     const row = await rowFor({ isActive: true, tabStop: true });
     expect(row.getAttribute('role')).toBe('treeitem');
@@ -206,7 +232,23 @@ describe('a desktop row is a tree item (spec §5.3)', () => {
   });
 });
 
-describe('a desktop row shows its terminals\' status badges', () => {
+describe('a desktop of several terminals describes the desktop, not one of them', () => {
+  const desktop = { id: 'd1', name: 'build', processes: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] };
+  const line = (row: HTMLElement) => [...row.querySelectorAll('.m .sg')].map((p) => p.textContent);
+
+  it('says what its terminals are doing, what needs the user first, and no branch or path', async () => {
+    const row = await rowFor({ desktop, gitBranch: 'main', cwd: '~/src', aggregate: agg({ total: 3, needs: 1, working: 2 }) });
+    expect(line(row)).toEqual(['1 needs you', '2 working']);
+    expect(row.querySelector('.m .sg')!.classList).toContain('needs');
+    expect(row.getAttribute('aria-label')).toBe('build, 1 needs you, 2 working, Enter to open, Delete to close');
+  });
+
+  it('a quiet one says idle, never nothing', async () => {
+    expect(line(await rowFor({ desktop, cwd: '~/src', aggregate: agg({ total: 3 }) }))).toEqual(['idle']);
+  });
+});
+
+describe('a desktop row shows its one terminal\'s status badges', () => {
   const badges = [{ key: 'proxy', value: ':3000', action: 'open', processId: 'dp-1' }, { key: 'errors', value: '2', processId: 'dp-1' }];
 
   it('renders them under the name, inert inside the treeitem, named in its label, and raises no attention', async () => {
@@ -222,5 +264,57 @@ describe('a desktop row shows its terminals\' status badges', () => {
   it('shows none when collapsed', async () => {
     const row = await rowFor({ badges, collapsed: true });
     expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
+  });
+});
+
+describe('a host whose session server is upgraded live shows it on its tag, and nowhere else', () => {
+  const remote = { label: 'devbox', title: 'ssh devbox', state: 'reconnecting', color: undefined };
+
+  it('says "upgrading" with the version change in the tooltip, not "reconnecting"', async () => {
+    await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', fromVersion: '1.0.0', toVersion: '1.1.0', since: Date.now() } } });
+    const tag = host!.querySelector<HTMLElement>('.connection-badge')!;
+    expect(tag.getAttribute('data-upgrade')).toBe('upgrading');
+    expect(tag.getAttribute('data-c')).toBe('ok');
+    expect(tag.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgrading');
+    expect(tag.title).toContain('1.0.0 → 1.1.0');
+  });
+
+  it('says "upgraded" once done', async () => {
+    await rowFor({ host: { ...remote, state: 'connected', upgrade: { phase: 'upgraded', since: Date.now() } } });
+    expect(host!.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgraded');
+  });
+
+  it('a plain host tag without one', async () => {
+    await rowFor({ host: { ...remote, state: 'connected' } });
+    expect(host!.querySelector('[data-testid="host-upgrade"]')).toBeNull();
+    expect(host!.querySelector('.connection-badge')!.getAttribute('data-upgrade')).toBeNull();
+  });
+
+  it('says "upgrade pending" while it waits for agent chats, and Upgrade now tells the waiting upgrade to go', async () => {
+    liveUpgradeStore.reset();
+    liveUpgradeStore.apply({ connectionKey: 'me@devbox:22', phase: 'pending', detail: 'waiting for 1 chat' });
+    const upgrade = liveUpgradeStore.statusOf('me@devbox:22');
+    await rowFor({ host: { ...remote, state: 'connected', upgrade } });
+    const tag = host!.querySelector<HTMLElement>('.connection-badge')!;
+    expect(tag.getAttribute('data-upgrade')).toBe('pending');
+    expect(tag.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgrade pending');
+    expect(tag.title).toContain('waiting for 1 chat');
+
+    rpcCalls.length = 0;
+    tag.querySelector<HTMLElement>('[data-testid="upgrade-now"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(rpcCalls).toEqual([{ method: 'connection:replaceServer', payload: { connectionKey: 'me@devbox:22', when: 'now' } }]);
+    liveUpgradeStore.reset();
+  });
+
+  it('offers no Upgrade now on an upgrade that is already running', async () => {
+    await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', since: Date.now() } } });
+    expect(host!.querySelector('[data-testid="upgrade-now"]')).toBeNull();
+  });
+
+  it("a local desktop shows this computer's own upgrade as a chip", async () => {
+    await rowFor({ localUpgrade: { phase: 'upgrading', fromVersion: 'a', toVersion: 'b', since: Date.now() } });
+    const chip = host!.querySelector<HTMLElement>('[data-testid="local-upgrade"]')!;
+    expect(chip.textContent?.trim()).toBe('upgrading');
+    expect(chip.title).toContain('a → b');
   });
 });

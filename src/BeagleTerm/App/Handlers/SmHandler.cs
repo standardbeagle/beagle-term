@@ -57,6 +57,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // A program of a running command needs a terminal: the daemon opened one as a process of this
             // session ({ sessionId, executionId, processId }) and the command's block attaches to it inline.
             ["sm.terminal"] = "sm:terminal",
+            // A running command asked the user something (Read-Host, Get-Credential, -Confirm): its block draws the
+            // question ({ sessionId, executionId, prompt }) and answers with sm:prompt-answer; closed says how it ended.
+            ["sm.promptOpened"] = "sm:prompt-opened",
+            ["sm.promptClosed"] = "sm:prompt-closed",
             // What each stage of an X-rayed pipeline emitted ({ sessionId, executionId, stages, limits }), sent once
             // when the command ends, before its sm.complete.
             ["sm.xray"] = "sm:xray",
@@ -83,6 +87,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // project. Only a client that subscribed with project.list hears these.
             ["project.changed"] = "project:changed",
             ["project.removed"] = "project:removed",
+            // The backlog (docs/design/backlog/DESIGN.md): this host's queue of agent sessions changed. Only a client
+            // that subscribed with backlog.list hears these.
+            ["backlog.changed"] = "backlog:changed",
+            ["backlog.removed"] = "backlog:removed",
+            ["backlog.state"] = "backlog:state",
+            ["backlog.sources"] = "backlog:sources",
             // notice. Only a client that subscribed with notice.list hears these.
             ["notice.changed"] = "notice:changed",
             ["notice.removed"] = "notice:removed",
@@ -90,6 +100,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // post.list hears these; an older page subscribes with notice.list and hears the notice:* pair.
             ["post.changed"] = "post:changed",
             ["post.removed"] = "post:removed",
+            // Status-bar items (docs/features/status-items.md): this host's whole list, after any change. Only a client
+            // that subscribed with status.list hears it.
+            ["status.changed"] = "status:changed",
             // The daemon announcing its own deliberate stop (`server.shutdown` → a
             // `server.shuttingDown` broadcast to every attached client, carrying
             // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
@@ -111,13 +124,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // refused request is an error reply; a notification has no id to answer). The
             // payload names the method that was dropped, so the toast can say what was lost
             // instead of the loss passing in silence.
-            ["server.busy"] = "sm:server-busy",
         },
         // About the host, so every tab on it is told — not whichever connected first. A surface is
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "notice.changed", "notice.removed", "post.changed", "post.removed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "status.changed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
@@ -160,6 +172,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _connect.Register(register);
         register("sm:exec", HandleSmExecAsync);
         register("sm:cancel", HandleSmCancelAsync);
+        register("sm:prompt-answer", HandleSmPromptAnswerAsync);
+        register("sm:list-prompts", HandleSmListPromptsAsync);
         register("sm:disconnect", HandleSmDisconnectAsync);
         // sm:get-env and sm:reconcile are gone: no frontend sent either, only their own unit
         // tests did (.claude/rules/message-naming.md, dead messages). The daemon-side
@@ -234,7 +248,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // program gets the command's terminal (SessionHostTerminal) like any other that needs one.
         if (CommandAliasResolver.IsClearCommand(command))
         {
-            _sender.Send("terminal:clear", new { sessionId = sessionManagerId });
+            // The execution id names the process that asked; the manager id alone does not — a PTY
+            // tile, a tmux pane or a moved terminal rides the manager of the tab it was born in, and
+            // the page cleared whichever process with that manager it found first.
+            _sender.Send("terminal:clear", new { sessionId = sessionManagerId, executionId });
             if (executionId is not null)
             {
                 // Close out the pending execution the frontend optimistically created, or the
@@ -264,11 +281,20 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         rpcParams["objectBatches"] = true;
         // And its text in batches (sm.outputs → sm:outputs, OutputLineBatch); likewise ignored by an older daemon.
         rpcParams["outputBatches"] = true;
+        // This window draws a command's prompts in its block and answers them (sm.promptOpened → sm:prompt-opened,
+        // sm:prompt-answer → sm.promptAnswer). A daemon that does not know the flag ignores it; one that does fails the
+        // prompts of any caller that did not send it, rather than leave them waiting for nobody.
+        rpcParams["prompts"] = true;
         // The page asks for the pipeline X-ray (sm.xray → sm:xray) unless the user switched it off.
         if (payload.TryGetProperty("xray", out var xrayEl) && xrayEl.ValueKind == JsonValueKind.True) rpcParams["xray"] = true;
         // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
         // marks the timeline. This hop only carries it.
         if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
+        // A CLI command's place in the CLI's order (desktop:consoleAccept): the machine's daemon keeps it on the
+        // command's history entry. This hop only carries it.
+        if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number
+            && seqEl.TryGetInt64(out var consoleSeq) && consoleSeq > 0) rpcParams["consoleSeq"] = consoleSeq;
+        if (JsonPayload.String(payload, "acceptId") is { Length: > 0 and <= 128 } acceptId) rpcParams["acceptId"] = acceptId;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command
@@ -469,6 +495,77 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
         if (executionId is not null && fields.GetValueOrDefault("executionId") is null or JsonElement { ValueKind: JsonValueKind.Null })
             fields["executionId"] = executionId;
+        scope.Result(fields);
+    }
+
+    /// <summary>
+    /// <c>sm:prompt-answer { sessionManagerId, promptId, values? | choices? | cancel? }</c> → <c>sm:prompt-answer:result</c>
+    /// or <c>sm:prompt-answer:error</c> (<c>code</c>: the daemon's reason — <c>prompt-gone</c>, <c>not-owner</c>,
+    /// <c>invalid</c>). Relayed as sent: the daemon checks the answer against what it asked. The values are never
+    /// logged here, and the reply carries none.
+    /// </summary>
+    private async Task HandleSmPromptAnswerAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = ReplyScope.ForMethod(_sender, "sm:prompt-answer", ids).WithErrorContext("sessionManagerId", sessionManagerId);
+        var promptId = JsonPayload.String(payload, "promptId");
+        if (sessionManagerId is null || promptId is null)
+        {
+            scope.Error("sessionManagerId and promptId are required", "invalid");
+            return;
+        }
+        var rpcParams = new Dictionary<string, object?> { ["sessionId"] = sessionManagerId, ["promptId"] = promptId };
+        if (payload.TryGetProperty("cancel", out var cancelEl) && cancelEl.ValueKind == JsonValueKind.True)
+            rpcParams["cancel"] = true;
+        if (payload.TryGetProperty("values", out var valuesEl) && valuesEl.ValueKind == JsonValueKind.Object)
+            rpcParams["values"] = valuesEl;
+        if (payload.TryGetProperty("choices", out var choicesEl) && choicesEl.ValueKind == JsonValueKind.Array)
+            rpcParams["choices"] = choicesEl;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.promptAnswer", rpcParams, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            var reason = reply.Refusal!.Data is { ValueKind: JsonValueKind.Object } data
+                && data.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+            scope.Error(reply.Refusal.Message ?? "sm.promptAnswer failed", reason);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?> { ["answered"] = true, ["promptId"] = promptId, ["sessionManagerId"] = sessionManagerId });
+    }
+
+    /// <summary>
+    /// <c>sm:list-prompts { sessionManagerId }</c> → <c>sm:prompts</c> <c>{ sessionManagerId, prompts }</c>: the prompts
+    /// still open on that manager's commands, for a window that reloaded while one waited.
+    /// </summary>
+    private async Task HandleSmListPromptsAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = ReplyScope.On(_sender, "sm:list-prompts:error", ids, resultType: "sm:prompts")
+            .WithErrorContext("sessionManagerId", sessionManagerId);
+        if (sessionManagerId is null)
+        {
+            scope.Error("sessionManagerId is required");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.prompts", new Dictionary<string, object?> { ["sessionId"] = sessionManagerId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // An older daemon has no prompts to list: nothing is open there.
+            scope.Result(new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId, ["prompts"] = Array.Empty<object>() });
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.prompts"));
+            return;
+        }
+        var fields = MessageSenderReplyExtensions.Flatten(result);
+        fields.Remove("sessionId");
+        fields["sessionManagerId"] = sessionManagerId;
         scope.Result(fields);
     }
 

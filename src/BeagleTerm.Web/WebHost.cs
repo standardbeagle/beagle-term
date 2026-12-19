@@ -59,6 +59,8 @@ internal sealed class WebHost : IAsyncDisposable
     {
         ControlSocket = false,
         AppUpdates = false,
+        // The window's process is the one that counts and sends usage statistics.
+        Telemetry = false,
         RemoteWindow = true,
         RemoteHosts = true,
         Gate = Gate,
@@ -96,6 +98,7 @@ internal sealed class WebHost : IAsyncDisposable
     private readonly WebRequestPolicy _policy;
     private readonly WebAuth _auth;
     private readonly WebApi _api;
+    private readonly MobileBuild _build;
     private WebApplication? _app;
     private ITimer? _sweep;
     private int _boundPort;
@@ -107,6 +110,10 @@ internal sealed class WebHost : IAsyncDisposable
         Push = push;
         _policy = new WebRequestPolicy(() => _boundPort, options.AllowedHosts);
         _api = new WebApi(_policy, auth, push);
+        _build = new MobileBuild(Path.GetFullPath(options.Wwwroot));
+        // Every socket opens with the build this host serves: a deploy restarts the host, so the phone's reconnect
+        // carries the news (MobileBuild).
+        auth.Hub.Hello = _build.HelloFrame;
         // Every frame a device may be sent passes the notifier, connected device or not: the sleeping phone is the one to tell.
         if (push is not null) auth.Hub.Observer = push.Notifier.Observe;
     }
@@ -119,9 +126,23 @@ internal sealed class WebHost : IAsyncDisposable
 
     public WebAuth Auth => _auth;
 
+    /// <summary>
+    /// The builder's options. The content root is the install directory, never the working directory: the builder
+    /// watches its content root for appsettings changes, recursively, and the working directory is whatever started
+    /// the host — the home directory for the log-in entry, a checkout for <c>beaglectl web start</c>. Started from a
+    /// home directory on Linux it took 44,000 of the user's 65,536 inotify watches (every directory under the tree),
+    /// which starves every other watcher the user runs and fails the host's start once the limit is reached.
+    /// Config reload is off as well: the host reads no configuration files.
+    /// </summary>
+    internal static WebApplicationOptions BuilderOptions() => new()
+    {
+        Args = ["--hostBuilder:reloadConfigOnChange=false"],
+        ContentRootPath = AppContext.BaseDirectory,
+    };
+
     public async Task StartAsync(CancellationToken ct = default)
     {
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        var builder = WebApplication.CreateSlimBuilder(BuilderOptions());
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -143,6 +164,9 @@ internal sealed class WebHost : IAsyncDisposable
         if (_boundPort == 0) _boundPort = _options.Port;
         _sweep = _auth.Time.CreateTimer(_ => _auth.Sweep(), null, WebAuth.SweepEvery, WebAuth.SweepEvery);
     }
+
+    /// <summary>Where a page asks which build of the phone app this host serves (<see cref="MobileBuild"/>).</summary>
+    internal const string VersionPath = "/m/version";
 
     /// <summary>The page each short path names.</summary>
     internal static string? PageFor(string path) => path switch
@@ -191,6 +215,13 @@ internal sealed class WebHost : IAsyncDisposable
         }
 
         var decision = _policy.Decide(request.Method, path, host, origin, upgrade);
+        if (decision.Serves && path == VersionPath)
+        {
+            // The build this host serves (MobileBuild), never cached: Cache-Control no-store is on every response.
+            var body = System.Text.Encoding.UTF8.GetBytes(_build.VersionJson());
+            await WriteAsync(context, new ServedContent(200, body, "application/json"), upgrade).ConfigureAwait(false);
+            return;
+        }
         var served = decision.Serves
             ? PackagedResourceServer.ResolveStaticFile(wwwroot, PageFor(path) ?? path)
             : ServedContent.Error(decision.Status, decision.Reason!);
@@ -285,6 +316,10 @@ internal sealed class WebHost : IAsyncDisposable
         var hubTime = TimeProvider.System;
         WebAuth? auth = null;
         WebPushService? push = null;
+        HomeDaemon? home = null;
+        WebHostRegistration? registration = null;
+        using var homeStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? homeLoop = null;
         MessageRouter? router = null;
         try
         {
@@ -292,17 +327,16 @@ internal sealed class WebHost : IAsyncDisposable
             var hub = new DeviceSocketHub(hubTime);
             router = new MessageRouter(hub, sessionManager, attention: null, RouterOptionsHere());
             var services = router.Services;
-            var approver = new DaemonDeviceApprover(async token =>
+            // This computer's session server: the local one, or on a server with no desktop the one the user's
+            // window deployed here (HomeDaemon). New devices are approved there, and the web host registers there.
+            home = new HomeDaemon(async token =>
             {
                 await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
                 return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
             });
+            var approver = new DaemonDeviceApprover(home.GetAsync);
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
-            auth.Approvals.Relay = new DaemonConsentRelay(async token =>
-            {
-                await services.LocalBridgeManager.TryInitializeAsync(token).ConfigureAwait(false);
-                return await services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), token).ConfigureAwait(false);
-            });
+            auth.Approvals.Relay = new DaemonConsentRelay(home.GetAsync);
             try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {
@@ -330,6 +364,12 @@ internal sealed class WebHost : IAsyncDisposable
                 // table and the sweep. Serve anyway, and say so.
                 DiagnosticLog.Log($"[WebHost] web.sock not started: {ex.GetType().Name}");
             }
+            // Registered with home, the window that home serves can ask this host for a pairing code — the way a
+            // window on another computer pairs a phone with it (webhost.*).
+            registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor(options.AllowedHosts, host.Port));
+            home.Connected = registration.OnConnectedAsync;
+            homeLoop = home.RunAsync(homeStop.Token);
+
             hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
@@ -340,6 +380,10 @@ internal sealed class WebHost : IAsyncDisposable
         }
         finally
         {
+            homeStop.Cancel();
+            if (homeLoop is not null) { try { await homeLoop.ConfigureAwait(false); } catch (Exception ex) when (ex is not OutOfMemoryException) { } }
+            if (home is not null) await home.DisposeAsync().ConfigureAwait(false);
+            registration?.Dispose();
             push?.Dispose();
             auth?.Dispose();
             router?.Dispose();

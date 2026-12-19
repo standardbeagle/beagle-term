@@ -243,9 +243,11 @@ test.describe('fake tmux: windows are desktops, and panes tile', () => {
         await expect.poll(() => allText(page), { timeout: 30_000, message: `pane ${h} never drew` }).toContain(`pane-${h}-${token}`);
       }
 
-      // Each split pane carries its title in its header.
-      const titles = await page.locator(`${active} [data-testid="pane-title"]`).allInnerTexts();
-      for (const h of hosts) expect(titles.map((t) => t.trim())).toContain(h);
+      // Each split pane carries its title in its header: its accessible name reads the pane's name (the title shows
+      // the template's pieces; a name it leaves out is read after them).
+      const labels = await page.locator(`${active} [data-testid="pane-title"]`).evaluateAll(
+        (els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
+      for (const h of hosts) expect(labels.some((l) => l.includes(h)), `no pane header names ${h}`).toBe(true);
 
       // Tiled: a 3x2 grid — the boxes cover the area without overlapping.
       const boxes = (await Promise.all((await layoutPanes().all()).map((p) => p.boundingBox()))).filter((b) => b !== null);

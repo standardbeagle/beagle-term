@@ -510,6 +510,9 @@ func uiBrowserWatch(s *mcpServer, a, args map[string]any) (string, error) {
 	if wait > 300 {
 		wait = 300
 	}
+	if err := checkTargetIDs(args, []string{"panel", "panelId"}); err != nil {
+		return "", err
+	}
 	panel := strArg(args, "panel")
 	if panel == "" {
 		panel = strArg(args, "panelId")

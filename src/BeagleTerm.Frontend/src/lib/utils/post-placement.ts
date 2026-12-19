@@ -10,6 +10,11 @@
  * live display and keeps its own placement, whatever placement a question asked for (`panel`, `overlay`):
  * a question lands in the column, and the API that asked for the panel still works.
  *
+ * One place is the exception, by the user's choice: the agent detail view (a pane whose terminal is an agent)
+ * draws that agent's OWN posts in its top carousel, one card at a time, capped in height above the stretched
+ * terminal (agent-carousel.ts, AgentCarousel.svelte) — never another agent's, and never inside the terminal's
+ * area. The column, the Inbox and the rail still show them; answering in any of them clears all of them.
+ *
  * A host whose daemon predates posts has no post to open, so its questions stay where they always were
  * (`legacy`): the window degrades to the old placement rather than losing the question.
  */
@@ -60,11 +65,40 @@ export function askingPostsOf(list: readonly Post[], owners: readonly (string | 
   const ids = new Set(owners.filter((o): o is string => !!o));
   if (ids.size === 0) return [];
   return list
-    .filter((p) => p.answerable && p.dismissedAt === null && !!p.from.processId && ids.has(p.from.processId))
+    .filter((p) => !postFinished(p) && p.dismissedAt === null && !!p.from.processId && ids.has(p.from.processId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 /** The words a marker says. */
 export function markerText(count: number): string {
   return count === 1 ? 'Asks you something' : `Asks you ${count} things`;
+}
+
+/** Whether a post no longer asks anything: answered, closed, or an interview its agent finished. */
+export function postFinished(p: Post): boolean {
+  if (!p.answerable) return true;
+  const data = p.surface?.data;
+  return !!data && data.app === INTERVIEW_APP && data.status === 'done';
+}
+
+const postKey = (p: Pick<Post, 'hostKey' | 'id'>): string => `${p.hostKey}\u0000${p.id}`;
+
+/**
+ * The question that takes over a column showing a finished post: one that ARRIVED while it was shown
+ * (not in `known`, the questions there were when the column last changed), oldest first, its own project
+ * before another's. A finished interview left on screen while a new one waited only in the Inbox is what
+ * this fixes; a column the user pointed at an old finished post is not yanked to a question that was
+ * already waiting, and a column showing a live question is never switched.
+ */
+export function questionTakingOver(shown: Post | undefined, questions: readonly Post[], known: ReadonlySet<string>): Post | undefined {
+  if (!shown || !postFinished(shown)) return undefined;
+  const fresh = questions
+    .filter((q) => q.answerable && !postFinished(q) && !known.has(postKey(q)) && postKey(q) !== postKey(shown))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return fresh.find((q) => q.windowKey === shown.windowKey) ?? fresh[0];
+}
+
+/** The keys of `questions`, for `questionTakingOver`'s `known`. */
+export function questionKeys(questions: readonly Post[]): Set<string> {
+  return new Set(questions.map(postKey));
 }

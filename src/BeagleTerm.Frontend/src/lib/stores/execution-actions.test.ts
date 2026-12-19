@@ -49,7 +49,9 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
 import { processStore } from './process.svelte';
+import { environmentStore } from './environment.svelte';
 import { notificationStore } from './notifications.svelte';
+import { consolePrompts } from './console-prompts.svelte';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -273,6 +275,40 @@ describe('sm:* execution pipeline handlers', () => {
     // Input, resize and kill route to the command's session manager, not the default one.
     expect(adopt).toHaveBeenCalledWith('term-proc-1', 'sm-1', 'Get-Process');
     adopt.mockRestore();
+  });
+
+  it('sm:terminal records where the command ran, so the terminal has a project to be named by', () => {
+    const executionId = 'exec-term-cwd';
+    wireExecution(executionId);
+    const repo = { state: 'repo' as const, root: '/home/u/work/track', originUrl: 'github.com/acme/track' };
+    environmentStore.setCwd('sm-1', '/home/u/work/track', { repo });
+    emit('sm:terminal', { sessionId: 'sm-1', executionId, processId: 'term-proc-3' });
+    pumpAnimationFrame();
+    expect(getExecution(executionId)!.outputs.find((o) => o.type === 'pty'))
+      .toMatchObject({ cwd: '/home/u/work/track', repo: { root: '/home/u/work/track' } });
+  });
+
+  it('sm:prompt-opened draws the question in place, after the output before it, and closed says how it ended', () => {
+    const executionId = 'exec-prompt';
+    wireExecution(executionId);
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'about to ask', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    const prompt = {
+      promptId: 'prompt-1', sessionId: 'sm-1', executionId, kind: 'fields',
+      fields: [{ name: 'token', label: 'token', secure: true }]
+    };
+    emit('sm:prompt-opened', { sessionId: 'sm-1', executionId, prompt });
+    // The same prompt again (a reload's list, a resend) is drawn once.
+    emit('sm:prompt-opened', { sessionId: 'sm-1', executionId, prompt });
+
+    // Not waiting for a frame: the question is on screen at once, behind what came before it.
+    expect(getExecution(executionId)!.outputs.map((o) => o.type)).toEqual(['text', 'prompt']);
+    expect(consolePrompts.get('prompt-1')?.state).toBe('open');
+
+    emit('sm:prompt-closed', { sessionId: 'sm-1', executionId, promptId: 'prompt-1', outcome: 'answered', display: 'token: [hidden input]' });
+    expect(consolePrompts.get('prompt-1')).toMatchObject({ state: 'closed', display: 'token: [hidden input]' });
   });
 
   it('sm:terminal for a block not mapped yet is held, not applied', () => {
@@ -851,6 +887,30 @@ describe('sm:exec:started handler', () => {
     return { ctx, actions };
   }
 
+  // The user queued a command and scrolled up to read: its start renames the block and restarts its
+  // clock, and the pane must not take that for a command just run (Terminal.svelte, pane-follow.ts).
+  it('a queued command that starts is the same block to the pane following its end', async () => {
+    const { endsWithNewBlock, submitTimes } = await import('$lib/utils/pane-follow');
+    vi.useFakeTimers();
+    try {
+      const { ctx, actions } = setup();
+      const list = () => ctx.processStates.get(processId)!.executions;
+      const before = submitTimes(list());
+      actions.executeOn({ desktopId, processId }, 'Get-Process', true);
+      expect(endsWithNewBlock(before, list())).toBe(true);
+      const queued = submitTimes(list());
+      const { id, startTime } = { ...list()[0] };
+
+      vi.advanceTimersByTime(60_000);
+      emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'server-1', clientExecutionId: id });
+      expect(list()[0].id).toBe('server-1');
+      expect(list()[0].startTime.getTime()).toBeGreaterThan(startTime.getTime());
+      expect(endsWithNewBlock(queued, list())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('measures fe.cmd.started from the keypress, so work before sm:exec is counted', () => {
     // The submit mark used to be taken in submit(), AFTER a pty:resolveCommand round trip had come
     // back — invisible to fe.cmd.*. Routing now rides sm:exec itself; the mark still starts at the
@@ -1119,7 +1179,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     const execId = actions.createPtyExecution('/x htop', {
       command: 'htop',
       args: ['--tree'],
-      host: 'wsl://Ubuntu',
       psSessionId: 'ps-1',
       sessionManagerId: 'sm-1'
     });
@@ -1131,7 +1190,6 @@ describe('createPtyExecution passes sessionManagerId', () => {
     if (ptyOutput.type === 'pty') {
       expect(ptyOutput.command).toBe('htop');
       expect(ptyOutput.args).toEqual(['--tree']);
-      expect(ptyOutput.host).toBe('wsl://Ubuntu');
       expect(ptyOutput.psSessionId).toBe('ps-1');
       expect(ptyOutput.sessionManagerId).toBe('sm-1');
     }
@@ -1198,28 +1256,28 @@ describe('widget panel spawning', () => {
   }
 
   it('spawns a panel bound to the repo the object reports', () => {
-    emitGitStatus('/home/andy/api', 'main');
+    emitGitStatus('/home/jdoe/api', 'main');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);
-    expect(panels[0].target).toEqual({ sessionManagerId: 'sm-1', repoPath: '/home/andy/api' });
+    expect(panels[0].target).toEqual({ sessionManagerId: 'sm-1', repoPath: '/home/jdoe/api' });
     expect(panels[0].data.Branch).toBe('main');
   });
 
   it('spawns a second panel after a cd rather than re-pointing the first', () => {
-    emitGitStatus('/home/andy/api', 'main');
-    emitGitStatus('/home/andy/web', 'dev');
+    emitGitStatus('/home/jdoe/api', 'main');
+    emitGitStatus('/home/jdoe/web', 'dev');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(2);
-    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/andy/api', '/home/andy/web']);
+    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/jdoe/api', '/home/jdoe/web']);
     // The first panel still describes the repository it was spawned from.
     expect(panels[0].data.Branch).toBe('main');
   });
 
   it('refreshes in place when the same repo reports again', () => {
-    emitGitStatus('/home/andy/api', 'main');
-    emitGitStatus('/home/andy/api', 'feature');
+    emitGitStatus('/home/jdoe/api', 'main');
+    emitGitStatus('/home/jdoe/api', 'feature');
 
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);
@@ -1695,6 +1753,83 @@ describe('clearing a transcript clears the daemon history of that process', () =
     expect(ctx.processStates.get('p-back')!.executions).toEqual([]);
     expect(ctx.processStates.get('p-front')!.executions).toHaveLength(1);
     expect(clearRequests().map((r) => r.sessionManagerId)).toEqual(['sm-back']);
+    unsubs.forEach((u) => u());
+  });
+
+  /**
+   * The bug: a claude tile riding the console's manager was found first, so `clear` / `cls` in
+   * the console cleared the tile (and the daemon refused the tile's history clear), leaving every
+   * block on screen with the cls block itself showing a green tick and "no output".
+   */
+  function shareManager(ctx: ReturnType<typeof setup>['ctx'], tileFirst = true) {
+    const desktop = ctx.getDesktops()[0];
+    const tile = { ...proc('p-tile', 'sm-front'), type: 'pty' as const, name: 'claude', command: 'claude' };
+    desktop.processes = tileFirst ? [tile, ...desktop.processes] : [...desktop.processes, tile];
+    const state = createDefaultTabState();
+    state.executions.push({ id: 'exec-p-tile', command: 'claude', sessionId: 'sess-p-tile', startTime: new Date(), outputs: [] });
+    ctx.processStates.set('p-tile', state);
+    ctx.findProcessBySessionManagerId = (id) => {
+      const found = desktop.processes.find((p) => p.sessionManagerId === id);
+      return found ? { desktopId: desktop.id, processId: found.id } : undefined;
+    };
+    return desktop;
+  }
+
+  it('cls clears the console that ran it, not a PTY tile listed first on the same manager', () => {
+    const { ctx, actions, unsubs } = setup();
+    shareManager(ctx);
+    actions.execute('cls');
+    const clsId = ctx.processStates.get('p-front')!.executions.at(-1)!.id;
+
+    emit('terminal:clear', { sessionId: 'sm-front', executionId: clsId });
+    emit('sm:exec:complete', { sessionId: 'sm-front', executionId: clsId, exitCode: 0 });
+
+    // Every block goes, the cls block included, and the tile is untouched.
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    const sent = clearRequests()[0] as unknown as { sessionManagerId: string; ending?: { processId: string } };
+    expect(sent.sessionManagerId).toBe('sm-front');
+    expect(sent.ending?.processId).toBe('p-front');
+    unsubs.forEach((u) => u());
+  });
+
+  it('without an execution id (older backend) a shared manager resolves to the foreground process', () => {
+    const { ctx, unsubs } = setup();
+    shareManager(ctx);
+
+    emit('terminal:clear', { sessionId: 'sm-front' });
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('without an execution id, a shared manager not in front resolves to its shell, not its tile', () => {
+    const { ctx, unsubs } = setup();
+    const desktop = ctx.getDesktops()[0];
+    const tile = { ...proc('p-tile', 'sm-back'), type: 'pty' as const, name: 'claude', command: 'claude' };
+    desktop.processes = [tile, ...desktop.processes];
+    const state = createDefaultTabState();
+    state.executions.push({ id: 'exec-p-tile', command: 'claude', sessionId: 'sess-p-tile', startTime: new Date(), outputs: [] });
+    ctx.processStates.set('p-tile', state);
+
+    emit('terminal:clear', { sessionId: 'sm-back' });
+
+    expect(ctx.processStates.get('p-back')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('clears recovered and ended blocks too — a clear hides everything shown', () => {
+    const { ctx, unsubs } = setup();
+    const execs = ctx.processStates.get('p-front')!.executions;
+    execs.push({ id: 'exec-recovered', command: 'cd proj', sessionId: 'sess-p-front', startTime: new Date(), endTime: new Date(), outputs: [], recovered: true } as never);
+    execs.push({ id: 'exec-ended-pty', command: 'claude', sessionId: 'sess-p-front', startTime: new Date(), endTime: new Date(),
+      outputs: [{ type: 'pty', command: 'claude', args: [], attachSessionId: 'process:gone' }] } as never);
+
+    emit('terminal:clear', { sessionId: 'sm-front' });
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
     unsubs.forEach((u) => u());
   });
 

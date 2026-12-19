@@ -1,95 +1,4 @@
-// Notification, watch rule, and Copilot session types
-
-// Copilot session types (via GitHub Copilot SDK)
-export interface CopilotCreatedPayload {
-  sessionId: string;
-}
-
-export interface CopilotDeltaPayload {
-  sessionId: string;
-  content: string;
-}
-
-export interface CopilotIdlePayload {
-  sessionId: string;
-}
-
-export interface CopilotExitedPayload {
-  sessionId: string;
-}
-
-export interface CopilotClosedPayload {
-  sessionId: string;
-}
-
-export interface CopilotErrorPayload {
-  sessionId: string;
-  error: string;
-}
-
-export interface CopilotToolStartPayload {
-  sessionId: string;
-  toolCallId: string;
-  toolName: string;
-  args: string;
-}
-
-export interface CopilotToolCompletePayload {
-  sessionId: string;
-  toolCallId: string;
-  toolName: string;
-  result: string;
-}
-
-export interface CopilotReasoningPayload {
-  sessionId: string;
-  content: string;
-}
-
-export interface CopilotCompactionStartPayload {
-  sessionId: string;
-}
-
-export interface CopilotCompactionCompletePayload {
-  sessionId: string;
-}
-
-export interface CopilotInputRequestPayload {
-  sessionId: string;
-  question: string;
-}
-
-/**
- * A tool the agent wants to run, held until the user answers it with
- * `copilot:permissionResponse {sessionId, requestId, decision}`. Delivered live, and again in an
- * attach's replay — where it is history: only `copilot:attached.pendingPermissions` says which
- * requests are still waiting.
- */
-export interface CopilotPermissionRequestPayload {
-  sessionId: string;
-  requestId: string;
-  kind: string;
-  toolCallId?: string | null;
-  title: string;
-  detail?: string | null;
-  intention?: string | null;
-}
-
-/** A permission request was decided: `approve` / `deny` / `cancel`, or `released` by the host. */
-export interface CopilotPermissionResolvedPayload {
-  sessionId: string;
-  requestId: string;
-  decision: 'approve' | 'deny' | 'cancel' | 'released';
-}
-
-export interface CopilotModelsPayload {
-  models: { id: string; name: string }[];
-}
-
-export interface CopilotAuthStatusPayload {
-  status: string;
-  isAuthenticated: boolean;
-}
+// Notification and watch rule types
 
 // Notification types
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'error' | 'inputRequired';
@@ -115,6 +24,13 @@ export type NotificationPayload =
  */
 export type NotificationDemand = 'Ambient' | 'Outcome' | 'Decide' | 'Blocked';
 
+/**
+ * What a notification is about, at the widest: the whole window, one host (its session server), one
+ * desktop, one pane, or one project. The presentation follows from it (and from demand and lifetime),
+ * never the other way round: a pane's state is drawn on the pane, a host's question once for the window.
+ */
+export type NotificationScope = 'window' | 'host' | 'desktop' | 'pane' | 'project';
+
 export interface FrontendNotification {
   id: string;
   sourceId: string;
@@ -132,6 +48,17 @@ export interface FrontendNotification {
   groupKey?: string;
   /** How many events this entry stands for, once collapsed. */
   groupCount?: number;
+  /**
+   * One fact, one entry. A notification raised again under the same key REPLACES the earlier entry
+   * (moved to the top, unread again, `repeatCount` raised) instead of adding a second one, and updates
+   * its toast where it stands. Unlike `groupKey` it has no time window: the same fact a minute later is
+   * still the same fact. Set it whenever a condition can be reported more than once.
+   */
+  dedupeKey?: string;
+  /** How many times this fact was raised under its `dedupeKey`. Absent or 1 for once. */
+  repeatCount?: number;
+  /** What it is about, at the widest (`NotificationScope`). */
+  scope?: NotificationScope;
   /**
    * What a coalesced entry stands for, one per thing (a host), oldest first — so a merged
    * "Reconnected to 3 hosts" still lists each one, and a failure among them keeps its own line.

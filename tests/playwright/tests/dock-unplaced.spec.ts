@@ -13,7 +13,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { closeAllSessions, textarea, tabs, addDesktop, showDock } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -58,8 +58,7 @@ async function refreshUnplaced(page: Page): Promise<void> {
 }
 
 async function openDock(page: Page): Promise<void> {
-  if (!(await dock(page).isVisible())) await page.locator('.status-btn.dock-toggle').click();
-  await expect(dock(page)).toBeVisible({ timeout: 5_000 });
+  await showDock(page);
 }
 
 /** The row for a process, once the daemon lists it (a new terminal is given 10s to be recorded first). */
@@ -115,6 +114,14 @@ test.describe('dock: Unplaced terminals', () => {
       const row = await expectListed(page, shown);
       await expect(row).toContainText('pwsh');
       await expectListed(page, ended);
+
+      // ---- its ring is the row's, never a frame around the whole drawer ----------------------
+      const ringBox = await row.locator('.state-ring').boundingBox();
+      const rowBox = await row.boundingBox();
+      const dockBox = await dock(page).boundingBox();
+      expect(ringBox && rowBox && dockBox).toBeTruthy();
+      expect(Math.abs(ringBox!.height - rowBox!.height), 'the ring is not its row\'s').toBeLessThan(2);
+      expect(ringBox!.height, 'the row\'s ring framed the drawer').toBeLessThan(dockBox!.height / 2);
 
       // ---- Show: a live pane on THIS desktop, and out of the section ------------------------
       await row.getByRole('button', { name: 'Show' }).click();

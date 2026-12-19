@@ -36,7 +36,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 }));
 
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...args: unknown[]) => mockShowToast(...args) }
+  notificationStore: { record: () => ({}), showToast: (...args: unknown[]) => mockShowToast(...args) }
 }));
 
 import { sessionStore } from './session.svelte';
@@ -209,5 +209,23 @@ describe('connectProfile', () => {
     expect(mockCreateAndConnect).toHaveBeenCalledWith(
       'd-1', 'ssh', 'workspace://deploy@build:22', 'Build box', { profileId: 'p-1' });
     expect(mockShowToast).not.toHaveBeenCalled();
+  });
+
+  it('a connect into the console answers its URI and opens no tab (the caller adds the machine)', async () => {
+    const pending = sessionStore.connectProfileIntoConsole('p-1');
+    expect(mockSend.mock.calls.findLast(([t]) => t === 'profile:connect')![1]).toMatchObject({ id: 'p-1', into: 'console' });
+    emit('profile:connecting', {
+      correlationId: lastRequestId('profile:connect'),
+      profileId: 'p-1', name: 'Build box', transportKind: 'ssh', host: 'workspace://deploy@build:22', into: 'console'
+    });
+    expect(await pending).toMatchObject({ host: 'workspace://deploy@build:22', name: 'Build box' });
+    expect(mockCreateAndConnect).not.toHaveBeenCalled();
+  });
+
+  it('a refused connect into the console says so and answers null', async () => {
+    const pending = sessionStore.connectProfileIntoConsole('p-1');
+    emit('profile:error', { correlationId: lastRequestId('profile:connect'), error: 'Profile not found' });
+    expect(await pending).toBeNull();
+    expect(mockShowToast).toHaveBeenCalledWith('Connection failed', 'Profile not found', 'error', expect.anything());
   });
 });

@@ -45,6 +45,78 @@ type fleetMachineView struct {
 	Capacity    *fleetCost       `json:"capacity"`
 	UserReserve *fleetCost       `json:"userReserve"`
 	Queues      []fleetQueueView `json:"queues"`
+	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
+	Volumes []fleetVolumeView `json:"volumes"`
+	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
+	Alerts []fleetAlertView `json:"alerts"`
+}
+
+type fleetVolumeView struct {
+	Mount   string `json:"mount"`
+	TotalMb int64  `json:"totalMb"`
+	FreeMb  int64  `json:"freeMb"`
+	Level   string `json:"level"`
+}
+
+type fleetAlertView struct {
+	Kind   string `json:"kind"`
+	Level  string `json:"level"`
+	Reason string `json:"reason"`
+}
+
+// mbText is a size the way the window writes it: MB under a gigabyte, else GB to one place.
+func mbText(mb int64) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%d MB", mb)
+	}
+	return strconv.FormatFloat(float64(mb)/1024, 'f', 1, 64) + " GB"
+}
+
+// worstVolume is the machine's volume that most needs a look: an "error" level first, then a "warning", then the
+// least free. ok is false when the daemon could not read its disk.
+func worstVolume(m fleetMachineView) (fleetVolumeView, bool) {
+	if len(m.Volumes) == 0 {
+		return fleetVolumeView{}, false
+	}
+	rank := func(l string) int {
+		switch l {
+		case "error":
+			return 0
+		case "warning":
+			return 1
+		}
+		return 2
+	}
+	v := m.Volumes[0]
+	for _, x := range m.Volumes[1:] {
+		if rank(x.Level) < rank(v.Level) || (rank(x.Level) == rank(v.Level) && x.FreeMb < v.FreeMb) {
+			v = x
+		}
+	}
+	return v, true
+}
+
+// diskCell is a machine's free disk for a table, with the daemon's level when it is not ok, or "unknown" when the
+// daemon could not read it - never a blank that reads as fine.
+func diskCell(m fleetMachineView) string {
+	v, ok := worstVolume(m)
+	if !ok {
+		return "unknown"
+	}
+	cell := mbText(v.FreeMb) + " free"
+	if v.Level == "warning" || v.Level == "error" {
+		cell += " [" + v.Level + "]"
+	}
+	return cell
+}
+
+// renderMachineAlerts prints the daemon's verdicts on each machine, one line each ("warning runner-a disk: ...").
+func renderMachineAlerts(w io.Writer, machines []fleetMachineView) {
+	for _, m := range machines {
+		for _, a := range m.Alerts {
+			fmt.Fprintf(w, "%s %s %s: %s\n", a.Level, m.Name, a.Kind, a.Reason)
+		}
+	}
 }
 
 type fleetOwnerView struct {
@@ -129,7 +201,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.InventoryProblem != "" {
 		fmt.Fprintf(w, "inventory: %s\n", s.InventoryProblem)
 	}
-	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "QUEUES (booked/budget, waiting)")
+	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
 		for _, q := range m.Queues {
@@ -150,8 +222,9 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		if m.Error != "" && m.State != "ok" {
 			state += " (" + m.Error + ")"
 		}
-		fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %s\n", m.Name, m.Role, state, m.Host, strings.Join(qs, "; "))
+		fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", m.Name, m.Role, state, m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
+	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
 		return
@@ -370,6 +443,39 @@ func (f *fleetCLI) cancel(args []string) int {
 	return 0
 }
 
+// overuseActions are the answers the daemon accepts (FleetOveruse.Actions); it is the judge, this only spares a round trip.
+var overuseActions = []string{"killed", "finishing", "fixed-future", "restarting", "needs-user"}
+
+func (f *fleetCLI) overuse(args []string) int {
+	if len(args) < 2 || args[0] != "reply" || strings.HasPrefix(args[1], "-") {
+		return f.fail("usage: beaglectl fleet overuse reply <incident> --action %s [--note text]", strings.Join(overuseActions, "|"))
+	}
+	incident, rest := args[1], args[2:]
+	action := flagValue(rest, "--action")
+	if !contains(overuseActions, action) {
+		return f.fail("--action must be one of %s", strings.Join(overuseActions, ", "))
+	}
+	p := map[string]any{"incident": incident, "action": action}
+	if note := flagValue(rest, "--note"); note != "" {
+		p["note"] = note
+	}
+	raw, err := f.c.Call("fleet.overuseReply", p)
+	if err != nil {
+		return f.failRPC("overuse reply", err)
+	}
+	var r struct {
+		Stage string `json:"stage"`
+		Open  bool   `json:"open"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	if !r.Open {
+		fmt.Fprintf(f.out, "%s: recorded %s (the incident had already ended)\n", incident, action)
+		return 0
+	}
+	fmt.Fprintf(f.out, "%s: recorded %s (%s)\n", incident, action, r.Stage)
+	return 0
+}
+
 // ---- Claude Code subagent hooks (opt-in: BEAGLE_FLEET_SUBAGENTS=1) -------------------------------
 //
 // PreToolUse on Agent|Task reserves a subagent slot for the terminal the agent runs in, waiting for
@@ -491,6 +597,7 @@ type fleetRunDay struct {
 	Runs            int            `json:"runs"`
 	Kinds           map[string]int `json:"kinds"`
 	Failures        int            `json:"failures"`
+	Cancelled       int            `json:"cancelled"`
 	CPUHours        float64        `json:"cpuHours"`
 	WallHours       float64        `json:"wallHours"`
 	BookedCoreHours float64        `json:"bookedCoreHours"`
@@ -501,6 +608,28 @@ type fleetRunDay struct {
 	CapacityCores   *float64       `json:"capacityCores"`
 	UsedCores       *float64       `json:"usedCores"`
 	Utilisation     *float64       `json:"utilisation"`
+	// Outcomes (the daemon's classification; this only prints it). FleetFaults is nil from a daemon that predates them.
+	Passed               int            `json:"passed"`
+	Verdicts             int            `json:"verdicts"`
+	InfraFailures        int            `json:"infraFailures"`
+	InfraCauses          map[string]int `json:"infraCauses"`
+	CancelledBySystem    int            `json:"cancelledBySystem"`
+	Unknown              int            `json:"unknown"`
+	FleetFaults          *int           `json:"fleetFaults"`
+	InfraFailureRate     *float64       `json:"infraFailureRate"`
+	UnclassifiedRuns     int            `json:"unclassifiedRuns"`
+	UnclassifiedFailures int            `json:"unclassifiedFailures"`
+	BookedOverUsedCores  *float64       `json:"bookedOverUsedCores"`
+	BookedOverPeakMem    *float64       `json:"bookedOverPeakMem"`
+}
+
+// faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
+// daemon that predates them): those are failing tests and fleet faults together, and are printed apart as "+N?".
+func (d fleetRunDay) faults() (int, int) {
+	if d.FleetFaults == nil {
+		return 0, d.Failures
+	}
+	return *d.FleetFaults, d.UnclassifiedFailures
 }
 
 type fleetRunHostStats struct {
@@ -615,15 +744,40 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
 	}
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
-	fmt.Fprintf(w, "  %-10s %5s %4s %8s %8s %8s %8s %6s  %s\n", "DAY", "RUNS", "FAIL", "CPU-H", "BOOKED-H", "P50", "P90", "UTIL", "KINDS")
+	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
+	// the work's result, a success for the fleet.
+	fmt.Fprintf(w, "  %-10s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
+		"CPU-H", "BOOKED-H", "BK/CPU", "BK/MEM", "P50", "P90", "UTIL", "KINDS")
+	unsplit := false
 	row := func(label string, d fleetRunDay) {
-		fmt.Fprintf(w, "  %-10s %5d %4d %8s %8s %8s %8s %6s  %s\n", label, d.Runs, d.Failures,
-			trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
+		faults, old := d.faults()
+		infra := strconv.Itoa(faults)
+		if old > 0 {
+			infra += fmt.Sprintf("+%d?", old)
+			unsplit = true
+		}
+		fmt.Fprintf(w, "  %-10s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", label, d.Runs, infra, statsPct(d.InfraFailureRate),
+			d.Verdicts, d.Cancelled, trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsRatio(d.BookedOverUsedCores),
+			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
 		row(d.Date, d)
 	}
 	row("total", h.Total)
+	if len(h.Total.InfraCauses) > 0 {
+		fmt.Fprintf(w, "  fleet faults by cause: %s\n", statsKinds(h.Total.InfraCauses))
+	}
+	if unsplit {
+		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")
+	}
+}
+
+// statsRatio prints how many times what ran a booking was (2.1x = booked twice what was used).
+func statsRatio(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return trimFloat(*v) + "x"
 }
 
 func statsKinds(k map[string]int) string {

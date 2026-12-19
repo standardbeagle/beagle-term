@@ -37,6 +37,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>A post was answered, pressed or closed: whoever waits on it hears (<c>notice.waitAction</c>).</summary>
     internal Action<Post>? Settled { get; set; }
 
+    /// <summary>
+    /// The question in (owner, thread) is no longer the user's to answer — answered or submitted, pressed, dismissed,
+    /// withdrawn or closed. Said when that is recorded, so the terminal stops waiting on the user at once
+    /// (<c>ManagedProcess.SettleUserWait</c>), not when a long-poll on it happens to return.
+    /// </summary>
+    internal Action<string, string>? QuestionSettled { get; set; }
+
     /// <summary>A post that came from a surface closed: an older window's review archive hears it (<c>surface.archived</c>).</summary>
     internal Action<Post>? SurfacePostClosed { get; set; }
 
@@ -56,6 +63,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         if (!Surfaces.Raise(ownerId, thread, "action", actionId, values, liveOwner: live))
             return (Surfaces.IsOwnerGone(ownerId) || (!live && Surfaces.Get(ownerId, thread) is null) ? Result.OwnerGone : Result.QueueFull, null);
         if (partial) return (Result.Delivered, null);
+        Settle(ownerId, thread);
         Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
             ? rv with { State = SurfaceReview.Submitted } : r.Review);
         Post? post = null;
@@ -74,7 +82,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal void Pressed(Post pressed, string actionId)
     {
         if (pressed.From.ProcessId is { } owner)
+        {
             Surfaces.Raise(owner, pressed.AnswerThread, "action", actionId, null, liveOwner: IsLive(owner));
+            Settle(owner, pressed.AnswerThread);
+        }
         Settled?.Invoke(pressed);
     }
 
@@ -88,6 +99,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var removed = Surfaces.Remove(ownerId, thread, "dismissed");
         var open = Posts.OpenIn(ownerId, thread);
         if (!removed && open is null) return false;
+        Settle(ownerId, thread);
         Surfaces.Raise(ownerId, thread, "dismissed", null, null, liveOwner: IsLive(ownerId));
         if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
             Closed(closed);
@@ -97,6 +109,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>The terminal took back what it asked in <paramref name="thread"/> (closed the surface): its open post closes as withdrawn.</summary>
     internal void Withdrawn(string ownerId, string thread)
     {
+        Settle(ownerId, thread);
         if (Posts.OpenIn(ownerId, thread) is not { } open) return;
         if (Posts.Dismiss([open.Id], null, reason: "withdrawn").Count > 0 && Posts.Get(open.Id) is { } closed) Closed(closed);
     }
@@ -109,6 +122,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         var open = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).Select(p => p.Id).ToArray();
         foreach (var p in Posts.Resolve(open, InboxRule.PosterGoneReason)) Closed(p);
+    }
+
+    /// <summary>The question in (owner, thread) is settled: see <see cref="QuestionSettled"/>.</summary>
+    internal void Settle(string ownerId, string thread)
+    {
+        try { QuestionSettled?.Invoke(ownerId, thread); }
+        catch (Exception ex) { ServerLog.Log($"answer delivery: settled observer failed ({ex.GetType().Name})"); }
     }
 
     private void Closed(Post post)
@@ -139,6 +159,17 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
         return Posts.Add(draft).Post;
+    }
+
+    /// <summary>
+    /// The emitter finished a surface that asked (an interview's closing redraw) while its post was still open — a round
+    /// nobody answered. The post shows the finished surface, then closes as withdrawn: the terminal took the question back.
+    /// </summary>
+    internal void Finished(SurfaceRecord r)
+    {
+        if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is null) return;
+        Refreshed(r);
+        Withdrawn(r.OwnerProcessId, r.Id);
     }
 
     /// <summary>The emitter redrew a surface whose post is open: the post shows what the surface shows now.</summary>

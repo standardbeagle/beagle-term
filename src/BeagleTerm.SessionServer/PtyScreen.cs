@@ -14,7 +14,16 @@ internal sealed record PreviewRun(
     [property: JsonPropertyName("t")] string Text,
     [property: JsonPropertyName("fg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? Fg,
     [property: JsonPropertyName("bg"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? Bg,
-    [property: JsonPropertyName("a"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Attrs);
+    [property: JsonPropertyName("a"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Attrs)
+{
+    /// <summary>
+    /// The run's OSC 8 hyperlink target ("Click here to sign in"), when the program drew one and it is a web
+    /// address (<see cref="PtyScreen.WebHref"/>); absent otherwise. What lets a client that has no emulator (the
+    /// phone's watch) open the link a desktop terminal would.
+    /// </summary>
+    [JsonPropertyName("href"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Href { get; init; }
+}
 
 /// <summary>The visible panel with its geometry, its plain text, and the same rows as styled runs.</summary>
 /// <param name="Foreground">The default foreground the program set with OSC 10, or null.</param>
@@ -294,8 +303,13 @@ internal sealed class PtyScreen
             // cursor is drawn on the last column, as a terminal shows it.
             var col = Math.Clamp(buffer.X, 0, Math.Max(0, text.Cols - 1));
             var row = Math.Clamp(buffer.Y, 0, Math.Max(0, text.Rows - 1));
+            bool[]? wrapped = null;
+            // Row 0 may continue a row in the scrollback; that is still a continuation to the reader.
+            for (var i = 0; i < text.Rows; i++)
+                if (buffer.GetLine(buffer.YBase + i)?.IsWrapped == true) (wrapped ??= new bool[text.Rows])[i] = true;
             return new WatchFrame(text.Cols, text.Rows, text.Lines, runs, row, col,
-                _terminal.CursorVisible, _terminal.IsAlternateBufferActive);
+                _terminal.CursorVisible, _terminal.IsAlternateBufferActive, wrapped,
+                WatchInput.From(_terminal.MouseTrackingMode, _terminal.MouseEncoding, _terminal.ApplicationCursorKeys));
         }
         catch (Exception ex)
         {
@@ -408,6 +422,8 @@ internal sealed class PtyScreen
         var runs = new List<PreviewRun>();
         var sb = new StringBuilder();
         AttributeData? open = null;
+        string? openHref = null;
+        var links = line.HasHyperlinks;
 
         void Flush()
         {
@@ -416,7 +432,7 @@ internal sealed class PtyScreen
                 sb.ToString(),
                 PreviewColor(a.GetFgColorMode(), a.GetFgColor(), isForeground: true),
                 PreviewColor(a.GetBgColorMode(), a.GetBgColor(), isForeground: false),
-                AttrBits(a)));
+                AttrBits(a)) { Href = openHref });
             sb.Clear();
         }
 
@@ -424,15 +440,32 @@ internal sealed class PtyScreen
         {
             var cell = line[col];
             if (cell.Width == 0) continue;
-            if (open is null || !cell.Attributes.Equals(open.Value))
+            var href = links ? WebHref(line.GetHyperlink(col)) : null;
+            if (open is null || !cell.Attributes.Equals(open.Value) || !string.Equals(href, openHref, StringComparison.Ordinal))
             {
                 Flush();
                 open = cell.Attributes;
+                openHref = href;
             }
             sb.Append(cell.Content.Length > 0 ? cell.Content : " ");
         }
         Flush();
         return runs.ToArray();
+    }
+
+    /// <summary>
+    /// An OSC 8 target a reader may be handed: an absolute http(s) address with no live process token in it.
+    /// Anything else (<c>file://</c>, a scheme a browser would run, a malformed or token-bearing address) is
+    /// dropped and the run reads as its plain text — the same rule the desktop's link handler applies
+    /// (<c>isWebUri</c>), decided once here for every client that reads runs.
+    /// </summary>
+    internal static string? WebHref(string? uri)
+    {
+        if (string.IsNullOrEmpty(uri) || uri.Length > 2083) return null;
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed)) return null;
+        if (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps) return null;
+        if (ProcessTokens.AnyLive && ProcessTokens.ContainsLive(uri)) return null;
+        return uri;
     }
 
     /// <summary>Does this cell look different from empty space even when it holds no text?</summary>

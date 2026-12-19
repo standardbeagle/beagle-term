@@ -11,11 +11,21 @@ internal sealed partial class ProcessRpcHandler
 {
     /// <summary>
     /// The terminals a handover moves: live <c>process.*</c> PTYs with a real child. A read-only
-    /// terminal has none, a pipes process (<c>/claude</c>) is a ledger record in this format, and a
+    /// terminal has none, a pipes process (<c>/claude</c>) goes in a list of its own (<see cref="PipeHandoverCandidates"/>), and a
     /// command's own terminal (<see cref="AdoptCommandTerminal"/>) dies with its runspace.
     /// </summary>
     internal IReadOnlyList<ManagedProcess> HandoverCandidates() =>
         LiveProcesses().Where(p => p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)).ToList();
+
+    /// <summary>
+    /// The pipes processes (<c>process.spawn {usePty: false}</c>, <c>/claude</c>) a handover moves: those whose child
+    /// the PTY host runs (<see cref="PtyHost.PtyHostClient.SpawnStdioAsync"/>), so the successor attaches from where this
+    /// daemon stopped reading, exactly as for a host terminal. One this daemon spawned itself (no host, or a host
+    /// without the feature) stays a ledger record and restarts with <c>--resume</c>; none of them refuses the upgrade.
+    /// </summary>
+    internal IReadOnlyList<ManagedProcess> PipeHandoverCandidates() =>
+        LiveProcesses().Where(p => !p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)
+            && p.Connection is PtyHost.HostPtyConnection { Client.IsClosed: false }).ToList();
 
     /// <summary>The donor's description of one terminal; its master and pidfd go at the given indexes.</summary>
     internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen, HostTerminal? host = null)
@@ -46,6 +56,9 @@ internal sealed partial class ProcessRpcHandler
             PaneWindow = pane?.Window,
             PaneTitle = pane?.Title,
             PaneCwd = pane?.Cwd,
+            ReportedCwd = managed.ReportedCwd?.Path,
+            ReportedCwdHost = managed.ReportedCwd?.Host,
+            GivenName = managed.GivenName,
             Tags = _tags.TryGetValue(id, out var tags) ? tags.ToList() : null,
             ReportTo = reportTo.Parent,
             ReportToCommand = reportTo.Command,
@@ -59,6 +72,9 @@ internal sealed partial class ProcessRpcHandler
             UnderJobParent = managed.UnderJobParent,
             ExitCode = managed.CollectedExitCode,
             Host = host,
+            AgentSlot = Allocations?.AgentSlotFor(id),
+            Program = managed.DescribeProgramState(),
+            Activity = managed.DescribeActivity(),
         };
     }
 
@@ -71,6 +87,9 @@ internal sealed partial class ProcessRpcHandler
     internal void ForgetHandedOver(ManagedProcess managed)
     {
         var id = managed.Id;
+        // A slot not handed to the successor in place (HandSlotsToAsync) goes back now: the adopter books it again
+        // once this daemon has gone, never beside it.
+        Allocations?.ReleaseHandedOver([id]);
         managed.ReleaseForHandover();
         _processIndex.TryRemove(id, out _);
         _processOwners.TryRemove(id, out _);
@@ -94,11 +113,20 @@ internal sealed partial class ProcessRpcHandler
         if (handed.PaneNumber is { } number)
             _panes.Restore(id, new PaneRegistry.Pane(number, handed.PaneWindow ?? number, handed.PaneTitle, handed.PaneCwd));
         SetInitialTags(id, handed.Tags);
+        managed.GivenName = handed.GivenName;
+        managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");
         if (handed.ProvenParent is { } parent) _provenParent[id] = parent;
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         _processIndex[id] = managed;
         WireIndexed(managed);
+        // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon
+        // left (read back paused, as after a restart) drains again — this chat had no restart.
+        if (IsClaudeChat(managed))
+        {
+            WireChatQueue(managed, midStream: true);
+            _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
+        }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");

@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, statusMenu } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -92,7 +92,8 @@ test('the plugins panel ends an unanswered load in an error, and Retry recovers 
   await dropOutbound(page, ['plugins:list', 'plugins:refresh']);
   await scaleSilence(page);
   try {
-    await page.locator('.status-bar').getByRole('button', { name: 'PLG' }).click();
+    // The status bar's ⋯ menu opens the plugins panel (the bare PLG button went with the slim bar).
+    await statusMenu(page, 'plugins');
     const panel = page.locator('.plugins-panel');
     await expect(panel).toBeVisible({ timeout: 5_000 });
     await expect(panel).toContainText('Loading plugins');
@@ -181,9 +182,8 @@ test('background output ends an unanswered load in an error, and Refresh recover
   }, command);
   expect(refused, 'the backend did not create the background record').toBeNull();
   const card = page.locator('.process-card', { hasText: command });
-  // Opened the way a user does: the status bar's DOCK toggle (it may already be open).
-  const toggle = page.locator('.status-btn.dock-toggle');
-  if (!(await toggle.evaluate((el) => el.classList.contains('active')))) await toggle.click();
+  // Opened the way a user does: the status bar's ⋯ > Show the dock (it may already be open).
+  await showDock(page);
   await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
 
   await dropOutbound(page, ['getBackgroundOutput']);
@@ -209,7 +209,8 @@ test('a file tree whose listing gets no answer says so, and Retry lists it', asy
   await page.reload();
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   const tree = page.locator('.filetree');
-  const toggle = page.locator('.status-bar').getByRole('button', { name: 'Toggle file tree' });
+  // The status bar's ⋯ menu shows and hides the file tree.
+  const toggle = { click: () => statusMenu(page, 'filetree') };
   await dropOutbound(page, ['filetree:list']);
   await scaleSilence(page);
   try {
@@ -263,7 +264,7 @@ test('a git commit that gets no answer gives the commit form back', async ({ loc
  * Makes sure this worker page's session is registered with the GUI backend, as restore registers
  * it (createSession). The page outlives earlier specs, whose closeAllSessions (a test-only message)
  * clears the GUI's registry while the daemon keeps the page's manager — so anything resolved by
- * that id (background records, `/ai`'s bridge to the daemon, `copilot:list`) is refused or falls
+ * that id (background records, the bridge to the daemon) is refused or falls
  * back to the GUI. A command first rebinds the page if its manager is gone.
  */
 async function registerPageSession(page: Page): Promise<void> {
@@ -282,29 +283,6 @@ async function registerPageSession(page: Page): Promise<void> {
       socket.addEventListener('message', onCreated);
       socket.send(JSON.stringify({ type: 'createSession', payload: { name: 'PowerShell', processId: fg?.id, sessionManagerId: fg?.sessionManagerId } }));
       setTimeout(() => { socket.removeEventListener('message', onCreated); done(); }, 5_000);
-    });
-  });
-}
-
-/** Copilot sessions the daemon holds live (not exited), by id — through the app's own socket. */async function liveCopilotSessions(page: Page): Promise<string[]> {
-  return page.evaluate(async () => {
-    const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    const smId = (ds as { desktopStore: { activeForegroundProcess?: { sessionManagerId?: string } } })
-      .desktopStore.activeForegroundProcess?.sessionManagerId;
-    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
-    const correlationId = crypto.randomUUID();
-    return new Promise<string[]>((resolve, reject) => {
-      const onMessage = (e: MessageEvent) => {
-        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { correlationId?: string; error?: string; sessions?: Array<{ sessionId: string; exited?: boolean }> } };
-        if (msg.payload?.correlationId !== correlationId) return;
-        if (msg.type === 'copilot:error') { socket.removeEventListener('message', onMessage); reject(new Error(`copilot:list refused: ${msg.payload.error}`)); return; }
-        if (msg.type !== 'copilot:sessions') return;
-        socket.removeEventListener('message', onMessage);
-        resolve((msg.payload.sessions ?? []).filter((s) => !s.exited).map((s) => s.sessionId).sort());
-      };
-      socket.addEventListener('message', onMessage);
-      socket.send(JSON.stringify({ type: 'copilot:list', payload: { correlationId, sessionManagerId: smId } }));
-      setTimeout(() => reject(new Error('copilot:list got no answer')), 10_000);
     });
   });
 }
@@ -423,66 +401,19 @@ test('the backend expiring a replace-server question takes the dialog down and s
     // into a request nobody is waiting for.
     await deliverInbound(page, { type: 'auth:confirm-expired', payload: { requestId, connectionKey: 'testuser@e2e-replace:22' } });
     await expect(dialog, 'an expired question stayed on screen').toHaveCount(0, { timeout: 5_000 });
-    // (Shown as a toast and kept in the notification list — either says it.)
-    await expect(page.locator('text=Session server left running >> visible=true').first()).toBeVisible({ timeout: 5_000 });
+    // The Inbox's History says it — only the history: the header line already offers Replace for a
+    // host left on an older server, so there is no toast (auth-prompts.svelte.ts).
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Inbox/ }).click();
+    const history = page.getByTestId('inbox-history');
+    await expect(history).toBeVisible({ timeout: 5_000 });
+    const fold = history.locator('#inbox-sec-history');
+    if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
+    await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
+      .toBeVisible({ timeout: 5_000 });
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
   } finally {
     await dropOutbound(page, []);
   }
-});
-
-test('/ai Stop ends an answer whose agent never finishes, and its session is gone', async ({ localPage: page }) => {
-  test.setTimeout(120_000);
-  await registerPageSession(page);
-  const baseline = await liveCopilotSessions(page);
-  // "[hang]": the mock agent answers and never finishes its turn.
-  await textarea(page).fill('/explain [hang] e2e-ai-stop');
-  await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
-  await expect(block, 'the /ai answer never streamed').toContainText('Echo:', { timeout: 60_000 });
-  await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
-
-  await block.getByTestId('execution-stop').click();
-  await expect(block).toContainText('[Stopped]', { timeout: 10_000 });
-  // Stop closes the agent's session on the daemon, not just the block.
-  await expect.poll(() => liveCopilotSessions(page), { timeout: 20_000, message: 'Stop left the agent session running' })
-    .toEqual(baseline);
-});
-
-test('a page reloaded mid-answer leaves no /ai session behind', async ({ localPage: page }) => {
-  test.setTimeout(150_000);
-  await registerPageSession(page);
-  const baseline = await liveCopilotSessions(page);
-  // "[slow]": the turn ends 8s after it starts — after this page has gone.
-  await textarea(page).fill('/explain [slow] e2e-ai-reload');
-  await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
-  await expect(block).toContainText('Echo:', { timeout: 60_000 });
-
-  // The reload drops the only reader. The GUI's bridge to the daemon survives it, so the daemon
-  // never sees a disconnect; the one-shot used to run on, unseen, until the daemon restarted.
-  await page.reload();
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-  await expect.poll(() => liveCopilotSessions(page), { timeout: 45_000, message: 'the interrupted one-shot was left running' })
-    .toEqual(baseline);
-});
-
-test('an abandoned /ai answer whose agent never finishes is ended by its lifetime cap', async ({ localPage: page }) => {
-  test.setTimeout(150_000);
-  await registerPageSession(page);
-  const baseline = await liveCopilotSessions(page);
-  // "[hang]": the agent never finishes its turn, so no idle ever ends the one-shot — and the
-  // reload takes away the page that would have pressed Stop. Only the cap is left (20s in the
-  // E2E backend, BEAGLE_COPILOT_ONESHOT_MAX_SECONDS; 15 min otherwise).
-  await textarea(page).fill('/explain [hang] e2e-ai-cap');
-  await textarea(page).press('Enter');
-  const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
-  await expect(block).toContainText('Echo:', { timeout: 60_000 });
-  await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
-
-  await page.reload();
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-  await expect.poll(() => liveCopilotSessions(page), { timeout: 60_000, message: 'a hung, abandoned one-shot was never ended' })
-    .toEqual(baseline);
 });
 
 

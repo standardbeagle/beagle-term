@@ -14,6 +14,8 @@
  * the call that used it. A remote host's consent card is never answered from the phone (`remote-host`).
  */
 
+import { holdUpdates } from './update-holds';
+
 /** What the page needs of the browser: a seam, so vitest runs it without one. */
 export interface ApprovalsEnv {
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -55,7 +57,7 @@ export const APPROVAL_WORDS: Record<ApprovalState, string> = {
 
 /** The web host's refusals, in words the card shows. */
 const ANSWER_WORDS: Record<string, string> = {
-  forbidden: 'Approving from this phone is off. Turn it on in Settings › Remote access on your computer.',
+  forbidden: 'This phone may not do that. Turn it on in Settings › Remote access on your computer.',
   'remote-host': 'Answer this one on that computer.',
   'not-registered': 'Set up Face ID first (bottom of the inbox).',
   'not-consent': 'This card is answered on your computer.',
@@ -64,6 +66,8 @@ const ANSWER_WORDS: Record<string, string> = {
   'no-user-verification': 'Face ID or your fingerprint is needed, not only a tap.',
   'sign-count': 'This phone’s key looks copied. Set up Face ID again.',
   gone: 'This card is no longer open.',
+  answered: 'Already answered elsewhere.',
+  invalid: 'That answer does not fit the question.',
   unavailable: 'Your computer did not take the answer. Try again.',
   'rate-limited': 'Too many tries. Wait a minute.',
   'no-session': 'Signed out. Reload the page.'
@@ -129,6 +133,18 @@ export interface Approvals {
    * WebAuthn sheet that is not). Resolves to an error in words, or null when the computer took the answer.
    */
   answer(card: ConsentRef, allow: boolean): Promise<string | null>;
+  /**
+   * Answers one console prompt whose answer is a secret (a masked field, `Get-Credential`), with a fresh assertion
+   * bound to that prompt; needs the Full terminal scope. Must be called straight from the tap. Resolves to an error in
+   * words, or null when the computer took the answer.
+   */
+  answerPrompt(ref: PromptRef, answer: { values: Record<string, string> } | { choices: number[] }): Promise<string | null>;
+}
+
+/** A console prompt as the phone answers it: its id, and the host's route id (null for this computer). */
+export interface PromptRef {
+  promptId: string;
+  via: string | null;
 }
 
 export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Approvals {
@@ -141,7 +157,7 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
     }
   }
 
-  return {
+  const approvals: Approvals = {
     async status() {
       const r = await api(env, '/api/webauthn');
       const registered = r.ok && r.body.registered === true;
@@ -200,42 +216,69 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
 
     async answer(card, allow) {
       if (card.via) return answerWords('remote-host');
-      if (!env.credentials) return APPROVAL_WORDS.unsupported;
       const decision = allow ? 'allow' : 'deny';
       const ask = { ownerProcessId: card.ownerProcessId, id: card.id, decision };
-      const challenge = await api(env, '/api/consent/challenge', ask);
-      if (!challenge.ok) return answerWords(errorOf(challenge));
-      const c = challenge.body as {
-        challenge: string;
-        rpId: string;
-        allowCredentials: Array<{ type: 'public-key'; id: string }>;
-        timeout: number;
-      };
-      let credential: Credential | null;
-      try {
-        credential = await env.credentials.get({
-          publicKey: {
-            challenge: fromB64url(c.challenge),
-            rpId: c.rpId,
-            allowCredentials: c.allowCredentials.map((x) => ({ type: x.type, id: fromB64url(x.id) })),
-            userVerification: 'required',
-            timeout: c.timeout
-          }
-        });
-      } catch (e) {
-        return credentialError(e);
-      }
-      const pk = credential as PublicKeyCredential | null;
-      const response = pk?.response as AuthenticatorAssertionResponse | undefined;
-      if (!pk || !response?.signature) return 'Face ID / fingerprint did not work. Try again.';
-      const done = await api(env, '/api/consent/answer', {
-        ...ask,
-        credentialId: b64url(pk.rawId),
-        clientDataJSON: b64url(response.clientDataJSON),
-        authenticatorData: b64url(response.authenticatorData),
-        signature: b64url(response.signature)
+      return verified('/api/consent/challenge', ask, '/api/consent/answer', ask);
+    },
+
+    async answerPrompt(ref, answer) {
+      if (ref.via) return answerWords('remote-host');
+      const ask = { promptId: ref.promptId };
+      // The secret rides only in the last request, beside the assertion that lets it through; nothing here keeps it.
+      return verified('/api/prompt/challenge', ask, '/api/prompt/answer', { ...ask, ...answer });
+    }
+  };
+
+  /** A challenge for `ask`, one Face ID / fingerprint assertion over it, and `body` sent with the assertion. */
+  async function verified(challengePath: string, ask: Record<string, unknown>, answerPath: string,
+    body: Record<string, unknown>): Promise<string | null> {
+    if (!env.credentials) return APPROVAL_WORDS.unsupported;
+    const challenge = await api(env, challengePath, ask);
+    if (!challenge.ok) return answerWords(errorOf(challenge));
+    const c = challenge.body as {
+      challenge: string;
+      rpId: string;
+      allowCredentials: Array<{ type: 'public-key'; id: string }>;
+      timeout: number;
+    };
+    let credential: Credential | null;
+    try {
+      credential = await env.credentials.get({
+        publicKey: {
+          challenge: fromB64url(c.challenge),
+          rpId: c.rpId,
+          allowCredentials: c.allowCredentials.map((x) => ({ type: x.type, id: fromB64url(x.id) })),
+          userVerification: 'required',
+          timeout: c.timeout
+        }
       });
-      return done.ok ? null : answerWords(errorOf(done));
+    } catch (e) {
+      return credentialError(e);
+    }
+    const pk = credential as PublicKeyCredential | null;
+    const response = pk?.response as AuthenticatorAssertionResponse | undefined;
+    if (!pk || !response?.signature) return 'Face ID / fingerprint did not work. Try again.';
+    const done = await api(env, answerPath, {
+      ...body,
+      credentialId: b64url(pk.rawId),
+      clientDataJSON: b64url(response.clientDataJSON),
+      authenticatorData: b64url(response.authenticatorData),
+      signature: b64url(response.signature)
+    });
+    return done.ok ? null : answerWords(errorOf(done));
+  }
+
+  // A Face ID / fingerprint sheet in flight holds an automatic update off (`app-update.ts`).
+  return { ...approvals, register: held(approvals.register), answer: held(approvals.answer), answerPrompt: held(approvals.answerPrompt) };
+}
+
+function held<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args) => {
+    const release = holdUpdates();
+    try {
+      return await fn(...args);
+    } finally {
+      release();
     }
   };
 }

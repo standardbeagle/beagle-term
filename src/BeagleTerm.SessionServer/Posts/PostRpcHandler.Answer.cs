@@ -28,10 +28,11 @@ internal sealed partial class PostRpcHandler
     internal Func<string, string, string, CancellationToken, Task<bool>>? MailReply { get; set; }
 
     /// <summary>
-    /// The terminal begins waiting on the user (needs-input): (process id, what it waits for) → the call that ends the
-    /// wait, with whether it was answered. Null when the process is not live.
+    /// The terminal begins waiting on the user (needs-input): (process id, the question's answer thread, what it waits
+    /// for) → the call that ends the wait, with whether it was answered. Null when the process is not live. An answer,
+    /// press, dismissal or withdrawal settles the thread's waits first (<see cref="AnswerDelivery.QuestionSettled"/>).
     /// </summary>
-    internal Func<string, string, Action<bool>?>? WaitOnUser { get; set; }
+    internal Func<string, string, string, Action<bool>?>? WaitOnUser { get; set; }
 
     /// <summary>One answer at a time: two windows answering the same post must deliver it once.</summary>
     private readonly SemaphoreSlim _answering = new(1, 1);
@@ -79,14 +80,9 @@ internal sealed partial class PostRpcHandler
                 await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
                 return;
             }
-            if (post.Answer is not null)
+            if (Closed(post, SeenOf(request)) is { } closed)
             {
-                await RefuseAsync(client, request, "This has already been answered", new { reason = "answered" }, ct);
-                return;
-            }
-            if (!PostAsks.TakesAnswer(post))
-            {
-                await RefuseAsync(client, request, "This does not take an answer", new { reason = "not-a-question" }, ct);
+                await RefuseAsync(client, request, closed.Message, closed.Data, ct);
                 return;
             }
             if (post.From.ProcessId is not { } poster || (post.Surface is null && DescribeProcess(poster) is null))
@@ -141,6 +137,11 @@ internal sealed partial class PostRpcHandler
             }
             else
             {
+                // A reply to a notice that asked with no question travels the options' path — queued as action
+                // `answer` under the post's thread, recorded, and handed to a `notice.waitAction` — and is ALSO put
+                // in the poster's mailbox, because a poster that asked in plain words is often not waiting on the
+                // notice and reads its mailbox instead. The mailbox must take it: an answer the poster may never
+                // hear is refused before anything is recorded.
                 via = "mailbox";
                 var (_, clean, invalid) = PostAsks.Check(post, choices, text);
                 if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
@@ -153,12 +154,15 @@ internal sealed partial class PostRpcHandler
                         new { reason = "undelivered" }, ct);
                     return;
                 }
-                answered = Store.RecordAnswer(post.Id, new PostAnswer(null, [], clean, null, via, DateTime.UtcNow));
-                if (answered is not null)
+                var answer = new PostAnswer("answer", [], clean, null, via, DateTime.UtcNow);
+                var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
+                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer);
+                // The mailbox has it already: a full event queue must not lose the record of what the user said.
+                answered = result == AnswerDelivery.Result.Delivered ? recorded : Store.RecordAnswer(post.Id, answer);
+                if (result != AnswerDelivery.Result.Delivered && answered is not null)
                 {
+                    Delivery.Settle(poster, post.AnswerThread);
                     Wake(answered);
-                    try { Delivery.Answered?.Invoke(poster); }
-                    catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
                 }
             }
         }
@@ -169,6 +173,41 @@ internal sealed partial class PostRpcHandler
         ServerLog.Log($"post.answer: {asked.Id} answered via {via}");
         var reply = answered is null ? null : Store.Wire(answered, withHtml: false);
         await client.ReplyAsync(request, new { delivered = true, via, notice = reply, post = reply, archiveId = answered?.Id }, ct);
+    }
+
+    /// <summary>The <c>updatedAt</c> of the copy the user answered (<c>seen</c>), when the client sent it.</summary>
+    private static DateTime? SeenOf(JsonRpcRequest request) =>
+        request.GetStringParam("seen") is { Length: > 0 and <= 40 } s
+        && DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
+            ? at.ToUniversalTime() : null;
+
+    /// <summary>
+    /// Why a post no longer takes this answer, in words a client shows as the post's state rather than as an error —
+    /// or null when it does. First answer wins: a second (from another window, the phone, a double tap) is told where
+    /// the first was given (<see cref="PostResolved.On"/>). <paramref name="seen"/> is the version the user answered:
+    /// a post re-posted in place since (same key, new question) is <c>superseded</c>, never answered blind.
+    /// </summary>
+    internal static (string Message, object Data)? Closed(Post post, DateTime? seen = null)
+    {
+        var on = post.Resolved?.On;
+        if (post.Answer is not null)
+            return ($"Already answered {ClientKinds.Where(on)}", new { reason = "answered", on });
+        if (post.State == Post.Withdrawn)
+            return ("The agent took this question back", new { reason = "withdrawn", on = (string?)null });
+        if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
+            return ($"Already dismissed {ClientKinds.Where(on)}", new { reason = "dismissed", on });
+        if (post.Resolved is { } r && post.Asks)
+            return r.Reason switch
+            {
+                InboxRule.Answered => ($"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", new { reason = "answered", on }),
+                InboxRule.PosterGoneReason => ("The terminal that asked has ended, so nobody can hear the answer", new { reason = "poster-gone", on = (string?)null }),
+                _ => ("This no longer takes an answer", new { reason = "expired", on = (string?)null }),
+            };
+        if (!PostAsks.TakesAnswer(post))
+            return ("This does not take an answer", new { reason = "not-a-question", on = (string?)null });
+        if (seen is { } s && post.UpdatedAt.ToUniversalTime() > s.AddMilliseconds(1))
+            return ("This question changed since you saw it. Read it again before answering", new { reason = "superseded", on = (string?)null });
+        return null;
     }
 
     private static async Task<bool> DeliveredAsync(ServerClient client, JsonRpcRequest request, AnswerDelivery.Result result, CancellationToken ct)

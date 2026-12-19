@@ -1,0 +1,59 @@
+// The Inbox's "To review" row against a second turn ending (ActivityPublisher.Settle, process.settleOutcome,
+// InboxFollow). An agent's ended turn is kept by the daemon until the user reads it; reading it in any window — the
+// desktop's Inbox, the phone's, or a look that dwells on the terminal (InboxFollow) — settles it for every window.
+// The read is decided where the user is and lands later: a window shows outcome A, the user reads it, and the settle
+// travels; meanwhile the agent finishes another turn, outcome B, which nobody has seen. The settle names the outcome
+// it read (`at`), and the daemon clears only that one: B stays in every Inbox. Before, it named only the terminal and
+// cleared whatever was there — B, unseen, in every window at once. The same check-then-clear ran inside the daemon,
+// in InboxFollow (OutcomeOf, then SettleOutcome).
+//
+// One agent terminal, fixture: no outcome. Outcome `o`: A when a turn ends, B when the next one ends after it. Read
+// `r`: the user reads A in a window (Seen), and the settle lands (Landed). Observed through process.listActivity's
+// outcome: none, the first turn's, or the second's.
+//
+// Safety: an outcome nobody saw is never cleared (`unseen-is-never-cleared`).
+// The unprotected variant (unprotected/outcome-settle-race.kdl) clears whatever outcome is there: statewalk check
+// finds firstEnds, read, secondEnds, settleLands.
+model "outcome-settle-race"
+fixture "agent-turns"
+
+actor "daemon" role="daemon"
+
+machine "Outcome" {
+    state "None" initial=#true observe-as="None" observe="process.listActivity outcome is null"
+    state "A" observe="outcome is the first turn's (said 'first')"
+    state "ClearedA" terminal=#true observe-as="None" observe="outcome is null: the first turn's was read"
+    state "B" terminal=#true observe="outcome is the second turn's (said 'second')"
+    state "ClearedB" terminal=#true observe-as="None" observe="outcome is null although the second turn's was never shown"
+    instance "o"
+
+    action "firstEnds" environment=#true description="a turn of more than MinTurn ends: its outcome is kept" {
+        move from="None" to="A"
+        roles "daemon"
+    }
+    action "secondEnds" environment=#true description="another turn starts and ends: its outcome supersedes the first's" {
+        move from="A" to="B"
+        move from="ClearedA" to="B"
+        roles "daemon"
+    }
+}
+
+machine "Read" {
+    state "Idle" initial=#true terminal=#true observe="(no read)"
+    state "Seen" observe="(a window showed A and the user read it; the settle is on its way)"
+    state "Landed" terminal=#true observe="(process.settleOutcome {processId, at: A's} has been answered)"
+    instance "r"
+
+    action "read" environment=#true description="the user reads outcome A in a window" {
+        move from="Idle" to="Seen"
+        roles "daemon"
+        requires "o is A" bound=#true
+    }
+    action "settleLands" environment=#true description="process.settleOutcome {at: A's} lands: it clears A, and only A" {
+        move from="Seen" to="Landed"
+        roles "daemon"
+        effect instance="o" from="A" to="ClearedA"
+    }
+}
+
+invariant "unseen-is-never-cleared" "not (o is ClearedB)"

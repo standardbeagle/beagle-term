@@ -6,6 +6,11 @@ import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
 import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
 import { isClipboardPolicy, type ClipboardPolicy } from '$lib/utils/osc52';
+import { autoContinueSetting } from '$lib/stores/auto-continue.svelte';
+import { acpPermissionDefault, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
+import {
+  DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, normalizeTileTitleTemplate
+} from '$lib/utils/tile-title';
 import {
   DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
@@ -46,6 +51,22 @@ export function parseResumeRules(value: string | null): ResumeRule[] {
  */
 export type PsbashrcMode = 'none' | 'home' | 'path';
 
+/**
+ * Which renderer Claude Code starts on in a terminal (the daemon applies it:
+ * ClaudeRendererEnvironment):
+ * - `fullscreen` (default): the alternate-screen renderer, which a reattach repaints exactly;
+ * - `classic`: the main-screen renderer, history in the terminal's scrollback;
+ * - `off`: set nothing, Claude Code decides from its own `tui` setting.
+ * A `CLAUDE_CODE_NO_FLICKER` / `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` or `BEAGLE_CLAUDE_TUI` in the
+ * terminal's environment wins over this. Sent on `sm:connect`, so it reaches terminals opened after
+ * the session next connects (a new desktop or a reload).
+ */
+export type ClaudeTui = 'fullscreen' | 'classic' | 'off';
+
+export function isClaudeTui(value: string | null | undefined): value is ClaudeTui {
+  return value === 'fullscreen' || value === 'classic' || value === 'off';
+}
+
 const KEY_APPEARANCE = 'settings.appearance.mode';
 const KEY_UI_FAMILY = 'settings.font.uiFamily';
 const KEY_MONO_FAMILY = 'settings.font.monoFamily';
@@ -79,16 +100,35 @@ const KEY_CLIPBOARD_READ = 'settings.clipboard.read';
 const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
+/** Read by the GUI backend too (SmConnectHandler.ClaudeTuiKey). */
+const KEY_CLAUDE_TUI = 'settings.claude.tui';
+
+/** Continue a chat or terminal an upgrade cut off mid-turn once it is back ('0' off; on by default). See auto-continue.svelte.ts. */
+const KEY_AUTO_CONTINUE = 'settings.agents.autoContinue';
+
+/** The permission level a new /acp chat starts at when nothing more specific applies. See acp-permission.svelte.ts. */
+const KEY_ACP_PERMISSION = 'settings.agents.acpPermission';
+
+/**
+ * Tile header title templates (tile-title.ts): one for a terminal's own header (an xterm block, a terminal tile), one
+ * for a console pane's header (the CLI wrapper). Empty or missing means the default.
+ */
+const KEY_TILE_TITLE_TERMINAL = 'settings.tileTitle.terminal';
+const KEY_TILE_TITLE_SHELL = 'settings.tileTitle.shell';
+
+/** Which header a title template is for. */
+export type TileTitleKind = 'terminal' | 'shell';
 
 /** User resume rules (JSON array of {@link ResumeRule}); layered over the built-ins. */
 const KEY_RESUME_RULES = 'settings.resume.rules';
 
 const ALL_KEYS = [
-  KEY_RESUME_RULES,
+  KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
-  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
+  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
-  KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT
+  KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
+  KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
 ] as const;
 
 function createSettingsStore() {
@@ -107,7 +147,10 @@ function createSettingsStore() {
   let typography = $state<Typography>({ ...DEFAULT_TYPOGRAPHY });
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
+  let claudeTui = $state<ClaudeTui>('fullscreen');
   let resumeRules = $state<ResumeRule[]>([]);
+  let tileTitleTerminal = $state(DEFAULT_TERMINAL_TITLE);
+  let tileTitleShell = $state(DEFAULT_SHELL_TITLE);
 
   let initialized = false;
   let loaded = $state(false);
@@ -131,6 +174,18 @@ function createSettingsStore() {
       case KEY_RESUME_RULES:
         resumeRules = parseResumeRules(value);
         break;
+      case KEY_TILE_TITLE_TERMINAL:
+        tileTitleTerminal = normalizeTileTitleTemplate(value, DEFAULT_TERMINAL_TITLE);
+        break;
+      case KEY_TILE_TITLE_SHELL:
+        tileTitleShell = normalizeTileTitleTemplate(value, DEFAULT_SHELL_TITLE);
+        break;
+      case KEY_AUTO_CONTINUE:
+        autoContinueSetting.apply(value !== '0');
+        break;
+      case KEY_ACP_PERMISSION:
+        acpPermissionDefault.apply(parseAcpPermission(value) ?? 'ask');
+        break;
       case KEY_DEBUG_DIAGNOSTICS:
         debugDiagnostics = value === '1';
         break;
@@ -151,6 +206,9 @@ function createSettingsStore() {
         break;
       case KEY_PSBASHRC_PATH:
         if (value != null) psbashrcPath = value;
+        break;
+      case KEY_CLAUDE_TUI:
+        if (isClaudeTui(value)) claudeTui = value;
         break;
       case KEY_APPEARANCE:
         if (value) { appearanceMode = value; themeStore.setMode(value); }
@@ -185,12 +243,29 @@ function createSettingsStore() {
     get inputPosition() { return inputPosition; },
     get debugDiagnostics() { return debugDiagnostics; },
     get attentionSound() { return attentionSound; },
+    get agentAutoContinue() { return autoContinueSetting.enabled; },
+    get acpPermissionDefault(): AcpPermissionLevel { return acpPermissionDefault.level; },
     get clipboardWrite() { return clipboardWrite; },
     get clipboardRead() { return clipboardRead; },
     get appearanceMode() { return appearanceMode; },
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
     get psbashrcPath() { return psbashrcPath; },
+    get claudeTui() { return claudeTui; },
+    /** A terminal's own header title (an xterm block, a terminal tile): `{project} {branch} {host}` by default. */
+    get tileTitleTerminal() { return tileTitleTerminal; },
+    /** A console pane's header title (the CLI wrapper): `{name} {host}` by default. */
+    get tileTitleShell() { return tileTitleShell; },
+    /** Set a header's title template; empty restores the default. */
+    setTileTitle(kind: TileTitleKind, value: string) {
+      if (kind === 'terminal') {
+        tileTitleTerminal = normalizeTileTitleTemplate(value, DEFAULT_TERMINAL_TITLE);
+        persist(KEY_TILE_TITLE_TERMINAL, tileTitleTerminal);
+      } else {
+        tileTitleShell = normalizeTileTitleTemplate(value, DEFAULT_SHELL_TITLE);
+        persist(KEY_TILE_TITLE_SHELL, tileTitleShell);
+      }
+    },
     /** The user's own resume rules (the built-ins are not in this list). */
     get resumeRules() { return resumeRules; },
     /** Built-ins with the user's rules layered on top: what a restart actually consults. */
@@ -244,6 +319,16 @@ function createSettingsStore() {
       persist(KEY_DEBUG_DIAGNOSTICS, value ? '1' : '0');
     },
 
+    setAgentAutoContinue(value: boolean) {
+      autoContinueSetting.apply(value);
+      persist(KEY_AUTO_CONTINUE, value ? '1' : '0');
+    },
+
+    setAcpPermissionDefault(value: AcpPermissionLevel) {
+      acpPermissionDefault.apply(value);
+      persist(KEY_ACP_PERMISSION, value);
+    },
+
     setAttentionSound(value: boolean) {
       attentionSound = value;
       persist(KEY_ATTENTION_SOUND, value ? '1' : '0');
@@ -261,6 +346,10 @@ function createSettingsStore() {
     setInputPosition(value: InputPosition) {
       inputPosition = value;
       persist(KEY_INPUT_POSITION, value);
+    },
+    setClaudeTui(value: ClaudeTui) {
+      claudeTui = value;
+      persist(KEY_CLAUDE_TUI, value);
     },
     setPsbashrcMode(value: PsbashrcMode) {
       psbashrcMode = value;

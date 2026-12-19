@@ -13,8 +13,10 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <para>
 /// Where a request is decided: a reservation on THIS daemon's own host (no <c>machine</c>, or its own
 /// name) is taken here, on every daemon, so a subagent's slot is booked where it runs. The snapshot,
-/// and reservations and cancels on other machines, belong to the aggregator (the lease-table owner);
-/// any other daemon hands those to a window, exactly as it does a lease.
+/// and reservations and cancels on other machines, belong to the aggregator (the window's local daemon,
+/// <see cref="FleetAllocations.Aggregates"/>) — which is NOT the lease-table owner when the inventory names
+/// a hub. Any other daemon hands those to a window, exactly as it does a lease, marked
+/// <c>plane: "allocation"</c> (<see cref="PlaneOf"/>) so the window performs it on the aggregator.
 /// </para>
 /// </summary>
 internal sealed partial class FleetRpcHandler
@@ -87,6 +89,12 @@ internal sealed partial class FleetRpcHandler
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
 
+            case "fleet.overuseReply":
+                // The incident lives with the aggregator's over-use check; another daemon's agent answers through a window.
+                if (alloc.Aggregates) await OveruseReplyAsync(client, request, ct);
+                else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
+                return;
+
             case "fleet.retry":
                 // A hold lives on the daemon that took it (the spawn gate's, on its terminal's host):
                 // there is nowhere to forward a retry to.
@@ -122,6 +130,27 @@ internal sealed partial class FleetRpcHandler
             freeSlots = outcome.Room?.FreeSlots,
             needSlots = outcome.Room?.NeedSlots,
         }, ct);
+    }
+
+    /// <summary>
+    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: an agent's answer to an
+    /// over-use incident (FleetOveruse.Reply). The incident id, sent only to the agent told, is what lets the answer
+    /// through; who sent it is recorded (this daemon's terminal, or the window that relayed it).
+    /// </summary>
+    private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
+        var pid = CallerIdentity.Of(client, request).ProcessId;
+        var by = pid is not null ? _nameOf(pid) ?? pid
+            : request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
+              && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
+              && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
+                ? h.GetString() + "/" + p.GetString()
+                : "relayed";
+        var incident = request.GetStringParam("incident");
+        var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
+        if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
+        await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
     }
 
     /// <summary>An unreserve-all is also sent on to the owner, where a reservation on another machine lives.</summary>
@@ -273,7 +302,12 @@ internal sealed partial class FleetRpcHandler
         var result = await TmanExec.RunAsync(poller.Transport, ["kill", id, "--reason", reason], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         var verdict = result.Verdict(poller.Transport.ViaSsh);
         if (verdict != "ok") { await FailAsync(client, request, verdict, ct); return; }
-        if (result.ExitCode != 0) { await FailAsync(client, request, "not-found", ct); return; }
+        // tman says when the run had already ended (exit 3); a tree that survived the kill is a failure, not a missing run
+        switch (TmanExec.KillOutcome(result.ExitCode))
+        {
+            case TmanKillOutcome.NotLive: await FailAsync(client, request, "not-found", ct); return;
+            case TmanKillOutcome.Failed: await FailAsync(client, request, "failed", ct); return;
+        }
         poller.Wake();
         AnnounceCancel(id, machine, target.Kind, "tman", byWindow);
         await client.ReplyAsync(request, new { cancelled = target }, ct);

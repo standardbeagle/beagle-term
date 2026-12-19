@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Channels;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
@@ -21,9 +24,21 @@ namespace BeagleTerm.SessionServer;
 /// hold that file open for the run.
 /// </para>
 /// <para>
-/// One <see cref="StreamWriter"/> is held open for the process and flushed per line — the
-/// previous open/append/close per line cost a file open under a global lock for every message,
-/// including PowerShellHost's per-stage timings. The file is rotated once it reaches
+/// <see cref="Log"/> never touches the disk. It formats the line and enqueues it on a bounded
+/// channel; one dedicated writer thread drains the queue and appends everything queued in one
+/// write and one flush. The log used to write and flush every line on the CALLER's thread inside
+/// one process-wide lock, so when another process saturated the disk, a flush that took seconds
+/// held every thread that logged — activity transitions, prompt closes, dispatch faults — and the
+/// requests they were serving, and the window waiting on those replies froze. Under sustained
+/// overload the queue drops new lines rather than stalling the caller, and the writer appends a
+/// <c>[LogQueue] N line(s) dropped</c> note so the gap is visible. <see cref="Flush"/> (bounded)
+/// runs at process exit and on an unhandled exception, so the lines leading up to a crash are on
+/// disk — unless the disk itself is what is stuck, in which case exit is not held hostage to it.
+/// </para>
+/// <para>
+/// One <see cref="StreamWriter"/> is held open for the process — the previous
+/// open/append/close per line cost a file open for every message, including PowerShellHost's
+/// per-stage timings. The file is rotated once it reaches
 /// <see cref="MaxBytes"/>: the current file becomes <c>.1</c> (replacing any previous backup)
 /// and a fresh one is started, so the log is bounded without ever being emptied underneath an
 /// investigation. Daemon restarts append with a banner rather than truncating.
@@ -59,6 +74,31 @@ internal static class ServerLog
     /// </summary>
     internal const long HardCapBytes = 4 * MaxBytes;
 
+    /// <summary>Lines the queue holds before new ones are dropped (and counted).</summary>
+    internal const int QueueCapacity = 8192;
+
+    /// <summary>How long exit and a crash wait for queued lines to reach the disk.</summary>
+    internal static readonly TimeSpan ExitFlushBound = TimeSpan.FromSeconds(2);
+
+    private static readonly Channel<string> Queue = Channel.CreateBounded<string>(
+        new BoundedChannelOptions(QueueCapacity)
+        {
+            // Wait, not DropWrite: in a Drop mode TryWrite reports success for the line it drops, so
+            // a drop could not be counted. Nothing ever waits — only TryWrite is called, and with
+            // Wait it returns false when the queue is full.
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false,
+        });
+
+    private static long _enqueued;
+    private static long _dropped;
+    private static long _processed; // guarded by FlushSignal
+    private static readonly object FlushSignal = new();
+
+    /// <summary>Test seam: the queue's counters, for a failure message.</summary>
+    internal static string StateForTests => $"enqueued={Interlocked.Read(ref _enqueued)} processed={Interlocked.Read(ref _processed)} pendingDropped={Interlocked.Read(ref _dropped)}";
+
     // Nullable: if the log directory can't be created (bad/unset HOME), LogPath stays
     // null and Log() degrades to a no-op rather than throwing TypeInitializationException
     // on first use — which previously killed the daemon before server.log ever existed.
@@ -70,6 +110,20 @@ internal static class ServerLog
     // Skips writes while the log's filesystem is below the free-space floor (DiskSpaceGuard).
     private static readonly DiskSpaceGuard? DiskGuard;
     private static bool _hardCapNoted;
+
+    /// <summary>Test seam: everything this process has written to its log file so far ("" without one).</summary>
+    internal static string ReadAllForTests()
+    {
+        if (LogPath is null) return "";
+        Flush(TimeSpan.FromSeconds(30));
+        try
+        {
+            using var stream = new FileStream(LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (IOException) { return ""; }
+    }
 
     static ServerLog()
     {
@@ -92,23 +146,105 @@ internal static class ServerLog
             return;
         }
 
-        // The startup rotation and first open are deliberately OUTSIDE the try above. They used
-        // to share it, so a failed File.Move — on Windows, a tail, an editor or a second daemon
-        // holding a 5 MB server.log — nulled LogPath and silenced the daemon for its whole
-        // life, worst of all exactly when someone was tailing the log to debug it. A failed
-        // rotation is now what it is in steady state: recorded in the backoff, retried later,
-        // and appended past in the meantime.
-        _writer = OpenForStartup(LogPath, Backoff, DateTime.UtcNow);
-        try
+        // The startup rotation, first open and banner happen on the writer thread, before it
+        // drains anything — so the banner still leads, and the first Log() of a daemon booting
+        // on a stalled disk does not wait for it.
+        new Thread(WriterLoop) { IsBackground = true, Name = "ServerLog writer" }.Start();
+
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush(ExitFlushBound);
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => Flush(ExitFlushBound);
+    }
+
+    private static void StartFile()
+    {
+        lock (Lock)
         {
-            _writer?.Write(
-                $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} ==={Environment.NewLine}");
+            // The startup rotation and first open are deliberately outside the path-resolving try
+            // in the constructor. They used to share it, so a failed File.Move — on Windows, a
+            // tail, an editor or a second daemon holding a 5 MB server.log — nulled LogPath and
+            // silenced the daemon for its whole life, worst of all exactly when someone was
+            // tailing the log to debug it. A failed rotation is now what it is in steady state:
+            // recorded in the backoff, retried later, and appended past in the meantime.
+            _writer = OpenForStartup(LogPath!, Backoff, DateTime.UtcNow);
+            try
+            {
+                _writer?.Write(
+                    $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} ==={Environment.NewLine}");
+            }
+            catch
+            {
+                try { _writer?.Dispose(); } catch { /* best effort */ }
+                _writer = null; // the next batch reopens
+            }
         }
-        catch
+    }
+
+    /// <summary>
+    /// The one thread that touches the file. A dedicated thread, not the pool: on a stalled disk
+    /// it sits blocked in a write for as long as the disk takes, and a pool thread parked there is
+    /// one fewer for the request handlers this exists to keep moving.
+    /// </summary>
+    private static void WriterLoop()
+    {
+        try { StartFile(); } catch { /* best effort: the first batch reopens */ }
+
+        var reader = Queue.Reader;
+        var batch = new StringBuilder();
+        while (true)
         {
-            try { _writer?.Dispose(); } catch { /* best effort */ }
-            _writer = null; // Log() reopens on the next line
+            try
+            {
+                if (!reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult()) return;
+            }
+            catch { return; }
+
+            batch.Clear();
+            var lines = 0;
+            while (reader.TryRead(out var line))
+            {
+                batch.Append(line);
+                lines++;
+            }
+
+            // Every drop happened while the queue was full, i.e. after the lines just drained.
+            var dropped = Interlocked.Exchange(ref _dropped, 0);
+            if (dropped > 0)
+            {
+                batch.Append(
+                    $"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up " +
+                    $"(a slow or busy disk), and lines are dropped rather than holding the threads that log{Environment.NewLine}");
+            }
+
+            if (batch.Length > 0) WriteBatch(batch.ToString());
+
+            lock (FlushSignal)
+            {
+                _processed += lines;
+                Monitor.PulseAll(FlushSignal);
+            }
         }
+    }
+
+    /// <summary>
+    /// Waits until every line queued before the call has been written (or failed to be), up to
+    /// <paramref name="timeout"/>. Returns false when the bound ran out first — a disk that is
+    /// stuck must not hold shutdown or a crash report hostage. Never throws.
+    /// </summary>
+    internal static bool Flush(TimeSpan timeout)
+    {
+        if (LogPath is null) return true;
+        var target = Interlocked.Read(ref _enqueued);
+        var sw = Stopwatch.StartNew();
+        lock (FlushSignal)
+        {
+            while (_processed < target)
+            {
+                var left = timeout - sw.Elapsed;
+                if (left <= TimeSpan.Zero) return false;
+                Monitor.Wait(FlushSignal, left);
+            }
+        }
+        return true;
     }
 
     /// <summary>
@@ -141,6 +277,9 @@ internal static class ServerLog
     /// <c>RemoteHostLayout.ServerLogPath</c> names to host scripts. Pure, so it can be pinned without
     /// touching the static state.
     /// </summary>
+    /// <summary>The directory the daemon's log is in (per instance), or null when logging is off.</summary>
+    internal static string? LogDirectory => LogPath is null ? null : Path.GetDirectoryName(LogPath);
+
     internal static string ResolveLogPath(string? overridePath, string? instanceName, string homeDirectory)
         => BeagleTermPaths.ServerLogPathFor(overridePath, instanceName, homeDirectory, PathSettings.Current);
 
@@ -167,18 +306,43 @@ internal static class ServerLog
     internal static bool ExceedsHardCap(long length, RotateBackoff backoff, DateTime now)
         => length >= HardCapBytes && !backoff.ShouldAttempt(now, length);
 
-    internal static StreamWriter Open(string path)
+    internal static StreamWriter Open(string path) => new(StreamFactory(path)) { AutoFlush = true };
+
+    // Shared read so a user can tail the live log; shared write so a second process of the
+    // same instance (a test host beside a dev daemon) can still open it rather than crash
+    // its own logging.
+    private static Stream OpenFile(string path) => new FileStream(path, FileMode.Append, FileAccess.Write,
+        FileShare.ReadWrite | FileShare.Delete);
+
+    private static Func<string, Stream> StreamFactory = OpenFile;
+
+    /// <summary>
+    /// Test seam: every write from now on goes to the stream <paramref name="factory"/> makes —
+    /// a stream that blocks stands in for a disk another process saturates. Disposing restores the file.
+    /// </summary>
+    internal static IDisposable UseStreamForTests(Func<Stream> factory)
     {
-        // Shared read so a user can tail the live log; shared write so a second process of the
-        // same instance (a test host beside a dev daemon) can still open it rather than crash
-        // its own logging.
-        var stream = new FileStream(path, FileMode.Append, FileAccess.Write,
-            FileShare.ReadWrite | FileShare.Delete);
-        return new StreamWriter(stream) { AutoFlush = true };
+        Swap(_ => factory());
+        return new Restore();
+    }
+
+    private static void Swap(Func<string, Stream> factory)
+    {
+        lock (Lock)
+        {
+            try { _writer?.Dispose(); } catch { /* best effort */ }
+            _writer = null;
+            StreamFactory = factory;
+        }
+    }
+
+    private sealed class Restore : IDisposable
+    {
+        public void Dispose() => Swap(OpenFile);
     }
 
     /// <summary>
-    /// Appends one line and returns the file length afterwards.
+    /// Appends one line (or a batch of them) and returns the file length afterwards.
     ///
     /// <para>
     /// The seek is load bearing on Windows. <c>FileMode.Append</c> there is NOT <c>O_APPEND</c>:
@@ -204,6 +368,18 @@ internal static class ServerLog
         if (LogPath is null) return;
 
         var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";
+        // Counted after the enqueue: the writer may briefly have processed a line Flush has not
+        // counted yet, which only makes a concurrent Flush's target lower, never unreachable.
+        if (Queue.Writer.TryWrite(line)) Interlocked.Increment(ref _enqueued);
+        else Interlocked.Increment(ref _dropped);
+    }
+
+    /// <summary>
+    /// Appends a batch of lines on the writer thread: the disk-space floor, the hard cap and the
+    /// rotation, exactly as they applied per line before, now applied per batch.
+    /// </summary>
+    private static void WriteBatch(string text)
+    {
         lock (Lock)
         {
             try
@@ -234,14 +410,14 @@ internal static class ServerLog
                     }
                     return;
                 }
-                var position = WriteLine(_writer, line);
+                var position = WriteLine(_writer, text);
                 if (position >= MaxBytes && Backoff.ShouldAttempt(DateTime.UtcNow, position))
                     Rotate(position);
             }
             catch
             {
                 // Best effort. A failed write or rotation must not take the daemon down; the
-                // next Log() reopens the writer if it was lost. Dispose before dropping it, or
+                // next batch reopens the writer if it was lost. Dispose before dropping it, or
                 // every fault leaks one FileStream handle until GC.
                 try { _writer?.Dispose(); } catch { /* best effort */ }
                 _writer = null;

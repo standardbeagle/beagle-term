@@ -33,6 +33,10 @@ terminal you have none). Every command takes --host and --json.`
 
 const exitDismissed = 2
 
+func init() {
+	declareTargets("surface", map[string]int{"post": 1, "ask": 1, "wait": 1, "close": 1, "archived": 1}, "--id", "--owner")
+}
+
 func cmdSurface(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, surfaceUsage)
@@ -49,7 +53,9 @@ func cmdSurface(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runSurface(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runSurface(f, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 // takeAllFlag removes every "--name value" and returns the values in order.

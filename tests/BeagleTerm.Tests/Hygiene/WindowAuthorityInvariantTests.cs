@@ -45,6 +45,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "releasing another's lease as the user"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
             (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
+            (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
             (Needs.Local, "browser panel telemetry comes from the desktop window that holds the panel"),
         [Ss + "DesktopRpcHandler.Live.cs::() => client.IsLocalWindow))"] =
@@ -62,13 +64,39 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
+            (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
+
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "msg.relay: enqueueing a message as another host's process, which only the desktop window can vouch for (as fleet onBehalfOf)"),
         [Ss + "MessageRpcHandler.Bridge.cs::if (!client.IsLocalWindow && from.ProcessId is { } owner && from.Host is null && caller.ProcessId != owner)"] =
             (Needs.Local, "msg.status: the relaying desktop window may ask after any message it relayed; a terminal only after its own"),
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
+        [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =
+            (Needs.Local, "acp.reviewRule / reviewRules / removeReviewRule: an 'always allow' outlives the chat it was made in, so it is given at the computer"),
+        [Ss + "AcpRpcHandler.cs::if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options"] =
+            (Needs.Local, "acp.setConfigOption: an agent's own bypass or auto mode is Allow all with no record; a phone chooses Allow all instead, " +
+                          "which its web host gate holds to the Full terminal scope"),
+        [Ss + "AcpRpcHandler.cs::var callerIsUser = client.IsLocalWindow && request.GetParam(\"openedByCaller\") is not { ValueKind: JsonValueKind.True };"] =
+            (Needs.Local, "acp.create: a chat starts at Allow all (typed, requested or remembered) only when the user opens it at the computer: " +
+                          "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
         // ---- any window, remote included --------------------------------------------------------
+        [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
+            (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +
+                        "never is, or it would be asked to ask itself. It grants nothing"),
+        [Ss + "AcpRpcHandler.cs::&& AcpPermissionPolicy.IsSkippingMode(options, optionId, value, bypassOnly: client.IsWindow))"] =
+            (Needs.Any, "acp.setConfigOption: an agent's own accept-edits mode does what that level does, so it is any window's to choose"),
+        [Ss + "AcpRpcHandler.cs::client.IsWindow ? AcpPermissionAuthority.ModeFromAPhoneMessage : AcpPermissionAuthority.UserOnlyMessage, new { reason = \"user-only\" }, ct);"] =
+            (Needs.Any, "acp.setConfigOption: only the refusal's words, a phone being told where to choose Allow all instead"),
+        [Ss + "AcpRpcHandler.cs::var isWindow = client.IsWindow;"] =
+            (Needs.Any, "acp.setPermission: an /acp chat's Allow all is the user's to set, from the desktop or a paired phone " +
+                        "(whose web host gate requires the Full terminal scope for it first); any other client is refused"),
+        [Ss + "WindowCallRpcHandler.cs::var (prepared, refused) = await ChatOpenPermission.PrepareAsync(args, client.IsWindow, callerProcessId,"] =
+            (Needs.Any, "chat open at Allow all: a window's own request is the user's; any other caller's asks the user first (UserConsent)"),
+        [Ss + "AcpRpcHandler.Watch.cs::if (client.IsWindow && _surface.IsWatching(client.Id, sessionId)) return Task.FromResult(false);"] =
+            (Needs.Any, "a window watching an /acp chat prompts, stops, answers and sets it as the user, whichever window holds it: " +
+                        "the same standing as the phone typing into an agent's terminal; the web host gates it on the device's chats scope"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
@@ -77,6 +105,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
+        [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =
@@ -87,6 +117,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "project.summary: the user reading their own agents' prompts, on any device; it only reads, never acts"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
             (Needs.Any, "who hears process.activity: every window, so a phone sees what needs the user"),
+        [Ss + "ProcessHolding.cs::viewer.IsWindow && HeldFor(liveHolderId, viewer) == Other ? liveHolderId : null;"] =
+            (Needs.Any, "who holds a terminal, by id: told to windows only (a takeover names it); a terminal's agent hears only you/other/none"),
         [Ss + "OwnershipGuard.cs::!string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow"] =
             (Needs.Any, "user-held means 'the caller is not the user'; a remote window still takes a held terminal " +
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
@@ -101,22 +133,53 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "a label only; any non-terminal client may already announce a shutdown"),
 
         // ---- a phone's terminal view and input (W5) -----------------------------------------------
+        [Ss + "ProcessRpcHandler.Names.cs::if (!caller.IsWindow && caller.ProcessId != processId && !IsRelated(caller.ProcessId, processId))"] =
+            (Needs.Any, "process.rename: the user's window — phone included — names any terminal; a name is display text the " +
+                        "user chose, it grants nothing. A terminal may name itself or a related one, never another"),
         [Ss + "TerminalInputWriter.cs::if (!client.IsWindow) return AgentKeys;"] =
             (Needs.Any, "process.input: a terminal or tool types as an agent; any window types as the user (device rules for a remote one)"),
         [Ss + "MessageRpcHandler.cs::var device = senderPeer is null && client.IsWindow"] =
             (Needs.Any, "msg.send from the user's window with no terminal behind it: a phone's compose box, typed as the user's own words, under the device rules"),
         [Ss + "MessageRpcHandler.cs::&& (!client.IsLocalWindow || request.GetParam(\"device\") is { ValueKind: JsonValueKind.True });"] =
             (Needs.Any, "a remote window is always a device; the local window only when it says it relays one (a flag that only narrows)"),
+        [Ss + "MessageRpcHandler.cs::if (!client.IsWindow && (caller.ProcessId is null || caller.ProcessId != peer?.Id))"] =
+            (Needs.Any, "msg.waiting: the user looking at what waits unread in a terminal's mailbox; it only reads and cannot " +
+                        "consume, and a phone can already watch that terminal's screen"),
+        [Ss + "ProcessRpcHandler.cs::if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync("] =
+            (Needs.Any, "process.resume: continuing a program Ctrl+Z stopped types nothing and takes nothing from the holder, " +
+                        "and a phone that stopped one the desktop shows must be able to bring it back"),
         [Ss + "ProcessRpcHandler.Watch.cs::if (mine >= (client.IsWindow ? MaxWatchesPerWindow : MaxWatchesPerClient)) refused = \"Too many watches on this connection\";"] =
             (Needs.Any, "process.watch: a window relays every paired device's terminal views over one connection, so its cap is larger; a watch only reads"),
         // ---- new web devices (W3) -----------------------------------------------------------------
         [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "webdevice.ask: the web host asks as a (remote) window; answering is what needs the local one"),
         [Ss + "WebDeviceRpcHandler.cs::if (!client.IsLocalWindow)"] =
-            (Needs.Local, "webdevice.pending / answer: a new device is approved at the computer, never by another device"),
+            (Needs.Local, "webdevice.pending / answer, webhost.list / call: a new device is approved, and a pairing code " +
+                          "asked for, at the computer (or from the window attached to it), never by another device"),
+        [Ss + "WebDeviceRpcHandler.cs::if (!client.IsWindow || client.IsLocalWindow)"] =
+            (Needs.Any, "webhost.register: the opposite rule — only a REMOTE window (the web host) registers; never a " +
+                        "terminal (a token makes it one), never the user's local window"),
         [Ss + "WebDeviceRpcHandler.cs::foreach (var w in _clients.Values.Where(c => c.IsLocalWindow).ToArray())"] =
             (Needs.Local, "who is shown the new-device card: only the window that can answer it"),
 
+        [Ss + "Provenance/ProvenanceRpcHandler.cs::var relayed = request.GetParam(\"relayed\") is { ValueKind: JsonValueKind.True } && client.IsLocalWindow;"] =
+            (Needs.Local, "a provenance.of the window relayed is answered here without relaying again: only the user's local window performs relays, so only it may say so"),
+        [Ss + "ClientKinds.cs::!client.IsWindow ? null : client.IsLocalWindow ? Desktop : Web;"] =
+            (Needs.Any, "a label only: which client an answer or dismissal was given on (\"answered on the desktop\"), " +
+                        "recorded on the post or consent it settled; it grants nothing and decides nothing"),
+        [Ss + "SmRpcHandler.Prompts.cs::if (!owner && !client.IsWindow)"] =
+            (Needs.Any, "sm.promptAnswer: any window answers a console prompt (the phone through the web host, whose gate holds it " +
+                        "to the typing scope); a prompt whose answer is a secret also needs a verified device, checked below"),
+        [Ss + "SmRpcHandler.Prompts.cs::if (!client.IsLocalWindow && !owner && !cancel && ConsolePromptBroker.Sensitive(open.Request)"] =
+            (Needs.Local, "a secret typed into a console prompt from a remote window needs the web host's WebAuthn word (approvedBy)"),
+        [Ss + "SmRpcHandler.Prompts.cs::&& (client.IsWindow || (_registry.TryGet(open.SessionId, out var sm) && sm.IsOwnedBy(client.Id))))"] =
+            (Needs.Any, "sm.promptGet: what a prompt asks (never an answer, never a masked default), for any window to draw"),
+        // ---- usage statistics (docs/privacy/telemetry.md) --------------------------------------------
+        [Ss + "TelemetryRpcHandler.cs::if (client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())"] =
+            (Needs.Any, "a count only: a remote window (the phone client) attached; it reads and grants nothing"),
+        [Ss + "TelemetryRpcHandler.cs::if (!client.TryDeclareWindow(request) || !client.IsLocalWindow)"] =
+            (Needs.Local, "telemetry.drain: only the desktop window's backend, the one process that sends, reads and empties the " +
+                          "daemon's counts; a terminal's agent or a phone cannot"),
         // ---- definitions ------------------------------------------------------------------------
         [Ss + "SessionServer.cs::public bool IsWindow => Volatile.Read(ref _window) == 1 && Volatile.Read(ref _processCaller) == 0;"] = (Needs.Definition, ""),
         [Ss + "SessionServer.cs::public bool IsLocalWindow => IsWindow && Volatile.Read(ref _remoteWindow) == 0;"] = (Needs.Definition, ""),

@@ -1,0 +1,105 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+/** The questions pill over a stand-in store: hidden at zero, the count and the oldest question, opens the queue. */
+
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const { fake } = vi.hoisted(() => ({
+  fake: { items: [] as Record<string, unknown>[], show: vi.fn() }
+}));
+vi.mock('$lib/stores/questions.svelte', () => ({
+  questionsStore: () => ({
+    get items() { return fake.items; },
+    get count() { return fake.items.length; },
+    show: fake.show
+  })
+}));
+
+const { opened, panes } = vi.hoisted(() => ({ opened: [] as unknown[], panes: new Map<string, { desktopId: string; processId: string }>() }));
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: { locateDaemonProcessPane: (id: string) => panes.get(id) }
+}));
+vi.mock('$lib/utils/rail-open', () => ({ openNode: (ref: unknown) => opened.push(ref) }));
+vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
+
+import { mount, unmount, flushSync } from 'svelte';
+import QuestionsPill from './QuestionsPill.svelte';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+function render() {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(QuestionsPill, { target: host });
+  flushSync();
+}
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+  fake.items = [];
+  fake.show.mockReset();
+  opened.length = 0;
+  panes.clear();
+});
+
+describe('QuestionsPill', () => {
+  it('is not there while nothing asks', () => {
+    render();
+    expect(host!.querySelector('[data-testid="questions-pill"]')).toBeNull();
+  });
+
+  // The one needs-you count (core-state UI Decision 6): the words moved from the old pill into its tooltip.
+  it('says how many need you, lists each question in its tooltip, and opens the queue', () => {
+    fake.items = [
+      { kind: 'request', key: 'a', title: 'Which database?', where: 'Desktop 1', asker: 'plan', since: Date.now() },
+      { kind: 'request', key: 'b', title: 'Allow Bash?', where: null, asker: null, since: Date.now() },
+      { kind: 'request', key: 'c', title: 'Password for host-b', where: null, asker: null, since: Date.now() }
+    ];
+    render();
+    const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
+    expect(pill.textContent).toContain('3 need you');
+    expect(pill.getAttribute('title')).toContain('Desktop 1 › plan: Which database? · now');
+    expect(pill.getAttribute('title')).toContain('Password for host-b');
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain('Password for host-b needs you');
+
+    // None of these is asked by a tile shown here: the press opens the queue on it, oldest first.
+    pill.click();
+    expect(fake.show).toHaveBeenCalledWith('a');
+    // The queue is one press away whatever the count's press does.
+    host!.querySelector<HTMLButtonElement>('[data-testid="questions-queue-open"]')!.click();
+    expect(fake.show).toHaveBeenLastCalledWith();
+  });
+
+  // Decision 6: the count's press cycles focus through the tiles that need the user, oldest first.
+  it('goes to the oldest waiting tile, then the next, round and round', () => {
+    const t = Date.now();
+    panes.set('dp-1', { desktopId: 'd1', processId: 'p1' });
+    panes.set('dp-2', { desktopId: 'd2', processId: 'p2' });
+    fake.items = [
+      { kind: 'surface', key: 'new', title: 'Deploy?', since: t, surface: { ownerProcessId: 'dp-2' } },
+      { kind: 'surface', key: 'old', title: 'Which db?', since: t - 60_000, surface: { ownerProcessId: 'dp-1' } }
+    ] as never;
+    render();
+    const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
+    pill.click();
+    pill.click();
+    pill.click();
+    expect(opened).toEqual([
+      { to: 'process', desktopId: 'd1', processId: 'p1' },
+      { to: 'process', desktopId: 'd2', processId: 'p2' },
+      { to: 'process', desktopId: 'd1', processId: 'p1' }
+    ]);
+    expect(fake.show).not.toHaveBeenCalled();
+  });
+});

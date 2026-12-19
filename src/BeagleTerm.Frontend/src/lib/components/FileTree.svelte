@@ -3,6 +3,8 @@
   import { fileTreeStore } from '$lib/stores/filetree.svelte';
   import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
   import FileTreeNode from './FileTreeNode.svelte';
+  import { fileTreeReveal, isAncestorOrSelf } from '$lib/stores/file-tree-reveal.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
 
   interface Props {
     /** Session whose host filesystem is browsed. Capability gating keys on this id. */
@@ -85,6 +87,14 @@
         fileTreeStore.abandon(mountedSmId, mountedRootPath);
       }
     };
+  });
+
+  // A file to reveal that is not under this tree's root cannot be reached by expanding: say so, rather than nothing.
+  $effect(() => {
+    const request = fileTreeReveal.current;
+    if (!request || request.sessionManagerId !== sessionManagerId || isAncestorOrSelf(rootPath, request.path)) return;
+    fileTreeReveal.settle(request);
+    notificationStore.showToast('Not in the file tree', `${request.path} is outside ${rootPath}, the folder the file tree shows.`, 'info');
   });
 
   // Load lazily once the capability becomes available (e.g. negotiation finishes after mount).

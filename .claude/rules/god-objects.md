@@ -47,7 +47,7 @@ paths:
 ## 律
 
 - 勿直加 RPC 方法於 `SessionServer.cs`。拆為 handler 或 service。
-- 勿直加 handler 於 `MessageRouter.cs`。循 `IMessageHandler` 之式（`AiChatMessageHandler`、
+- 勿直加 handler 於 `MessageRouter.cs`。循 `IMessageHandler` 之式（`AcpMessageHandler`、
   `PtyMessageHandler`、`WorkspaceMessageHandler`）。此檔既瘦，勿使復肥。
 - 勿直加 store 函於 `desktop.svelte.ts`。先思：當屬更專之 store 否
   （`ai-chat.svelte.ts`、`pty.svelte.ts`、`connection.svelte.ts`）。

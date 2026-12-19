@@ -17,7 +17,7 @@
  */
 import type { Desktop } from '$lib/types/desktop';
 import {
-  applyPreset, hasPane, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, pinSplit, prunePanes, removePane,
+  applyPreset, hasPane, heirOf, leaves, MAX_PANES, moveBorder, neighbor, parsePaneLayout, pinSplit, prunePanes, removePane,
   replacePane, resizePane, setPaneShare, splitPane, swapPanes, toggleZoom, unpinSplit,
   type Direction, type LayoutPreset, type PaneLayout, type SplitDir, type SplitOptions
 } from '$lib/utils/pane-layout';
@@ -144,11 +144,40 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
     return true;
   }
 
+  /**
+   * Moves `processId` to split `targetId` (tmux join-pane, and a pane dropped on another by drag):
+   * a pane already in the layout leaves its place first — its space to its neighbours — so a move
+   * within the layout never adds a pane. A process not yet a pane is added as `addPane` would.
+   */
+  function movePane(desktopId: string, processId: string, targetId: string, opts: SplitOptions = {}): boolean {
+    const d = find(desktopId);
+    if (!d || processId === targetId || !d.processes.some((p) => p.id === processId)) return false;
+    if (!d.processes.some((p) => p.id === targetId)) return false;
+    const current = layoutOf(d);
+    if (!hasPane(current, processId)) return addPane(desktopId, processId, targetId, opts);
+    const without = removePane(current, processId);
+    if (!without || hasPane(without, targetId)) {
+      setLayout(desktopId, splitPane(without, targetId, processId, opts));
+      return true;
+    }
+    // The target is not one of the panes (shown alone): the layout loses the pane, then gains it.
+    deps.updateDesktop(desktopId, (x) => ({ ...x, paneLayout: without }));
+    return addPane(desktopId, processId, targetId, opts);
+  }
+
   /** A process left the desktop: its pane goes, and its space to its neighbours. */
   function forgetProcess(desktopId: string, processId: string) {
     const d = find(desktopId);
     if (!d || !d.paneLayout || !hasPane(d.paneLayout, processId)) return;
     setLayout(desktopId, removePane(d.paneLayout, processId));
+  }
+
+  /**
+   * Who takes the focus when `processId` leaves the desktop: its pane's heir (pane-layout `heirOf`)
+   * while it is one of the panes on screen, else null — the caller's own fallback then applies.
+   */
+  function heirOfProcess(desktopId: string, processId: string): string | null {
+    return heirOf(visibleLayout(desktopId), processId);
   }
 
   function replaceProcess(desktopId: string, oldId: string, newId: string) {
@@ -240,7 +269,7 @@ export function createDesktopPanes(deps: DesktopPanesDeps) {
   }
 
   return {
-    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, forgetProcess, replaceProcess,
+    layoutOf, visibleLayout, visiblePanes, setLayout, addPane, movePane, forgetProcess, heirOfProcess, replaceProcess,
     selectLayout, swap, zoom, resize, setShare, dragBorder, pinSplitAt, unpinSplitAt, neighborOf, restore,
     splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio
   };

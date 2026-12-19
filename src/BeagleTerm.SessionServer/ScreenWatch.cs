@@ -1,16 +1,69 @@
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
+using XTerm.Input;
 
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// One read of a terminal's screen for a watcher (<see cref="PtyScreen.TryWatchFrame"/>): the visible rows
 /// top to bottom, their styled runs when asked for, the cursor (0-based, within the visible rows), and
-/// whether the alternate screen is up.
+/// whether the alternate screen is up. <paramref name="Wrapped"/> marks each row that CONTINUES the row above it
+/// (the emulator's soft wrap at the right edge, not a newline the program wrote); null when none does. It is what
+/// lets a narrow client (the phone) rejoin a long line and wrap it at its own width instead of the terminal's.
+/// <paramref name="Input"/> is how the program reads input it did not get as text: the mouse reports it asked for
+/// and its cursor-key mode. A watcher that turns a drag into wheel notches or arrows needs both, or it sends the
+/// program bytes it never asked for (a full-screen Claude Code scrolls its transcript on SGR wheel reports; the
+/// same reports to a program that did not enable them arrive as typed text).
 /// </summary>
 internal sealed record WatchFrame(int Cols, int Rows, string[] Lines, PreviewRun[][]? Runs,
-    int CursorRow, int CursorCol, bool CursorVisible, bool Alt);
+    int CursorRow, int CursorCol, bool CursorVisible, bool Alt, bool[]? Wrapped = null, WatchInput? Input = null)
+{
+    /// <summary>Whether row <paramref name="i"/> continues the row above it.</summary>
+    public bool IsWrapped(int i) => Wrapped is { } w && i >= 0 && i < w.Length && w[i];
+
+    /// <summary>The rows that continue the row above, for the wire; null when none does.</summary>
+    public int[]? WrappedRows()
+    {
+        if (Wrapped is null) return null;
+        List<int>? rows = null;
+        for (var i = 0; i < Wrapped.Length; i++) if (Wrapped[i]) (rows ??= new()).Add(i);
+        return rows?.ToArray();
+    }
+}
+
+/// <summary>
+/// The input modes a program has set (docs/features/term-watch.md "Input modes"): <c>mouse</c> is the tracking it
+/// enabled (<c>none</c>, <c>x10</c> 9, <c>vt200</c> 1000, <c>button</c> 1002, <c>any</c> 1003), <c>encoding</c>
+/// how reports are spelt (<c>default</c>, <c>utf8</c> 1005, <c>sgr</c> 1006, <c>urxvt</c> 1015, <c>sgr-pixels</c>
+/// 1016), <c>appCursor</c> DECCKM (arrows as <c>ESC O A</c>).
+/// </summary>
+internal sealed record WatchInput(
+    [property: JsonPropertyName("mouse")] string Mouse,
+    [property: JsonPropertyName("encoding")] string Encoding,
+    [property: JsonPropertyName("appCursor")] bool AppCursor)
+{
+    public static readonly WatchInput Plain = new("none", "default", false);
+
+    public static WatchInput From(MouseTrackingMode mode, MouseEncoding encoding, bool appCursor) => new(
+        mode switch
+        {
+            MouseTrackingMode.X10 => "x10",
+            MouseTrackingMode.VT200 => "vt200",
+            MouseTrackingMode.ButtonEvent => "button",
+            MouseTrackingMode.AnyEvent => "any",
+            _ => "none",
+        },
+        encoding switch
+        {
+            MouseEncoding.Utf8 => "utf8",
+            MouseEncoding.SGR => "sgr",
+            MouseEncoding.URXVT => "urxvt",
+            MouseEncoding.SGRPixels => "sgr-pixels",
+            _ => "default",
+        },
+        appCursor);
+}
 
 /// <summary>The cursor on a watch line.</summary>
 internal sealed record WatchCursor(
@@ -22,7 +75,11 @@ internal sealed record WatchCursor(
 internal sealed record WatchRowChange(
     [property: JsonPropertyName("row")] int Row,
     [property: JsonPropertyName("text")] string Text,
-    [property: JsonPropertyName("runs")] PreviewRun[]? Runs);
+    [property: JsonPropertyName("runs")] PreviewRun[]? Runs)
+{
+    /// <summary>True when this row continues the row above it (a soft wrap); absent otherwise.</summary>
+    [JsonPropertyName("wrapped")] public bool? Wrapped { get; init; }
+}
 
 /// <summary>
 /// One line of a <c>process.watch</c> stream (docs/features/term-watch.md). Absent fields do not apply to
@@ -41,9 +98,13 @@ internal sealed record WatchEvent(
     [JsonPropertyName("cols")] public int? Cols { get; init; }
     [JsonPropertyName("rows")] public int? Rows { get; init; }
     [JsonPropertyName("alt")] public bool? Alt { get; init; }
+    /// <summary>The program's input modes: always on a snapshot, on a delta only when they changed.</summary>
+    [JsonPropertyName("input")] public WatchInput? Input { get; init; }
     [JsonPropertyName("cursor")] public WatchCursor? Cursor { get; init; }
     [JsonPropertyName("lines")] public string[]? Lines { get; init; }
     [JsonPropertyName("runs")] public PreviewRun[][]? Runs { get; init; }
+    /// <summary>On a snapshot: the rows that continue the row above them (soft wraps); absent when none do.</summary>
+    [JsonPropertyName("wrapped")] public int[]? Wrapped { get; init; }
     [JsonPropertyName("changes")] public WatchRowChange[]? Changes { get; init; }
     [JsonPropertyName("state")] public string? State { get; init; }
     [JsonPropertyName("from")] public string? From { get; init; }
@@ -63,7 +124,10 @@ internal static class ScreenWatchDiff
         var n = Math.Min(prev.Lines.Length, next.Lines.Length);
         for (var i = 0; i < next.Lines.Length; i++)
         {
-            if (i >= n || !string.Equals(prev.Lines[i], next.Lines[i], StringComparison.Ordinal)) { text.Add(i); continue; }
+            // A row that became (or stopped being) the continuation of the one above changed what it means to
+            // a client that rejoins wrapped rows, even when its text did not change.
+            if (i >= n || !string.Equals(prev.Lines[i], next.Lines[i], StringComparison.Ordinal)
+                || prev.IsWrapped(i) != next.IsWrapped(i)) { text.Add(i); continue; }
             if (next.Runs is { } nr && (prev.Runs is not { } pr || i >= pr.Length || !SameRuns(pr[i], nr[i]))) style.Add(i);
         }
         return (text, style);
@@ -305,11 +369,13 @@ internal sealed class ScreenWatchHub
         List<int>? text = null, style = null;
         var cursorMoved = false;
         var altMoved = false;
+        var inputMoved = false;
         if (prev is not null && !resized && rev != _prevRev)
         {
             (text, style) = ScreenWatchDiff.ChangedRows(prev, frame);
             cursorMoved = !ScreenWatchDiff.SameCursor(prev, frame);
             altMoved = prev.Alt != frame.Alt;
+            inputMoved = !Equals(prev.Input ?? WatchInput.Plain, frame.Input ?? WatchInput.Plain);
         }
 
         foreach (var w in _watchers)
@@ -320,14 +386,18 @@ internal sealed class ScreenWatchHub
                 continue;
             }
             var rows = w.Styles && style is { Count: > 0 } ? text!.Concat(style).Order().ToList() : text;
-            if (rows is { Count: > 0 } || cursorMoved || altMoved)
+            if (rows is { Count: > 0 } || cursorMoved || altMoved || inputMoved)
             {
                 var delta = new WatchEvent("delta", 0, 0)
                 {
                     Rev = rev,
-                    Changes = rows?.Select(i => new WatchRowChange(i, frame.Lines[i], w.Styles ? frame.Runs?[i] : null)).ToArray() ?? [],
+                    Changes = rows?.Select(i => new WatchRowChange(i, frame.Lines[i], w.Styles ? frame.Runs?[i] : null)
+                    {
+                        Wrapped = frame.IsWrapped(i) ? true : null,
+                    }).ToArray() ?? [],
                     Cursor = cursorMoved ? ScreenWatchDiff.CursorOf(frame) : null,
                     Alt = altMoved ? frame.Alt : null,
+                    Input = inputMoved ? frame.Input ?? WatchInput.Plain : null,
                 };
                 if (!w.TryOffer(delta)) { OfferSnapshot(w, frame, rev, state, "gap"); continue; }
             }
@@ -352,9 +422,11 @@ internal sealed class ScreenWatchHub
             Cols = frame.Cols,
             Rows = frame.Rows,
             Alt = frame.Alt,
+            Input = frame.Input ?? WatchInput.Plain,
             Cursor = ScreenWatchDiff.CursorOf(frame),
             Lines = frame.Lines,
             Runs = w.Styles ? frame.Runs : null,
+            Wrapped = frame.WrappedRows(),
             State = state,
         };
         // Offered into a queue TryOffer has just emptied (or one with room): it fits. If it does not,

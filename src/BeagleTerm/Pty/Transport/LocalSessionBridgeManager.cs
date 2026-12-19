@@ -8,7 +8,7 @@ namespace BeagleTerm.Pty.Transport;
 /// so local sessions can be routed through the bridge using the same BridgeSessionContext
 /// pattern as workspace and WSL sessions.
 /// </summary>
-public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
+public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
 {
     /// <summary>The one connection key this manager owns: a local config's own key.</summary>
     internal const string LocalKey = TransportConfig.LocalConnectionKey;
@@ -43,6 +43,79 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// </summary>
     public bool AttachOnly { get; init; }
 
+    /// <summary>
+    /// How often a server may be lost before this manager stops starting another: a server that goes down soon after
+    /// every start (a damaged install, security software ending it, state it cannot read) was started again about once a
+    /// second, for as long as the window was open, with nothing said. This many losses within
+    /// <see cref="RestartWindow"/> and it is left stopped and said so, until the user asks
+    /// (<see cref="TriggerReconnect"/>) or <see cref="RestartCoolDown"/> has passed.
+    /// </summary>
+    internal const int MaxRestarts = 5;
+    internal static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(3);
+    internal static readonly TimeSpan RestartCoolDown = TimeSpan.FromMinutes(10);
+
+    /// <summary>The clock the restart bound is measured on. Settable for tests.</summary>
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    private readonly object _lossLock = new();
+    private readonly Queue<long> _losses = new();
+    private long? _leftStoppedAt;
+
+    /// <summary>Servers are no longer started by this manager: the last ones kept stopping.</summary>
+    internal bool KeepsStopping
+    {
+        get
+        {
+            lock (_lossLock)
+            {
+                if (_leftStoppedAt is { } at && Clock.GetElapsedTime(at) >= RestartCoolDown) ForgetLossesLocked();
+                return _leftStoppedAt is not null;
+            }
+        }
+    }
+
+    /// <summary>Counts a lost server. True when it is one too many, and no other is to be started by itself.</summary>
+    private bool NoteLoss()
+    {
+        lock (_lossLock)
+        {
+            var now = Clock.GetTimestamp();
+            while (_losses.TryPeek(out var oldest) && Clock.GetElapsedTime(oldest, now) > RestartWindow) _losses.Dequeue();
+            _losses.Enqueue(now);
+            if (_losses.Count < MaxRestarts) return false;
+            _leftStoppedAt ??= now;
+            return true;
+        }
+    }
+
+    private void ForgetLosses() { lock (_lossLock) ForgetLossesLocked(); }
+
+    private void ForgetLossesLocked()
+    {
+        _losses.Clear();
+        _leftStoppedAt = null;
+    }
+
+    /// <summary>
+    /// "Start it again" (or Reconnect on a local tab): the user asked, so the restart bound starts over and a reconnect
+    /// runs at once. With a live bridge there is nothing to do but say so. Always this manager's for its own key.
+    /// </summary>
+    public bool TriggerReconnect(string connectionKey)
+    {
+        if (!string.Equals(connectionKey, LocalKey, StringComparison.Ordinal) || Volatile.Read(ref _disposed) == 1) return false;
+        ForgetLosses();
+        if (IsAvailable)
+        {
+            RaiseState(ConnectionStateKind.Connected);
+            return true;
+        }
+        // What replaces the lost bridge is announced whoever builds it, as after any drop.
+        Volatile.Write(ref _dropPending, 1);
+        RaiseState(ConnectionStateKind.Reconnecting);
+        StartReconnect(LocalKey, new IOException("Local session server not running"), immediately: true);
+        return true;
+    }
+
     /// <summary>Where this manager's log lines go; tests capture them.</summary>
     internal Action<string> Log { get; set; } = m => DiagnosticLog.Log(m);
 
@@ -76,11 +149,11 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     private readonly ConcurrentDictionary<string, Task> _reconnectTasks = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
-    // Keys whose loop has SUCCEEDED and is raising its success events, but whose task has not
-    // completed yet. A drop inside those handlers — the new bridge dies while BridgeReconnected
-    // subscribers are re-attaching — would otherwise find that finishing task, conclude a loop was
+    // Loops that are ending (about to publish, or raising their success events) and whose task has not
+    // completed yet. A drop from there on (the new bridge dies while BridgeReconnected subscribers are
+    // re-attaching, or sooner) would otherwise find that finishing task, conclude a loop was
     // already running, and start none: a lost wakeup, and that key never reconnects again.
-    private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
+    private readonly ConcurrentDictionary<Task, byte> _finishingReconnects = new();
     private readonly CancellationTokenSource _disposeCts = new();
 
     /// <summary>
@@ -146,7 +219,14 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             var bridge = await CreateBridgeAsync(ct);
             if (bridge is null)
+            {
+                // Null is "no daemon and none could be spawned": the binary is not next to the app, which is the
+                // one case CreateBridge reports by returning nothing (attach-only waits are told apart above it).
+                if (!AttachOnly && LocalSessionBridge.FindServerBinary() is null)
+                    Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.BinaryMissing());
                 return false;
+            }
+            Volatile.Write(ref _lastStartFailure, null);
 
             bridge.Disconnected += OnBridgeDisconnected;
             // CAS, not assignment: a reconnect loop may be publishing concurrently. Whoever loses
@@ -176,9 +256,17 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         {
             return false; // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
         }
+        catch (LocalServerUnavailableException stopped) when (KeepsStopping)
+        {
+            // Every request of the window asks while it is left stopped; NoteLoss logged why, once.
+            Volatile.Write(ref _lastStartFailure, stopped);
+            return false;
+        }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex.Message}");
+            DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
+            if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
+            Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
             return false;
         }
         finally
@@ -200,7 +288,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             $"now {newInstance ?? "unknown"}" +
             (_lostDaemonInstanceId is not null && newInstance is not null
                 && !string.Equals(_lostDaemonInstanceId, newInstance, StringComparison.Ordinal)
-                ? " — the daemon RESTARTED; its previous sessions are gone)"
+                ? " — a different daemon: a live upgrade or a restart, which the reconnect report decides from its lineage)"
                 : ")"));
 
         RaiseState(ConnectionStateKind.Connected);
@@ -233,9 +321,24 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             throw new LocalDaemonHeldElsewhereException(refusal.Holder, refusal.Verdict);
         if (AttachOnly)
             throw new LocalDaemonNotRunningException();
-        throw new InvalidOperationException(
-            "Local SessionServer bridge is not available (failed to start the local session server)");
+        // Which part failed and what to do, never the bare "not available" this used to say.
+        throw Volatile.Read(ref _lastStartFailure) ?? LocalServerUnavailableException.From(null);
     }
+
+    /// <summary>The server this window is starting, for <c>LocalServerBar</c>. Settable for tests.</summary>
+    internal LocalServerStart ServerStart { get; set; } = LocalSessionBridge.Starts;
+
+    /// <summary>"Restart it" for a server that has been starting too long: ends that one and starts another. Null, or why not.</summary>
+    internal string? RestartStarting()
+    {
+        if (ServerStart.EndAtTheUsersRequest() is { } why) return why;
+        Log("[LocalSessionBridgeManager] Ended a session server that had not answered yet, at the user's request; starting another");
+        TriggerReconnect(LocalKey);
+        return null;
+    }
+
+    /// <summary>Why the last attempt to start or reach the local session server failed, for the user.</summary>
+    private LocalServerUnavailableException? _lastStartFailure;
 
     public bool CanReportConnectedBridge => true;
 
@@ -292,18 +395,31 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         if (Volatile.Read(ref _disposed) == 1) return;
 
+        SetNotAnswering(null); // gone, which is not the same as silent: the reconnect says the rest
         // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
         // reconnect, so a listener can tell that reconnect from a first connect.
         RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
         BridgeDropped?.Invoke(this, new SessionBridgeDroppedEventArgs(LocalKey, e.Exception));
 
+        if (NoteLoss())
+        {
+            var stopped = LocalServerUnavailableException.KeepsStopping(MaxRestarts, RestartWindow);
+            Log($"[LocalSessionBridgeManager] The local session server was lost {MaxRestarts} times within " +
+                $"{RestartWindow.TotalMinutes:0} minutes; not starting another by itself for {RestartCoolDown.TotalMinutes:0} minutes");
+            Volatile.Write(ref _lastStartFailure, stopped);
+            RaiseState(ConnectionStateKind.Failed, stopped);
+            BridgeReconnectFailed?.Invoke(this, new SessionBridgeReconnectFailedEventArgs(LocalKey, stopped));
+            return;
+        }
         StartReconnect(LocalKey, e.Exception ?? new IOException("Local bridge disconnected"));
     }
 
     private Task<ISessionBridge?> CreateBridgeAsync(CancellationToken ct)
-        => BridgeFactory is { } factory
-            ? factory(ct)
-            : CreateLocalBridgeAsync(ct);
+    {
+        // Every request would otherwise start one more: the bound holds for them too, not only for the reconnect loop.
+        if (KeepsStopping) throw LocalServerUnavailableException.KeepsStopping(MaxRestarts, RestartWindow);
+        return BridgeFactory is { } factory ? factory(ct) : CreateLocalBridgeAsync(ct);
+    }
 
     private async Task<ISessionBridge?> CreateLocalBridgeAsync(CancellationToken ct)
     {
@@ -336,6 +452,9 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
     private void NoteConnected(ISessionBridge bridge)
     {
+        SetNotAnswering(null);
+        _ = WatchAnsweringAsync(bridge, _disposeCts.Token);
+        CheckForOlderDaemon(bridge);
         Volatile.Write(ref _loggedHolderKey, null);
         if (Interlocked.Exchange(ref _refusedHolder, null) is not null)
             RefusedHolderChanged?.Invoke(this, null);
@@ -397,7 +516,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// is built, published, and only THEN released, so two concurrent losses cannot both conclude
     /// "no loop is running" and start one.
     /// </summary>
-    private void StartReconnect(string key, Exception cause)
+    private void StartReconnect(string key, Exception cause, bool immediately = false)
     {
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? self = null;
@@ -413,10 +532,17 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             if (_reconnectTasks.TryGetValue(key, out var existing)
                 && !existing.IsCompleted
-                && !_finishingReconnects.ContainsKey(key))
+                && !_finishingReconnects.ContainsKey(existing))
             {
-                release.TrySetResult(false); // a live loop owns this key
-                return;
+                // Still registered AFTER it was seen not finishing, or it is no proof: a loop ending in between left both
+                // registries before the second read, and this loss was left to a loop that was gone. An ending loop
+                // leaves the registry before it drops its finishing mark, so one still here is not on its way out.
+                if (_reconnectTasks.TryGetValue(key, out var still) && ReferenceEquals(still, existing))
+                {
+                    release.TrySetResult(false); // a live loop owns this key
+                    return;
+                }
+                continue;
             }
 
             if (existing is not null)
@@ -432,19 +558,265 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             _reconnectCts[key] = cts;
             try
             {
-                await ReconnectLoopAsync(key, cause, cts.Token).ConfigureAwait(false);
+                await ReconnectLoopAsync(key, cause, immediately, self!, cts.Token).ConfigureAwait(false);
             }
             finally
             {
-                _finishingReconnects.TryRemove(key, out _);
+                // Finishing until it is no longer registered, never the other way round: a loss that found this loop
+                // still registered but no longer finishing took it for a live loop that would reconnect, left the
+                // reconnect to it, and this loop was already on its way out — nobody reconnected. Marked here too for
+                // the exits that did not mark it (cancellation, a throwing handler).
+                _finishingReconnects[self!] = 0;
                 // By VALUE on both registries — a successor loop already owns the key.
                 ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
                     .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
                 cts.Dispose();
-                if (self is not null)
-                    ((ICollection<KeyValuePair<string, Task>>)_reconnectTasks)
-                        .Remove(new KeyValuePair<string, Task>(key, self));
+                ((ICollection<KeyValuePair<string, Task>>)_reconnectTasks)
+                    .Remove(new KeyValuePair<string, Task>(key, self!));
+                _finishingReconnects.TryRemove(self!, out _);
             }
+        }
+    }
+
+    // ---- An older local daemon: upgraded live when nothing would be cut off, asked about otherwise ----------------
+
+    /// <inheritdoc cref="ISessionBridgeManager.ReplacementConfirmer"/>
+    /// <remarks>
+    /// Asked only about an upgrade that would cut something off (<see cref="AutoLiveUpgrade"/>): the local daemon is
+    /// this app's own, and a connect to it never replaces it. Null (nobody wired) — and any confirmer that cannot ask
+    /// that question — leaves an older local daemon alone, as before.
+    /// </remarks>
+    public Utilities.IServerReplacementConfirmer? ReplacementConfirmer
+    {
+        get => Volatile.Read(ref _replacementConfirmer);
+        set
+        {
+            Volatile.Write(ref _replacementConfirmer, value);
+            // The window wires its confirmer after the local bridge is usually already up: check that bridge now.
+            if (Volatile.Read(ref _bridge) is { } bridge) CheckForOlderDaemon(bridge);
+        }
+    }
+
+    private Utilities.IServerReplacementConfirmer? _replacementConfirmer;
+
+    /// <inheritdoc cref="ISessionBridgeManager.LiveUpgradeStatusChanged"/>
+    public event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged;
+
+    /// <summary>The build this app would start (test seam; production reads the server binary).</summary>
+    internal Func<string?> ExpectedServerVersion { get; set; } = LocalSessionBridge.ExpectedServerVersion;
+
+    /// <summary>The command line an upgrade asks the daemon to become (test seam).</summary>
+    internal Func<string[]?> SuccessorProgram { get; set; } = LocalSessionBridge.SuccessorProgram;
+
+    /// <summary>How long a live upgrade's reconnect to the successor is waited for.</summary>
+    internal TimeSpan UpgradeReconnectWait { get; set; } = TimeSpan.FromSeconds(30);
+
+    private int _versionCheck;
+
+    /// <summary>The in-flight check, for tests to await.</summary>
+    internal Task? VersionCheck { get; private set; }
+
+    /// <summary>
+    /// Compares the daemon this bridge reached with the build this app would start. A different build (it predates this
+    /// app's install, or a dev tree moved on) runs <see cref="AutoLiveUpgrade"/>: live and silent when nothing would be
+    /// cut off, a question when something would. One check at a time; an attach-only backend never replaces anything.
+    /// </summary>
+    private void CheckForOlderDaemon(ISessionBridge bridge)
+    {
+        if (AttachOnly || ReplacementConfirmer is not { AutoUpgradesLive: true } confirmer) return;
+        if (Interlocked.CompareExchange(ref _versionCheck, 1, 0) != 0) return;
+        VersionCheck = Task.Run(async () =>
+        {
+            try { await CheckOlderDaemonAsync(bridge, confirmer, _disposeCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log($"[LocalSessionBridgeManager] Checking the local session server's build failed: {ex.Message}"); }
+            finally { Volatile.Write(ref _versionCheck, 0); }
+        });
+    }
+
+    private async Task CheckOlderDaemonAsync(ISessionBridge bridge, Utilities.IServerReplacementConfirmer confirmer, CancellationToken ct)
+    {
+        var expected = ExpectedServerVersion();
+        if (string.IsNullOrEmpty(expected)) return;
+        string? running;
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var caps = await bridge.SendRequestAsync("server.capabilities", null, timeout.Token).ConfigureAwait(false);
+            running = !caps.IsError && caps.Result is { ValueKind: System.Text.Json.JsonValueKind.Object } r
+                && r.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
+        }
+        // A daemon that cannot say what it runs (one from before server.capabilities) proves nothing: left alone.
+        if (string.IsNullOrEmpty(running) || string.Equals(running, expected, StringComparison.Ordinal)) return;
+        Log($"[LocalSessionBridgeManager] The local session server runs {running}; this app's build is {expected}");
+
+        void Status(LiveUpgradePhase phase, string? detail)
+        {
+            try { LiveUpgradeStatusChanged?.Invoke(this, new LiveUpgradeStatusEventArgs(LocalKey, phase, running, expected, detail)); }
+            catch (Exception ex) { Log($"[LocalSessionBridgeManager] LiveUpgradeStatusChanged handler failed: {ex.Message}"); }
+        }
+
+        await AutoLiveUpgrade.RunAsync(new AutoLiveUpgradeSteps(
+            LocalKey, "this computer", running, expected,
+            Preview: (live, c) => PreviewAsync(bridge, live, c),
+            UpgradeLiveOnly: c => UpgradeLiveAsync(bridge, c),
+            Replace: (_mode, liveOnly) =>
+            {
+                _ = Task.Run(() => ReplaceAsync(bridge, liveOnly, Status, ct));
+                return true;
+            },
+            Later: () => Log("[LocalSessionBridgeManager] Keeping the local session server on its older build for now"),
+            Confirmer: confirmer,
+            Status: Status,
+            Log: m => Log($"[LocalSessionBridgeManager] {m}"),
+            AlwaysAsk: !Utilities.LiveUpgradePolicy.AutoUpgradeEnabled)
+        {
+            WaitForChats = (askAfter, c) => WaitForChatsAsync(bridge, askAfter, c),
+            CancelPlan = c => bridge.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, c),
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The bridge an automatic upgrade is waiting on for working chats, while it waits: what "Upgrade now" tells.</summary>
+    private ISessionBridge? _waitingForChats;
+
+    /// <summary>
+    /// An automatic upgrade waiting for working chats (<see cref="AutoLiveUpgradeSteps.WaitForChats"/>): the daemon's
+    /// until-idle live plan. It replaces nothing itself; the automatic upgrade does, after checking again.
+    /// </summary>
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(ISessionBridge bridge, TimeSpan askAfter, CancellationToken ct)
+    {
+        Volatile.Write(ref _waitingForChats, bridge);
+        try
+        {
+            return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => bridge.SendRequestAsync(m, a, t),
+                "upgrading to a newer build when its agent chats finish their turns", null,
+                m => Log($"[LocalSessionBridgeManager] {m}"), ct,
+                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter).ConfigureAwait(false);
+        }
+        finally { Interlocked.CompareExchange(ref _waitingForChats, null, bridge); }
+    }
+
+    /// <summary>
+    /// "Upgrade now" on this computer's tag while an automatic upgrade waits for working chats: the daemon's plan proceeds
+    /// at once, and the waiting upgrade carries it out (one path, not two racing replaces). Nothing else to replace here:
+    /// the local server's other replaces are the automatic upgrade's own.
+    /// </summary>
+    public bool ReplaceOlderServer(string connectionKey, ServerReplaceMode mode = ServerReplaceMode.Warned)
+    {
+        if (connectionKey != LocalKey || mode == ServerReplaceMode.WhenIdle || Volatile.Read(ref _waitingForChats) is not { } bridge)
+            return false;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await bridge.SendRequestAsync("server.announceShutdown",
+                    new { action = "replace", reason = "upgrading to a newer build", immediately = true,
+                        liveUpgrade = RemoteConnectionBase.LiveUpgradeEnabled }, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { Log($"[LocalSessionBridgeManager] Upgrade now failed: {ex.GetType().Name}"); }
+        });
+        return true;
+    }
+
+    private static async Task<System.Text.Json.JsonElement?> PreviewAsync(ISessionBridge bridge, bool live, CancellationToken ct)
+    {
+        var reply = await bridge.SendRequestAsync("server.shutdownPreview", new { liveUpgrade = live && RemoteConnectionBase.LiveUpgradeEnabled }, ct)
+            .ConfigureAwait(false);
+        return !reply.IsError && reply.Result is { } preview ? preview.Clone() : null;
+    }
+
+    /// <summary>
+    /// Asks the running daemon to hand everything to this app's server binary (<c>server.upgrade {program}</c>). A refusal
+    /// leaves it serving, untouched. The reply can be lost with the donor's exit; then the successor's lineage decides.
+    /// </summary>
+    private async Task<LiveUpgradeAttempt> UpgradeLiveAsync(ISessionBridge bridge, CancellationToken ct)
+    {
+        if (SuccessorProgram() is not { } program)
+            return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "this app's session server could not be found");
+        var donor = (bridge as LocalSessionBridge)?.DaemonInstanceId;
+        bool? upgraded;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            var reply = await bridge.SendRequestAsync("server.upgrade", new { program }, timeout.Token).ConfigureAwait(false);
+            upgraded = !reply.IsError && reply.Result is { ValueKind: System.Text.Json.JsonValueKind.Object } r
+                && r.TryGetProperty("upgraded", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (upgraded == false && !reply.IsError && reply.Result is { } why)
+                Log($"[LocalSessionBridgeManager] The live upgrade was refused: {why}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            upgraded = null; // the link went with the donor: the successor's lineage says
+        }
+
+        if (upgraded == false)
+        {
+            return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Refused, "the session server could not be upgraded live, so it was kept running");
+        }
+
+        // Upgraded (or not known): the donor exits, the bridge drops, and the reconnect loop reaches the successor.
+        var successor = await WaitForNewBridgeAsync(bridge, ct).ConfigureAwait(false);
+        if (upgraded == true) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
+        if (successor is not null && donor is not null && await DescendsFromAsync(successor, donor, ct).ConfigureAwait(false))
+            return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
+        return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the session server did not come back from the upgrade");
+    }
+
+    private async Task<ISessionBridge?> WaitForNewBridgeAsync(ISessionBridge old, CancellationToken ct)
+    {
+        var until = DateTime.UtcNow + UpgradeReconnectWait;
+        while (DateTime.UtcNow < until)
+        {
+            if (Volatile.Read(ref _bridge) is { } now && !ReferenceEquals(now, old)) return now;
+            await Task.Delay(200, ct).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    private static async Task<bool> DescendsFromAsync(ISessionBridge bridge, string donor, CancellationToken ct)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            var health = await bridge.SendRequestAsync("health", null, timeout.Token).ConfigureAwait(false);
+            return !health.IsError && health.Result is { ValueKind: System.Text.Json.JsonValueKind.Object } h
+                && h.TryGetProperty("predecessorInstanceIds", out var ids) && ids.ValueKind == System.Text.Json.JsonValueKind.Array
+                && ids.EnumerateArray().Any(i => i.ValueKind == System.Text.Json.JsonValueKind.String && i.GetString() == donor);
+        }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>
+    /// The user's "Upgrade now" (or "Restart now" after a refusal): the daemon warns what would be cut off and says when
+    /// to go (<see cref="ShutdownNegotiation"/>), then the daemon is upgraded live — or, when the user agreed to a
+    /// restart, stopped gracefully (the shutdown ledger records what it ends) and the reconnect starts this app's build.
+    /// </summary>
+    private async Task ReplaceAsync(ISessionBridge bridge, bool liveOnly, Action<LiveUpgradePhase, string?> status, CancellationToken ct)
+    {
+        try
+        {
+            if (!await ShutdownNegotiation.WaitForGoAheadAsync(bridge, "replaced by a newer build", null,
+                    m => Log($"[LocalSessionBridgeManager] {m}"), ct, liveUpgrade: liveOnly).ConfigureAwait(false))
+                return;
+            if (liveOnly)
+            {
+                status(LiveUpgradePhase.Upgrading, null);
+                var attempt = await UpgradeLiveAsync(bridge, ct).ConfigureAwait(false);
+                // Asked about once already: a refusal now is reported, never turned into a restart nobody agreed to.
+                status(attempt.Outcome == LiveUpgradeAttemptOutcome.Upgraded ? LiveUpgradePhase.Upgraded : LiveUpgradePhase.Failed, attempt.Why);
+                return;
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            await bridge.SendRequestAsync("server.shutdown", new { immediately = true, reason = "replaced by a newer build" }, timeout.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Log($"[LocalSessionBridgeManager] Replacing the local session server failed: {ex.GetType().Name}");
         }
     }
 
@@ -454,7 +826,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// success — the GUI's restore proves the restart from <c>daemonInstanceId</c> and keeps the
     /// casualties as interruptions; failing here instead would hand the user nothing at all.
     /// </summary>
-    private async Task ReconnectLoopAsync(string key, Exception cause, CancellationToken ct)
+    private async Task ReconnectLoopAsync(string key, Exception cause, bool immediately, Task self, CancellationToken ct)
     {
         var lastException = cause;
 
@@ -462,7 +834,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         {
             if (ct.IsCancellationRequested) break;
 
-            var delayMs = BackoffMs[Math.Min(attempt, BackoffMs.Length) - 1];
+            var delayMs = immediately && attempt == 1 ? 0 : BackoffMs[Math.Min(attempt, BackoffMs.Length) - 1];
             DiagnosticLog.Log(
                 $"[LocalSessionBridgeManager] Reconnect attempt {attempt}/{MaxReconnectAttempts} for {key} in {delayMs}ms");
 
@@ -476,8 +848,15 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             // the restart is announced by exactly one of us (see _dropPending).
             if (Volatile.Read(ref _bridge) is { } alreadyLive)
             {
-                StandDownFor(key, alreadyLive);
-                return;
+                // Said before it is relied on: losing it from here on starts a loop of its own. Lost just before that, the
+                // loss was left to this loop, which goes on.
+                _finishingReconnects[self] = 0;
+                if (ReferenceEquals(Volatile.Read(ref _bridge), alreadyLive))
+                {
+                    StandDownFor(alreadyLive);
+                    return;
+                }
+                _finishingReconnects.TryRemove(self, out _);
             }
 
             ISessionBridge? bridge;
@@ -498,6 +877,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             catch (Exception ex)
             {
                 lastException = ex;
+                if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
                 DiagnosticLog.Log(
                     $"[LocalSessionBridgeManager] Reconnect attempt {attempt} failed: {ex.Message}");
                 continue;
@@ -511,32 +891,33 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             bridge.Disconnected += OnBridgeDisconnected;
 
+            // This loop ends here whoever publishes. Before the bridge is published, not after: one lost in between found this
+            // loop still running, left the reconnect to it, and nobody reconnected.
+            _finishingReconnects[self] = 0;
             if (Interlocked.CompareExchange(ref _bridge, bridge, null) is { } winner)
             {
                 // Someone (a concurrent GetOrCreate) published first — theirs wins, ours goes.
                 // Theirs still REPLACES the dropped bridge, so it still has to be announced.
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
-                StandDownFor(key, winner);
+                StandDownFor(winner);
                 return;
             }
 
             NoteConnected(bridge);
 
-            // From here this loop only raises events. A drop inside those handlers must be able to
-            // start a NEW loop rather than finding this one and deferring to it.
-            _finishingReconnects[key] = 0;
-
-            if (Interlocked.Exchange(ref _dropPending, 0) == 1)
+            // Lost already: the announcement is for the one that replaces it.
+            if (ReferenceEquals(Volatile.Read(ref _bridge), bridge) && Interlocked.Exchange(ref _dropPending, 0) == 1)
                 AnnounceReconnected(bridge, $"reconnect attempt {attempt}");
             return;
         }
 
         // Exhausted — unless an on-demand connect published a bridge after our last check, in
         // which case the verdict is its success, not our failure.
+        _finishingReconnects[self] = 0;
         if (!ct.IsCancellationRequested && Volatile.Read(ref _bridge) is { } lateWinner)
         {
-            StandDownFor(key, lateWinner);
+            StandDownFor(lateWinner);
             return;
         }
 
@@ -554,11 +935,10 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// claimed the announcement yet (it published before the drop flag was raised, or it is between
     /// its CAS and its claim), the loop claims it; either way exactly one raise happens.
     /// </summary>
-    private void StandDownFor(string key, ISessionBridge winner)
+    private void StandDownFor(ISessionBridge winner)
     {
-        if (Interlocked.Exchange(ref _dropPending, 0) != 1) return;
+        if (!ReferenceEquals(Volatile.Read(ref _bridge), winner) || Interlocked.Exchange(ref _dropPending, 0) != 1) return;
 
-        _finishingReconnects[key] = 0;
         AnnounceReconnected(winner, "a concurrent connect");
     }
 

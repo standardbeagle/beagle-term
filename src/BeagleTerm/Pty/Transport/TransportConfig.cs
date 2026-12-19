@@ -8,6 +8,12 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 public static class TransportConfigProfileFactory
 {
+    private static IReadOnlyList<(string Alias, SshHostConfig Config)> SshHostsOrNone()
+    {
+        try { return TransportConfig.ListSshHosts(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     /// <summary>
     /// Creates a TransportConfig from a persisted ConnectionProfile.
     /// </summary>
@@ -41,13 +47,26 @@ public static class TransportConfigProfileFactory
                     // The profile's policy, carried to the connect: a profile saved as key-file
                     // or password-only must not reach the host as an agent connect, which is what
                     // a reparse of its URI made of every saved profile.
-                    AuthMethod = ParseAuthMethod(profile.AuthMethod),
+                    // An IMPORTED profile connects through its Host block, so its policy is the
+                    // block's (SshHostConfig.ImpliedAuthMethod) — the one a parse of its alias
+                    // gets — not the stored column, which an earlier import filled with its own
+                    // verdict ("keyfile" for any block naming an IdentityFile) and which nothing
+                    // rewrites until the user imports again. A manual profile's policy is the
+                    // user's choice, and is carried as saved.
+                    AuthMethod = string.IsNullOrEmpty(profile.SshConfigHost)
+                        ? ParseAuthMethod(profile.AuthMethod)
+                        : SshHostConfig.ImpliedAuthMethod,
                     IdentityFiles = ParseIdentityFiles(profile.IdentityFiles),
                     // An imported profile's alias, beside the HostName it resolved to: the config
                     // is evaluated against the alias (`Match originalhost`), as `ssh <alias>` does.
                     HostAlias = !string.IsNullOrEmpty(profile.SshConfigHost)
                         && !string.Equals(profile.SshConfigHost, profile.Hostname, StringComparison.OrdinalIgnoreCase)
                         ? profile.SshConfigHost : null,
+                    // A profile made by hand for a host no Host block names is a host typed by
+                    // hand: its first key is shown and trusted on the person's say-so, as the Host
+                    // box's connect does (HostKeyGate). An imported profile is its block's.
+                    AskBeforeTrustingNewHostKey = string.IsNullOrEmpty(profile.SshConfigHost)
+                        && HostInputResolver.BlockNaming(profile.Hostname, profile.Port, SshHostsOrNone()) is null,
                 };
 
             case "wsl":

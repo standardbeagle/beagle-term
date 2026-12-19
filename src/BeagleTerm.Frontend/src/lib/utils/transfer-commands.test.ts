@@ -126,23 +126,54 @@ describe('parseTransferCommand', () => {
       expect(result?.ok).toBe(false);
     });
 
-    it('sync down is refused rather than sent as a one-file download', () => {
-      const result = parseTransferCommand('/sync down /var/www', 'sess-3', ctx);
+    it('sync down sends the whole folder as a downloadTree, recursive by definition', () => {
+      expect(parseTransferCommand('/sync down /var/www', 'sess-3', ctx)).toEqual({
+        ok: true,
+        payload: {
+          type: 'transfer:downloadTree',
+          path: '/var/www',
+          localDir: undefined,
+          sessionManagerId: ctx.sessionManagerId,
+          sessionId: 'sess-3',
+        },
+      });
+    });
+
+    it('sync down resolves a relative folder against the session cwd, dots included', () => {
+      const result = parseTransferCommand('/sync down ../site/./assets', 'sess-3', { ...ctx, cwd: '/srv/in/app' });
+      expect(result?.ok && result.payload).toMatchObject({ type: 'transfer:downloadTree', path: '/srv/in/site/assets' });
+    });
+
+    it('sync down on a local Windows session joins in its own dialect', () => {
+      const result = parseTransferCommand('/sync down "my proj" D:\\Backups', 'sess-3', { cwd: 'C:\\Users\\me' });
+      expect(result?.ok && result.payload).toMatchObject({ path: 'C:\\Users\\me\\my proj', localDir: 'D:\\Backups' });
+    });
+
+    it('sync down keeps ~ for the host to expand', () => {
+      const result = parseTransferCommand('/sync down ~/proj', 'sess-3');
+      expect(result?.ok && result.payload).toMatchObject({ path: '~/proj' });
+    });
+
+    it('sync down without a folder, or a relative one with no known cwd, says how', () => {
+      expect(parseTransferCommand('/sync down', 'sess-3', ctx)).toEqual({
+        ok: false, error: 'Usage: /sync down <remote-dir> [local-dir]',
+      });
+      const result = parseTransferCommand('/sync down proj', 'sess-3');
       expect(result?.ok).toBe(false);
-      if (result && !result.ok) expect(result.error).toContain('/download');
+      if (result && !result.ok) expect(result.error).toContain('absolute');
     });
 
     it('returns error for missing direction', () => {
       expect(parseTransferCommand('/sync', 'sess-3')).toEqual({
         ok: false,
-        error: 'Usage: /sync up <local-folder> [remote-dir]',
+        error: 'Usage: /sync up <local-folder> [remote-dir]  |  /sync down <remote-dir> [local-dir]',
       });
     });
 
     it('returns error for invalid direction', () => {
       expect(parseTransferCommand('/sync left', 'sess-3')).toEqual({
         ok: false,
-        error: 'Usage: /sync up <local-folder> [remote-dir]',
+        error: 'Usage: /sync up <local-folder> [remote-dir]  |  /sync down <remote-dir> [local-dir]',
       });
     });
   });

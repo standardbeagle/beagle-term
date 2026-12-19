@@ -33,7 +33,25 @@ test.beforeEach(async ({ localPage }) => {
 
 test.afterEach(async ({ localPage }) => {
   localPage.removeAllListeners('dialog');
+  // The collapse is persisted (ui:pref sidebar.collapsed) and the page is shared: a collapse test
+  // that stops half way leaves a rail with no process rows, and every later spec on this page that
+  // counts them fails (window-commands, desktop-pty-tile, dock). Leave the rail expanded.
+  const sb = desktopSidebar(localPage);
+  if (await sb.evaluate((el) => el.classList.contains('collapsed')).catch(() => false)) {
+    await localPage.locator('.sidebar .collapse-btn').click().catch(() => {});
+    await expect(sb).not.toHaveClass(/collapsed/, { timeout: 3_000 }).catch(() => {});
+  }
 });
+
+/**
+ * After a reload the prefix key (Ctrl+B, then b) is the app's only once the page is back: pressed
+ * earlier, Ctrl+B was lost and the `b` was typed into the command input, so the rail stayed
+ * collapsed (seen on both Windows E2E boxes, before and after #159). Wait for the input, then press.
+ */
+async function reloadAndSettle(page: Page): Promise<void> {
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+}
 
 /**
  * Create a desktop AND connect it. `clickNewDesktop` alone leaves the card on the connection
@@ -172,11 +190,11 @@ test('collapse: Ctrl+B b (prefix), the footer button, icons-only view, resize re
   // The collapse state round-trips through the server, in both directions.
   await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(sb).toHaveClass(/collapsed/, { timeout: 3_000 });
-  await page.reload();
+  await reloadAndSettle(page);
   await expect.soft(desktopSidebar(page), 'collapsed state restored after reload').toHaveClass(/collapsed/, { timeout: 5_000 });
   await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
   await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
-  await page.reload();
+  await reloadAndSettle(page);
   await expect.soft(desktopSidebar(page), 'expanded state restored after reload').not.toHaveClass(/collapsed/, { timeout: 5_000 });
 });
 

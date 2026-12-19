@@ -58,9 +58,48 @@ export const statusBar = (page: Page): Locator => page.locator(".status-bar");
  * The DOCK — the right rail that holds docked processes, background commands, PowerShell
  * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
  * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
- * puts it away; new work (a dock, a job, a background command) brings it back.
+ * puts it away, and put away it stays away (dock.svelte.ts) until the user asks: DOCK in the status
+ * bar ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a task or a
+ * background command arriving does not bring it back.
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
+
+/**
+ * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
+ * showing, and opens its Background column, which takes no room while it holds nothing.
+ */
+export async function showDock(page: Page): Promise<void> {
+  const rail = sidebar(page);
+  if (!(await rail.isVisible().catch(() => false))) {
+    await statusMenu(page, "dock");
+    await expect(rail).toBeVisible({ timeout: 5_000 });
+  }
+  await showBackgroundColumn(page);
+}
+
+/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is not drawn (empty or hidden). */
+export async function showBackgroundColumn(page: Page): Promise<void> {
+  const column = sidebar(page).getByTestId("dock-background");
+  const strip = column.getByTestId("dock-background-expand");
+  if (await strip.isVisible().catch(() => false)) await strip.click();
+  else if (!(await column.isVisible().catch(() => false))) await statusMenu(page, "background");
+  await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
+  await expect(column).toBeVisible({ timeout: 5_000 });
+}
+
+/**
+ * Clears the background work earlier tests left (the page is the worker's) and puts the Background column back to its
+ * default, which takes no room while it is empty. The dock must be showing.
+ */
+export async function clearBackgroundWork(page: Page): Promise<void> {
+  await showBackgroundColumn(page);
+  const column = sidebar(page).getByTestId("dock-background");
+  const clear = column.getByRole("button", { name: "Clear", exact: true });
+  if (await clear.isVisible().catch(() => false)) await clear.click();
+  await expect(column).toHaveAttribute("aria-label", "Background work, 0 items", { timeout: 15_000 });
+  await column.getByTestId("dock-background-collapse").click();
+  await expect(column).toBeHidden({ timeout: 10_000 });
+}
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
@@ -123,6 +162,36 @@ export async function unfoldActiveDesktop(page: Page): Promise<void> {
   }).toPass({ timeout: 30_000 });
 }
 
+/**
+ * The active desktop with ONE shell on it, in front: resetAppState, then every other process ended.
+ * resetAppState removes the desktops a spec added but keeps the processes it added to the first one, and the
+ * worker page is shared, so a spec that counts processes or picks "the next one" found another spec's shells
+ * there. For the worker page only: on a page whose front is remote this would end the worker page's own shell.
+ */
+export async function leaveOneShell(page: Page): Promise<void> {
+  await resetAppState(page);
+  await expect(async () => {
+    const left = await page.evaluate(async () => {
+      const { desktopStore: s } = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
+        desktopStore: {
+          activeDesktop?: { id: string; foregroundProcessId: string | null; processes: { id: string; type: string }[] };
+          foregroundProcess(desktopId: string, processId: string): void;
+          killProcess(desktopId: string, processId: string): void;
+        };
+      };
+      const d = s.activeDesktop;
+      const shells = d?.processes.filter((p) => p.type === "powershell") ?? [];
+      const keep = shells.find((p) => p.id === d!.foregroundProcessId) ?? shells[0];
+      if (!d || !keep) return "no shell on the active desktop";
+      s.foregroundProcess(d.id, keep.id);
+      for (const p of d.processes) if (p.id !== keep.id) s.killProcess(d.id, p.id);
+      return s.activeDesktop?.processes.length;
+    });
+    expect(left).toBe(1);
+  }).toPass({ timeout: 60_000 });
+  await expect(textarea(page)).toHaveAttribute("placeholder", /Enter command/, { timeout: 30_000 });
+}
+
 export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
 
@@ -133,12 +202,53 @@ export const newTabButton = (page: Page): Locator =>
  * about the picker itself.
  */
 export async function clickNewDesktop(page: Page): Promise<void> {
+  // One console per desktop (docs/features/cli.md): "+" makes the desktop at once and asks only for its name; Esc
+  // keeps the default name.
   await newTabButton(page).click();
-  const popover = page.locator(".picker-popover");
-  if (await popover.isVisible({ timeout: 1_500 }).catch(() => false)) {
-    await popover.locator(".picker-item", { hasText: "Local Terminal" }).first().click();
-    await expect(popover).toHaveCount(0, { timeout: 5_000 });
+  const prompt = page.getByTestId("new-desktop-prompt");
+  if (await prompt.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await expect(prompt).toHaveCount(0, { timeout: 5_000 });
   }
+}
+
+/**
+ * The connection picker (Host box, saved profiles, Manage Connections…). The rail's "+" makes a desktop now; the
+ * picker is reached from the console's target dialog, "Connect to another machine…".
+ */
+export async function openConnectionPicker(page: Page): Promise<void> {
+  await page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click();
+  await page.getByTestId("console-target-dialog").getByRole("gridcell", { name: "Connect to another machine…" }).click();
+  await expect(page.locator(".picker-popover")).toBeVisible({ timeout: 5_000 });
+}
+
+
+/**
+ * Closes every machine a test added to a console (the Connection picker adds a picked host to the current console,
+ * docs/features/cli.md) and puts each console's target back on its home machine. Cleanup only: what a spec asserts
+ * about adding, cancelling or closing a machine it drives through the target dialog. Desktop 1 outlives every spec,
+ * so a machine left in its console would change what the next spec's target button and dialog show.
+ */
+export async function removeConsoleMachines(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const d = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as { desktopStore: { desktops: { processes: unknown[] }[] } };
+    const c = (await import("/src/lib/stores/console.svelte.ts" as string)) as {
+      cliOf(desktop: unknown): unknown;
+      consoleStore: {
+        machinesOf(cli: unknown): { hostKey: string; home: boolean }[];
+        closeMachine(cli: unknown, hostKey: string): Promise<unknown>;
+        setTarget(cli: unknown, hostKey: string | null, shell: null): Promise<unknown>;
+      };
+    };
+    for (const desktop of d.desktopStore.desktops) {
+      const cli = c.cliOf(desktop);
+      if (!cli) continue;
+      const machines = c.consoleStore.machinesOf(cli);
+      for (const m of machines) if (!m.home) await c.consoleStore.closeMachine(cli, m.hostKey);
+      const home = machines.find((m) => m.home);
+      if (home && machines.length > 1) await c.consoleStore.setTarget(cli, home.hostKey, null);
+    }
+  }).catch(() => {});
 }
 
 /**
@@ -156,7 +266,16 @@ export async function addDesktop(page: Page, connectionUri?: string, readyTimeou
   const remoteUri = connectionUri ? remoteUriIn(connectionUri) : null;
   if (remoteUri) widenForRemoteConnect(readyTimeoutMs);
   const before = await tabs(page).count();
-  await clickNewDesktop(page);
+  if (remoteUri) {
+    // A desktop owned by that host, made the programmatic way ("New desktop on …"): the rail's "+" makes a desktop
+    // on this computer now, and a machine typed in its picker joins the current console instead.
+    await page.evaluate(async (uri) => {
+      const m = (await import("/src/lib/stores/host-desktops.svelte.ts" as string)) as { hostDesktopsStore: { createOn(uri: string): string } };
+      m.hostDesktopsStore.createOn(uri);
+    }, remoteUri);
+  } else {
+    await clickNewDesktop(page);
+  }
 
   await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
   await tabs(page).nth(before).click();
@@ -202,6 +321,44 @@ function widenForRemoteConnect(connectBudgetMs: number): void {
  * as `<KIND> <uri without scheme>`.
  */
 async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: number): Promise<void> {
+  try {
+    await expectActiveTabOnInner(page, remoteUri, timeoutMs);
+  } catch (err) {
+    // The page snapshot shows only the foreground. Say where the auto-session tab went: whether it
+    // exists, on which desktop, whether it has a session, and what is in front.
+    const state = await describeDesktops(page);
+    throw new Error(`${err instanceof Error ? err.message : String(err)}\n[desktops] ${state}`);
+  }
+}
+
+/** The desktop store as one line per desktop: processes with kind, source, session and status, and the foreground. */
+export async function describeDesktops(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: {
+        activeDesktopId: string | null;
+        desktops: Array<{
+          id: string; name: string; foregroundProcessId: string | null;
+          processes: Array<{ id: string; type: string; state: string; sessionManagerId?: string; sessionId?: string;
+            connectionStatus?: string; source?: { kind: string; uri?: string } }>;
+        }>;
+      };
+    };
+    const store = ds.desktopStore;
+    return JSON.stringify({
+      active: store.activeDesktopId,
+      desktops: store.desktops.map((d) => ({
+        id: d.id, name: d.name, fg: d.foregroundProcessId,
+        processes: d.processes.map((p) => ({
+          id: p.id, type: p.type, state: p.state, sm: p.sessionManagerId ?? null, session: p.sessionId ?? null,
+          status: p.connectionStatus ?? null, source: p.source?.uri ?? p.source?.kind ?? null,
+        })),
+      })),
+    });
+  }).catch((e: unknown) => `unavailable: ${e instanceof Error ? e.message : String(e)}`);
+}
+
+async function expectActiveTabOnInner(page: Page, remoteUri: string, timeoutMs: number): Promise<void> {
   // The badge is absent for a local session and `<KIND> <host>` otherwise. Its presence is
   // the proof; neither half is matched, because the kind label is the session manager's
   // (`workspace://` connects as `ssh`) and an SSH alias may render resolved.
@@ -215,30 +372,112 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
   // layout between specs) shows a badge at once, and the fixture then typed into whatever the
   // foreground was — a restored WSL tab — while the auto-session was still connecting. The status
   // bar names the FOREGROUND process's own host, so that is where the proof has to come from.
-  const host = remoteUri.replace(/^[a-z]+:\/\//i, "").replace(/\?.*$/, "");
-  if (host) {
+  const name = hostNameIn(remoteUri);
+  if (name) {
     await expect(
-      page.locator(".status-bar .connection-indicator .connection-label"),
+      foregroundHostLabel(page),
       `foreground process never bound to ${remoteUri}`
-    ).toHaveText(host, { timeout: timeoutMs });
+    ).toHaveText(hostLabelPattern(name), { timeout: timeoutMs });
   }
 }
 
 /**
- * Status button locators.
+ * The name a remote URI reaches its host by: the SSH alias or host without user and port
+ * (`workspace://testuser@beagle-test-ssh:2232` -> `beagle-test-ssh`), the WSL distro
+ * (`wsl://beagle-e2e` -> `beagle-e2e`). Empty for the default distro (`wsl://`).
  */
+export function hostNameIn(remoteUri: string): string {
+  return remoteUri
+    .replace(/^[a-z]+:\/\//i, "")
+    .replace(/[?/].*$/, "")
+    .replace(/^[^@]*@/, "")
+    .replace(/:\d+$/, "");
+}
 
-export const sidebarToggleBtn = (page: Page): Locator =>
-  page.locator(".status-btn.dock-toggle");
+/**
+ * What the status bar shows for a host reached by `name`. The page names a COMPUTER, never the
+ * URI it was reached at (`hostLabelOf`, AGENTS.md "What a computer is called"): `beagle-test-ssh`
+ * for `testuser@beagle-test-ssh`, `<this computer> (WSL beagle-e2e)` for a distro, and the user or
+ * port only when two keys reach a computer of the same name (`testuser@beagle-test-ssh`,
+ * `beagle-test-ssh (:2232)`). So the name must appear as a whole token: `beagle-test-ssh` must
+ * not match `beagle-test-ssh-nodotnet`, and this computer's own name (a local foreground) never
+ * contains it.
+ */
+export function hostLabelPattern(name: string): RegExp {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[\\s@(])${escaped}($|[\\s:)])`, "i");
+}
 
-export const envBtn = (page: Page): Locator =>
-  page.locator(".status-btn.env-btn");
+/**
+ * The status bar's ⋯ menu (App.svelte): the dock, the file tree, plugins, modules, environment and
+ * New session live there since the bar was pared down. Opens the menu and picks the item.
+ */
+export type StatusMenuItem = "new" | "filetree" | "dock" | "plugins" | "modules" | "env" | "background" | "ports" | "switch-process";
 
-export const modBtn = (page: Page): Locator =>
-  page.locator(".status-btn.mod-btn");
+/**
+ * The machine the FOREGROUND process runs on, as its pane header names it (core-state UI: every tile and pane header
+ * names its machine; the status bar no longer describes the foreground). The lone pane's header when one pane shows,
+ * else the focused pane's.
+ */
+export function foregroundHostLabel(page: Page): Locator {
+  const active = ".desktop-content:not(.hidden) ";
+  return page
+    .locator(`${active}[data-testid="lone-pane-title"] [data-testid="pty-host"], ${active}.tile-row.focused [data-testid="pty-host"]`)
+    .first();
+}
 
-export const plgBtn = (page: Page): Locator =>
-  page.locator(".status-btn.plg-btn");
+export async function statusMenu(page: Page, item: StatusMenuItem): Promise<void> {
+  const menu = page.getByTestId("status-more-menu");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("status-more").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  await menu.getByTestId(`status-menu-${item}`).click();
+  await expect(menu).toBeHidden({ timeout: 3_000 });
+}
+
+/**
+ * Answers the shutdown question (ShutdownDesktopDialog). Every shutdown of a desktop that holds
+ * something asks it; an empty one goes unasked, so a spec must know which it has.
+ */
+export async function answerShutdown(page: Page, answer: "confirm" | "keep" = "confirm"): Promise<void> {
+  const dialog = page.getByTestId("shutdown-desktop-dialog");
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await dialog.getByTestId(`shutdown-desktop-${answer}`).click();
+  await expect(dialog).toHaveCount(0, { timeout: 5_000 });
+}
+
+/**
+ * The app menu (≡, top left of the rail; AppMenu.svelte): Settings, shortcuts, help, the active
+ * desktop's Close and Shut down, the update row, Report a problem, Send feedback, and Reload / Exit /
+ * Close all. Opens it and picks the item by its test id (`app-menu-settings`, `app-reload`, ...).
+ */
+export type AppMenuItem =
+  | "settings" | "shortcuts" | "help" | "desktop-close" | "desktop-shutdown" | "build" | "update" | "report" | "feedback"
+  | "reload" | "exit" | "close-all";
+
+export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
+  const menu = page.getByTestId("app-menu-list");
+  if (!(await menu.isVisible().catch(() => false))) await page.getByTestId("app-menu").click();
+  await expect(menu).toBeVisible({ timeout: 3_000 });
+  const testId = ["reload", "exit", "close-all"].includes(item) ? `app-${item}` : `app-menu-${item}`;
+  await menu.getByTestId(testId).click();
+}
+
+/** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
+export async function openSettings(page: Page): Promise<void> {
+  await appMenu(page, "settings");
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
+}
+
+/** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
+const statusMenuButton = (page: Page, item: StatusMenuItem) => ({ click: () => statusMenu(page, item) });
+
+export const sidebarToggleBtn = (page: Page) => statusMenuButton(page, "dock");
+
+export const envBtn = (page: Page) => statusMenuButton(page, "env");
+
+export const modBtn = (page: Page) => statusMenuButton(page, "modules");
+
+export const plgBtn = (page: Page) => statusMenuButton(page, "plugins");
 
 /**
  * Completion-related locators.
@@ -274,7 +513,7 @@ export const editorContainer = (page: Page): Locator =>
  * Claude chat overlay locators.
  *
  * Scoped to `.claude-layer` (OverlayStack) because the panel body is the shared
- * `.ai-chat` component, which Copilot and ACP also render. There is no `.claude-chat`
+ * `.ai-chat` component, which ACP (and a legacy read-only Copilot transcript) also render. There is no `.claude-chat`
  * element — that class died with the AiChat extraction, and because every /claude spec
  * turned a failed assertion into test.skip(), the dead selector read as "Claude is not
  * configured" instead of as a broken locator. It hid the whole feature for months.
@@ -293,10 +532,10 @@ export const chatCloseBtn = (page: Page): Locator =>
   page.locator(`${active}.claude-layer .ai-chat .close-btn`);
 
 /**
- * ACP / Copilot chat overlay locators.
+ * ACP chat overlay locators.
  *
  * Scoped to their own overlay layer. An unscoped `.ai-chat` matches whichever chat is open —
- * Claude, Copilot or ACP — so an ACP assertion could pass against a Claude panel, and a
+ * Claude or ACP — so an ACP assertion could pass against a Claude panel, and a
  * strict-mode violation was one open panel away.
  */
 export const acpChat = (page: Page): Locator =>
@@ -314,14 +553,44 @@ export const acpChatMessages = (page: Page): Locator =>
 export const acpChatInput = (page: Page): Locator =>
   page.locator(`${active}.acp-layer .input-area textarea`);
 
-export const copilotChat = (page: Page): Locator =>
-  page.locator(`${active}.copilot-layer .ai-chat`);
-
 /**
  * Connection picker locators (empty desktop state).
  */
 export const autocompleteInput = (page: Page): Locator =>
   page.locator(".autocomplete-input");
+
+/**
+ * The placeholders of a command input that is disabled because what is in front of the desktop is not
+ * a session (`getPlaceholder` in src/lib/utils/placeholder.ts): a chat, a terminal tile, a web page,
+ * or nothing. None of them goes away by itself — only picking a session tab ends it.
+ */
+const FRONT_IS_NOT_A_SESSION = / is in front — pick a session tab|No session in front/;
+
+/**
+ * Waits for the active desktop's command input to take a command, and fails at once, saying why,
+ * when it cannot because something other than a session is in front. `fill` on a disabled input
+ * waits for the whole test timeout and reports only "element is not visible" (583 retries over
+ * 300s in mobile-held-consent, behind a chat an earlier spec left on the shared page). A session
+ * still connecting ("Connecting...", a remote stage) is waited for, as `fill` would have.
+ */
+async function expectInputTakesCommands(page: Page, command: string, timeoutMs = 30_000): Promise<void> {
+  const ta = textarea(page);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await ta.isEnabled({ timeout: 1_000 }).catch(() => false)) return;
+    const placeholder = (await ta.getAttribute("placeholder", { timeout: 1_000 }).catch(() => null)) ?? "";
+    if (FRONT_IS_NOT_A_SESSION.test(placeholder)) {
+      throw new Error(
+        `runCommand("${command}"): the command input is disabled — "${placeholder}". ` +
+        "Something an earlier test left is in front of the desktop; start the spec from resetAppState(page) " +
+        "(or select a session tab) before typing.");
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`runCommand("${command}"): the command input stayed disabled for ${timeoutMs / 1000}s ("${placeholder}").`);
+    }
+    await page.waitForTimeout(250);
+  }
+}
 
 /**
  * Helper to run a command and wait for completion.
@@ -333,6 +602,7 @@ export async function runCommand(page: Page, command: string): Promise<void> {
   const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
   const execsBefore = await page.locator(`${active}.execution-block`).count();
   const pendingBefore = await pending.count();
+  await expectInputTakesCommands(page, command);
   await ta.fill(command);
   await ta.press("Enter");
   // Wait for the new execution to appear (command submitted)
@@ -496,6 +766,24 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   return out;
 }
 
+/** This worker's PTY host(s), by the pipe on their command line (PtyHostProtocol.PipeName). Empty where there is none. */
+export function e2ePtyHosts(): number[] {
+  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+  const suffix = `-${E2E_INSTANCE}-v`;
+  try {
+    const listed = isWindows
+      ? execFileSync("powershell", ["-NoLogo", "-NoProfile", "-Command",
+          "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%beagle-ptyhost-%'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
+          { encoding: "utf8", timeout: 30_000, windowsHide: true })
+      : execFileSync("pgrep", ["-af", "beagle-ptyhost-"], { encoding: "utf8", timeout: 10_000 });
+    return listed.split(/\r?\n/)
+      .filter((line) => /PtyHost(\.dll|\.exe)/i.test(line) && new RegExp(`--pipe\\s+"?beagle-ptyhost-\\S*${suffix}\\d`).test(line))
+      .map((line) => Number(line.trim().split(/\s+/)[0])).filter((pid) => pid > 0);
+  } catch {
+    return []; // pgrep exits 1 when nothing matches
+  }
+}
+
 /**
  * Kills the E2E instance's local session daemon(s) and waits for the GUI backend to bring a NEW
  * one up (LocalSessionBridgeManager's bounded reconnect re-spawns it, and the discovery file's
@@ -506,12 +794,21 @@ export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
  * of silently forgetting. It is NOT done through tman: tman reaps orphans on every invocation
  * and a Playwright run started by `tman e2e1` is one of the things it reaps. It is still
  * destructive to every sibling spec's sessions, so callers gate it behind an opt-in env var.
+ *
+ * Where terminals live in the PTY host (Windows), a killed daemon leaves them running and the next
+ * one takes them over (live-upgrade.md §10.7). `endTerminals` kills the PTY host too: what a
+ * restart of the computer, or a sign-out, does to both.
  */
-export async function restartSessionDaemon(timeoutMs = 90_000): Promise<number[]> {
+export async function restartSessionDaemon(
+  timeoutMs = 90_000,
+  opts: { endTerminals?: boolean } = {}
+): Promise<number[]> {
   const before = e2eSessionDaemons();
-  for (const d of before) {
+  // Found before anything is killed: the next daemon takes the terminals over about a second later.
+  const alsoEnd = opts.endTerminals ? e2ePtyHosts() : [];
+  for (const pid of [...before.map((d) => d.pid), ...alsoEnd]) {
     try {
-      process.kill(d.pid);
+      process.kill(pid, "SIGKILL");
     } catch {
       /* already gone */
     }
@@ -575,7 +872,32 @@ async function establishSession(page: Page, url: string): Promise<void> {
   // in that window runs on the local shell and its completion is then dropped by the rebind,
   // leaving the desktop stuck at "Running...". The tab's connection badge only renders once the
   // process is on a non-local session manager, so it is the proof the fixture needs.
-  if (remoteUri) await expectActiveTabOn(page, remoteUri, connectBudget);
+  if (remoteUri) {
+    // While it waits, say where the auto-session tab is (stdout of the test's report): a hook
+    // timeout can end the wait before its own failure would, and then nothing says why.
+    const started = Date.now();
+    const pageLog: string[] = [];
+    const onConsole = (m: { type(): string; text(): string }) => {
+      if (pageLog.length < 400) pageLog.push(`+${((Date.now() - started) / 1000).toFixed(1)}s ${m.type()}: ${m.text().slice(0, 300)}`);
+    };
+    page.on("console", onConsole);
+    const probes = [45_000, 90_000, 135_000].map((ms) =>
+      setTimeout(() => {
+        void describeDesktops(page).then((state) => {
+          console.log(`[establishSession ${remoteUri} +${ms / 1000}s] ${state}`);
+          if (ms === 135_000) console.log(`[establishSession ${remoteUri}] page console so far:\n${pageLog.join("\n")}`);
+        });
+      }, ms));
+    try {
+      await expectActiveTabOn(page, remoteUri, connectBudget);
+    } catch (err) {
+      console.log(`[establishSession ${remoteUri}] page console:\n${pageLog.join("\n")}`);
+      throw err;
+    } finally {
+      probes.forEach(clearTimeout);
+      page.off("console", onConsole);
+    }
+  }
 
   const ta = textarea(page);
 
@@ -629,42 +951,81 @@ export async function checkSshFixture(): Promise<boolean> {
   // A fixture that answered stays up for the run (nothing stops the containers mid-run), so a
   // worker asks once; a "no" is asked again, since setup may still be bringing it up.
   if (sshFixtureUp) return true;
-  sshFixtureUp = await probeSshFixture();
+  sshFixtureUp = await checkSshFixturePort(2232);
   return sshFixtureUp;
 }
 let sshFixtureUp = false;
 
-async function probeSshFixture(): Promise<boolean> {
+/**
+ * Why the SSH fixture is not usable, in words a skip can carry — or the generic reason when no probe has said
+ * more. A spec that skips on `checkSshFixture()` / `checkSshFixturePort()` names this, so "the fixture is not
+ * running" and "the fixture runs but this machine cannot reach it" read differently in the report.
+ */
+export function sshFixtureSkipReason(): string {
+  return sshFixtureWhy ?? "SSH fixture not running (tman fixtures)";
+}
+let sshFixtureWhy: string | null = null;
+
+const sshPortVerdicts = new Map<number, boolean>();
+
+/**
+ * Whether the fixture SSH server on `port` answers where the APP connects from: an SSH banner read at
+ * 127.0.0.1:<port> by this process. On Windows that is the Windows side — the backend dials 127.0.0.1 there —
+ * while the containers run in WSL. The old probe asked WSL (`wsl bash -c 'echo > /dev/tcp/localhost/…'`),
+ * which answers yes whenever the container is up, so a machine whose Windows side cannot reach WSL's ports
+ * (WSL localhost forwarding / mirrored networking not carrying Docker's published ports) ran the specs and
+ * each failed opaquely after its 60-180 s connect budget (#463) instead of skipping with the reason.
+ * A yes is kept for the worker; a no is asked again (setup may still be bringing the container up).
+ */
+export async function checkSshFixturePort(port: number): Promise<boolean> {
+  if (sshPortVerdicts.get(port)) return true;
+  const here = await sshBannerAt(port);
+  if (here) {
+    sshPortVerdicts.set(port, true);
+    return true;
+  }
+  let why = `SSH fixture 127.0.0.1:${port} gave no SSH banner within ${SSH_BANNER_TIMEOUT_MS / 1000}s (tman fixtures)`;
+  if (process.platform === "win32" && (await wslPortAnswers(port))) {
+    why = `SSH fixture port ${port} answers inside WSL but not from Windows at 127.0.0.1:${port}, where the app connects: ` +
+      "this machine's WSL does not forward Docker's published ports to the Windows side (localhost forwarding / mirrored networking)";
+  }
+  if (why !== sshFixtureWhy) console.warn(`[fixtures] ${why}`);
+  sshFixtureWhy = why;
+  return false;
+}
+
+const SSH_BANNER_TIMEOUT_MS = 5_000;
+
+/** Connects to 127.0.0.1:<port> from this process and waits for the server's `SSH-` identification line. */
+async function sshBannerAt(port: number): Promise<boolean> {
+  const net = await import("node:net");
+  return new Promise<boolean>((done) => {
+    let settled = false;
+    let got = "";
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      done(ok);
+    };
+    const timer = setTimeout(() => finish(false), SSH_BANNER_TIMEOUT_MS);
+    socket.on("data", (chunk) => {
+      got += chunk.toString("latin1");
+      if (got.startsWith("SSH-")) finish(true);
+      else if (got.length >= 4) finish(false);
+    });
+    socket.on("error", () => finish(false));
+    socket.on("close", () => finish(false));
+  });
+}
+
+/** Whether `localhost:<port>` takes a connection inside the default WSL distro, where Docker runs. */
+async function wslPortAnswers(port: number): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
-
-    if (process.platform === "win32") {
-      // On Windows, Docker containers run inside WSL — check via wsl
-      execSync(
-        "wsl bash -c \"timeout 2 bash -c 'echo > /dev/tcp/localhost/2232' 2>/dev/null\"",
-        { stdio: "ignore" }
-      );
-      return true;
-    }
-
-    // Linux/macOS: check if ssh client is available
-    execSync("which ssh", { stdio: "ignore" });
-
-    // Try with sshpass first (if available) for password auth
-    try {
-      execSync(
-        "sshpass -p testpass ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -p 2232 testuser@localhost echo ok",
-        { stdio: "ignore", encoding: "utf8" }
-      );
-      return true;
-    } catch {
-      // sshpass not available or connection failed - try key-based check
-    }
-
-    // Fallback: check if port is listening
-    execSync("timeout 2 bash -c 'echo > /dev/tcp/localhost/2232'", {
-      stdio: "ignore",
-    });
+    execSync(`wsl bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/${port}' 2>/dev/null"`, { stdio: "ignore", timeout: 15_000 });
     return true;
   } catch {
     return false;
@@ -893,7 +1254,6 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
   for (let i = 0; i < 50; i++) {
     const count = await items.count();
     if (count === 0) return;
-    page.once("dialog", (dialog) => dialog.accept().catch(() => {}));
     const clicked = await items
       .first()
       .locator(".detached-action.shutdown")
@@ -901,11 +1261,14 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
       .then(() => true)
       .catch(() => false);
     if (!clicked) return;
-    const shrank = await expect(items)
-      .toHaveCount(count - 1, { timeout: 5_000 })
-      .then(() => true)
-      .catch(() => false);
-    if (!shrank) return;
+    // It asks unless the desktop is empty, and asks again about a host that cannot be reached.
+    const confirm = page.getByTestId("shutdown-desktop-confirm");
+    const deadline = Date.now() + 15_000;
+    while ((await items.count()) >= count) {
+      if (Date.now() > deadline) return;
+      if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 2_000 }).catch(() => {});
+      else await page.waitForTimeout(100);
+    }
   }
 }
 
@@ -923,8 +1286,13 @@ export async function closeDockedProcesses(page: Page): Promise<void> {
     if (count === 0) return;
     // Cards on a put-away rail are still docked, just not visible.
     if (!(await rail.isVisible().catch(() => false))) {
-      await page.locator(".status-btn.dock-toggle").click();
+      await statusMenu(page, "dock");
       await expect(rail).toBeVisible({ timeout: 5_000 });
+    }
+    // A collapsed strip's cards have no × to click: expand it first.
+    if (await rail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false)) {
+      await rail.locator(".dock-collapse").click();
+      await expect.poll(() => rail.evaluate((el) => el.classList.contains("collapsed")), { timeout: 5_000 }).toBe(false);
     }
     // Ended from its own card (Shut down, or Clear for one that has exited). It used to be restored
     // and then the tab in front closed — but a docked terminal is restored INTO its shell's
@@ -998,7 +1366,7 @@ export async function resetAppState(page: Page): Promise<void> {
   // to the sidebar's Detached list, and that list is persisted in the E2E instance's own
   // sessions.db. Left alone it grows by one per run of every spec that closes a tab, so a test
   // that asserts on the Detached list sees ten strangers with the same name. Shutdown is the
-  // deliberate act (it asks via confirm(), which is accepted here) — the fixture is the one
+  // deliberate act (it asks, and is answered here) — the fixture is the one
   // place that legitimately ends work another test left running.
   await shutdownDetachedDesktops(page);
 
@@ -1051,7 +1419,8 @@ export async function resetAppState(page: Page): Promise<void> {
     await expect(page.locator(`${active}.file-editor`)).toBeHidden({ timeout: 5_000 });
   }
 
-  // Close any AI chat overlay (Claude, Copilot, ACP — all render the shared `.ai-chat`).
+  // Close any AI chat overlay (Claude, ACP, and a legacy read-only Copilot transcript restored
+  // from an old desktop record — all render the shared `.ai-chat`).
   // These used the same dead `.claude-chat` selector as the locators above, so reset never
   // actually dismissed the panel: it stayed open over the terminal and the NEXT test failed
   // on an invisible command input, far from the cause.
@@ -1073,20 +1442,19 @@ export async function resetAppState(page: Page): Promise<void> {
 
   // Close status panels
   if (await page.locator(".env-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.env-btn").click();
+    await statusMenu(page, "env");
   if (await page.locator(".modules-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.mod-btn").click();
+    await statusMenu(page, "modules");
   if (await page.locator(".plugins-panel").isVisible().catch(() => false))
-    await page.locator(".status-btn.plg-btn").click();
+    await statusMenu(page, "plugins");
 
-  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). Docking
-  // something, or new background work, brings it back. With processes still docked a put-away
-  // rail never leaves the window: it becomes the collapsed strip of their rings (dockStore.isStrip),
-  // so "put away" is hidden OR that strip — a spec that left a card docked must not fail the next.
+  // Put the dock away (aside.dock-sidebar, not the desktop switcher nav.sidebar). It stays away —
+  // persisted — until a spec asks for it (showDock) or docks something from the UI. A collapsed
+  // strip a spec left is counted as away too: it is the user's collapse, not a showing rail.
   const dockRail = page.locator("aside.dock-sidebar");
   if (await dockRail.isVisible().catch(() => false)
       && !(await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false))) {
-    await page.locator(".status-btn.dock-toggle").click();
+    await statusMenu(page, "dock");
     await expect.poll(async () => !(await dockRail.isVisible().catch(() => false))
       || await dockRail.evaluate((el) => el.classList.contains("collapsed")).catch(() => false),
       { timeout: 3_000 }).toBe(true);
@@ -1413,17 +1781,21 @@ export async function focusXterm(page: Page): Promise<void> {
   await xtermContainer(page).click({ position: { x: 20, y: 6 } });
   await page.waitForTimeout(500);
   await page.evaluate(() =>
-    (document.querySelector('.xterm-helper-textarea') as HTMLElement)?.focus()
+    (document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *) .xterm-helper-textarea') as HTMLElement)?.focus()
   );
 }
 
 /**
  * Read visible xterm buffer text from the active desktop. This relies on the
  * dev/test-only __beagleXterm handle exposed by the frontend components.
+ *
+ * The first terminal ON SCREEN: another process's running terminal stays mounted in a parked slot, ahead of
+ * it in the page when its process is, and empty after a reload (its output waits until it is shown). Read
+ * instead of the one on screen, it made a working terminal look blank for a test's whole timeout.
  */
 export async function readXtermContent(page: Page): Promise<string> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & {
           __beagleXterm?: {
             buffer: {
@@ -1449,6 +1821,35 @@ export async function readXtermContent(page: Page): Promise<string> {
 }
 
 /**
+ * The text of the ONE terminal inside `scope` (a block, a pane), where {@link readXtermContent} reads
+ * whichever xterm comes first on the desktop. '' while `scope` has no terminal yet.
+ */
+export async function readXtermContentIn(scope: Locator): Promise<string> {
+  const xterm = scope.locator('.xterm').first();
+  if ((await xterm.count()) === 0) return '';
+  return xterm.evaluate((el) => {
+    const terminal = (el as HTMLElement & {
+      __beagleXterm?: { buffer: { active: { length: number; getLine(i: number): { translateToString(trimRight?: boolean): string } | undefined } } };
+    }).__beagleXterm;
+    if (!terminal) return '';
+    const buffer = terminal.buffer.active;
+    const rows: string[] = [];
+    for (let i = 0; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
+    return rows.join('\n').trimEnd();
+  });
+}
+
+/** Types into the ONE terminal inside `scope` (see {@link readXtermContentIn}), then Enter unless told not to. */
+export async function typeInXtermIn(page: Page, scope: Locator, text: string, pressEnter = true): Promise<void> {
+  const xterm = scope.locator('.xterm').first();
+  // Near the top-left, where the rows are (see focusXterm).
+  await xterm.click({ position: { x: 20, y: 6 } });
+  await xterm.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type(text);
+  if (pressEnter) await page.keyboard.press('Enter');
+}
+
+/**
  * Count xterm cells carrying a non-default foreground colour.
  *
  * "The terminal is monochrome" is a claim about cell ATTRIBUTES, not text — the escape
@@ -1459,7 +1860,7 @@ export async function readXtermContent(page: Page): Promise<string> {
  */
 export async function countColoredXtermCells(page: Page): Promise<number> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & {
           __beagleXterm?: {
             buffer: {
@@ -1495,7 +1896,7 @@ export async function countColoredXtermCells(page: Page): Promise<number> {
 
 export async function readXtermGeometry(page: Page): Promise<{ cols: number; rows: number } | null> {
   return page.evaluate(() => {
-    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm:not(.exec-slot.parked *)') as
       | (HTMLElement & { __beagleXterm?: { cols: number; rows: number } })
       | null;
     const terminal = xterm?.__beagleXterm;
@@ -1696,4 +2097,32 @@ export async function setupDockerSession(browser: Browser): Promise<{
     dockerAvailable,
     connected,
   };
+}
+
+/**
+ * The console's shell (docs/features/cli.md): the entry's target button reads `{machine} · {shell} ▾`, and the shell
+ * is changed in its dialog. Switches between `ps-bash` and `pwsh` — what the old PS / bash toggle's click did.
+ */
+export async function toggleShell(page: Page): Promise<void> {
+  const button = page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]');
+  const now = ((await button.textContent()) ?? '').includes('ps-bash') ? 'ps-bash' : 'pwsh';
+  await button.click();
+  const dialog = page.getByTestId('console-target-dialog');
+  await dialog.getByTestId(`console-shell-${now === 'ps-bash' ? 'pwsh' : 'ps-bash'}`).click();
+  await dialog.getByTestId('console-target-apply').click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/**
+ * A second shell on the active desktop, in front. With one console per desktop (docs/features/cli.md) New process opens a
+ * terminal pane, never a second shell; a second shell is now a migration state (an "extra shell" pane with its own
+ * entry). Specs about focus or panes across two shells make one directly, through the store's own path.
+ */
+export async function addShellProcess(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeDesktopId: string | null; createPowerShellProcess(desktopId: string): void };
+    };
+    if (m.desktopStore.activeDesktopId) m.desktopStore.createPowerShellProcess(m.desktopStore.activeDesktopId);
+  });
 }

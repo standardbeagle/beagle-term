@@ -2,8 +2,9 @@
   /**
    * One inbox row on the phone. A question is answered here with a tap (an agent's own `surface_ask`
    * actions, a post's options, its reply box); a terminal that waits shows the redacted prompt lines the
-   * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. Nothing
-   * here answers what a phone must never answer: a secret or credential prompt is the desktop's alone.
+   * daemon read off its screen, and opens the terminal view (`TerminalView.svelte`, W5) where the phone types. A
+   * PowerShell console command's prompt (its host notice) is answered here as a form (`ConsolePromptCard`): a secret one
+   * only with Face ID / a fingerprint, each time. A terminal's own password prompt is never typed into from here.
    *
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
@@ -20,22 +21,38 @@
   import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { asks, type Post } from '$lib/stores/post-model';
-  import { ago, dismissible, LOCAL_HOST, postAsker, postHeadline, terminalName, type InboxRow } from '../inbox-model';
+  import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
+  import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
   import { quickAnswersFromLines } from '../screen-model';
   import { quickReplies } from '../quick-replies.svelte';
+  import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
+  import { cardFactsOf, phoneCardOf } from '../card-facts';
+  import CardHeader from './CardHeader.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
+  import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import { promptIdOf } from '../console-prompt';
 
   interface Props {
     store: MobileInboxStore;
     row: InboxRow;
     /** A tapped notification points here: brought into view and marked. */
     focused?: boolean;
+    /** The current panel of the Needs you round (needs-round.svelte.ts). */
+    current?: boolean;
+    /** It was skipped this round: still waiting, after the others. */
+    skipped?: boolean;
+    /** Skip: the round's next row, this one to the back. Given in Needs you only. */
+    onskip?: () => void;
+    /** A swipe on a Needs you panel: left / right page, up skips a question or dismisses a notice. */
+    onswipe?: (direction: SwipeDirection) => void;
+    /** Focus went into the row: it becomes the current panel. */
+    onfocusin?: () => void;
   }
 
-  let { store, row, focused = false }: Props = $props();
+  let { store, row, focused = false, current = false, skipped = false, onskip, onswipe, onfocusin }: Props = $props();
 
   let article = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -54,6 +71,8 @@
 
   // --- a post -----------------------------------------------------------------------------------
   const post = $derived(row.kind === 'post' ? row.post : null);
+  /** A console command's prompt, named by its host notice: answered here, as a form. */
+  const consolePrompt = $derived(!!post && promptIdOf(post) !== null);
   const actions = $derived(post ? surfaceAnswerActions(post) : []);
   const question = $derived(post?.question ?? null);
   const canWrite = $derived(!!post && (post.replyable || question?.freeText === true));
@@ -103,9 +122,6 @@
   // --- a terminal -------------------------------------------------------------------------------
   const activity = $derived(row.kind === 'post' || row.kind === 'consent' ? null : row.activity);
   const preview = $derived(activity ? store.preview(activity.processId) : undefined);
-  const place = $derived(activity ? store.place(activity.processId) : undefined);
-  /** What it said it is about (its title), else the name its desktop gives it, else its agent. */
-  const name = $derived(activity ? (activity.title ?? place?.name ?? terminalName(activity)) : '');
   const terminalWord = $derived.by(() => {
     if (!activity) return '';
     if (row.kind === 'outcome') return row.section === 'done' ? 'Finished its turn' : 'Asked you something';
@@ -132,6 +148,40 @@
 
   const when = $derived(ago(row.at, store.now));
 
+  // --- who it is (card-identity.ts): every row leads with its project and agent --------------------
+  /** The terminal the row is about: its own, a post's asker's, a consent card's held terminal. */
+  const subjectId = $derived(activity?.processId ?? post?.from.processId ?? consent?.ownerProcessId ?? null);
+  const look = $derived(subjectId ? store.look(subjectId) : undefined);
+  const identity = $derived.by((): CardIdentity => {
+    if (look) return look.identity;
+    if (activity) return cardIdentity(cardFactsOf(activity, store.place(activity.processId), (store.showsHost?.(activity.hostKey) ?? false) ? hostLabelOf(activity.hostKey) : null));
+    if (post) {
+      return cardIdentity({
+        project: post.projectName || null, branch: null, folder: null, agent: post.from.agent ?? null,
+        host: (store.showsHost?.(post.hostKey) ?? false) ? hostLabelOf(post.hostKey) : null, desktop: null, given: chosenName(post.from.name, post.from.agent), pane: null, startedAt: null
+      });
+    }
+    return cardIdentity({
+      project: null, branch: null, folder: null, agent: null, host: (store.showsHost?.(consent?.hostKey) ?? false) ? hostLabelOf(consent?.hostKey) : null,
+      desktop: consentPlace?.desktop ?? null, given: null, pane: null, startedAt: null
+    });
+  });
+  const tell = $derived(look?.disambiguator ?? null);
+  /**
+   * Its line from the shared descriptor (`phoneCardOf`, the window Inbox card's compact subset): what it says it is
+   * doing, else how long it has been on its task, else the work it holds — when that is not the headline again.
+   */
+  const task = $derived.by(() => {
+    if (!activity) return null;
+    const line = phoneCardOf(activity, hostLabelOf(activity.hostKey), activity.state, store.now).line;
+    return line && line !== identity.headline ? line : null;
+  });
+  const stateWord = $derived(
+    consent ? 'Asks to use a terminal'
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (post.readAt === null ? 'Unread' : 'Read') : 'Answered')
+      : terminalWord
+  );
+
   const canDismiss = $derived(dismissible(row));
   const dismissLabel = $derived(row.kind === 'post' && row.section === 'needs' && asks(row.post) ? 'Dismiss this question' : 'Clear');
   function dismiss(): void {
@@ -143,14 +193,22 @@
   bind:this={article}
   class="item"
   data-focused={focused || undefined}
+  data-current={current || undefined}
+  data-skipped={skipped || undefined}
+  aria-current={current ? 'true' : undefined}
+  onfocusin={onfocusin}
+  onpointerdown={onfocusin}
   data-testid="mobile-row"
   data-row-key={row.key}
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}
-  use:swipeToDismiss={{ enabled: canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
+  aria-label={cardAccessibleName(identity, stateWord, tell)}
+  use:swipeToDismiss={{ enabled: !onswipe && canDismiss && !busy, onDismiss: () => store.swipeClear(row) }}
+  use:swipePanel={{ enabled: !!onswipe && !busy, onSwipe: (d) => onswipe?.(d) }}
 >
   {#if canDismiss}
     <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}
@@ -159,13 +217,8 @@
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
-    <div class="meta">
-      <span class="who">BeagleTerm</span>
-      {#if consentPlace}<span class="sep">·</span><span class="where">{consentPlace.name ?? consentPlace.desktop}</span>{/if}
-      {#if consent.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(consent.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
-    <h3 class="headline">{consent.title ?? 'Allow another client to use this terminal?'}</h3>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
     {/if}
@@ -181,20 +234,17 @@
       <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
     {/if}
   {:else if post}
-    <div class="meta">
-      <span class="who">{postAsker(post)}</span>
-      {#if post.projectName && post.projectName !== postAsker(post)}<span class="sep">·</span><span>{post.projectName}</span>{/if}
-      {#if post.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(post.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
-    <h3 class="headline">{postHeadline(post)}</h3>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if row.section === 'needs'}
       {#if markdown && markdown.trim() !== postHeadline(post)}
         <RichBody class="body" markdown={markdown} maxDiagrams={2} />
       {/if}
 
-      {#if actions.length}
+      {#if consolePrompt}
+        <ConsolePromptCard {store} {post} />
+      {:else if actions.length}
         <div class="actions" role="group" aria-label="Answer">
           {#each actions as a (a.id)}
             <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
@@ -223,7 +273,7 @@
 
       {#if (question && question.options.length && !actions.length) || canWrite}
         <div class="actions">
-          <button type="button" class="act" data-style="primary" disabled={busy || (!picked.length && !text.trim())}
+          <button type="button" class="act" data-style="primary" data-testid="mobile-send" disabled={busy || (!picked.length && !text.trim())}
             onclick={() => void send(post)}>Send</button>
         </div>
       {/if}
@@ -233,24 +283,32 @@
           {#each noticeActs as a (a.id)}
             <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
           {/each}
-          <button type="button" class="act" data-style="primary" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
+          <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
         </div>
       {/if}
 
       {#if answerElsewhere}
         <p class="note">Answer this one on your computer.</p>
       {/if}
+    {:else if row.section === 'notice'}
+      <!-- A project's message that only informs: read or not is the daemon's readAt, which looking at the sheet sets. -->
+      {#if markdown && markdown.trim() !== postHeadline(post)}
+        <RichBody class="body" markdown={markdown} maxDiagrams={2} />
+      {/if}
+      {#if noticeActs.length}
+        <div class="actions">
+          {#each noticeActs as a (a.id)}
+            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+          {/each}
+        </div>
+      {/if}
     {:else}
       <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
     {/if}
   {:else if activity}
-    <div class="meta">
-      <span class="who">{name}</span>
-      {#if place}<span class="sep">·</span><span class="where">{place.desktop}</span>{/if}
-      {#if activity.hostKey !== LOCAL_HOST}<span class="sep">·</span><span class="host" data-testid="mobile-row-host">{hostLabelOf(activity.hostKey)}</span>{/if}
-      <span class="when">{when}</span>
-    </div>
-    <h3 class="headline">{terminalWord}</h3>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
+    {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
     {:else if row.section === 'needs' && activity.evidence && !preview?.length}
@@ -277,12 +335,64 @@
     </div>
   {/if}
 
+  {#if onskip}
+    <div class="round">
+      {#if skipped}<span class="again">Skipped earlier</span>{/if}
+      <button type="button" class="skip" data-testid="mobile-skip" disabled={busy} onclick={onskip} aria-keyshortcuts="S"
+        title="Skip: answer it after the others. Nothing is sent; it stays waiting.">Skip</button>
+    </div>
+  {/if}
+
   {#if status?.error}
     <p class="error" role="alert">{status.error}</p>
   {/if}
 </article>
 
 <style>
+  /* The card in front: an outline clear of the card's own state ring, so the needs ring's orange and the focus
+     green never touch in one doubled frame. */
+  .item[data-current] {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: 3px;
+  }
+
+  /* A panel's title is its grip: a drag that starts there is the swipe's in every direction (up skips or
+     dismisses), so the page cannot take it as a scroll. Anywhere else on the card a vertical drag scrolls. */
+  .item :global([data-swipe-handle]) {
+    touch-action: none;
+  }
+
+  .item :global(button:focus-visible),
+  .item :global(textarea:focus-visible) {
+    outline: 2px solid var(--accent, var(--intent-info));
+    outline-offset: 2px;
+  }
+
+  .round {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  .again {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  /* Secondary: a quiet text button, never the answer's fill. */
+  .skip {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 15px;
+    touch-action: manipulation;
+  }
+
   .item[data-focused] {
     border-color: var(--accent, var(--intent-info));
     box-shadow: 0 0 0 2px var(--accent, var(--intent-info));
@@ -302,7 +412,12 @@
     min-width: 0;
   }
 
-  .item[data-dismissible] .meta {
+  /* An unread project message: the accent rule the desktop's queue gives an unread row, gone once it is read anywhere. */
+  .item[data-unread] {
+    border-left: 3px solid var(--accent, var(--intent-info));
+  }
+
+  .item[data-dismissible] .meta-id {
     padding-right: 40px;
   }
 
@@ -326,32 +441,13 @@
     opacity: 0.4;
   }
 
-  .meta {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-size: 13px;
-    color: var(--text-muted);
-    min-width: 0;
-  }
-
-  .who {
-    color: var(--text-primary);
+  .task {
+    margin: -4px 0 0;
+    font-size: 14px;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .where {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .when {
-    margin-left: auto;
-    flex: none;
   }
 
   .headline {
@@ -482,5 +578,13 @@
   .error {
     font-size: 14px;
     color: var(--intent-error);
+  }
+
+  /* The card's own action row: its button sits on the left edge like every other row's controls. */
+  .acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
   }
 </style>

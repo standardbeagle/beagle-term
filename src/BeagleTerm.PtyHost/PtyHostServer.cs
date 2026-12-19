@@ -152,6 +152,26 @@ internal sealed class PtyHostServer
                     _log.Write($"client {client.Name} connected");
                     break;
 
+                case "spawn" when msg["stdio"]?.GetValue<bool>() == true:
+                {
+                    // A pipes child (a line-protocol agent): only when this host lists the feature, which it does.
+                    var app = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app");
+                    var argv = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [];
+                    var env = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [];
+                    _log.Write($"spawning {app} (stdio) for {client.Name}");
+                    var child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true);
+                    var id = (uint)Interlocked.Increment(ref _nextSession);
+                    var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), stdio: true);
+                    _sessions[id] = session;
+                    session.Attach(client, 0);
+                    child.StartStderr(session.Stderr);
+                    session.Start();
+                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid }).ConfigureAwait(false);
+                    session.Ready(client);
+                    _log.Write($"spawned session {id} pid {child.Pid} ({app}, stdio) for {client.Name}");
+                    break;
+                }
+
                 case "spawn":
                 {
                     var options = new PtyOptions
@@ -229,12 +249,26 @@ internal sealed class PtyHostServer
                     }
                     break;
 
+                case "note":
+                {
+                    var session = Session(msg);
+                    var kept = session.SetNote(client, msg["note"]?.GetValue<string>());
+                    if (req is not null) await Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept }).ConfigureAwait(false);
+                    break;
+                }
+
                 case "list":
+                {
+                    // With notes, one session at a time may be asked for: many full notes would not fit one frame.
+                    var withNotes = msg["notes"]?.GetValue<bool>() == true;
+                    var only = msg["session"]?.GetValue<uint>();
                     await Reply(client, req, "listed", new JsonObject
                     {
-                        ["sessions"] = new JsonArray(_sessions.Values.OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe()).ToArray()),
+                        ["sessions"] = new JsonArray(_sessions.Values.Where(x => only is null || x.Id == only)
+                            .OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe(withNotes && only is not null)).ToArray()),
                     }).ConfigureAwait(false);
                     break;
+                }
 
                 default:
                     if (req is not null) await ReplyError(client, req, $"unknown op '{op}'").ConfigureAwait(false);
@@ -336,6 +370,7 @@ internal sealed class HostSession
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
     private long _sentTo;
+    private string? _note;
     private bool _readDone;
     private bool _exited;
     private int _exitCode;
@@ -343,9 +378,10 @@ internal sealed class HostSession
     private HostClient? _exitToldTo;
     private int _closed;
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget, bool stdio = false)
     {
         Id = id;
+        Stdio = stdio;
         _pty = pty;
         Cols = cols;
         Rows = rows;
@@ -356,6 +392,8 @@ internal sealed class HostSession
 
     public uint Id { get; }
     public int Pid { get; }
+    /// <summary>A child over pipes (<c>spawn {stdio: true}</c>), not a pseudoconsole.</summary>
+    public bool Stdio { get; }
     public int Cols { get; private set; }
     public int Rows { get; private set; }
     private long RingStart => Math.Max(0, _end - RingBytes);
@@ -408,6 +446,21 @@ internal sealed class HostSession
         }
     }
 
+    /// <summary>
+    /// The holder's note about this session (<see cref="PtyHostProtocol.Features.Note"/>). Only the holder's: a client
+    /// that has lost the session must not overwrite what its successor wrote. False when it was not kept.
+    /// </summary>
+    public bool SetNote(HostClient client, string? note)
+    {
+        if (note is { Length: > PtyHostProtocol.MaxNoteChars }) return false;
+        lock (_lock)
+        {
+            if (_attached != client) return false;
+            _note = note;
+            return true;
+        }
+    }
+
     public void Input(byte[] data)
     {
         if (Volatile.Read(ref _closed) == 0) _input.Writer.TryWrite(data);
@@ -415,6 +468,7 @@ internal sealed class HostSession
 
     public void Resize(int cols, int rows)
     {
+        if (Stdio) return;
         if (cols < 1 || rows < 1 || cols > 2000 || rows > 1000) return;
         try { _pty.Resize(cols, rows); Cols = cols; Rows = rows; }
         catch (Exception ex) { _log.Write($"session {Id} resize failed: {ex.GetType().Name}"); }
@@ -444,11 +498,11 @@ internal sealed class HostSession
         });
     }
 
-    public JsonObject Describe()
+    public JsonObject Describe(bool withNote = false)
     {
         lock (_lock)
         {
-            return new JsonObject
+            var described = new JsonObject
             {
                 ["session"] = Id,
                 ["pid"] = Pid,
@@ -458,8 +512,29 @@ internal sealed class HostSession
                 ["end"] = _end,
                 ["cols"] = Cols,
                 ["rows"] = Rows,
+                ["stdio"] = Stdio,
+                ["noted"] = _note is not null,
             };
+            if (withNote)
+            {
+                described["note"] = _note;
+                described["sent"] = _sentTo;
+            }
+            return described;
         }
+    }
+
+    /// <summary>
+    /// One stderr line of a stdio child: logged here, and told to the holder (whose log is where people look). Not
+    /// kept for a later holder: it is diagnostics, never the protocol stream.
+    /// </summary>
+    public void Stderr(string line)
+    {
+        _log.Write($"session {Id} pid {Pid} stderr: {line}");
+        HostClient? client;
+        lock (_lock) client = _ready ? _attached : null;
+        if (client is not null)
+            _ = client.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "stderr", ["session"] = Id, ["line"] = line }));
     }
 
     private async Task ReadLoopAsync()

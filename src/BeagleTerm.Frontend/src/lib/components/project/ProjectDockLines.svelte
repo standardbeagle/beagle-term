@@ -5,11 +5,14 @@
    * notices, agents working, runs in flight, failed operations, terminals) and a sparkline of its last
    * builds and tests. A line opens the project's detail panel, as a fleet line opens the Fleet panel.
    *
-   * Everything shown is the daemons' (project.summary, merged by host in the store); this only draws it.
+   * Everything shown is the daemons' (project.summary, merged by host in the store); this only draws it. The unread
+   * notices badge reads the daemons' post record as this window follows it (`countsWithSharedRead`), so reading a
+   * notice anywhere drops it at once rather than at the next poll.
    */
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { countBadges, projectActivityState } from '$lib/utils/project-summary';
+  import { countBadges, countsWithSharedRead, projectActivityState } from '$lib/utils/project-summary';
+  import { notices } from '$lib/stores/posts.svelte';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
   import ProjectRunSparkline from './ProjectRunSparkline.svelte';
@@ -32,10 +35,15 @@
     return p.parts.filter((x) => x.hostKey !== 'local').map((x) => hostLabelOf(x.hostKey, x.hostLabel)).join(', ');
   }
 
+  /** Its badges; the unread count is the shared post record's, as the rail's and the queue's are. */
+  function badgesOf(p: ProjectView) {
+    return countBadges(countsWithSharedRead(p, notices));
+  }
+
   function lineLabel(p: ProjectView): string {
     const ring = ACTIVITY_STATE_LABEL[projectActivityState(p)];
     const where = hostsOf(p);
-    const badges = countBadges(p.counts).map((b) => b.label).join(', ');
+    const badges = badgesOf(p).map((b) => b.label).join(', ');
     return `${p.name}${where ? ` on ${where}` : ''}: ${ring}; ${badges}. Open the project's details`;
   }
 </script>
@@ -60,7 +68,7 @@
               {#if where}<span class="host">{where}</span>{/if}
             </span>
             <span class="badges" aria-hidden="true">
-              {#each countBadges(p.counts) as b (b.id)}
+              {#each badgesOf(p) as b (b.id)}
                 <span class="badge tone-{b.tone}" data-badge={b.id}>{b.text}</span>
               {/each}
             </span>

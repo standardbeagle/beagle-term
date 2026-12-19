@@ -1,6 +1,7 @@
 // Types only: the emulator itself is a lazily loaded chunk (`$lib/terminal/xterm-loader`), handed
 // to createPtyInstance by a caller that has awaited it. A runtime import here would put xterm back
 // in the entry bundle.
+import { cursorBlinkRest } from './cursor-blink-rest';
 import type { IMarker, Terminal } from '@xterm/xterm';
 import type { SerializeAddon } from '@xterm/addon-serialize';
 import { registerTerminalIdentity } from '$lib/terminal/terminal-identity';
@@ -11,6 +12,7 @@ import { attachGpuRenderer, type GpuRenderer } from '$lib/terminal/gpu-renderer'
 import { themeStore } from '$lib/theme/theme.svelte';
 import { parseOsc52Request } from './osc52';
 import { applyOsc52 } from './clipboard-policy';
+import { keepScrollbarVisible } from './xterm-scrollbar';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
@@ -20,9 +22,12 @@ import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
 import { isShiftEnterCompanion, shiftEnterSequence } from './terminal-shift-enter';
 import { shiftEnterMode } from '$lib/stores/terminal-preferences.svelte';
-import { pastedImage } from './terminal-image-paste';
+import { pastedFiles } from './terminal-image-paste';
+import { claimDrop, droppedFiles } from './host-file-transfer';
 import { copyText, isSelectionCopyKey } from './terminal-copy';
-import { registerPathLinks } from '$lib/terminal/path-links';
+import { opensOnClick, registerPathLinks } from '$lib/terminal/path-links';
+import { registerXtermBottom } from './reveal-latest';
+import { attachTouchScroll, terminalDrawsItsOwnScroll, terminalTakesDrag, type WheelDirection, type Point } from './touch-scroll';
 import type { PathMatch } from './agent-path-links';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
@@ -109,17 +114,25 @@ export interface PtyContextListener {
   onPath?: (path: PathMatch, event: MouseEvent) => void;
   /** A right click on a link: the owner shows the link menu there. */
   onLinkMenu?: (uri: string, at: { x: number; y: number }) => void;
+  /** A right click on a printed file path: the owner shows the path's menu there (link-actions.ts). */
+  onPathMenu?: (path: PathMatch, at: { x: number; y: number }) => void;
   /**
-   * The keyboard's way to a link (Ctrl+Shift+L, or the Menu key): canvas links cannot take focus,
+   * The keyboard's way to a link (Ctrl+Shift+L, the Menu key, or Shift+F10): canvas links cannot take focus,
    * so the owner is handed the visible screen's rows, wrapped lines joined, to list its links.
    */
   onLinksRequested?: (rows: string[], at: { x: number; y: number }) => void;
   /**
-   * An image was pasted with no text beside it (a screenshot). The terminal's owner stores it on
-   * the terminal's host and pastes the path (terminal-image-paste.ts). Without it, the paste does
-   * what it always did: xterm pastes the clipboard's text, of which there is none.
+   * Files were pasted with no text beside them (a screenshot, a file copied in the file manager), or dropped on
+   * the terminal. The terminal's owner puts them on the terminal's host and pastes their paths
+   * (host-file-transfer.ts). `folders` counts dropped folders, which cannot be read in the page and are left out.
+   * Without it, a paste does what it always did (xterm pastes the clipboard's text) and a drop is the pane's.
    */
-  onImagePaste?: (image: File) => void;
+  onAttachFiles?: (files: File[], folders: number) => void;
+  /**
+   * The daemon process id of the program in this terminal, for a question it asks the user (an OSC 52
+   * read): the id whose ring lights while it waits (question-placement.ts).
+   */
+  asker?: () => string | null;
 }
 
 function isWebUri(uri: string): boolean {
@@ -147,6 +160,7 @@ export function createPtyInstance(
   // The link under the pointer — a printed URL or an OSC 8 hyperlink — for a right click on it
   // (both report hover, not context menus).
   let hoveredLink: string | null = null;
+  let hoveredPath: PathMatch | null = null;
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
@@ -169,7 +183,7 @@ export function createPtyInstance(
     // window is a bare WebView popup with none of the user's sign-ins and no choice of browser. They
     // go to the same owner callbacks as a printed URL, so one place decides where every link opens.
     linkHandler: {
-      activate: (event, uri) => { if (isWebUri(uri)) context?.onLink?.(uri, event); },
+      activate: (event, uri) => { if (isWebUri(uri) && opensOnClick(event)) context?.onLink?.(uri, event); },
       hover: (_event, uri) => { hoveredLink = isWebUri(uri) ? uri : null; },
       leave: () => { hoveredLink = null; },
       allowNonHttpProtocols: false
@@ -185,14 +199,16 @@ export function createPtyInstance(
 
   const onLink = context?.onLink;
   const webLinksAddon = onLink
-    ? new WebLinksAddon((event, uri) => onLink(uri, event), {
+    ? new WebLinksAddon((event, uri) => { if (opensOnClick(event)) onLink(uri, event); }, {
         hover: (_event, text) => { hoveredLink = text; },
         leave: () => { hoveredLink = null; }
       })
     : new WebLinksAddon();
   terminal.loadAddon(webLinksAddon);
   const onPath = context?.onPath;
-  const disposePathLinks = onPath ? registerPathLinks(terminal, onPath) : null;
+  const disposePathLinks = onPath
+    ? registerPathLinks(terminal, onPath, context?.onPathMenu ? (p) => { hoveredPath = p; } : undefined)
+    : null;
 
   const serializeAddon = new SerializeAddon();
   terminal.loadAddon(serializeAddon);
@@ -230,7 +246,7 @@ export function createPtyInstance(
         readPolicy: () => settingsStore.clipboardRead,
         readClipboard: () => navigator.clipboard.readText(),
         writeClipboard: (text) => navigator.clipboard.writeText(text),
-        confirm: (c) => clipboardPrompt.ask(c),
+        confirm: (c) => clipboardPrompt.ask(c, { el: container, activityId: context?.asker?.() ?? null }),
         reply: (reply) => terminal.input(reply, false)
       });
     }
@@ -335,7 +351,8 @@ export function createPtyInstance(
     // taken from a program that could tell it apart.
     if (context?.onLinksRequested && event.type === 'keydown' && !event.altKey && !event.metaKey &&
         ((event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'l') ||
-         (event.key === 'ContextMenu' && !event.ctrlKey && !event.shiftKey))) {
+         (event.key === 'ContextMenu' && !event.ctrlKey && !event.shiftKey) ||
+         (event.key === 'F10' && event.shiftKey && !event.ctrlKey))) {
       event.preventDefault();
       const rect = container.getBoundingClientRect();
       context.onLinksRequested(visibleRows(terminal), { x: rect.left + 12, y: rect.top + 12 });
@@ -363,6 +380,10 @@ export function createPtyInstance(
   });
 
   terminal.open(container);
+  // A rail click that reveals this terminal's CLI brings it to its bottom too (reveal-latest.ts).
+  const unregisterBottom = registerXtermBottom(container, () => terminal.scrollToBottom());
+  // The scrollbar is shown whenever there is history to scroll, not only after a hover (xterm-scrollbar.ts).
+  keepScrollbarVisible(terminal);
   // WebGL needs the opened terminal (gpu-renderer.ts: why, and when it is given back).
   const { WebglAddon } = xterm;
   const renderer = attachGpuRenderer(terminal, gpu && WebglAddon ? () => new WebglAddon() : undefined);
@@ -392,26 +413,67 @@ export function createPtyInstance(
   };
   container.addEventListener('keydown', onUnclaimedKey);
 
-  // Capture phase, ahead of xterm's own paste handler on its textarea: an image-only clipboard is
+  // Capture phase, ahead of xterm's own paste handler on its textarea: a clipboard of files only is
   // taken here, anything with text goes on to xterm unchanged.
-  const onImagePaste = context?.onImagePaste;
+  const onAttachFiles = context?.onAttachFiles;
   const onPaste = (event: ClipboardEvent) => {
-    if (!onImagePaste) return;
-    const image = pastedImage(event.clipboardData);
-    if (!image) return;
+    if (!onAttachFiles) return;
+    const files = pastedFiles(event.clipboardData);
+    if (!files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    onImagePaste(image);
+    onAttachFiles(files, 0);
   };
   container.addEventListener('paste', onPaste, true);
-  const onContextMenu = (event: MouseEvent) => {
-    if (!hoveredLink || !context?.onLinkMenu) return;
+  // A file dropped on the terminal goes to ITS program, the same as a pasted one: claimed here, so the pane around
+  // it (which would copy it into the shell's directory) leaves it alone.
+  const onDragOver = (event: DragEvent) => {
+    if (!onAttachFiles || !event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
-    event.stopPropagation();
-    context.onLinkMenu(hoveredLink, { x: event.clientX, y: event.clientY });
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDrop = (event: DragEvent) => {
+    if (!onAttachFiles) return;
+    const { files, folders } = droppedFiles(event.dataTransfer);
+    if (!files.length && !folders) return;
+    event.preventDefault();
+    claimDrop(event);
+    onAttachFiles(files, folders);
+  };
+  container.addEventListener('dragover', onDragOver);
+  container.addEventListener('drop', onDrop);
+  const onContextMenu = (event: MouseEvent) => {
+    // A keyboard context menu (no pointer position) is the key handler's: it lists the screen's links.
+    if (hoveredLink && context?.onLinkMenu) {
+      event.preventDefault();
+      event.stopPropagation();
+      context.onLinkMenu(hoveredLink, { x: event.clientX, y: event.clientY });
+    } else if (hoveredPath && context?.onPathMenu) {
+      event.preventDefault();
+      event.stopPropagation();
+      context.onPathMenu(hoveredPath, { x: event.clientX, y: event.clientY });
+    }
   };
   container.addEventListener('contextmenu', onContextMenu, true);
+  // A touchscreen drag over a program that draws its own scrolling (the alternate screen, or mouse reporting on)
+  // is a mouse wheel: xterm's touch handling only scrolls its viewport, which the alternate screen does not have,
+  // so a full-screen Claude Code did not scroll under a finger at all. Each notch is a wheel event on xterm's
+  // screen, so xterm sends exactly what a wheel would — the report the program asked for, or an arrow. The normal
+  // buffer with no mouse reporting is left to xterm's own touch scrolling (touch-scroll.ts; the phone shares it).
+  const detachTouchScroll = attachTouchScroll(container, {
+    // A desktop wheel's own effect, notch by notch: the program's (mouse report / arrows) or the scrollback's.
+    claim: (direction) => terminalTakesDrag(terminal, direction),
+    notch: (direction, at) =>
+      terminalDrawsItsOwnScroll(terminal) ? wheelNotch(container, direction, at) : terminal.scrollLines(direction === 'up' ? -1 : 1)
+  });
   const disposeTestExposure = exposeTerminalForTests(terminal);
+  // The cursor blinks while someone types here and rests after (cursor-blink-rest.ts): a focused terminal
+  // left alone must not keep the page drawing twice a second.
+  const blink = cursorBlinkRest(terminal.options);
+  const blinkData = terminal.onData(() => blink.wake());
+  const onBlinkFocus = () => blink.wake();
+  terminal.textarea?.addEventListener('focus', onBlinkFocus);
+  blink.wake();
   const unregisterTheme = themeStore.registerTerminal(terminal);
 
   return {
@@ -427,12 +489,19 @@ export function createPtyInstance(
     },
     hasImages: () => ((imageAddon as { storageUsage?: number } | null)?.storageUsage ?? 0) > 0,
     dispose: () => {
+      blink.dispose();
+      blinkData.dispose();
+      terminal.textarea?.removeEventListener('focus', onBlinkFocus);
       container.removeEventListener('keydown', onUnclaimedKey);
       container.removeEventListener('paste', onPaste, true);
+      container.removeEventListener('dragover', onDragOver);
+      container.removeEventListener('drop', onDrop);
       container.removeEventListener('contextmenu', onContextMenu, true);
+      detachTouchScroll();
       unregisterTheme();
       colorScheme.dispose();
       disposePathLinks?.();
+      unregisterBottom();
       disposeTestExposure();
       renderer.release();
       terminal.dispose();
@@ -489,7 +558,7 @@ export function calculateDimensions(
 }
 
 /** The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). */
-function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
+export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
   const buffer = terminal.buffer.active;
   const rows: string[] = [];
   for (let i = buffer.viewportY; i < buffer.viewportY + terminal.rows; i++) {
@@ -500,4 +569,19 @@ function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: nu
     else rows.push(text);
   }
   return rows;
+}
+
+/** One wheel notch at client point `at`, dispatched where xterm listens for the wheel. */
+function wheelNotch(container: HTMLElement, direction: WheelDirection, at: Point): void {
+  const target = (container.querySelector('.xterm-screen') as HTMLElement | null) ?? container;
+  target.dispatchEvent(
+    new WheelEvent('wheel', {
+      deltaY: direction === 'up' ? -1 : 1,
+      deltaMode: WheelEvent.DOM_DELTA_LINE,
+      clientX: at.x,
+      clientY: at.y,
+      bubbles: true,
+      cancelable: true
+    })
+  );
 }

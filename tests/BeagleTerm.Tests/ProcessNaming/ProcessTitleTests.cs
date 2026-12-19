@@ -1,0 +1,180 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.ProcessNaming;
+
+/// <summary>
+/// The session server's processes carry a name of their own on Linux (<see cref="ProcessTitle"/>), read
+/// from OUTSIDE the process the way a low-memory killer reads it: <c>/proc/&lt;pid&gt;/comm</c>. With the
+/// executable's name, the framework-dependent daemon was <c>dotnet</c> — the name a build host's earlyoom
+/// policy prefers to kill — and it was killed with the builds, taking every terminal with it.
+///
+/// <para>
+/// Each test starts the real built binary with its own HOME, runtime and temp directories, so it
+/// reaches no developer daemon, socket, database or log.
+/// </para>
+/// </summary>
+public sealed class ProcessTitleTests
+{
+    private static readonly System.Text.StringBuilder Stderr = new();
+
+    private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
+
+    [Fact]
+    public void TheNamesFitTheKernelsLimit()
+    {
+        // TASK_COMM_LEN is 16 with the NUL: a longer name is cut, and a policy matching the full
+        // name would then never match.
+        Assert.InRange(ProcessTitle.Daemon.Length, 1, ProcessTitle.MaxLength);
+        Assert.InRange(ProcessTitle.Attach.Length, 1, ProcessTitle.MaxLength);
+        Assert.NotEqual(ProcessTitle.Daemon, ProcessTitle.Attach);
+    }
+
+    [SkippableFact]
+    public async Task TheAttachRelay_IsNamedBeagleAttach()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "comm is a Linux process attribute");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+
+        using var dirs = new IsolatedDirs();
+        var socketPath = Path.Combine(dirs.Runtime, "session-server.sock");
+        await File.WriteAllTextAsync(socketPath + ".key", "test-key");
+
+        // A daemon that accepts and never answers: the relay connects, sends auth and waits, alive.
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(socketPath));
+        listener.Listen(1);
+
+        using var relay = Start(dirs, "--attach");
+        try
+        {
+            using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+            using var accepted = await listener.AcceptAsync(cts.Token);
+
+            // Connected: the relay is past its start, running on threads the runtime has named.
+            Assert.Equal(ProcessTitle.Attach, ReadComm(relay.Id));
+            // Only comm changes: a `pgrep -f` / `pkill -f` pattern on the command line still matches.
+            Assert.Contains("BeagleTerm.SessionServer.dll --attach", ReadCmdline(relay.Id));
+        }
+        finally
+        {
+            await Stop(relay);
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", "Integration")]
+    public async Task TheDaemon_IsNamedBeagleSessiond_AndStaysSo_AndLogsWhatASigtermMet()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "comm is a Linux process attribute");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+
+        using var dirs = new IsolatedDirs();
+        var socketPath = Path.Combine(dirs.Runtime, "session-server.sock");
+
+        using var daemon = Start(dirs, "--daemon");
+        try
+        {
+            using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+            while (!File.Exists(socketPath))
+            {
+                if (daemon.HasExited) { daemon.WaitForExit(TestTimeouts.Hang); Assert.Fail($"the daemon exited ({daemon.ExitCode}) before binding its socket:\n{Stderr}"); }
+                await Task.Delay(100, cts.Token);
+            }
+            Assert.Equal(ProcessTitle.Daemon, ReadComm(daemon.Id));
+
+            // Still so once the runtime has started and named its own threads (thread pool, the
+            // PowerShell prewarm): naming a thread never renames the process.
+            await Task.Delay(TimeSpan.FromSeconds(3), cts.Token);
+            Assert.Equal(ProcessTitle.Daemon, ReadComm(daemon.Id));
+            Assert.Contains("BeagleTerm.SessionServer.dll --daemon", ReadCmdline(daemon.Id));
+
+            // What an earlyoom kill sends. The daemon says so in its own log, with memory beside it.
+            using (var kill = Process.Start("kill", ["-TERM", daemon.Id.ToString()])!) await kill.WaitForExitAsync(cts.Token);
+            await daemon.WaitForExitAsync(cts.Token);
+
+            var log = await File.ReadAllTextAsync(dirs.ServerLog, cts.Token);
+            Assert.Contains($"process name={ProcessTitle.Daemon}", log);
+            Assert.Contains("oom_score_adj=", log);
+            Assert.Contains("received SIGTERM (not a server.shutdown request)", log);
+            Assert.Contains("MemAvailable=", log);
+        }
+        finally
+        {
+            await Stop(daemon);
+        }
+    }
+
+    private static Process Start(IsolatedDirs dirs, string mode)
+    {
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { ServerDll, mode },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var setting in BeagleTerm.Utilities.PathSettings.All)
+            psi.Environment.Remove(setting.Variable);
+        psi.Environment["HOME"] = dirs.Home;
+        psi.Environment["TMPDIR"] = dirs.Temp;
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = dirs.Runtime;
+        // The test host points every daemon's log at one shared file (TestServerLogIsolation); this one's is its own.
+        psi.Environment["BEAGLE_SERVER_LOG"] = dirs.ServerLog;
+        psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        psi.Environment["BEAGLE_PTY_HOST"] = "off";
+        psi.Environment.Remove("BEAGLETERM_INSTANCE");
+        foreach (var xdg in new[] { "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })
+            psi.Environment.Remove(xdg);
+
+        var p = Process.Start(psi)!;
+        p.OutputDataReceived += (_, _) => { };
+        p.ErrorDataReceived += (_, e) => { if (e.Data is { } line) lock (Stderr) Stderr.AppendLine(line); };
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+        return p;
+    }
+
+    private static async Task Stop(Process p)
+    {
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        await p.WaitForExitAsync(cts.Token);
+    }
+
+    private static string ReadComm(int pid) => File.ReadAllText($"/proc/{pid}/comm").TrimEnd('\n');
+
+    private static string ReadCmdline(int pid) => File.ReadAllText($"/proc/{pid}/cmdline").Replace('\0', ' ');
+
+    /// <summary>
+    /// HOME and temp under the run's temp root; the runtime directory short, beside them in the bare
+    /// temp directory, because the socket path counts against sun_path's 108 bytes.
+    /// </summary>
+    private sealed class IsolatedDirs : IDisposable
+    {
+        private readonly DirectoryInfo _root = TestTemp.CreateSubdirectory("ptitle-");
+        public string Home => Path.Combine(_root.FullName, "home");
+        public string Temp => Path.Combine(_root.FullName, "tmp");
+        public string ServerLog => Path.Combine(_root.FullName, "server.log");
+        public string Runtime { get; } = Path.Combine(Path.GetTempPath(), "bt-pt-" + Guid.NewGuid().ToString("N")[..8]);
+
+        public IsolatedDirs()
+        {
+            Directory.CreateDirectory(Home);
+            Directory.CreateDirectory(Temp);
+            // Private, as the daemon requires of a socket directory (PrivateDirectory).
+            Directory.CreateDirectory(Runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(Runtime, recursive: true); } catch { }
+            try { _root.Delete(recursive: true); } catch { }
+        }
+    }
+}

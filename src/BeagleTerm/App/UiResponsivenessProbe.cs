@@ -37,6 +37,9 @@ internal sealed class UiResponsivenessProbe : IDisposable
     private readonly Func<string> _describe;
     private readonly Action<string> _report;
     private readonly TimeSpan _interval;
+    private readonly TimeSpan _minimizedInterval;
+    private volatile bool _minimized;
+    private readonly AutoResetEvent _restored = new(false);
     private readonly TimeSpan _threshold;
     private readonly TimeSpan _reportEvery;
     private readonly ManualResetEventSlim _stop = new();
@@ -57,12 +60,13 @@ internal sealed class UiResponsivenessProbe : IDisposable
     /// <param name="report">The log sink; must not block.</param>
     public UiResponsivenessProbe(Action<Action> invokeOnUi, Func<string> describe, Action<string> report,
         TimeSpan? interval = null, TimeSpan? threshold = null, TimeSpan? reportEvery = null,
-        TimeSpan? memoryEvery = null)
+        TimeSpan? memoryEvery = null, TimeSpan? minimizedInterval = null)
     {
         _invokeOnUi = invokeOnUi;
         _describe = describe;
         _report = report;
         _interval = interval ?? TimeSpan.FromSeconds(1);
+        _minimizedInterval = minimizedInterval ?? TimeSpan.FromSeconds(10);
         _threshold = threshold ?? TimeSpan.FromSeconds(1);
         _reportEvery = reportEvery ?? TimeSpan.FromSeconds(10);
         _thread = new Thread(Loop) { IsBackground = true, Name = "ui-responsiveness-probe" };
@@ -116,13 +120,17 @@ internal sealed class UiResponsivenessProbe : IDisposable
     public void Start()
     {
         _thread.Start();
-        _watchdog.Change(_threshold, _threshold);
+        // The watchdog is armed per probe (Loop), not on a period: an idle app's UI thread answers in
+        // microseconds, and a timer firing every second to find nothing in flight was a wakeup for nothing.
         _memory?.Change(_memoryEvery, _memoryEvery);
     }
 
     private void Loop()
     {
-        while (!_stop.Wait(_interval))
+        // While minimized nobody is watching the window freeze, so it is asked a tenth as often.
+        // A restore ends the long wait at once, so a stall right after it is still seen.
+        var waits = new[] { _stop.WaitHandle, _restored };
+        while (WaitHandle.WaitAny(waits, _minimized ? _minimizedInterval : _interval) != 0)
         {
             var started = Stopwatch.GetTimestamp();
             lock (_gate)
@@ -132,6 +140,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
                 _ongoingLogged = false;
             }
 
+            try { _watchdog.Change(_threshold, Timeout.InfiniteTimeSpan); }
+            catch (ObjectDisposedException) { return; }
             try { _invokeOnUi(static () => { }); }
             catch (Exception ex)
             {
@@ -141,6 +151,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
             }
 
             var took = Stopwatch.GetElapsedTime(started);
+            try { _watchdog.Change(Timeout.Infinite, Timeout.Infinite); }
+            catch (ObjectDisposedException) { return; }
             bool wasOngoing;
             lock (_gate)
             {
@@ -214,10 +226,18 @@ internal sealed class UiResponsivenessProbe : IDisposable
                $"machine memory load {gc.MemoryLoadBytes * 100 / Math.Max(1, gc.TotalAvailableMemoryBytes)}%";
     }
 
+    /// <summary>The window was minimized or restored (AppHost's own minimize report).</summary>
+    public void SetMinimized(bool minimized)
+    {
+        _minimized = minimized;
+        if (!minimized) _restored.Set();
+    }
+
     public void Dispose()
     {
         _stop.Set();
         _watchdog.Dispose();
+        // _restored is not disposed: the probe thread may be about to wait on it, and a disposed handle would throw there.
         _memory?.Dispose();
     }
 }

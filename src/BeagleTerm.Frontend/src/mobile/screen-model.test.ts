@@ -25,6 +25,16 @@ describe('applyWatchEvent', () => {
     expect(s.exited).toBe(false);
   });
 
+  it('carries the program’s input modes: from the snapshot, kept by a delta that does not name them', () => {
+    let s = applyWatchEvent(null, snap(['x'], { alt: true, input: { mouse: 'any', encoding: 'sgr', appCursor: false } }));
+    expect(s!.input).toEqual({ mouse: 'any', encoding: 'sgr', appCursor: false });
+    s = applyWatchEvent(s, { type: 'delta', seq: 2, changes: [{ row: 0, text: 'y' }] });
+    expect(s!.input?.mouse).toBe('any');
+    s = applyWatchEvent(s, { type: 'delta', seq: 3, changes: [], input: { mouse: 'none', encoding: 'default', appCursor: true } });
+    expect(s!.input).toEqual({ mouse: 'none', encoding: 'default', appCursor: true });
+    expect(applyWatchEvent(null, snap(['x']))!.input).toBeNull();
+  });
+
   it('a delta patches only the rows it names, and the cursor when it moved', () => {
     let s = applyWatchEvent(null, snap(['one', 'two', 'three']));
     s = applyWatchEvent(s, {
@@ -90,6 +100,17 @@ describe('quickAnswers', () => {
   it('takes the last menu on screen, not a numbered list in prose above it', () => {
     const s = screenOf(['Steps:', '1. build', '2. test', '3. ship', '', 'Pick one:', '❯ 1. Ship', '  2. Wait']);
     expect(quickAnswers(s).map((a) => a.label)).toEqual(['1. Ship', '2. Wait']);
+  });
+
+  it('finds a menu drawn at the top of a tall, otherwise blank screen', () => {
+    const menu = ['agent-x', '', '│ Do you want to proceed? │', '│ ❯ 1. Yes │', '│   2. Yes, and don’t ask again │', '│   3. No │'];
+    const s = screenOf([...menu, ...Array<string>(40).fill('')], menu.length - 1);
+    expect(quickAnswers(s).map((a) => a.keys)).toEqual(['1', '2', '3']);
+  });
+
+  it('a menu with more than a screenful of output drawn below it is history, not the question', () => {
+    const s = screenOf(['❯ 1. Yes', '  2. No', ...Array.from({ length: 30 }, (_, i) => `line ${i}`)]);
+    expect(quickAnswers(s)).toEqual([]);
   });
 
   it('a single numbered row, or one that skips a number, is not a menu', () => {

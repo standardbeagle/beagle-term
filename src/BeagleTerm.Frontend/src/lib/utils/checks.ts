@@ -5,6 +5,7 @@
  * summary are tested without a component.
  */
 import type { ActivityState } from './activity-state';
+import { outcomeAlerts, parseRunOutcome, type RunOutcome } from './run-outcome';
 
 export type CheckKind = 'build' | 'test' | 'lint';
 export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';
@@ -42,6 +43,11 @@ export interface CheckRun {
   endedAt?: string | null;
   state: CheckState;
   exitCode?: number | null;
+  /**
+   * How it ended, as the daemon classified it (run-outcome.ts). `failed` with failing tests or errors is a
+   * `failed-verdict` — a finding, not a failure of the terminal; only `alerts` is red and asks for attention.
+   */
+  outcome?: RunOutcome;
   counts: { errors: number; warnings: number; passed: number; failed: number; skipped: number };
   diagnostics: CheckDiagnostic[];
   failedTests: CheckFailedTest[];
@@ -63,6 +69,7 @@ export function parseCheckRun(raw: unknown): CheckRun | null {
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
   return {
     ...(r as unknown as CheckRun),
+    outcome: parseRunOutcome(r.outcome),
     counts: { errors: n(c.errors), warnings: n(c.warnings), passed: n(c.passed), failed: n(c.failed), skipped: n(c.skipped) },
     diagnostics: Array.isArray(r.diagnostics) ? (r.diagnostics as CheckDiagnostic[]).filter((d) => d && typeof d.message === 'string') : [],
     failedTests: Array.isArray(r.failedTests) ? (r.failedTests as CheckFailedTest[]).filter((t) => t && typeof t.name === 'string') : []
@@ -96,15 +103,14 @@ export function latestPerTool(runs: readonly CheckRun[]): CheckRun[] {
 }
 
 /**
- * The shared activity vocabulary for a run: running → working, failed → needs-input (the ball is in the
- * user's court), passed → ready. A cancelled run asks nothing and is shown as ready-but-dim by the row.
+ * The shared activity vocabulary for a run: running → working; a run the machinery failed (the daemon's
+ * `outcome.alerts`: a missing tool, a kill, a harness that could not read its results) → needs-input; anything
+ * else that ended → ready. Failing tests or lint errors are a verdict the run DELIVERED: its findings are shown,
+ * but the run did its job, so it never raises attention.
  */
-export function checkActivityState(run: Pick<CheckRun, 'state'>): ActivityState {
-  switch (run.state) {
-    case 'running': return 'working';
-    case 'failed': return 'needs-input';
-    default: return 'ready';
-  }
+export function checkActivityState(run: Pick<CheckRun, 'state' | 'outcome'>): ActivityState {
+  if (run.state === 'running') return 'working';
+  return outcomeAlerts(run.outcome) ? 'needs-input' : 'ready';
 }
 
 /** "2 errors · 1 warning", "2 failed · 10 passed", "passed": what a row says after its name. */
@@ -148,10 +154,13 @@ function mark(r: CheckRun): string {
     case 'cancelled': return '–';
     case 'passed': return r.counts.warnings ? `✓ ${r.counts.warnings}⚠` : '✓';
     default: {
-      const bad = r.counts.failed || r.counts.errors;
-      if (bad) return `${bad}✗`;
+      // The machinery failed (the daemon says it alerts): the one ✗.
+      if (outcomeAlerts(r.outcome)) return '✗';
+      // A verdict: the findings in words, never a ✗ — the run did its job.
+      if (r.counts.failed) return `${r.counts.failed} failed`;
+      if (r.counts.errors) return `${r.counts.errors} ${r.counts.errors === 1 ? 'error' : 'errors'}`;
       if (r.counts.warnings) return `${r.counts.warnings}⚠`;
-      return '✗';
+      return 'failed';
     }
   }
 }

@@ -15,15 +15,16 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   addDesktop,
-  checkSshFixture,
+  checkSshFixturePort,
+  sshFixtureSkipReason,
   checkWorkspaceServer,
+  leaveOneShell,
   readXtermContent,
   resetAppState,
   runCommand,
   tabs,
   textarea,
-  waitForSession,
-} from '../fixtures';
+  waitForSession, addShellProcess } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 // Not serial: each rule reports on its own, so a before/after run shows every rule's verdict
@@ -219,6 +220,12 @@ test.beforeAll(() => {
   cliUnavailable = ensureCli();
 });
 
+// The processes these tests add are the next spec's too: the worker page is shared.
+test.afterAll(async ({ localPage }) => {
+  test.setTimeout(120_000);
+  await leaveOneShell(localPage);
+});
+
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
   await clearInputs(localPage);
@@ -230,7 +237,8 @@ test.describe('a. switching desktops', () => {
     await addDesktop(page);
     const d2 = await activeDesktopId(page);
     expect(d2).not.toBe(d1);
-    expect(await focusedWhere(page)).toBe(`input:${d2}`);
+    // The input takes the keyboard a frame after its session is ready; keys typed before that are the next test's.
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
 
     // Switch and type in the same breath: nothing between the shortcut and the first key.
     await page.keyboard.press('Control+1');
@@ -243,6 +251,32 @@ test.describe('a. switching desktops', () => {
     expect(await focusedWhere(page)).toBe(`input:${d2}`);
     await expectSentinelOnlyIn(page, d2, 's2-sentinel');
     await expectOnlyIn(page, { 's1-sentinel': d1, 's2-sentinel': d2 });
+  });
+
+  // One CLI per desktop (docs/features/cli.md): a new desktop is made at once with its console on this computer, and
+  // a prompt asks only for its name. Nothing typed into the prompt can become a command; Esc keeps the default name
+  // and hands the keyboard to the new console's entry.
+  test('a new desktop asks for its name, then keys land in its own input only', async ({ localPage: page }) => {
+    test.setTimeout(60_000);
+    const d1 = await activeDesktopId(page);
+    await page.keyboard.press('Control+Shift+N');
+    const name = page.getByTestId('new-desktop-name');
+    await expect(name).toBeFocused();
+    await page.keyboard.type('release-prep');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('new-desktop-prompt')).toHaveCount(0);
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command|Run on/, { timeout: 30_000 });
+    const d2 = await activeDesktopId(page);
+    expect(d2).not.toBe(d1);
+    await expect(tabs(page).filter({ hasText: 'release-prep' })).toHaveCount(1);
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d2}`);
+    await page.keyboard.type('early-sentinel');
+    await expect.poll(() => textarea(page).inputValue()).toBe('early-sentinel');
+    // Not run as a command, and not in the desktop the user came from.
+    await expect(page.locator('.desktop-content:not(.hidden) .execution-block')).toHaveCount(0);
+    await page.keyboard.press('Control+1');
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    expect(await textarea(page).inputValue()).not.toContain('early-sentinel');
   });
 
   test('returns to the terminal it was in, not the input', async ({ localPage: page }) => {
@@ -305,6 +339,40 @@ test.describe('b. processes the user starts', () => {
     await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
   });
 
+  test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
+    const processes = (): Promise<string[]> => page.evaluate(async () => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeDesktop?: { processes: { id: string }[] } } };
+      return (m.desktopStore.activeDesktop?.processes ?? []).map((p) => p.id);
+    });
+    const d1 = await activeDesktopId(page);
+    const before = await processes();
+    await startMockTui(page);
+    await page.keyboard.press('Control+Shift+Tab');
+    await addShellProcess(page);
+    await expect.poll(async () => (await processes()).length, { timeout: 30_000 }).toBe(before.length + 1);
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    // The other tab's terminal is back, mounted and hidden, before this one is started.
+    await expect(page.locator('.desktop-content:not(.hidden) .exec-slot.parked .xterm')).toHaveCount(1, { timeout: 30_000 });
+
+    await startMockTui(page, 'beside-sentinel');
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await page.keyboard.type('live-beside\n');
+    await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-beside');
+
+    // The worker page goes on without the tab added here, or either terminal.
+    await page.keyboard.type('exit\n');
+    await page.evaluate(async (keep) => {
+      const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string;
+        activeDesktop: { processes: { id: string }[] }; killProcess(d: string, p: string): void; clear(): void } };
+      for (const p of m.desktopStore.activeDesktop.processes) if (!keep.includes(p.id)) m.desktopStore.killProcess(m.desktopStore.activeDesktopId, p.id);
+      m.desktopStore.clear();
+    }, before);
+    await expect.poll(async () => (await processes()).length, { timeout: 15_000 }).toBe(before.length);
+  });
+
   test('a command that opens no terminal leaves the keyboard in the input', async ({ localPage: page }) => {
     const d1 = await activeDesktopId(page);
     await runCommand(page, 'Write-Output "plain"');
@@ -335,7 +403,9 @@ test.describe('b. processes the user starts', () => {
 test.describe('b. over SSH', () => {
   test('keys typed before the remote PTY binds reach it; exit hands back the input', async ({ browser }) => {
     test.setTimeout(240_000);
-    test.skip(!(await checkSshFixture()), 'SSH fixture not running');
+    // beagle-test-ssh-ed25519 is the fixture's port 2226: asked where the app connects from, so a machine that
+    // cannot reach it skips saying why instead of failing at the bind (#463).
+    test.skip(!(await checkSshFixturePort(2226)), sshFixtureSkipReason());
     test.skip(!(await checkWorkspaceServer()), 'Workspace server not deployed in SSH fixture');
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -413,11 +483,7 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
   test('an agent splits the window while the user types', async ({ localPage: page }) => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
-    await page.keyboard.press('Shift+Alt+N');
-    const auto = page.locator('.autocomplete-input');
-    await expect(auto).toBeVisible({ timeout: 5_000 });
-    await auto.fill('local');
-    await auto.press('Enter');
+    await addShellProcess(page);
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     await textarea(page).click();
     const typed = 'typing-through-the-split';

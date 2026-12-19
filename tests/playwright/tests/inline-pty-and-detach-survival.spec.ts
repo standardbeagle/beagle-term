@@ -21,7 +21,7 @@ import {
   chatMessages,
   focusXterm,
   readXtermContent,
-  clickNewDesktop,
+  clickNewDesktop, statusMenu
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -38,7 +38,7 @@ const processTabs = (page: Page) => page.locator('.children[data-active] [data-t
  */
 async function addSecondProcess(page: Page): Promise<void> {
   const before = await processTabs(page).count();
-  await page.locator('.status-bar .new-session-btn').click();
+  await statusMenu(page, 'new');
 
   const autocomplete = page.locator('.autocomplete-input');
   await expect(autocomplete).toBeVisible({ timeout: 5_000 });

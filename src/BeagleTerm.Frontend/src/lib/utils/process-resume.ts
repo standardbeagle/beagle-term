@@ -42,6 +42,10 @@ export const DEFAULT_RESUME_RULES: readonly ResumeRule[] = [
   // `-p`/`--print` is a one-shot: it answers and exits, there is no session to continue.
   { id: 'claude', match: 'claude', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--resume', '-r', '--print', '-p'] },
   { id: 'opencode', match: 'opencode', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--session', '-s', '--prompt'] },
+  // Google Antigravity's CLI: `--continue` resumes the newest conversation OF THE DIRECTORY (checked against agy
+  // 1.5.30), the one the restart spawns in. `--conversation`/`--resume`/`-r` name one already; `-p`/`--print`/
+  // `--prompt` is a one-shot; `-i`/`--prompt-interactive` would ask its prompt again, so it is left as it was.
+  { id: 'agy', match: 'agy', resume: '{command} --continue {args}', unlessArgs: ['--continue', '-c', '--conversation', '--resume', '-r', '--print', '-p', '--prompt', '--prompt-interactive', '-i'] },
 ];
 
 export interface RestartInvocation {
@@ -409,12 +413,11 @@ export interface ResumeCommand {
  *
  * - `argv` — OSC 7577's own record: a terminal's program reported it, or the daemon synthesised it
  *   (`claude … --resume <id>` for a /claude chat, run as a pipes chat; for a terminal, as a terminal).
- * - `copilot` / `acp` — the provider's own conversation id, which their create RPC resumes
- *   (`copilot:create {resumeSessionId}`, `acp:create {resumeAgentSessionId}` → `session/load`).
+ * - `acp` — the provider's own conversation id, which `acp:create {resumeAgentSessionId}` resumes
+ *   (`session/load`). A `copilot` record (the retired Copilot SDK chats) is ignored: no record.
  */
 export type ResumeRecord =
   | ({ kind: 'argv' } & ResumeCommand)
-  | { kind: 'copilot'; agentSessionId: string; model?: string; cwd?: string; synthesized?: boolean }
   | { kind: 'acp'; agentSessionId: string; command?: string; cwd?: string; synthesized?: boolean };
 
 /** One record off the wire (`resumable[id]`, `*.attached.resume`, `process:transcript` `resume`), or null when malformed. */
@@ -432,10 +435,6 @@ export function parseResumeRecord(value: unknown): ResumeRecord | null {
   }
   const agentSessionId = str(v.agentSessionId);
   if (!agentSessionId) return null;
-  if (kind === 'copilot') {
-    const model = str(v.model);
-    return { kind, agentSessionId, ...(model ? { model } : {}), ...(cwd ? { cwd } : {}), ...synthesized };
-  }
   if (kind === 'acp') {
     const command = str(v.command);
     return { kind, agentSessionId, ...(command ? { command } : {}), ...(cwd ? { cwd } : {}), ...synthesized };
@@ -477,6 +476,12 @@ export interface Continuable {
   continue: boolean;
   /** The reason in a word (`agent-was-working`, `not-rerunnable`, `auto-restart-off`, …). */
   why: string;
+  /**
+   * Where the terminal's work was when it was cut off, as the daemon recorded it: its restart (`continueOf`) starts
+   * there whatever directory the page sends. A fact for the marker — a terminal whose start directory the page never
+   * recorded need not ask the user where to run it.
+   */
+  cwd?: string;
 }
 
 /** The daemon's `continuable` answer (`sm:processes`, `process:interrupted`): `{ id: decision }`, malformed entries dropped. */
@@ -485,9 +490,12 @@ export function parseContinuable(wire: unknown): Record<string, Continuable> {
   if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
   for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
     if (!value || typeof value !== 'object') continue;
-    const v = value as { restart?: unknown; continue?: unknown; why?: unknown };
+    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown };
     if (typeof v.restart !== 'boolean') continue;
-    out[id] = { restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '' };
+    out[id] = {
+      restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '',
+      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {})
+    };
   }
   return out;
 }

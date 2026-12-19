@@ -153,11 +153,11 @@ public sealed partial class SessionStore : IDisposable
             INSERT INTO connection_profiles
                 (id, name, transport_kind, hostname, port, username, distro, container,
                  auth_method, identity_files, ssh_config_host, color, icon, sort_order,
-                 created_at, updated_at)
+                 always_show, created_at, updated_at)
             VALUES
                 (@id, @name, @transportKind, @hostname, @port, @username, @distro, @container,
                  @authMethod, @identityFiles, @sshConfigHost, @color, @icon, @sortOrder,
-                 @createdAt, @updatedAt)
+                 @alwaysShow, @createdAt, @updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 transport_kind = excluded.transport_kind,
@@ -172,6 +172,7 @@ public sealed partial class SessionStore : IDisposable
                 color = excluded.color,
                 icon = excluded.icon,
                 sort_order = excluded.sort_order,
+                always_show = excluded.always_show,
                 updated_at = excluded.updated_at
             """;
 
@@ -193,6 +194,7 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@color", (object?)profile.Color ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@icon", (object?)profile.Icon ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sortOrder", profile.SortOrder);
+            cmd.Parameters.AddWithValue("@alwaysShow", profile.AlwaysShow ? 1 : 0);
             cmd.Parameters.AddWithValue("@createdAt", profile.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@updatedAt", profile.UpdatedAt.ToString("o"));
             cmd.ExecuteNonQuery();
@@ -276,15 +278,17 @@ public sealed partial class SessionStore : IDisposable
     public void UpsertDesktop(Desktop desktop)
     {
         const string sql = """
-            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json)
-            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary)
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json, home_host_key)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary, @homeHostKey)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 sort_order = excluded.sort_order,
                 is_active = excluded.is_active,
                 updated_at = excluded.updated_at,
                 detached_at = excluded.detached_at,
-                close_summary_json = excluded.close_summary_json
+                close_summary_json = excluded.close_summary_json,
+                -- A home machine is never unset by a write that does not know it (a stale in-memory copy).
+                home_host_key = COALESCE(excluded.home_host_key, desktops.home_host_key)
             """;
 
         lock (_connectionLock)
@@ -300,6 +304,24 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@detachedAt",
                 (object?)desktop.DetachedAt?.ToString("o") ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@closeSummary", (object?)desktop.CloseSummaryJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@homeHostKey", (object?)desktop.HomeHostKey ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// Sets one desktop's home machine and nothing else (<see cref="Desktop.HomeHostKey"/>): the
+    /// backfill and the user's own choice write it without an upsert that would also write every
+    /// other column from a copy that may be older than another process's.
+    /// </summary>
+    public void SetDesktopHomeHost(string desktopId, string homeHostKey)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "UPDATE desktops SET home_host_key = @key WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", desktopId);
+            cmd.Parameters.AddWithValue("@key", homeHostKey);
             cmd.ExecuteNonQuery();
         }
     }
@@ -425,7 +447,13 @@ public sealed partial class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM desktops WHERE id = @id";
+            // A console's queue and move records go with its row: they are keyed by the console, not by a
+            // foreign key the cascade could follow.
+            cmd.CommandText = """
+                DELETE FROM console_queue WHERE console_id IN (SELECT id FROM desktop_processes WHERE desktop_id = @id);
+                DELETE FROM console_moved WHERE console_id IN (SELECT id FROM desktop_processes WHERE desktop_id = @id);
+                DELETE FROM desktops WHERE id = @id;
+                """;
             cmd.Parameters.AddWithValue("@id", id);
             return cmd.ExecuteNonQuery() > 0;
         }
@@ -441,7 +469,7 @@ public sealed partial class SessionStore : IDisposable
         {
             using var cmd = _connection.CreateCommand();
             // desktop_processes has ON DELETE CASCADE so deleting desktops clears both.
-            cmd.CommandText = "DELETE FROM desktops";
+            cmd.CommandText = "DELETE FROM console_queue; DELETE FROM console_moved; DELETE FROM desktops";
             cmd.ExecuteNonQuery();
         }
     }
@@ -455,12 +483,14 @@ public sealed partial class SessionStore : IDisposable
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
                  sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
-                 args_json, placement_json, tags_json)
+                 args_json, placement_json, tags_json, name_source, place_json,
+                 is_cli, console_of, console_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
                  @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
-                 @argsJson, @placementJson, @tagsJson)
+                 @argsJson, @placementJson, @tagsJson, @nameSource, @placeJson,
+                 @isCli, @consoleOf, @consoleJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -479,7 +509,12 @@ public sealed partial class SessionStore : IDisposable
                 session_key = excluded.session_key,
                 args_json = excluded.args_json,
                 placement_json = excluded.placement_json,
-                tags_json = excluded.tags_json
+                tags_json = excluded.tags_json,
+                name_source = excluded.name_source,
+                place_json = excluded.place_json,
+                is_cli = excluded.is_cli,
+                console_of = excluded.console_of,
+                console_json = excluded.console_json
             """;
 
         lock (_connectionLock)
@@ -506,6 +541,11 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@argsJson", (object?)SerializeArgs(process.Args) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@placementJson", (object?)SerializePlacement(process.Placement) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@tagsJson", process.Tags is { Count: > 0 } tags ? SerializeArgs(tags)! : DBNull.Value);
+            cmd.Parameters.AddWithValue("@nameSource", (object?)ProcessNameSources.Normalize(process.NameSource) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@placeJson", (object?)ProcessPlaces.Normalize(process.Place) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@isCli", process.IsCli ? 1 : DBNull.Value);
+            cmd.Parameters.AddWithValue("@consoleOf", (object?)process.ConsoleOf ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@consoleJson", (object?)process.Console?.ToJson() ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -544,7 +584,11 @@ public sealed partial class SessionStore : IDisposable
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM desktop_processes WHERE id = @id";
+            cmd.CommandText = """
+                DELETE FROM console_queue WHERE console_id = @id;
+                DELETE FROM console_moved WHERE console_id = @id;
+                DELETE FROM desktop_processes WHERE id = @id;
+                """;
             cmd.Parameters.AddWithValue("@id", id);
             return cmd.ExecuteNonQuery() > 0;
         }
@@ -1102,6 +1146,7 @@ public sealed partial class SessionStore : IDisposable
             Color = GetNullableString(reader, "color"),
             Icon = GetNullableString(reader, "icon"),
             SortOrder = GetInt(reader, "sort_order"),
+            AlwaysShow = GetInt(reader, "always_show") != 0,
             CreatedAt = GetTimestamp(reader, "created_at"),
             UpdatedAt = GetTimestamp(reader, "updated_at"),
         };
@@ -1119,6 +1164,7 @@ public sealed partial class SessionStore : IDisposable
             UpdatedAt = GetTimestamp(reader, "updated_at"),
             DetachedAt = GetNullableTimestamp(reader, "detached_at"),
             CloseSummaryJson = GetNullableString(reader, "close_summary_json"),
+            HomeHostKey = GetNullableString(reader, "home_host_key"),
         };
     }
 
@@ -1148,6 +1194,12 @@ public sealed partial class SessionStore : IDisposable
             Placement = DeserializePlacement(GetNullableString(reader, "placement_json")),
             // A string array like args_json; unreadable reads as none (the layout still loads).
             Tags = DeserializeArgs(GetNullableString(reader, "tags_json")),
+            NameSource = ProcessNameSources.Normalize(GetNullableString(reader, "name_source")),
+            Place = ProcessPlaces.Normalize(GetNullableString(reader, "place_json")),
+            IsCli = GetNullableLong(reader, "is_cli") is 1,
+            ConsoleOf = GetNullableString(reader, "console_of"),
+            Console = ConsoleSettings.FromJson(GetNullableString(reader, "console_json")),
+            ConsoleNextSeq = GetNullableLong(reader, "console_next_seq") ?? 1,
         };
     }
 
@@ -1228,6 +1280,12 @@ public sealed partial class SessionStore : IDisposable
 
     private static string GetString(SqliteDataReader reader, string column)
         => reader.GetString(reader.GetOrdinal(column));
+
+    private static long? GetNullableLong(SqliteDataReader reader, string column)
+    {
+        var ordinal = reader.GetOrdinal(column);
+        return reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+    }
 
     private static int GetInt(SqliteDataReader reader, string column)
         => reader.GetInt32(reader.GetOrdinal(column));
@@ -1356,7 +1414,7 @@ public sealed partial class SessionStore : IDisposable
             CREATE INDEX idx_desktop_pty_sessions_desktop ON desktop_pty_sessions(desktop_id);
             """),
 
-        // Agent chats (/acp, Copilot) survive a GUI restart the same way inline PTYs do, so the
+        // Agent chats (/acp, /claude) survive a GUI restart the same way inline PTYs do, so the
         // desktop -> live-session linkage restore needs is the same one. `kind` is what tells the
         // restore path which id-space a row belongs to; existing rows default to 'pty', which is
         // what every row written before this migration was.
@@ -1546,6 +1604,90 @@ public sealed partial class SessionStore : IDisposable
                 created_at TEXT NOT NULL,
                 last_used_at TEXT
             );
+            """),
+
+        // Where a process's name came from: 'user' (chosen) or 'auto' (the line it was launched
+        // under). The Sessions rail and the dock lead with a chosen name, and with the project for
+        // an auto one; comparing the name with the command could not tell them apart once an alias
+        // made the command differ from what was typed. Additive and nullable: an older row has none.
+        (19, """
+            ALTER TABLE desktop_processes ADD COLUMN name_source TEXT;
+            """),
+
+        // Where a process was last seen working: its directory and repository, as its host's daemon
+        // last reported them. A terminal whose host is down keeps its project in the Projects lens
+        // instead of falling to "Unknown repository". Additive and nullable: an older row has none.
+        (20, """
+            ALTER TABLE desktop_processes ADD COLUMN place_json TEXT;
+            """),
+
+        // A profile the user pinned: its host is listed in the rail whether or not anything is open
+        // on it or connected to it. Opt-in, so an existing profile changes nothing.
+        (21, """
+            ALTER TABLE connection_profiles ADD COLUMN always_show INTEGER NOT NULL DEFAULT 0;
+            """),
+
+        // The CLI frame (docs/features/cli.md): each desktop has exactly one console, its CLI, which
+        // owns one shell per machine. `is_cli` marks the CLI row (LayoutService.Load assigns it once
+        // per desktop); `console_of` marks a machine shell with the CLI it belongs to; `console_json`
+        // holds the CLI's machines (sticky numbers), target and shell; `console_next_seq` is the next
+        // acceptance number, bumped only by SessionStore.AcceptConsoleCommand so the upsert never
+        // writes it back stale. `console_queue` holds accepted commands (durable waiting rows), keyed
+        // by (console, requestId) so a retry gets the same row; `console_moved` records where an item
+        // a console started went. All additive and nullable: an older build reads none of it and its
+        // upsert (which names its own columns only) leaves it alone.
+        (22, """
+            ALTER TABLE desktop_processes ADD COLUMN is_cli INTEGER;
+            ALTER TABLE desktop_processes ADD COLUMN console_of TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN console_json TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN console_next_seq INTEGER;
+            CREATE TABLE console_queue (
+                console_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                host_key TEXT NOT NULL,
+                command TEXT NOT NULL,
+                place TEXT NOT NULL,
+                state TEXT NOT NULL,
+                execution_id TEXT,
+                reason TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (console_id, request_id)
+            );
+            CREATE INDEX idx_console_queue_seq ON console_queue(console_id, seq);
+            CREATE TABLE console_moved (
+                daemon_process_id TEXT PRIMARY KEY,
+                console_id TEXT NOT NULL,
+                execution_id TEXT,
+                host_key TEXT,
+                seq INTEGER,
+                name TEXT,
+                place_json TEXT NOT NULL,
+                pending_json TEXT,
+                ended_at TEXT,
+                ended_how TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX idx_console_moved_console ON console_moved(console_id);
+            """),
+
+        // A dispatch lease on an accepted command (docs/features/cli.md): a window claims a waiting row as
+        // `dispatching` until `lease_until` BEFORE it runs it, then marks it started. A window that dies between the
+        // two leaves a lease that expires into `unknown` — never a silent second run. Additive and nullable.
+        (23, """
+            ALTER TABLE console_queue ADD COLUMN lease_until TEXT;
+            ALTER TABLE console_queue ADD COLUMN dispatcher_id TEXT;
+            """),
+
+        // A desktop's home machine (core-state UI, Decision 3): the host of its first terminal, fixed when that terminal
+        // is added and changed only by the user. It used to be derived from whichever terminal was first NOW, so the
+        // machine chips on every tile flipped when that terminal closed. Additive and nullable: the column starts empty
+        // and LayoutService.Load backfills each desktop once from its oldest surviving terminal (the old derivation),
+        // writing it with SetDesktopHomeHost. An older build's upsert names its own columns and leaves it alone.
+        (24, """
+            ALTER TABLE desktops ADD COLUMN home_host_key TEXT;
             """),
     ];
 }

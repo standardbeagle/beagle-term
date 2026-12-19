@@ -19,7 +19,8 @@ GUI reloads and reconnects. They are held **in memory only** and do **not** surv
 | `wait-for` channels | `src/BeagleTerm.SessionServer/WaitChannels.cs` |
 | `msg.*` RPCs (directory, send, recv, ack, channels) | `src/BeagleTerm.SessionServer/MessageRpcHandler.cs` |
 | GUI forwarding of `process.message` | `src/BeagleTerm/App/Handlers/ProcessHandler.cs` (router map) |
-| Frontend record of received messages | `src/BeagleTerm.Frontend/src/lib/stores/process-messages.svelte.ts` |
+| Unread counts in the window | `src/BeagleTerm.Frontend/src/lib/stores/process-messages.svelte.ts` |
+| The mark, and the list it opens | `src/BeagleTerm.Frontend/src/lib/components/marks/` |
 | CLI | `tools/beaglectl/msg.go` |
 | tmux extension | `tools/beaglectl/tmux_msg.go` |
 | MCP tools | `tools/beaglectl/msg_mcp.go` |
@@ -128,6 +129,15 @@ then exactly the ones in `context`, which is what the plugin's hooks ack.
 Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
 or `hook` / `socket`) says how they were taken, for `msg.status`.
 
+### `msg.waiting {processId, max?}`
+
+Returns `{processId, address, unread, messages}`: the newest `max` (default 50, at most 100) messages
+waiting in that terminal's mailbox, oldest first. It is how the user looks at them, and it **cannot
+consume**: no parameter takes a message, no receipt is written and the idle ping is untouched. Any
+window may ask, a paired phone included (it can already watch that terminal's screen), and a terminal
+may ask about itself. Anyone else is refused `not-you`. The GUI relays it as `process:messages`, and
+asks a daemon from before it the same through `msg.recv {peek: true}`.
+
 ### `msg.status {ids}`, `msg.relay {…}`, `msg.forwardResult {…}`, `msg.registerInbox {socket}`
 
 See "Across hosts" and "Delivery to an agent without typing" below. `msg.send` also takes `label` (a
@@ -144,6 +154,29 @@ Sent to the window holding each recipient. It is forwarded to the frontend as `p
 payload is `{messageId, thread, replyTo, mode, from, to, toProcessId, text, sentAt}`. The sender's own
 connection is never notified.
 
+## Unread, as the user sees it
+
+**The daemon owns "read".** A message is unread while it is in the mailbox. However the agent takes it
+(`recv`, `ack`, a hook, its inbox socket), it leaves the mailbox, and the count goes down. A typed
+message is on the terminal's screen and never counts.
+
+The count travels as `mail: {unread}` on every `process.activity` push and `process.listActivity` row, so
+every window and phone hears it, a page that reloads is right at once, and an arrival or a read asks the
+activity tick to run now rather than at the next second. Clients display it and decide nothing.
+
+**One mark in every view** (`CountMark`): an envelope and the count, on the dock icon, the dock card, a
+collapsed dock column, the rail rows (a folded desktop's row sums its terminals; the narrow rail too), the
+Inbox rows, the pane's title and the phone's terminal card and view. Pressing it lists who sent each
+message, when, and its text. In the rail the row's menu (Shift+F10) has the same act for the keyboard. A
+message the agent reads while the list is open stays in it, marked "Read by the agent".
+
+**Versions.** `mail` is optional. An older window ignores it and still receives `process.message`. With an
+older daemon the GUI fills a listing from `msg.directory`'s `unread`; after that, an arrival, or any
+activity of a terminal that has unread mail, asks that daemon again. A count of arrivals is never shown. A
+phone cannot read an older host's messages, and shows no count for it after its first push.
+
+Not covered: an `/acp` chat's mailbox. A chat is no process and has no activity push.
+
 ## Delivery semantics
 
 **mailbox**: queued per recipient address, FIFO in daemon arrival order. Messages from one sender are
@@ -154,7 +187,7 @@ written to disk.
 
 **typed**: the daemon writes a single line into the target's PTY:
 
-    [from %3 lead | m12 re m9] the message text⏎
+    [from %3 lead | m12-3f9a1c re m9-3f9a1c] the message text⏎
 
 Rules for typed delivery:
 
@@ -247,7 +280,7 @@ does that for mailbox mail: the idle ping.
 When a terminal has unread mailbox messages and is, or becomes, `idle`, the daemon types one line and
 presses Enter:
 
-    [beagleterm] 1 unread message from %9 claude (m1): read it with message_read (or beaglectl msg recv)
+    [beagleterm] 1 unread message from %9 claude (m1-3f9a1c): read it with message_read (or beaglectl msg recv)
 
 Several messages name the count, up to three senders and five ids. The line carries addresses and ids,
 never a body.

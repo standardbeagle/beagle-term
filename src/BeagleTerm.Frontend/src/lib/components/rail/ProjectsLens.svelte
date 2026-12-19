@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import { hostComputerOf, hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
+  import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
   import type { RunLine } from '$lib/utils/project-runs';
 
@@ -100,7 +100,8 @@
   import ProjectNotices from './ProjectNotices.svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
-  import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import ProjectDockLines from '../project/ProjectDockLines.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -409,9 +410,12 @@
 
   /** "1 run failing, 2 running" for the project's name: what its info lines say, in a phrase. */
   function runsPhrase(g: ProjectGroup): string | null {
-    const failed = g.runs.filter((r) => r.state === 'failed').length;
+    // Failing tests are findings; "failing" is said only of runs the machinery failed.
+    const failed = g.runs.filter((r) => r.state === 'failed' && r.alerts).length;
+    const findings = g.runs.filter((r) => r.state === 'failed' && !r.alerts).length;
     const live = g.runs.filter((r) => r.state === 'running' || r.state === 'waiting').length;
-    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '', live ? `${live} running` : ''].filter(Boolean);
+    const parts = [failed ? `${failed} ${failed === 1 ? 'run' : 'runs'} failing` : '',
+      findings ? `${findings} with findings` : '', live ? `${live} running` : ''].filter(Boolean);
     return parts.length ? parts.join(', ') : null;
   }
 
@@ -443,9 +447,23 @@
     return `${Math.round(s / 86400)}d`;
   }
 
+  /**
+   * Where a Recent project was active, each computer once, by THE host-name rule (Decision 3: `buildhost2`, never the
+   * computer's own `uname -n`): two addresses of one machine are one host here. The computer's name and address are in
+   * the row's tooltip (`recentHostsTitle`).
+   */
+  function recentHostKeys(r: RecentProject): string[] {
+    const keys: string[] = [];
+    for (const e of r.registry) if (!keys.some((k) => sameComputer(k, e.hostKey))) keys.push(e.hostKey);
+    return keys;
+  }
+
   function recentHosts(r: RecentProject): string {
-    // Each computer once: two addresses of one machine are one host here.
-    return [...new Set(r.registry.map((e) => hostComputerOf(e.hostKey)))].join(', ');
+    return recentHostKeys(r).map((k) => hostLabelOf(k)).join(', ');
+  }
+
+  function recentHostsTitle(r: RecentProject): string {
+    return recentHostKeys(r).map((k) => hostTitleOf(k)).join('\n');
   }
 
   function recentName(r: RecentProject): string {
@@ -464,9 +482,20 @@
     if (s < 86400 * 1.5) return `${Math.round(s / 3600)} h ago`;
     return `${Math.round(s / 86400)} days ago`;
   }
+
+  // The live gauges' source: each viewer counts (projectSummaryStore.start), the dock's icons included.
+  $effect(() => projectSummaryStore.start());
+  const summaryProjects = $derived(projectSummaryStore.projects);
 </script>
 
 <div class="projects" bind:this={rootEl} data-testid="projects-lens">
+  <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
+       project.summary, merged; a line opens the project's detail panel. -->
+  {#if summaryProjects.length > 0}
+    <section class="live" aria-label="Projects at a glance" data-testid="dock-projects-summary">
+      <ProjectDockLines projects={summaryProjects} onOpen={(key) => projectPanel.open(key)} limit={6} />
+    </section>
+  {/if}
   {#if empty}
     <div class="empty" data-testid="projects-empty">
       <span>Projects appear when a session is open in a repository, or in a folder you pin.</span>
@@ -506,7 +535,8 @@
             <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
             <div
               class="run"
-              class:failed={r.state === 'failed'}
+              class:failed={r.state === 'failed' && r.alerts}
+              class:finding={r.state === 'failed' && !r.alerts}
               class:live={r.state === 'running' || r.state === 'waiting'}
               role="treeitem"
               aria-level={2}
@@ -557,6 +587,12 @@
               <span class="tx"><span class="l1"><span class="t">Other terminals</span>{#if !row.open}<span class="count" data-testid="projects-other-count">{row.count}</span>{/if}</span></span>
             </div>
           {:else if row.kind === 'leaf'}
+            <!-- The process it shows, so an agent's row is named as in Sessions (who runs, which project), not by
+                 its command line. -->
+            {@const memberNode = row.member.node}
+            {@const proc = memberNode.kind === 'process'
+              ? desktopStore.desktops.find((d) => d.id === memberNode.desktopId)?.processes.find((p) => p.id === memberNode.processId)
+              : undefined}
             <!-- svelte-ignore a11y_no_static_element_interactions (the treeitem inside owns the role) -->
             <div
               class="leaf-wrap"
@@ -567,7 +603,8 @@
               oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
             >
               <NodeRow
-                node={row.member.node}
+                node={memberNode}
+                process={proc}
                 now={railClock.now}
                 tabStop={row.key === stop}
                 level={row.level}
@@ -602,7 +639,7 @@
               <span class="tx">
                 <span class="l1"><span class="t">{row.recent.name}</span>{@render unreadBadge(row.recent.key)}</span>
                 <span class="m">
-                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}{recentHosts(row.recent)} · {agoText(row.recent.lastActive)}{/if}
+                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span title={recentHostsTitle(row.recent)}>{recentHosts(row.recent)}</span> · {agoText(row.recent.lastActive)}{/if}
                 </span>
               </span>
               {#if st !== 'connecting'}
@@ -736,6 +773,12 @@
     display: flex;
     flex-direction: column;
     padding-bottom: 8px;
+  }
+
+  .live {
+    padding: 4px 8px 6px;
+    border-bottom: 1px solid var(--border-color);
+    margin-bottom: 4px;
   }
 
   .sec {
@@ -941,6 +984,11 @@
   .run.failed .rs,
   .run.failed .rk {
     color: var(--tx-error);
+  }
+
+  /* A verdict (failing tests): informative, never the error colour. */
+  .run.finding .rs {
+    color: var(--intent-info);
   }
 
   .run.live .rs {

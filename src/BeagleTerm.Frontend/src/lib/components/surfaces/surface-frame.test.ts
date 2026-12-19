@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { frameDocument, readFrameMessage, FRAME_CSP, MAX_VALUES_BYTES } from './SurfaceFrame.svelte';
+import { frameDocument, readFrameMessage, swapsInPlace, nextFrameHeight, FRAME_CSP, MAX_VALUES_BYTES, MIN_FRAME_HEIGHT, MAX_FRAME_HEIGHT } from './SurfaceFrame.svelte';
 
 describe('frameDocument', () => {
   it('puts the policy first, before anything the program wrote', () => {
@@ -34,5 +34,66 @@ describe('readFrameMessage', () => {
   it('takes a finite height only', () => {
     expect(readFrameMessage({ beagle: 1, type: 'height', height: 300 })).toEqual({ type: 'height', height: 300 });
     expect(readFrameMessage({ beagle: 1, type: 'height', height: Infinity })).toBeNull();
+  });
+});
+
+describe('readFrameMessage scroll', () => {
+  it('takes a finite, non-negative scroll position only', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: 120 })).toEqual({ type: 'scroll', top: 120 });
+    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: -1 })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: NaN })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'scroll', top: '5' })).toBeNull();
+  });
+});
+
+describe('frameDocument scrolling', () => {
+  it('stops a wheel at the end of the page from chaining out of the frame', () => {
+    expect(frameDocument('<p>x</p>')).toContain('overscroll-behavior:contain');
+  });
+
+  it('measures the page by its box, never by scrollHeight (which never reports a shrink)', () => {
+    const doc = frameDocument('<p>x</p>');
+    expect(doc).toContain('getBoundingClientRect().height');
+    expect(doc).not.toContain('scrollHeight');
+  });
+});
+
+describe('swapsInPlace', () => {
+  it('swaps a page with no script in place', () => {
+    expect(swapsInPlace('<style>.r{padding:4px}</style><div class="app"><h1>Fleet queue</h1></div>')).toBe(true);
+    expect(swapsInPlace('<button onclick="beagle.action(\'go\')">Go</button>')).toBe(true);
+  });
+
+  it('reloads a page with a script or a document-level tag', () => {
+    expect(swapsInPlace('<p>x</p><script>let n = 0</script>')).toBe(false);
+    expect(swapsInPlace('<SCRIPT src="x"></SCRIPT>')).toBe(false);
+    expect(swapsInPlace('<html><head><title>t</title></head><body>x</body></html>')).toBe(false);
+    expect(swapsInPlace('<base href="x">')).toBe(false);
+  });
+
+  it('is not fooled by a word that starts like a tag', () => {
+    expect(swapsInPlace('<bodyguard>x</bodyguard><p>scripts are run elsewhere</p>')).toBe(true);
+  });
+});
+
+describe('nextFrameHeight', () => {
+  it('takes the first measurement as it is, within bounds', () => {
+    expect(nextFrameHeight(null, 300)).toBe(300);
+    expect(nextFrameHeight(null, 3)).toBe(MIN_FRAME_HEIGHT);
+    expect(nextFrameHeight(null, 1e9)).toBe(MAX_FRAME_HEIGHT);
+    expect(nextFrameHeight(null, 120.2)).toBe(121);
+  });
+
+  it('grows with its content at once', () => {
+    expect(nextFrameHeight(300, 340)).toBe(340);
+  });
+
+  it('keeps its height while the content shrinks a little, so a refresh does not resize the terminal under it', () => {
+    expect(nextFrameHeight(300, 280)).toBe(300);
+    expect(nextFrameHeight(300, 151)).toBe(300);
+  });
+
+  it('gives the room back when the content halves', () => {
+    expect(nextFrameHeight(300, 140)).toBe(140);
   });
 });

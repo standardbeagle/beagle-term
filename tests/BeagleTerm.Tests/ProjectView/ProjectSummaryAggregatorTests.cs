@@ -60,11 +60,32 @@ public sealed class ProjectSummaryAggregatorTests
         var c = summary.Counts;
         Assert.Equal((4, 3, 1, 1, 1, 0), (c.Terminals, c.Agents, c.AgentsWorking, c.AgentsNeedsInput, c.AgentsIdle, c.AgentsUnknown));
         Assert.Equal(3, c.UnreadNotices);
-        Assert.Equal((1, 1, 2, 1), (c.OperationsRunning, c.OperationsDone, c.OperationsFailed, c.OperationsCancelled));
+        // op-3 exited 2: it ran and gave its verdict, a finding and not a failure. op-4's record was evicted while it
+        // may still run: not known, so not a failure either. Failed counts only the machinery's faults.
+        Assert.Equal((1, 1, 0, 1), (c.OperationsRunning, c.OperationsDone, c.OperationsFailed, c.OperationsCancelled));
+        Assert.Equal(1, c.OperationsWithFindings);
         // A question anywhere outranks work: the project needs the user.
         Assert.Equal(ActivityClassifier.NeedsInput, summary.State);
         // And its rows lead with what needs the user.
         Assert.Equal("a2", summary.Terminals[0].ProcessId);
+    }
+
+    [Fact]
+    public void An_operation_the_machinery_failed_counts_as_failed_and_one_that_gave_a_verdict_does_not()
+    {
+        var summary = Assert.Single(ProjectSummaryAggregator.Build(
+            Facts(
+                terminals: [Term("sh", Web, ActivityClassifier.Idle)],
+                ops:
+                [
+                    new OperationFact("tests-failed", Web, OperationStore.States.Exited, 1, T0.AddMinutes(-9), T0.AddMinutes(-8), "dotnet test"),
+                    new OperationFact("not-found", Web, OperationStore.States.Exited, 127, T0.AddMinutes(-9), T0.AddMinutes(-8), "nosuchtool"),
+                    new OperationFact("harness", Web, OperationStore.States.Exited, 2, T0.AddMinutes(-9), T0.AddMinutes(-8), "testwalk --tier unit"),
+                    new OperationFact("verdict", Web, OperationStore.States.Exited, 1, T0.AddMinutes(-9), T0.AddMinutes(-8), "testwalk --tier unit"),
+                ])));
+
+        Assert.Equal(2, summary.Counts.OperationsFailed);
+        Assert.Equal(2, summary.Counts.OperationsWithFindings);
     }
 
     [Fact]

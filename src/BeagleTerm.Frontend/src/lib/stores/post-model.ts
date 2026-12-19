@@ -6,6 +6,13 @@
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
 
+/** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
+export type ClientKind = 'desktop' | 'web';
+export const clientKindOf = (v: unknown): ClientKind | null => (v === 'desktop' || v === 'web' ? v : null);
+/** "on the desktop" / "on the web client": where a settled post was settled. */
+export const whereSettled = (on: ClientKind | null | undefined): string | null =>
+  on === 'desktop' ? 'on the desktop' : on === 'web' ? 'on the web client' : null;
+
 export type NoticeKind = 'update' | 'answer' | 'action';
 export type NoticeSeverity = 'info' | 'warning' | 'error';
 
@@ -20,6 +27,10 @@ export interface PostOption {
   id: string;
   label: string;
   detail: string | null;
+  /** A static HTML mockup drawn inside the option's card (sanitized and framed by OptionPreview), when the poster sent one. */
+  preview?: string;
+  /** The same, as markdown (code, a sample). */
+  previewMarkdown?: string;
 }
 
 /** A post's question: options to choose from (one, or several when `multiple`), and/or free text. */
@@ -57,8 +68,15 @@ export interface PostSurface {
 /** `open` until it is answered, dismissed by the user, or withdrawn by its poster. */
 export type PostState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
 
+/** What a post asks of the user (daemon `Post.Demand`); null: from its kind. */
+export type PostDemand = 'ambient' | 'outcome' | 'decide' | 'blocked';
+
 export interface Post {
   id: string;
+  /** `host`: about the machine as a whole (its server, its disk), filed in the host's own queue. */
+  scope: 'project' | 'host';
+  /** What it asks of the user, which places it: see {@link postSection}. Null: from {@link Post.kind}. */
+  demand: PostDemand | null;
   /** The daemon's project key; `projectKey` qualified by host is `windowKey`. */
   projectKey: string;
   windowKey: string;
@@ -86,7 +104,8 @@ export interface Post {
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
    * `poster-gone` (its terminal ended and its buttons went only to it). A resolved notice is also read.
    */
-  resolved: { reason: string; at: string } | null;
+  /** `on`: the client the user settled it on (`desktop`, `web`); absent when the daemon settled it. */
+  resolved: { reason: string; at: string; on?: ClientKind } | null;
   /** The session manager it was heard through: the host's daemon is addressed by it. */
   sessionManagerId: string;
   state: PostState;
@@ -123,7 +142,13 @@ function parseQuestion(v: unknown): PostQuestion | null {
   const options = Array.isArray(q.options)
     ? (q.options as unknown[]).flatMap((o): PostOption[] => {
         const x = objOf(o);
-        return x && typeof x.id === 'string' && typeof x.label === 'string' ? [{ id: x.id, label: x.label, detail: str(x.detail) }] : [];
+        if (!x || typeof x.id !== 'string' || typeof x.label !== 'string') return [];
+        const preview = str(x.preview);
+        const previewMarkdown = str(x.previewMarkdown);
+        return [{
+          id: x.id, label: x.label, detail: str(x.detail),
+          ...(preview ? { preview } : {}), ...(previewMarkdown ? { previewMarkdown } : {})
+        }];
       })
     : [];
   return { options, recommended: strings(q.recommended), multiple: q.multiple === true, freeText: q.freeText === true };
@@ -173,6 +198,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
   const resolved = r.resolved && typeof r.resolved === 'object' ? (r.resolved as Record<string, unknown>) : null;
   return {
     id: r.id,
+    scope: r.scope === 'host' ? 'host' : 'project',
+    demand: r.demand === 'ambient' || r.demand === 'outcome' || r.demand === 'decide' || r.demand === 'blocked' ? r.demand : null,
     projectKey: r.projectKey,
     windowKey: windowKeyOf(r.projectKey, hostKey),
     projectName: str(r.projectName) ?? r.projectKey,
@@ -200,7 +227,9 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
-    resolved: resolved && typeof resolved.reason === 'string' ? { reason: resolved.reason, at: str(resolved.at) ?? '' } : null,
+    resolved: resolved && typeof resolved.reason === 'string'
+      ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
+      : null,
     sessionManagerId,
     // A notice from a daemon before posts carries none of these: an open post that asks nothing.
     state: STATES.has(r.state as PostState) ? (r.state as PostState) : 'open',
@@ -232,5 +261,33 @@ export interface PostAnswerInput {
 /** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
 export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 
+/**
+ * Whether a post still needs the user, read or not: a question or call to act that nobody has answered, pressed,
+ * dismissed or withdrawn. Every fact in it is the daemon's (`answerable`, `resolved`, `pressed`, `state`).
+ */
+export const needsUser = (p: Post): boolean =>
+  inQueue(p) && p.state === 'open' && p.resolved === null && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+
+/**
+ * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
+ * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
+ */
+export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null || needsUser(p));
+
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
+
+/**
+ * Where the Inbox lists an unread post, from what it asks of the user: `ambient` nowhere (its queue and the
+ * history only), `outcome` To review, `decide` / `blocked` Needs you. With no demand, its kind decides, as before:
+ * `action` is Needs you, anything else To review.
+ */
+export function postSection(p: { kind: NoticeKind; demand: PostDemand | null }): 'needs' | 'review' | null {
+  switch (p.demand) {
+    case 'ambient': return null;
+    case 'outcome': return 'review';
+    case 'decide':
+    case 'blocked': return 'needs';
+    default: return p.kind === 'action' ? 'needs' : 'review';
+  }
+}

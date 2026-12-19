@@ -133,27 +133,43 @@ internal static class PtyHostRouting
     }
 
     /// <summary>
-    /// A fresh daemon's start (not an adoption): sessions in the host that no session server holds
-    /// belonged to a daemon that is gone without handing them on (a crash). Nothing can show them,
-    /// and nothing can stop them from a window, so they are ended — what a crash did before the host.
+    /// The host a predecessor left running, connected as this daemon's own, or null when none runs (or it speaks a
+    /// protocol this build cannot). Never starts one: a fresh daemon asks this to find what a crash left
+    /// (<see cref="SessionServer.RecoverFromCrashAsync"/>).
     /// </summary>
-    public static async Task SweepOrphansAsync(CancellationToken ct)
+    public static async Task<PtyHostClient?> ExistingAsync(CancellationToken ct)
     {
-        if (Current is null) return;
-        PtyHostClient? client;
-        try { client = await PtyHostClient.ConnectAsync(Current.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
-        catch (PtyHostIncompatibleException) { return; }
-        if (client is null) return;
-        await using (client.ConfigureAwait(false))
+        if (Current is not { } options) return null;
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            foreach (var orphan in (await client.ListAsync(ct).ConfigureAwait(false)).Where(s => !s.Attached))
-            {
-                ServerLog.Log($"ptyhost: ending orphaned session {orphan.Session} (pid {orphan.Pid}): no session server holds it");
-                client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = orphan.Session });
-            }
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            if (SilentForTests?.Invoke() == true) return null;
+            if (_client is { IsClosed: false } live) return live;
+            try { return _client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
+            catch (PtyHostIncompatibleException) { _retryAfter = DateTime.MaxValue; return null; }
         }
+        finally { Gate.Release(); }
     }
+
+    /// <summary>
+    /// Whether a host process runs that may yet answer (not one whose protocol this build cannot speak): it holds its lock file for life and the OS drops that with the
+    /// process. What tells "no host, so no terminals" from "a host too busy to answer", whose terminals run on.
+    /// </summary>
+    public static bool HostRuns()
+    {
+        if (_retryAfter == DateTime.MaxValue || Current is not { } options || !File.Exists(options.LockPath)) return false;
+        try
+        {
+            using var probe = new FileStream(options.LockPath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1);
+            return false;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Test seam: a host that runs and does not answer.</summary>
+    internal static Func<bool>? SilentForTests { get; set; }
 
     private static async Task<PtyHostClient?> ConnectWithRetryAsync(string pipe, TimeSpan budget, CancellationToken ct)
     {
@@ -243,8 +259,7 @@ internal static class PtyHostRouting
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.Copy(Path.Combine(source, rel), to);
             }
-            try { Directory.Move(staging, target); }
-            catch (IOException) when (File.Exists(Path.Combine(target, HostDll))) { /* another start won the race */ }
+            MoveIntoPlace(staging, target);
         }
         finally
         {
@@ -252,6 +267,39 @@ internal static class PtyHostRouting
         }
         ServerLog.Log($"ptyhost: installed host binaries to {target}");
         return target;
+    }
+
+    /// <summary>How long a just-copied host directory may stay locked before the install gives up.</summary>
+    internal static readonly TimeSpan MoveRetryBudget = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Renames the staged copy into place. On Windows the rename of binaries copied a moment ago is refused
+    /// (<c>Access to the path '.staging-…' is denied</c>) while something still has one of them open — the virus
+    /// scanner reading every new DLL is the usual holder, and every build's host is new to it — so a refused rename
+    /// is tried again for a few seconds before the install fails. Another start that put the same copy in place
+    /// first is a success, not a failure.
+    /// </summary>
+    private static void MoveIntoPlace(string staging, string target)
+    {
+        var sw = Stopwatch.StartNew();
+        var pause = TimeSpan.FromMilliseconds(100);
+        while (true)
+        {
+            if (File.Exists(Path.Combine(target, HostDll))) return; // another start won the race
+            try
+            {
+                Directory.Move(staging, target);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (File.Exists(Path.Combine(target, HostDll))) return;
+                if (sw.Elapsed >= MoveRetryBudget) throw;
+                ServerLog.Log($"ptyhost: installing the host binaries was refused ({ex.GetType().Name}); retrying");
+                Thread.Sleep(pause);
+                if (pause < TimeSpan.FromSeconds(1)) pause *= 2;
+            }
+        }
     }
 
     private static string Muxer()
@@ -265,6 +313,14 @@ internal static class PtyHostRouting
             if (File.Exists(candidate)) return candidate;
         }
         return "dotnet";
+    }
+
+    /// <summary>Test seam: the connection goes as a killed daemon's does; the configuration stays for the next one.</summary>
+    internal static async Task DropConnectionForTestsAsync()
+    {
+        var c = _client;
+        _client = null;
+        if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>Test seam: forget the connection and the configuration.</summary>

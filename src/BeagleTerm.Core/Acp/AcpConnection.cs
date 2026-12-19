@@ -93,7 +93,7 @@ internal sealed class AcpConnection : IDisposable
     /// </summary>
     public static AcpConnection Launch(
         string command, string[] args, string? cwd, Action<string>? logger = null,
-        Action<int>? onExited = null)
+        Action<int>? onExited = null, IReadOnlyDictionary<string, string>? environment = null)
     {
         // Resolve against the user's shell PATH, not just the daemon's. A CLI installed by a
         // script that appends to ~/.bashrc is invisible to this process otherwise — see
@@ -117,9 +117,13 @@ internal sealed class AcpConnection : IDisposable
         if (!string.IsNullOrEmpty(cwd))
             startInfo.WorkingDirectory = cwd;
 
-        // Allow spawning agents (e.g. claude-code-acp) from inside Claude Code.
+        // An agent started from inside Claude Code must not think it is running nested in it.
         startInfo.Environment["CLAUDECODE"] = "";
         startInfo.Environment["CLAUDE_CODE_ENTRYPOINT"] = "";
+
+        // What the registry records for this agent (AcpAgentDefinition.Environment), over the inherited environment.
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+            startInfo.Environment[name] = value;
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
 
@@ -360,7 +364,12 @@ internal sealed class AcpConnection : IDisposable
                 if (root.TryGetProperty("error", out var err))
                 {
                     var msg = err.TryGetProperty("message", out var m) ? m.GetString() : "unknown error";
-                    tcs.TrySetException(new InvalidOperationException($"ACP error: {msg}"));
+                    // Typed so a caller can read the code (ACP's -32000 "auth required" is the one that
+                    // matters today); the message keeps its "ACP error: " prefix for every existing reader.
+                    int? code = err.ValueKind == JsonValueKind.Object
+                        && err.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number
+                        && c.TryGetInt32(out var n) ? n : null;
+                    tcs.TrySetException(new AcpRpcErrorException(code, msg));
                 }
                 else if (root.TryGetProperty("result", out var res))
                 {

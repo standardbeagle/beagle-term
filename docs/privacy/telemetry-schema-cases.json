@@ -1,0 +1,677 @@
+{
+  "$comment": "Shared verdicts: the app's TelemetrySchemaTests and the collector's schema.test.ts must both agree with every one of these.",
+  "batch": [
+    {
+      "name": "minimal",
+      "valid": true,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "full",
+      "valid": true,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "features": {
+          "app.start": "1",
+          "session.wsl": "2-4",
+          "widget.gitStatus": "100+"
+        },
+        "perf": {
+          "startup": {
+            "1-2s": "1"
+          },
+          "connect.ssh": {
+            "30s+": "1",
+            "<250ms": "5-9"
+          }
+        },
+        "errors": [
+          {
+            "process": "daemon",
+            "type": "System.IO.IOException",
+            "frames": [
+              "BeagleTerm.SessionServer.FileRpcHandler.ReadAsync",
+              "BeagleTerm.SessionServer.SessionServer.DispatchAsync"
+            ],
+            "count": "2-4"
+          },
+          {
+            "process": "gui",
+            "type": "Other",
+            "frames": [],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "beta version",
+      "valid": true,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.5.0-beta.3",
+          "channel": "beta",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "unknown top-level field",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "hostname": "alice-laptop"
+      }
+    },
+    {
+      "name": "unknown app field",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64",
+          "hostname": "alice-laptop"
+        }
+      }
+    },
+    {
+      "name": "missing install id",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "install id is an email",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "alice@example.com",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "feature not on the list",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "features": {
+          "cmd.git push origin main": "1"
+        }
+      }
+    },
+    {
+      "name": "exact count instead of a range",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "features": {
+          "app.start": 3
+        }
+      }
+    },
+    {
+      "name": "count range not on the list",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "features": {
+          "app.start": "3"
+        }
+      }
+    },
+    {
+      "name": "version with a commit hash",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2+0a1b2c3",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "os build number",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-10.0.22631",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "perf metric not on the list",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "perf": {
+          "git.push": {
+            "1-2s": "1"
+          }
+        }
+      }
+    },
+    {
+      "name": "perf range not on the list",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "perf": {
+          "startup": {
+            "1.37s": "1"
+          }
+        }
+      }
+    },
+    {
+      "name": "windows path as a frame",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "C:\\Users\\alice\\repo\\x.cs"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unix path as a frame",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "BeagleTerm./home/alice"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "host name as a frame",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "alice-laptop.corp.example.com"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame from someone else's code",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "Newtonsoft.Json.JsonConvert.DeserializeObject"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "exception type from an unknown namespace",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "AliceCorp.Secret.Exception",
+            "frames": [],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "error with a message",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [],
+            "count": "1",
+            "message": "ssh alice@10.0.0.5 failed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "error with a space in the type",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception rm -rf",
+            "frames": [],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "too many frames",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "BeagleTerm.A.B",
+              "BeagleTerm.A.B",
+              "BeagleTerm.A.B",
+              "BeagleTerm.A.B",
+              "BeagleTerm.A.B"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "schema version 2",
+      "valid": false,
+      "payload": {
+        "schema": 2,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    },
+    {
+      "name": "frame with a trailing newline",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        },
+        "errors": [
+          {
+            "process": "gui",
+            "type": "System.Exception",
+            "frames": [
+              "BeagleTerm.App.Run\n"
+            ],
+            "count": "1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "install id with a trailing newline",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a0\n",
+        "day": "2026-12-11",
+        "app": {
+          "version": "1.4.2",
+          "channel": "stable",
+          "install": "installer",
+          "os": "windows",
+          "osVersion": "windows-11",
+          "arch": "x64"
+        }
+      }
+    }
+  ],
+  "feedback": [
+    {
+      "name": "text only",
+      "valid": true,
+      "payload": {
+        "schema": 1,
+        "kind": "idea",
+        "text": "A dark theme for the rail, please."
+      }
+    },
+    {
+      "name": "with diagnostics",
+      "valid": true,
+      "payload": {
+        "schema": 1,
+        "kind": "bug",
+        "text": "It froze.",
+        "diagnostics": {
+          "app": {
+            "version": "1.4.2",
+            "channel": "stable",
+            "install": "installer",
+            "os": "windows",
+            "osVersion": "windows-11",
+            "arch": "x64"
+          },
+          "settings": {
+            "settings.appearance.mode": "dark",
+            "telemetry": "off"
+          },
+          "errors": []
+        }
+      }
+    },
+    {
+      "name": "unknown kind",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "kind": "complaint",
+        "text": "x"
+      }
+    },
+    {
+      "name": "an install id attached",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "kind": "bug",
+        "text": "x",
+        "installId": "3f9c1b0e8a7d4c2b9e6f5a4d3c2b1a09"
+      }
+    },
+    {
+      "name": "a setting not on the list",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "kind": "bug",
+        "text": "x",
+        "diagnostics": {
+          "app": {
+            "version": "1.4.2",
+            "channel": "stable",
+            "install": "installer",
+            "os": "windows",
+            "osVersion": "windows-11",
+            "arch": "x64"
+          },
+          "settings": {
+            "settings.psbashrc.path": "c"
+          }
+        }
+      }
+    },
+    {
+      "name": "a setting value that is a path",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "kind": "bug",
+        "text": "x",
+        "diagnostics": {
+          "app": {
+            "version": "1.4.2",
+            "channel": "stable",
+            "install": "installer",
+            "os": "windows",
+            "osVersion": "windows-11",
+            "arch": "x64"
+          },
+          "settings": {
+            "settings.psbashrc.mode": "/home/alice/.psbashrc"
+          }
+        }
+      }
+    },
+    {
+      "name": "text over 4000 characters",
+      "valid": false,
+      "payload": {
+        "schema": 1,
+        "kind": "bug",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    }
+  ]
+}

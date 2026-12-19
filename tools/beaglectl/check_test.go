@@ -177,3 +177,24 @@ func TestCheckReportFormatFlagKeepsTheReportFilePath(t *testing.T) {
 		t.Fatalf("a report file still goes to the daemon to detect: %v %v", p, err)
 	}
 }
+
+func TestCheckOutcomeReadsFailingTestsAsFindingsAndTheMachineryAsFailed(t *testing.T) {
+	var verdict, infra checkRun
+	if err := json.Unmarshal([]byte(`{"id":"v","kind":"test","tool":"vitest","state":"failed",
+		"counts":{"failed":2},"outcome":{"outcome":"failed-verdict","cause":"tests-failed","alerts":false}}`), &verdict); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"i","kind":"test","tool":"testwalk","state":"failed","exitCode":2,
+		"outcome":{"outcome":"infra-failed","cause":"harness-unreadable","alerts":true}}`), &infra); err != nil {
+		t.Fatal(err)
+	}
+	if got := formatCheckRun(verdict); !strings.Contains(got, "test vitest (v): findings (tests-failed)") {
+		t.Errorf("verdict = %q", got)
+	}
+	if got := formatCheckRun(infra); !strings.Contains(got, "test testwalk (i): failed (the machinery: harness-unreadable)") {
+		t.Errorf("infra = %q", got)
+	}
+	if list := formatCheckList([]checkRun{verdict}); !strings.Contains(list, " findings ") {
+		t.Errorf("list = %q", list)
+	}
+}

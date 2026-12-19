@@ -21,8 +21,13 @@ export interface RunLine {
   kind: RunLineKind;
   name: string;
   state: RunLineState;
-  /** "2 failed · 10 passed", "waiting", "on build3". */
+  /** "2 failed · 10 passed", "waiting", "on buildhost3". */
   detail: string;
+  /**
+   * The source's daemon said the machinery failed (an infra failure, a cancel by the system): the line is red.
+   * A `failed` line without it is a verdict — failing tests to read, shown as a finding, never as an error.
+   */
+  alerts?: boolean;
   /** Epoch ms. */
   startedAt: number;
   endedAt?: number;

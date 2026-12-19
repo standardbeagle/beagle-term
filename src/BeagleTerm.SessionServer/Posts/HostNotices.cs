@@ -1,0 +1,270 @@
+using BeagleTerm.SessionServer.Shutdown;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>
+/// The daemon's own notices about its host (a shutdown it plans, a live upgrade it came from, a notification it had no
+/// room for), posted to the host's queue (<see cref="Post.HostProjectKey"/>, <see cref="Post.HostScope"/>) with a
+/// demand that says where the window shows each. The daemon decides what each notice is and when it ends; the window
+/// renders the post feed and keeps no handler of its own for them. They used to be the window's: it toasted
+/// <c>sm:server-busy</c> and its own sighting of an upgrade, so a window that was away heard of neither, and every
+/// window decided for itself what the news was worth.
+///
+/// <para>Each notice has one key (<see cref="Post.Key"/> de-duplicates), so a repeat updates it in place.</para>
+/// </summary>
+internal sealed class HostNotices
+{
+    internal const string Category = "beagleterm.server";
+    internal const string ShutdownKey = "beagleterm.server.shutdown";
+    internal const string UpgradedKey = "beagleterm.server.upgraded";
+    internal const string BusyKeyPrefix = "beagleterm.server.busy.";
+    internal const string LeftoversReapedKey = "beagleterm.server.leftovers.reaped";
+    internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
+
+    internal const string ActReapLeftovers = "reap";
+    internal const string ActKeepLeftovers = "keep";
+
+    internal const string ActNow = "now";
+    internal const string ActIdle = "idle";
+    internal const string ActCancel = "cancel";
+
+    /// <summary>A busy daemon refuses many notifications in a row: one write per method this often, at most.</summary>
+    internal static readonly TimeSpan BusyEvery = TimeSpan.FromSeconds(10);
+
+    /// <summary>Methods remembered for <see cref="BusyEvery"/>; a method name comes from a client, so the set is bounded.</summary>
+    internal const int MaxBusyMethods = 32;
+
+    private readonly PostStore _store;
+    private readonly TimeProvider _time;
+    private readonly string _hostName;
+    private readonly object _lock = new();
+    private readonly Dictionary<string, DateTimeOffset> _busyAt = new(StringComparer.Ordinal);
+    private ShutdownNotice? _plan;
+
+    public HostNotices(PostStore store, TimeProvider? time = null, string? hostName = null)
+    {
+        _store = store;
+        _time = time ?? TimeProvider.System;
+        _hostName = hostName ?? PostRpcHandler.HostName();
+    }
+
+    /// <summary>What a button on the shutdown notice does: the planner's choice for the plan it names (action, plan id).</summary>
+    public Func<string, ShutdownNotice, Task>? ShutdownChoice { get; set; }
+
+    /// <summary>
+    /// A shutdown plan began, changed or ended. Pending with a deadline: the user decides (now, when idle, cancel).
+    /// Pending until idle: nothing left to decide, so it is ambient. Proceeding or cancelled: the notice is taken back.
+    /// </summary>
+    public void Shutdown(ShutdownNotice notice)
+    {
+        lock (_lock)
+        {
+            if (notice.State != ShutdownPlanner.StatePending)
+            {
+                if (_plan is not null && _plan.Id != notice.Id) return;
+                _plan = null;
+            }
+            else _plan = notice;
+        }
+        if (notice.State != ShutdownPlanner.StatePending) { Withdraw(ShutdownKey); return; }
+
+        var replace = notice.Action == ShutdownPlanner.ActionReplace;
+        var what = replace ? (notice.Live ? "upgraded" : "replaced") : "stopped";
+        var title = $"Session server will be {what}";
+        var body = $"The session server on {_hostName} will be {what}: {notice.Reason}.";
+        if (notice.UntilIdle) body += " It waits until no terminal is working or waiting on you.";
+        else if (replace && notice.Live) body += " Your terminals keep running on the new server.";
+        else body += " Terminals still working are given until the deadline.";
+        var actions = new List<PostAction>();
+        if (!notice.UntilIdle)
+        {
+            actions.Add(new PostAction(ActNow, replace ? "Replace now" : "Stop now", "event"));
+            if (replace) actions.Add(new PostAction(ActIdle, "When idle", "event"));
+            actions.Add(new PostAction(ActCancel, "Cancel", "event"));
+        }
+        Write(ShutdownKey, "warning", notice.UntilIdle ? "ambient" : "decide", title, body, actions);
+    }
+
+    /// <summary>
+    /// At start: a plan lives only in its daemon's memory, so a shutdown notice a previous daemon left in the queue is
+    /// about a plan that is over. So is every console prompt it posted: a prompt is its command's, and the command died
+    /// with that daemon — left in the queue, a phone would draw a prompt nobody can read back or answer.
+    /// </summary>
+    public void ClearStale()
+    {
+        WithdrawStalePrompts();
+        lock (_lock) if (_plan is not null) return;
+        Withdraw(ShutdownKey);
+    }
+
+    private void WithdrawStalePrompts()
+    {
+        try
+        {
+            var ids = _store.List(Post.HostProjectKey, filter: p => p.InQueue && PromptIdOf(p) is not null).Select(p => p.Id).ToList();
+            if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
+        }
+        catch (Exception ex) { ServerLog.Log($"stale prompt notices were not withdrawn: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>
+    /// This daemon handed its terminals to a newer build, and the handover cut some things off (<paramref name="cut"/>:
+    /// one line per kind, <see cref="BeagleTerm.Utilities.UpgradeImpact.Phrases(bool)"/> in the past tense). An upgrade
+    /// that cut NOTHING off is never posted: the window's host tag shows it, and that is all (LiveUpgradePolicy). What
+    /// was cut has no decision left at the host: each pane that held one marks it with Restart, and an agent chat comes
+    /// back with its conversation. So this is an outcome to read, not a question.
+    /// </summary>
+    public void UpgradedWithCuts(IReadOnlyList<string> cut)
+    {
+        if (cut.Count == 0) return;
+        Write(UpgradedKey, "warning", "outcome", "Session server upgraded — some work restarted",
+            $"The session server on {_hostName} was upgraded live; the terminals that could move kept running. Not carried over: "
+            + string.Join("; ", cut) + ". Each pane that held one offers Restart.",
+            []);
+    }
+
+    /// <summary>
+    /// The daemon dropped a notification for lack of room (<c>server.busy</c>): lost live state, a keystroke or a
+    /// permission answer, that the user has to repeat. One notice per method, written at most every <see cref="BusyEvery"/>.
+    /// </summary>
+    public bool Busy(string method)
+    {
+        var now = _time.GetUtcNow();
+        lock (_lock)
+        {
+            if (_busyAt.TryGetValue(method, out var last) && now - last < BusyEvery) return false;
+            if (_busyAt.Count >= MaxBusyMethods && !_busyAt.ContainsKey(method)) _busyAt.Clear();
+            _busyAt[method] = now;
+        }
+        Write(BusyKeyPrefix + method, "warning", "blocked", "Server busy",
+            $"The session server on {_hostName} was too busy and dropped a `{method}` — repeat what it carried (for example, answer the prompt again).",
+            []);
+        return true;
+    }
+
+    internal const string PromptKeyPrefix = "beagleterm.server.prompt.";
+
+    /// <summary>
+    /// A console command has been waiting on a prompt (<see cref="ConsolePromptBroker.NoticeAfter"/>): said where every
+    /// device sees what waits on the user — a paired phone included. This post is the prompt's record in the shared
+    /// model: its key names the prompt (<see cref="PromptKeyPrefix"/> + id), the phone reads what is asked from the
+    /// daemon by that id (<c>sm.promptGet</c>) and answers it there (<c>sm.promptAnswer</c>), and whichever client
+    /// answers first takes it out of every queue (<see cref="PromptClosed"/>). The post names what is asked, never an
+    /// answer: an answer goes to the daemon's prompt, never into a post, so a secret is never stored or pushed.
+    /// </summary>
+    public void PromptWaiting(string promptId, string question)
+    {
+        var what = string.IsNullOrWhiteSpace(question) ? "for input" : $"“{Trim(question, 120)}”";
+        Write(PromptKeyPrefix + promptId, "info", "blocked", "PowerShell is waiting for input",
+            $"A command in a PowerShell console on {_hostName} is asking {what}. Answer it here, or in the command's block on the desktop.",
+            []);
+    }
+
+    /// <summary>The prompt id a prompt notice's key names, or null for any other post.</summary>
+    internal static string? PromptIdOf(Post post) =>
+        IsOurs(post) && post.Key is { } key && key.StartsWith(PromptKeyPrefix, StringComparison.Ordinal)
+            ? key[PromptKeyPrefix.Length..] : null;
+
+    /// <summary>
+    /// The prompt ended: its notice is taken back. Answered or cancelled by the user, it is first resolved as
+    /// <c>answered</c> on the client they used (<paramref name="on"/>), so every client's record says where.
+    /// </summary>
+    public void PromptClosed(string promptId, ConsolePromptBroker.Outcome outcome = ConsolePromptBroker.Outcome.Stopped,
+        string? on = null)
+    {
+        var key = PromptKeyPrefix + promptId;
+        if (outcome is ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled)
+        {
+            try
+            {
+                using var _ = PostStore.ActAs(on);
+                var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+                if (ids.Count > 0) _store.Resolve(ids, "answered");
+            }
+            catch (Exception ex) { ServerLog.Log($"host notice {key} was not resolved: {ex.GetType().Name}"); }
+        }
+        Withdraw(key);
+    }
+
+    private static string Trim(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    /// <summary>What a button on the leftover-processes notice does (<see cref="ActReapLeftovers"/>, <see cref="ActKeepLeftovers"/>).</summary>
+    public Func<string, Task>? LeftoverChoice { get; set; }
+
+    /// <summary>
+    /// The daemon ended leftover processes of its own terminals' agents (<see cref="Leftovers.LeftoverWatch"/>): an outcome
+    /// to read, updated in place, never a question. <paramref name="lines"/> names each (pid, command, whose, why).
+    /// </summary>
+    public void LeftoversReaped(int total, long bytes, IReadOnlyList<string> lines)
+    {
+        if (total <= 0) return;
+        var mb = bytes / (1024.0 * 1024.0);
+        Write(LeftoversReapedKey, "info", "ambient", $"Cleaned up {total} leftover process{(total == 1 ? "" : "es")}",
+            $"The session server on {_hostName} ended {total} process{(total == 1 ? "" : "es")} ({mb:0.#} MB) that agents of its "
+            + "terminals left running after they ended (followers such as `tail -F` whose reader was gone). Latest:\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)), []);
+    }
+
+    /// <summary>
+    /// Leftovers the daemon will not end by itself: their owner ended, but they may have been meant to outlive it (a
+    /// server, a build), or the setting is report-only. The user decides: Clean up or Keep. Withdrawn when none are left.
+    /// </summary>
+    public void LeftoversFound(int count, IReadOnlyList<string> lines)
+    {
+        if (count <= 0) { Withdraw(LeftoversFoundKey); return; }
+        Write(LeftoversFoundKey, "warning", "decide", $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}",
+            $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
+            + "Clean up ends them (SIGTERM, then SIGKILL); Keep leaves them and stops asking.\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l)),
+            [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
+    }
+
+    /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
+    public bool OnPressed(Post post)
+    {
+        if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is { } leftoverPress)
+        {
+            if (LeftoverChoice is { } decide)
+                _ = Task.Run(async () =>
+                {
+                    try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
+                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                });
+            return true;
+        }
+        if (!IsOurs(post) || post.Key != ShutdownKey || post.Pressed is not { } pressed) return false;
+        ShutdownNotice? plan;
+        lock (_lock) plan = _plan;
+        if (plan is null || ShutdownChoice is not { } choose) return true;
+        _ = Task.Run(async () =>
+        {
+            try { await choose(pressed.ActionId, plan).ConfigureAwait(false); }
+            catch (Exception ex) { ServerLog.Log($"host notice: shutdown choice {pressed.ActionId} failed: {ex.GetType().Name}"); }
+        });
+        return true;
+    }
+
+    /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
+    internal static bool IsOurs(Post post) => post.From.ProcessId is null && post.Category == Category;
+
+    private void Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    {
+        try
+        {
+            _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
+                title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
+                Scope: Post.HostScope, Demand: demand));
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); }
+    }
+
+    private void Withdraw(string key)
+    {
+        try
+        {
+            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+            if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not withdrawn: {ex.GetType().Name}"); }
+    }
+}

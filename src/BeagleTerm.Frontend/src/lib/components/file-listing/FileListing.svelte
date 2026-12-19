@@ -27,6 +27,9 @@
   import FileTilesView from './FileTilesView.svelte';
   import FilePopoverLayer from './FilePopoverLayer.svelte';
   import { FilePopovers } from './file-popovers.svelte';
+  import ServeMenu from '../ServeMenu.svelte';
+  import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     objects: ObjectData[];
@@ -36,12 +39,21 @@
     viewKey?: string;
     /** Shown inside the file viewer: a file opened from here returns to this folder when closed. */
     inViewer?: boolean;
+    /** Where a file's View goes instead of the viewer overlay (a folder viewer panel opens it in a panel beside it). */
+    onView?: (path: string) => void;
+    /** Rows drawn struck through, with `markedLabel` as their tooltip (an X-ray stage's dropped samples). */
+    markedIds?: ReadonlySet<string>;
+    markedLabel?: string;
   }
 
-  let { objects, sessionManagerId, viewKey, inViewer = false }: Props = $props();
+  let { objects, sessionManagerId, viewKey, inViewer = false, onView, markedIds, markedLabel }: Props = $props();
 
-  const rowActions = new ObjectRowActions(() => sessionManagerId, () => inViewer);
-  const ls = new FileListingState(() => objects, () => sessionManagerId ?? rowActions.producingSessionManagerId());
+  const rowActions = new ObjectRowActions(() => sessionManagerId, () => inViewer, () => onView);
+  const ls = new FileListingState(
+    () => objects,
+    () => sessionManagerId ?? rowActions.producingSessionManagerId(),
+    () => ({ ids: markedIds, label: markedLabel })
+  );
 
   const pop = new FilePopovers();
 
@@ -60,6 +72,22 @@
   const uploadTarget = $derived(
     (mode === 'grid' || mode === 'tiles') && ls.browseFolder?.fullPath ? ls.browseFolder.fullPath : listedDirectory
   );
+
+  // "Serve" for the folder the listing shows (docs/features/serve.md). The host is asked when the listing is pointed
+  // at or focused — not for every listing in scrollback — and the button shows only once it says there is something.
+  const listingSm = $derived(rowActions.producingSessionManagerId());
+  const listingServe = $derived(serveStore.get(listingSm, listedDirectory));
+  let serveMenu = $state<{ x: number; y: number } | null>(null);
+  const SERVE_HINT_MS = 30_000;
+
+  function askServe() {
+    if (listedDirectory) void serveStore.ensure(listingSm, listedDirectory, SERVE_HINT_MS);
+  }
+
+  function openServeMenu(event: MouseEvent) {
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    serveMenu = { x: r.left, y: r.bottom + 2 };
+  }
 
   let dropDepth = $state(0);
   /** The long view is too narrow for its size or modified column: sorting by them moves here. */
@@ -156,6 +184,8 @@
   ondragleave={() => { dropDepth = Math.max(0, dropDepth - 1); }}
   ondrop={onDrop}
   onpointerdown={(ev) => { pop.notePointer(ev); pop.onScroll(); }}
+  onpointerenter={askServe}
+  onfocusin={askServe}
 >
   {#if dropDepth > 0}
     <DropZone label={dropLabel} />
@@ -167,6 +197,11 @@
       {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files} · {/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes} ({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
     </span>
     <span class="fl-spacer"></span>
+    {#if hasServeEntries(listingServe)}
+      <button type="button" class="fl-tool" data-testid="file-listing-serve" aria-haspopup="menu"
+        title="Serve {listedDirectory}: its dev server, scripts or a static server, in a new terminal"
+        onclick={openServeMenu}>▶ Serve ▸</button>
+    {/if}
     {#if isRemote}
       <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('files', uploadTarget)}
         title="Upload files from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload files</button>
@@ -200,6 +235,13 @@
     <FileColumnsView {ls} {rowActions} {pop} {isRemote} onActivate={activate} />
   {:else}
     <FileTilesView {ls} {pop} {rootLabel} onActivate={activate} />
+  {/if}
+
+  {#if serveMenu && listingSm && listedDirectory}
+    {@const beside = rowActions.producingProcess()}
+    <ServeMenu sessionManagerId={listingSm} path={listedDirectory} x={serveMenu.x} y={serveMenu.y}
+      onClose={() => (serveMenu = null)}
+      place={{ desktopId: desktopStore.activeDesktopId, beside: beside?.desktopId === desktopStore.activeDesktopId ? beside.processId : null }} />
   {/if}
 
   <FilePopoverLayer {pop} now={ls.now} {rowActions} {isRemote} onOpen={openFolder} {openLabel} />

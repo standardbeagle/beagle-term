@@ -21,6 +21,8 @@ export interface PreviewRun {
   bg?: number | string | null;
   /** Bit set: 1 bold, 2 dim, 4 italic, 8 underline, 16 inverse, 32 strikethrough, 64 invisible. */
   a?: number;
+  /** The run's OSC 8 hyperlink, when the program drew one; the daemon sends http(s) addresses only. */
+  href?: string;
 }
 
 const ANSI_VARS = [

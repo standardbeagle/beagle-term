@@ -72,9 +72,10 @@ public sealed class SmConnectProfileTests : IDisposable
     [Fact]
     public async Task AProfileConnect_UsesTheProfilesPolicy_NotTheUrisReparse()
     {
+        // A hand-made profile: its policy is the user's. (An IMPORTED one connects under its Host
+        // block's policy, whatever an earlier import stored — SshConfigAuthPolicyTests.)
         Save(Ssh("p-key", p => p with
         {
-            SshConfigHost = "box",
             AuthMethod = "keyfile",
             IdentityFiles = @"D:\keys\deploy-ed25519",
         }));
@@ -90,7 +91,7 @@ public sealed class SmConnectProfileTests : IDisposable
         Assert.Equal(SshAuthMethod.KeyFile, config.AuthMethod);
         Assert.Equal([@"D:\keys\deploy-ed25519"], config.IdentityFiles);
         Assert.Equal("10.20.30.40", config.Hostname);
-        Assert.Equal("box", config.HostAlias);
+        Assert.Null(config.HostAlias);
         // The session is registered under the profile's config, so every later request routes on it.
         Assert.True(_registry.TryGet("sm-1", out var registered));
         Assert.Equal(config, registered);
@@ -98,7 +99,7 @@ public sealed class SmConnectProfileTests : IDisposable
         var reply = Single("sm:connected");
         Assert.Equal("c1", reply.GetProperty("correlationId").GetString());
         Assert.Equal("p-key", reply.GetProperty("profileId").GetString());
-        Assert.Equal("deploy@box:22", reply.GetProperty("connectionKey").GetString());
+        Assert.Equal("deploy@10.20.30.40:22", reply.GetProperty("connectionKey").GetString());
     }
 
     [Fact]

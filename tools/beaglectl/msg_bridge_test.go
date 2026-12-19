@@ -65,7 +65,7 @@ func TestDeliver_ABareNumberIsAPid_AndTheLabelIsSentAsAClaim(t *testing.T) {
 }
 
 func TestDeliver_NamesAndSelfAndRemoteTargetsPassThrough(t *testing.T) {
-	for _, to := range []string{"self", "p-abc", "reviewer", "build3/%4"} {
+	for _, to := range []string{"self", "p-abc", "reviewer", "buildhost3/%4"} {
 		if got := deliverTarget(to); got != to {
 			t.Errorf("deliverTarget(%q) = %q", to, got)
 		}
@@ -116,15 +116,15 @@ func TestDeliverStatus_ReadsAnOlderDaemonWithoutStatus(t *testing.T) {
 
 func TestStatus_PrintsStateAndHowItWasRead(t *testing.T) {
 	s := &bridgeCaller{replies: map[string]string{
-		"msg.status": `{"messages":[{"messageId":"m7","state":"read","recipients":[{"to":"%2","state":"read","via":"hook"}]},{"messageId":"build3/m2","state":"unknown","reason":"no-window"}]}`,
+		"msg.status": `{"messages":[{"messageId":"m7","state":"read","recipients":[{"to":"%2","state":"read","via":"hook"}]},{"messageId":"buildhost3/m2","state":"unknown","reason":"no-window"}]}`,
 	}}
 	var out, errOut bytes.Buffer
-	code, _ := runMsgBridge(s, "status", []string{"m7", "build3/m2"}, false, noStdin, &out, &errOut)
+	code, _ := runMsgBridge(s, "status", []string{"m7", "buildhost3/m2"}, false, noStdin, &out, &errOut)
 	if code != 0 {
 		t.Fatal(errOut.String())
 	}
 	got := out.String()
-	for _, want := range []string{"m7 read  %2:read via hook", "build3/m2 unknown (no-window)"} {
+	for _, want := range []string{"m7 read  %2:read via hook", "buildhost3/m2 unknown (no-window)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("status output %q lacks %q", got, want)
 		}
@@ -137,8 +137,8 @@ func TestStatus_PrintsStateAndHowItWasRead(t *testing.T) {
 func TestPeers_AsksEveryHost_AndAddressesOthersAsHostSlashAddress(t *testing.T) {
 	s := &bridgeCaller{replies: map[string]string{
 		"msg.directory": `{"hosts":[
-		  {"host":"inspiron","label":"inspiron","self":true,"processes":[{"processId":"p1","address":"%1","you":true,"name":"bash","state":"working"}]},
-		  {"host":"me@build3:22","label":"build3","processes":[{"processId":"p7","address":"%3","name":"claude","title":"agnt-34","state":"idle","agent":"claude"},{"processId":"p8","address":"%4","name":"bash","state":"idle"}]},
+		  {"host":"basehub","label":"basehub","self":true,"processes":[{"processId":"p1","address":"%1","you":true,"name":"bash","state":"working"}]},
+		  {"host":"me@buildhost3:22","label":"buildhost3","processes":[{"processId":"p7","address":"%3","name":"claude","title":"agnt-34","state":"idle","agent":"claude"},{"processId":"p8","address":"%4","name":"bash","state":"idle"}]},
 		  {"host":"wsl:Ubuntu","label":"Ubuntu","reason":"unreachable"}]}`,
 	}}
 	var out, errOut bytes.Buffer
@@ -149,7 +149,7 @@ func TestPeers_AsksEveryHost_AndAddressesOthersAsHostSlashAddress(t *testing.T) 
 		t.Errorf("peers must ask for every host: %v", s.calls[0].Params)
 	}
 	got := out.String()
-	if !strings.Contains(got, "me@build3:22/%3") || !strings.Contains(got, "agnt-34") {
+	if !strings.Contains(got, "me@buildhost3:22/%3") || !strings.Contains(got, "agnt-34") {
 		t.Errorf("peers %q lacks the remote agent", got)
 	}
 	if strings.Contains(got, "%4") || strings.Contains(got, "%1") {
@@ -176,7 +176,7 @@ func TestSenderLabel_MarksAClaimedLabelAndAnUnverifiedSender(t *testing.T) {
 	if !strings.Contains(got, "label agnt, claimed") || !strings.Contains(got, "unverified") {
 		t.Errorf("%q", got)
 	}
-	if got := senderLabel(msgSender{Address: "build3/%3", Verified: true}); strings.Contains(got, "unverified") {
+	if got := senderLabel(msgSender{Address: "buildhost3/%3", Verified: true}); strings.Contains(got, "unverified") {
 		t.Errorf("a verified sender is marked unverified: %q", got)
 	}
 }

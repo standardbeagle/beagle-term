@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+func init() {
+	declareTargets("term", map[string]int{"read": 1, "send": 1, "key": 1, "wait": 1, "watch": 1, "kill": 1,
+		"rename": 1, "split": 1}, "--report-to")
+}
+
 // cmdTerm implements `beaglectl term list|read|send|key|wait|kill`: the verbs an agent (or a script)
 // needs to drive the terminals a session-server daemon owns. They talk to the daemon, so they work with
 // the GUI closed, on any host (--host wsl://… | ssh://…), and for terminals another client started.
@@ -25,7 +30,7 @@ import (
 //	create --readonly --from-stdin [--title T] [--desktop D] [--cols N] [--rows N] [--close-on-eof]
 //	                                           a read-only terminal showing what is piped in: prints its id,
 //	                                           then streams stdin into it (term_create.go)
-//	rename <id> <name…>                        name the tab (the window's own label; needs the GUI running)
+//	rename <id> <name…>                        name a terminal on its daemon (process.rename); the window when only it may
 //	split [<id>] [--off]                       show <id> beside the foreground terminal (--off closes the split; needs the GUI)
 //	split --template <name> [--name x] "<task>"  start an agent template in a new pane beside this terminal (templates.go)
 //
@@ -40,7 +45,11 @@ func cmdTerm(args []string) {
 		cmdTermSplitTemplate(rest)
 		return
 	}
-	if sub == "rename" || sub == "split" {
+	if sub == "rename" {
+		cmdTermRename(rest)
+		return
+	}
+	if sub == "split" {
 		cmdTermWindow(sub, rest)
 		return
 	}
@@ -359,6 +368,12 @@ func windowCommandPayload(sub string, args []string) (map[string]any, error) {
 		return map[string]any{"cmd": "rename", "process": args[0], "name": strings.Join(args[1:], " ")}, nil
 	case "report":
 		return map[string]any{"cmd": "report"}, nil
+	case "feedback":
+		p := map[string]any{"cmd": "feedback"}
+		if text := strings.TrimSpace(strings.Join(args, " ")); text != "" {
+			p["text"] = truncateRunes(text, feedbackMaxChars)
+		}
+		return p, nil
 	case "split":
 		p := map[string]any{"cmd": "split"}
 		if off {
@@ -389,6 +404,46 @@ func cmdTermWindow(sub string, args []string) {
 		fatal(err.Error())
 	}
 	fmt.Println("ok")
+}
+
+// renameOnDaemon names a terminal on its own daemon (process.rename): the name every surface shows, kept on the
+// terminal and the desktop rows that show it (docs/design/terminal-names.md). A blank name clears it. It answers
+// what the terminal is called now. fellBack is true when the daemon refused because this caller is not the
+// terminal or related to it: the caller then asks the user's window, which may name any terminal.
+func renameOnDaemon(c *Client, id, name string) (result json.RawMessage, fellBack bool, err error) {
+	r, err := c.Call("process.rename", map[string]any{"processId": id, "name": name})
+	if err == nil {
+		return r, false, nil
+	}
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && (rpcErr.Reason() == "not-you" || rpcErr.Reason() == "no-identity" || rpcErr.Code == -32601) {
+		return nil, true, nil
+	}
+	return nil, false, err
+}
+
+// cmdTermRename implements `beaglectl term rename <id> <name…> [--host URI]`: on the terminal's daemon, so it needs
+// no window; through the window when the daemon says only the user's window may name that terminal.
+func cmdTermRename(args []string) {
+	host, rest := takeHostFlag(args)
+	if len(rest) < 2 {
+		fatal("term rename needs <id> and a name")
+	}
+	id, name := rest[0], strings.Join(rest[1:], " ")
+	client, err := connectForOp(host)
+	if err != nil {
+		fatal(err.Error())
+	}
+	r, fellBack, err := renameOnDaemon(client, id, name)
+	client.Close()
+	if err != nil {
+		fatal(err.Error())
+	}
+	if fellBack {
+		cmdTermWindow("rename", []string{id, name})
+		return
+	}
+	outputJSON(r, false)
 }
 
 // cmdReport implements `beaglectl report`: open the problem-report form in the running window. The

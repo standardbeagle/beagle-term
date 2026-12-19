@@ -97,10 +97,16 @@ internal sealed class WebApi
             case "/api/webauthn/forget":
             case "/api/consent/challenge":
             case "/api/consent/answer":
+            case "/api/prompt/challenge":
+            case "/api/prompt/answer":
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
             case "/api/session/end":
-                _auth.Sessions.End(request.Cookies[DeviceSessions.CookieName]);
+                var ending = request.Cookies[DeviceSessions.CookieName];
+                _auth.Sessions.End(ending);
+                // Signing out ends what the session allowed: its "Type anyway" grants go with it.
+                if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
+                    _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));
                 context.Response.Headers.Append("Set-Cookie", ClearedCookie);
                 context.Response.StatusCode = 204;
                 break;
@@ -252,6 +258,10 @@ internal sealed class WebApi
             "/api/webauthn/forget" => ApprovalResult.Ok(approvals.Forget(session)),
             "/api/consent/challenge" => approvals.ConsentChallenge(session, o, Str(root, "ownerProcessId"), Str(root, "id"),
                 Str(root, "decision"), Str(root, "sessionManagerId")),
+            "/api/prompt/challenge" => approvals.PromptChallenge(session, o, Str(root, "promptId"), Str(root, "sessionManagerId")),
+            "/api/prompt/answer" => await approvals.PromptAnswerAsync(session, o, Str(root, "promptId"), Str(root, "sessionManagerId"),
+                root, Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"), Str(root, "signature"),
+                context.RequestAborted),
             _ => await approvals.AnswerAsync(session, o, Str(root, "ownerProcessId"), Str(root, "id"), Str(root, "decision"),
                 Str(root, "sessionManagerId"), Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"),
                 Str(root, "signature"), context.RequestAborted),

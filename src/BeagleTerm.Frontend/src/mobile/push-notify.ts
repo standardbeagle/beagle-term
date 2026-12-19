@@ -84,6 +84,8 @@ export function bodyFor(p: PushPayload): string {
       return p.count > 1 ? `${p.count} agents need you` : DEFAULT_TEXT;
     case 'test':
       return 'Notifications are on.';
+    case CLEAR_KIND:
+      return SETTLED_TEXT;
     default:
       return p.name ? `${p.name} needs you` : DEFAULT_TEXT;
   }
@@ -133,10 +135,21 @@ export interface NotificationClickEventLike extends ExtendableEventLike {
   notification: { data: unknown; close(): void };
 }
 
+/** A shown notification, as `registration.getNotifications` returns it. */
+export interface ShownNotificationLike {
+  tag?: string;
+  close(): void;
+}
+
 export interface WorkerScopeLike {
   clients: ClientsLike;
-  registration: { showNotification(title: string, options: NotificationSpec['options']): Promise<void> };
-  navigator?: { setAppBadge?(count?: number): Promise<void>; clearAppBadge?(): Promise<void> };
+  registration: {
+    showNotification(title: string, options: NotificationSpec['options'] & { silent?: boolean }): Promise<void>;
+    getNotifications?(filter?: { tag?: string }): Promise<readonly ShownNotificationLike[]>;
+  };
+  navigator?: { setAppBadge?(count?: number): Promise<void>; clearAppBadge?(): Promise<void>; userAgent?: string };
+  /** CacheStorage: this worker keeps nothing in it, and clears whatever an older build may have left there. */
+  caches?: { keys(): Promise<string[]>; delete(name: string): Promise<boolean> };
   skipWaiting(): Promise<void>;
   addEventListener(type: 'install' | 'activate', listener: (e: ExtendableEventLike) => void): void;
   addEventListener(type: 'push', listener: (e: PushEventLike) => void): void;
@@ -171,9 +184,42 @@ export async function openFromNotification(clients: ClientsLike, data: unknown):
   await clients.openWindow(url);
 }
 
+/** The push kind that takes an item's notification back: it was answered on another client (`PushNotifier.ClearKind`). */
+export const CLEAR_KIND = 'clear';
+/** What a taken-back notification says, where the platform requires every push to show one. */
+export const SETTLED_TEXT = 'Answered elsewhere';
+
+/**
+ * WebKit (iOS and macOS Safari) ends a push subscription whose pushes show nothing, so there a clear REPLACES the
+ * item's notification with a silent "Answered elsewhere" under the same tag; everywhere else it simply closes it.
+ */
+export function mustShowOnEveryPush(userAgent: string | undefined): boolean {
+  if (!userAgent) return false;
+  return /AppleWebKit/.test(userAgent) && !/(Chrome|Chromium|Edg|Android)\//.test(userAgent);
+}
+
+/**
+ * An item was settled on another client (the desktop, another window, another phone): close its notification by its
+ * tag, set the badge to what still needs the user, and, where the platform demands a shown notification, leave a
+ * silent one that says so.
+ */
+export async function clearPush(scope: WorkerScopeLike, payload: PushPayload, userAgent?: string): Promise<void> {
+  const tag = payload.ref ?? `beagle-${payload.kind}`;
+  const shown = (await scope.registration.getNotifications?.({ tag }).catch(() => [])) ?? [];
+  for (const n of shown) if (!n.tag || n.tag === tag) n.close();
+  const nav = scope.navigator;
+  const badge = payload.count > 0 ? nav?.setAppBadge?.(payload.count) : (nav?.clearAppBadge?.() ?? nav?.setAppBadge?.(0));
+  await Promise.resolve(badge).catch(() => {});
+  if (mustShowOnEveryPush(userAgent)) {
+    const n = notificationFor({ ...payload, kind: CLEAR_KIND });
+    await scope.registration.showNotification(n.title, { ...n.options, body: SETTLED_TEXT, renotify: false, silent: true });
+  }
+}
+
 /** A push: show it (a push that shows nothing would cost the subscription on iOS), and badge the count. */
 export async function showPush(scope: WorkerScopeLike, raw: unknown): Promise<void> {
   const payload = parsePayload(raw);
+  if (payload.kind === CLEAR_KIND) return clearPush(scope, payload, (scope as { navigator?: { userAgent?: string } }).navigator?.userAgent);
   const n = notificationFor(payload);
   const badge = scope.navigator?.setAppBadge && payload.kind !== 'test' ? scope.navigator.setAppBadge(payload.count).catch(() => {}) : null;
   await Promise.all([scope.registration.showNotification(n.title, n.options), badge]);
@@ -187,12 +233,27 @@ function jsonOf(e: PushEventLike): unknown {
   }
 }
 
-/** Wires the worker's events. Nothing is cached and no fetch is intercepted: the host serves every page fresh. */
+/** Empties CacheStorage: nothing in it is this worker's, so anything there can only be a stale page or bundle. */
+export async function clearCaches(scope: WorkerScopeLike): Promise<void> {
+  try {
+    const names = (await scope.caches?.keys()) ?? [];
+    await Promise.all(names.map((n) => scope.caches!.delete(n)));
+  } catch {
+    // Nothing to clear, or it could not be read: there is still nothing this worker serves from it.
+  }
+}
+
+/**
+ * Wires the worker's events. Nothing is cached and no fetch is intercepted (there is deliberately no `fetch`
+ * listener): every navigation and every bundle goes to the network, where the host sends them `no-store`, so the
+ * worker can never serve a stale shell (`app-update.ts`). A new worker takes over at once — it skips waiting on
+ * install and claims open pages on activate — and clears any cache an older build left.
+ */
 export function installServiceWorker(scope: WorkerScopeLike): void {
   scope.addEventListener('install', () => {
     void scope.skipWaiting();
   });
-  scope.addEventListener('activate', (e) => e.waitUntil(scope.clients.claim()));
+  scope.addEventListener('activate', (e) => e.waitUntil(Promise.all([scope.clients.claim(), clearCaches(scope)])));
   scope.addEventListener('push', (e) => e.waitUntil(showPush(scope, jsonOf(e))));
   scope.addEventListener('notificationclick', (e) => {
     e.notification.close();

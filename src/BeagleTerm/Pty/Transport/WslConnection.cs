@@ -23,7 +23,7 @@ public enum WslConnectionState
 /// Auto-deploys the server binary from the app's embedded session-server dir
 /// into ~/.beagle-term/ inside WSL on first connect.
 /// </summary>
-internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
+internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITreeDownloader
 {
     /// <summary>
     /// A WSL distro reads the Windows filesystem through its own <c>/mnt</c> view, so the
@@ -52,6 +52,64 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         progress?.Report(new TreeUploadProgress(bytes, bytes, null));
         return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
+    }
+
+    /// <summary>
+    /// The distro writes the Windows disk through its own <c>/mnt</c> view, so the copy runs entirely
+    /// inside it: one call measures the folder (and refuses one that contains the staging directory),
+    /// a second copies it with <c>rsync -a</c> or <c>cp -a</c> — symbolic links stay links — into the
+    /// staging directory. Nothing crosses the bridge but the scripts and their exit status. The copy
+    /// reports nothing as it runs, so progress (and the bounds check on what actually arrives) comes
+    /// from watching the staging directory fill on this side.
+    /// </summary>
+    public async Task<TreeDownloadResult> DownloadTreeAsync(
+        string remotePath, TreeDownloadTarget target,
+        IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
+    {
+        var stagingWindows = Path.GetFullPath(target.StagingDir);
+        var estimate = TreeMeasureScript.Parse(
+            await RunWslAsync(WslTreeDownloadScript.BuildMeasure(remotePath, stagingWindows), ct, ProbeTimeoutMs * 4, "download"));
+        target.Admit(estimate);
+        progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
+
+        // Same budget shape as the upload: a floor for wsl.exe and rsync's scan, then 5 MB/s through drvfs.
+        var timeoutMs = (int)Math.Clamp(60_000 + estimate.Bytes / (5L * 1024 * 1024) * 1000, 60_000, 60 * 60_000);
+        using var copy = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Exception? limit = null;
+        var watcher = StagingWatcher.WatchAsync(target, estimate.Bytes, progress,
+            ex => { limit = ex; copy.Cancel(); }, TimeSpan.FromSeconds(1), copy.Token);
+        string stdout;
+        try
+        {
+            stdout = await RunWslAsync(WslTreeDownloadScript.BuildCopy(remotePath, stagingWindows), copy.Token, timeoutMs, "download");
+        }
+        catch (OperationCanceledException) when (limit is not null)
+        {
+            throw limit;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not TreeDownloadException and not ConnectionFailedException)
+        {
+            DiagnosticLog.Log($"[WslConnection] tree download copy failed: {ex}");
+            throw new TreeDownloadException(TreeDownloadFailure.ReadFailed, inner: ex);
+        }
+        finally
+        {
+            copy.Cancel();
+            await watcher;
+        }
+
+        var (files, bytes, _) = LocalTreeInventory.Measure([target.StagingDir], ct);
+        target.CheckArrived(bytes, files);
+        var links = CountLinks(target.StagingDir);
+        progress?.Report(new TreeDownloadProgress(bytes, bytes, files, null));
+        return new TreeDownloadResult(files, bytes, WslTreeDownloadScript.ParseMethod(stdout), [], links);
+    }
+
+    private static int CountLinks(string dir)
+    {
+        var links = new List<string>();
+        foreach (var _ in LocalTreeWalker.Walk(dir, links, CancellationToken.None)) { }
+        return links.Count;
     }
 
     // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
@@ -179,6 +237,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
     public WslTransportConfig Config => _config;
 
+    private protected override TransportConfig? HostConfig => _config;
+
     public override string? HostLabel => _config.HostLabel;
 
     // --- RemoteConnectionBase hooks ---
@@ -243,6 +303,15 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         try
         {
+            // WSL itself first, through its one owner (WslHealth): a hung service, a WSL that is not installed or
+            // a distro that is not there is said in seconds and in so many words, instead of as a 60s "timed out
+            // during start" — and a reconnect loop against it asks a cached answer instead of starting another
+            // wsl.exe per attempt.
+            progress?.Report(new ConnectionProgress("wsl:check", "Checking WSL..."));
+            var health = await WslHealth.CheckDistroAsync(_config.Distro, ct: ct);
+            if (ConnectionFailedException.ForWsl(health, "wsl:check", Host) is { } unusable)
+                throw unusable;
+
             await RunBootstrapSequenceAsync(progress, ct);
             DiagnosticLog.Log("Bootstrap complete, starting bridge");
             progress?.Report(new ConnectionProgress("wsl:bridge", "Opening session bridge..."));
@@ -307,6 +376,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     internal static ConnectionFailedException WrapWithReason(Exception ex, string? host = null)
     {
+        if (ConnectionFailedException.ServerDataNewer(ex, host: host) is { } newer)
+            return newer;
+
         var reason = ClassifyWslFailure(ex);
         // The wsl.exe stderr tail and the invoke command line are DETAIL for the log; the
         // client's message is composed from the reason (see ConnectionFailedException).
@@ -422,7 +494,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     // Budget: the script's own bounded wait plus room for the round trip.
-    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+    private protected override async Task<string?> RunHostScriptAsync(string script, CancellationToken ct)
         => await RunWslAsync(script, ct, (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
 
     private protected override async Task RunHostCleanupAsync(string script, CancellationToken ct)
@@ -539,7 +611,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             : null;
         if (live is null) await StopOrphansBeforeStartAsync(ct);
 
-        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd, live), ct,
+        var swapped = StagedDeploy.Parse(await RunWslAsync(BuildSwapScript(token, server.UseFd, live, LiveUpgradeOnly), ct,
             live is null ? DeployTimeoutMs : LiveUpgradeSwapTimeoutMs, "deploy"));
         LogReport("swap", swapped);
         if (swapped.Upgraded)
@@ -583,13 +655,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         new(null, stage, detail, null, null, null, null, Array.Empty<string>());
 
     /// <summary>Keeps the previous server after a failed upgrade, or fails the connect naming why.</summary>
-    private async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
+    private protected override async Task KeepPreviousServerAsync(DeployStep step, StagedDeploy.Report failure, CancellationToken ct)
     {
         if (!await TryKeepPreviousServerAsync(step, failure, ct))
-            throw new ConnectionFailedException(ConnectionFailureReason.DeployFailed,
-                detail: $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
-                        "no previous session server of this flavor to keep",
-                stage: DeployStage, host: Host, hint: failure.UserPhrase());
+            throw DeployFailed(failure,
+                $"Staged upgrade on {Host} failed at {failure.FailedStage}: {failure.FailedDetail}; " +
+                "no previous session server of this flavor to keep");
     }
 
     /// <summary>
@@ -620,7 +691,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             return false;
         }
 
-        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase());
+        RecordFailedUpgrade(step.Server.LocalHash, failure.UserPhrase(), failure.LiveUpgradeRefused);
         return true;
     }
 
@@ -793,11 +864,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// (<see cref="KillOrphanDaemonsScript"/>).
     /// </para>
     /// </summary>
-    internal static string BuildSwapScript(string token, bool useFd, string? liveUpgrade = null) =>
+    internal static string BuildSwapScript(string token, bool useFd, string? liveUpgrade = null, bool liveOnly = false) =>
         string.Join("; ",
             RemoteSocketPathPrologue,
             RecordDeployerScript,
-            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null, liveUpgrade),
+            StagedDeploy.SwapScript(RemoteHostLayout.Current, token, useFd, tarWord: null, liveUpgrade, liveOnly),
             // The writing is done; nothing past here needs ending by a release.
             ClearDeployerScript,
             // Remove any stale PSGallery PsBash install — the version-matched module ships
@@ -845,6 +916,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     {
         if (DaemonStartStoppedUnbound(report))
             DiagnosticLog.Log($"WSL daemon start on {Host}: {DaemonStoppedNote}; it was stopped and its socket/pid files removed");
+        if (DaemonStartBoundElsewhere(report) is { } boundAt)
+            DiagnosticLog.Log($"WSL daemon start on {Host}: the daemon announced its socket at {boundAt}, not where this " +
+                "connection computed it; it was left running");
         if (DaemonStartReportedRunning(report))
         {
             DiagnosticLog.Log($"WSL daemon start reported the socket bound on {Host}; skipping the socket poll");
@@ -1109,7 +1183,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         {
             StartInfo = new ProcessStartInfo
             {
-                FileName = "wsl.exe",
+                FileName = WslCli.Executable,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -1131,7 +1205,16 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         _bridgeProcess.StartInfo.ArgumentList.Add("-lc");
         _bridgeProcess.StartInfo.ArgumentList.Add(BuildAttachCommand(_useFdInvocation, _dotnetPath));
 
-        _bridgeProcess.Start();
+        try
+        {
+            _bridgeProcess.Start();
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            _bridgeProcess.Dispose();
+            _bridgeProcess = null;
+            throw WslMissing(ex);
+        }
 
         // From here the relay is running, and nothing after this point may leave it so: a cancel
         // during the readiness pause (or any other throw before the bridge is wired) used to
@@ -1193,12 +1276,65 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private async Task<string> RunWslAsync(string commandText, CancellationToken ct,
         int timeoutMs, string stage)
     {
+        // A call that goes quiet for longer than WSL ever needs to answer at all has WSL itself asked whether it is
+        // alive (WslHealth, forced). A cold distro boot is silent too, but `wsl --list` still answers beside it; a
+        // hung WSL service answers nothing, and the call is ended then with that said — seconds, not the stage's
+        // whole budget (60s for the first call, ~3 minutes for a whole connect).
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        WslHealthReport? hung = null;
+        var watchdog = timeoutMs > QuietBeforeRecheck.TotalMilliseconds
+            ? WatchForHungWslAsync(quiet, r => hung = r)
+            : Task.CompletedTask;
+        try
+        {
+            return await RunWslCoreAsync(commandText, quiet.Token, timeoutMs, stage).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (hung is not null && !ct.IsCancellationRequested)
+        {
+            throw ConnectionFailedException.ForWsl(hung, $"wsl:{stage}", Host)!;
+        }
+        finally
+        {
+            if (!quiet.IsCancellationRequested) quiet.Cancel();
+            await watchdog.ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How long a single wsl.exe call may be silent before WSL itself is asked whether it is alive.</summary>
+    internal static TimeSpan QuietBeforeRecheck { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// After <see cref="QuietBeforeRecheck"/>, a forced health probe; an unusable answer cancels
+    /// <paramref name="call"/> and is handed to <paramref name="onHung"/>. Ends quietly when the call does.
+    /// </summary>
+    internal static async Task WatchForHungWslAsync(CancellationTokenSource call, Action<WslHealthReport> onHung)
+    {
+        try
+        {
+            await Task.Delay(QuietBeforeRecheck, call.Token).ConfigureAwait(false);
+            var report = await WslHealth.GetAsync(force: true, call.Token).ConfigureAwait(false);
+            if (report.IsUsable) return;
+            onHung(report);
+            call.Cancel();
+        }
+        catch (OperationCanceledException) { /* the call finished first */ }
+        catch (ObjectDisposedException) { /* likewise */ }
+    }
+
+    /// <summary>wsl.exe could not be started at all: WSL is not installed (or not on this Windows).</summary>
+    private ConnectionFailedException WslMissing(Exception ex)
+        => ConnectionFailedException.ForWsl(new WslHealthReport(WslHealthState.NotInstalled, [], TimeSpan.Zero,
+               WslHealth.ProbeTimeout, DateTimeOffset.UtcNow, Detail: ex.Message), "wsl:start", Host, ex)!;
+
+    private async Task<string> RunWslCoreAsync(string commandText, CancellationToken ct,
+        int timeoutMs, string stage)
+    {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeoutMs);
 
         var psi = new ProcessStartInfo
         {
-            FileName = "wsl.exe",
+            FileName = WslCli.Executable,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -1219,8 +1355,16 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(commandText);
 
-        using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start wsl.exe");
+        Process process;
+        try
+        {
+            process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start wsl.exe");
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw WslMissing(ex);
+        }
+        using var _ = process;
 
         return await RunProcessKillingOnCancelAsync(process, ct, timeoutMs, stage, async () =>
         {
@@ -1236,7 +1380,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             using var stderrBuffer = new MemoryStream();
             var stdoutTask = process.StandardOutput.BaseStream.CopyToAsync(stdoutBuffer, timeoutCts.Token);
             var stderrTask = process.StandardError.BaseStream.CopyToAsync(stderrBuffer, timeoutCts.Token);
-            await Task.WhenAll(stdoutTask, stderrTask);
+            // WaitAsync: a read of a hung wsl.exe's pipe is not guaranteed to observe the token (see WslCli).
+            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(timeoutCts.Token);
             var stdout = WslCli.DecodeOutput(stdoutBuffer.ToArray());
             var stderr = WslCli.DecodeOutput(stderrBuffer.ToArray());
             await process.WaitForExitAsync(timeoutCts.Token);
@@ -1255,6 +1400,16 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
                 var detail = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim()
                     : !string.IsNullOrWhiteSpace(stdout) ? stdout.Trim()
                     : "(no output)";
+                // wsl.exe's OWN failure (no such distro, WSL not enabled, a service error code) is WSL's state, said
+                // the way WslHealth says it; anything else failed inside the distro and stays this stage's failure.
+                if (WslHealth.Classify(detail) is { } wsl)
+                {
+                    WslHealth.Invalidate();
+                    throw ConnectionFailedException.ForWsl(new WslHealthReport(wsl.State, [], TimeSpan.Zero,
+                            TimeSpan.FromMilliseconds(timeoutMs), DateTimeOffset.UtcNow, ErrorCode: wsl.Code,
+                            Distro: _config.Distro, Detail: $"exit {process.ExitCode}: {detail}"),
+                        $"wsl:{stage}", Host)!;
+                }
                 throw new InvalidOperationException(
                     $"WSL command failed (exit {process.ExitCode}): {detail}");
             }
@@ -1288,11 +1443,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
         catch (OperationCanceledException)
         {
-            try
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-            }
-            catch { }
+            WslCli.KillTree(process);
 
             if (ct.IsCancellationRequested) throw;
 
@@ -1308,12 +1459,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     protected override void CloseRelay()
     {
         if (_bridgeProcess is null) return;
-        try
-        {
-            if (!_bridgeProcess.HasExited)
-                _bridgeProcess.Kill();
-        }
-        catch { }
+        // The tree: wsl.exe's children (its relay, a conhost) otherwise outlive it.
+        WslCli.KillTree(_bridgeProcess);
         _bridgeProcess.Dispose();
         _bridgeProcess = null;
     }

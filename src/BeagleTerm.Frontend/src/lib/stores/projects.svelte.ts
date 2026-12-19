@@ -4,10 +4,18 @@
  *
  * Membership (§6.2):
  * - a shell — its session manager's CURRENT identity (moves after a command completes);
- * - a PTY tile — its launch cwd (`startCwd`), never moves;
- * - an inline terminal — its owner shell's identity (turns carry no cwd of their own);
+ * - a PTY tile or an inline terminal — the project its DAEMON says it is in (`processActivity.placeOf`, read from
+ *   where the terminal is now: `claude` typed in a shell in one folder, working in another repository, is in that
+ *   repository). Only without that word: a tile by its launch cwd (`startCwd`), an inline terminal by its owner
+ *   shell's identity. Filing an agent under its parent shell's directory listed it under the wrong project
+ *   while its own row named the right one;
  * - an agent — its launch cwd (B2, `agentLaunchOf`), never moves;
  * - a task — `task.target.repoPath`; a widget panel — its bound `repoPath`.
+ *
+ * A process whose host cannot be reached right now (it is down, the page was reloaded while it was)
+ * has nothing live to say where it is, and stays where it was last seen: its row's `lastPlace`
+ * (`process-places.svelte.ts` records it). A terminal is never "Unknown repository" for want of a
+ * connection — only for want of ever having been told.
  *
  * Only a shell's identity is delivered directly. A launch path is resolved against the identities
  * the daemon has delivered for ANY session on that host (the longest root containing the path),
@@ -33,6 +41,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { taskStore } from './tasks.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { agentLaunchOf } from './agent-attachment';
+import { processActivity } from './process-activity.svelte';
 import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
@@ -46,6 +55,7 @@ import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMe
 import type { RunLine } from '$lib/utils/project-runs';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
+import type { DesktopProcess } from '$lib/types/desktop';
 
 export const PREF_KEY_PROJECT_PINS = 'rail.projectPins';
 /** Whether the user unfolded "Other terminals" (folded by default). */
@@ -69,6 +79,13 @@ function within(path: string, root: string): boolean {
   if (path === root) return true;
   const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
   return path.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/** The repository a process's recorded place gives for `path`: only for the directory it was read for. */
+function lastRepoAt(proc: DesktopProcess | undefined, path: string | null | undefined): RepoIdentity | undefined {
+  const last = proc?.lastPlace;
+  if (!last?.repo || !path || !last.cwd) return undefined;
+  return normalizePath(last.cwd) === normalizePath(path) ? last.repo : undefined;
 }
 
 function createProjectsStore() {
@@ -164,6 +181,35 @@ function createProjectsStore() {
     return delivered ?? resolvePath(host, path);
   }
 
+  /**
+   * Where the daemon says a terminal is (`processActivity.placeOf`): the project it read from where the terminal IS
+   * (its foreground program's directory), with its branch. The daemon names no path for a repository, so the
+   * checkout is the identity some delivery on that host gave for the same project and branch, else the project
+   * and branch alone (`buildProjects` joins it to that host and branch's checkout). A folder project's key is its
+   * path. Undefined when the daemon has said nothing, or that the terminal is in no project.
+   */
+  function daemonPlaced(host: string | null | undefined, activityId: string | null | undefined): { path: string | null; repo: RepoIdentity; name: string } | undefined {
+    // Filed where the tree last put it while a new project holds (terminal-places `filed`): rows never jump.
+    const placed = processActivity.placeOf(activityId);
+    const project = placed?.filed !== undefined ? placed.filed : placed?.project;
+    if (!project?.key) return undefined;
+    const { key, name } = project;
+    if (key.startsWith('folder:')) return { path: key.slice(7), repo: { state: 'none' }, name };
+    const h = host || 'local';
+    const branch = project.branch ?? undefined;
+    for (const k of known.values()) {
+      if (k.host === h && k.repo.projectKey === key && k.repo.branch === branch) return { path: k.root, repo: k.repo, name };
+    }
+    const repo: RepoIdentity = {
+      state: 'repo',
+      projectKey: key,
+      ...(branch ? { branch } : {}),
+      ...(key.startsWith('origin:') ? { originUrl: key.slice(7) } : {}),
+      ...(key.startsWith('repo:') ? { mainRoot: key.slice(5) } : {})
+    };
+    return { path: repo.mainRoot ?? null, repo, name };
+  }
+
   function membersOf(): ProjectMember[] {
     void answers;
     const graph = railGraph();
@@ -173,37 +219,54 @@ function createProjectsStore() {
     // visited is otherwise "Unknown repository", and so is every other terminal under that root.
     for (const d of desktopStore.desktops) {
       const procs = new Map(d.processes.map((p) => [p.id, p]));
-      for (const node of graph.nodesOf(d.id))
-        if (node.kind === 'process' && node.tile) learn(node.hostKey, procs.get(node.processId)?.startRepo);
+      for (const node of graph.nodesOf(d.id)) {
+        if (node.kind !== 'process') continue;
+        const proc = procs.get(node.processId);
+        if (node.tile) learn(node.hostKey, proc?.startRepo);
+        // And from where each terminal was last seen working, as its row recorded it: with its
+        // host down, nothing live vouches for that repository's root.
+        learn(node.hostKey, proc?.lastPlace?.repo);
+      }
     }
 
     const out: ProjectMember[] = [];
     for (const d of desktopStore.desktops) {
       const procs = new Map(d.processes.map((p) => [p.id, p]));
-      const shellBinding = (processId: string | null | undefined) => {
+      // A shell is where its live session says. With none — its host is down, or the page has
+      // not reconnected it yet — it is where it was last seen (`lastPlace`, from its row), never
+      // "Unknown repository" for want of a connection.
+      const shellBinding = (processId: string | null | undefined, host: string | null) => {
         const proc = processId ? procs.get(processId) : undefined;
         const sm = proc?.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
-        return sm ? { host: sm.connectionKey ?? null, path: sm.cwd || null, repo: sm.repo } : undefined;
+        if (sm?.cwd) return { host: sm.connectionKey ?? null, path: sm.cwd, repo: sm.repo ?? lastRepoAt(proc, sm.cwd) };
+        const last = proc?.lastPlace;
+        if (last?.cwd || last?.repo) return { host: sm?.connectionKey ?? host, path: last.cwd ?? last.repo?.root ?? null, repo: last.repo };
+        return sm ? { host: sm.connectionKey ?? null, path: null, repo: sm.repo } : undefined;
       };
-      const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined) =>
-        out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name });
+      const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined, extra?: Partial<ProjectMember>) =>
+        out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name, ...extra });
 
       for (const node of graph.nodesOf(d.id)) {
         switch (node.kind) {
           case 'process': {
             const proc = procs.get(node.processId);
-            if (node.tile) {
-              const path = proc?.startCwd ?? proc?.source?.cwd ?? null;
-              add(node, node.hostKey, path, launchIdentity(node.hostKey, path, proc?.startRepo));
+            const own = node.tile ? daemonPlaced(node.hostKey, node.activityId) : undefined;
+            if (own) add(node, node.hostKey, own.path, own.repo, { projectName: own.name });
+            else if (node.tile) {
+              const path = proc?.startCwd ?? proc?.source?.cwd ?? proc?.lastPlace?.cwd ?? null;
+              add(node, node.hostKey, path, launchIdentity(node.hostKey, path, proc?.startRepo ?? lastRepoAt(proc, path)));
             } else {
-              const b = shellBinding(node.processId);
+              const b = shellBinding(node.processId, node.hostKey);
               add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
             }
             break;
           }
           case 'terminal': {
-            const b = shellBinding(node.ownerProcessId);
-            add(node, b?.host ?? node.hostKey, b?.path ?? null, b?.repo);
+            const b = shellBinding(node.ownerProcessId, node.hostKey);
+            const host = b?.host ?? node.hostKey;
+            const own = daemonPlaced(host, node.activityId);
+            if (own) add(node, host, own.path, own.repo, { projectName: own.name });
+            else add(node, host, b?.path ?? null, b?.repo);
             break;
           }
           case 'agent': {
@@ -229,7 +292,7 @@ function createProjectsStore() {
       // Widget panels are Projects-only (§2.5): a binding to a repository, shown as a panel row.
       for (const panel of widgetPanelStore.panelsFor(d.id)) {
         const sm = sessionManagerStore.getSessionManager(panel.target.sessionManagerId);
-        const host = sm?.connectionKey ?? shellBinding(panel.ownerProcessId)?.host ?? null;
+        const host = sm?.connectionKey ?? shellBinding(panel.ownerProcessId, null)?.host ?? null;
         const node = {
           kind: 'panel',
           key: `panel:${panel.id}`,

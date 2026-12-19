@@ -50,6 +50,30 @@ internal static class SecretText
         return ProcessTokens.Redact(text);
     }
 
+    /// <summary>
+    /// <see cref="Redact(string)"/> for HTML rendered where the secrets are not held (a runspace host's
+    /// Strata render, docs/design/live-upgrade.md §11.4): each value is replaced both as written and as
+    /// <see cref="System.Net.WebUtility.HtmlEncode(string)"/> wrote it into the markup.
+    /// </summary>
+    public static string RedactHtml(string html) => RedactHtml(Held, html);
+
+    internal static string RedactHtml(RedactionSet set, string html)
+    {
+        if (string.IsNullOrEmpty(html)) return html;
+        if (!set.IsEmpty)
+        {
+            foreach (var (needle, replacement) in PatternsFor(set))
+            {
+                var encoded = System.Net.WebUtility.HtmlEncode(needle);
+                if (html.Contains(encoded, StringComparison.Ordinal))
+                    html = html.Replace(encoded, System.Net.WebUtility.HtmlEncode(replacement), StringComparison.Ordinal);
+                if (!ReferenceEquals(encoded, needle) && encoded != needle && html.Contains(needle, StringComparison.Ordinal))
+                    html = html.Replace(needle, System.Net.WebUtility.HtmlEncode(replacement), StringComparison.Ordinal);
+            }
+        }
+        return ProcessTokens.Redact(html);
+    }
+
     /// <summary>Whether <paramref name="text"/> carries a held value (a history line that must not be kept).</summary>
     public static bool ContainsHeldValue(string text) => ContainsHeldValue(Held, text);
 

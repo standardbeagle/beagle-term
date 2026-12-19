@@ -1,0 +1,68 @@
+using System.Text.Json;
+using BeagleTerm.Web;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// Files from a phone (docs/design/web-client/DESIGN.md, "Files"): attaching a file to a terminal's host and saving one
+/// from it are the Transfer files scope's alone — off until the user turns it on for the device — here and on a remote
+/// host. Typing the attached path is not: it is <c>screen:input</c> / <c>screen:inputAny</c>, held to the typing scopes
+/// and the daemon's device rules like every other key. Every other <c>file:*</c> stays on no list.
+/// </summary>
+public sealed class FileTransferGateTests
+{
+    private static readonly string[] Phone = [DeviceGate.Observe, DeviceGate.Respond];
+    private static readonly string[] WithFiles = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Files];
+    private static readonly string[] Everything = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Files];
+    private static JsonElement P(object o) => JsonSerializer.SerializeToElement(o);
+
+    public static TheoryData<string> Types => new() { "files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download" };
+
+    [Theory]
+    [MemberData(nameof(Types))]
+    public void FileTransfer_IsTheFilesScopesAlone_HereAndOnARemoteHost(string type)
+    {
+        foreach (var payload in new[] { P(new { path = "/tmp/a" }), P(new { path = "/tmp/a", sessionManagerId = "host:me@box:22" }) })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, type, payload));
+            // Full terminal, Start agents and Approve are not Transfer files: each is granted on its own.
+            Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Approve], type, payload));
+            Assert.Null(DeviceGate.Refuse(WithFiles, type, payload));
+        }
+        Assert.True(WebHost.Gate.Allows(type));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+        Assert.True(DeviceGate.IsPrivateReply(type + ":result"));
+    }
+
+    [Fact]
+    public void TypingTheAttachedPath_IsStillTyping()
+    {
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Files], "screen:input", P(new { processId = "p1", data = "eA==" })));
+        Assert.Equal("scope", DeviceGate.Refuse(WithFiles, "screen:inputAny", P(new { processId = "p1", data = "eA==" })));
+    }
+
+    [Theory]
+    [InlineData("file:read")]
+    [InlineData("file:write")]
+    [InlineData("file:list")]
+    [InlineData("transfer:download")]
+    [InlineData("transfer:upload")]
+    [InlineData("transfer:uploadTree")]
+    [InlineData("terminal:pasteImage")]
+    // Saving onto THIS computer is the window's: a phone saves through its own browser.
+    [InlineData("files:saveLocal")]
+    public void EveryOtherFileType_IsOnNoList(string type)
+    {
+        Assert.NotNull(DeviceGate.Refuse(Everything, type, P(new { path = "/etc/shadow" })));
+        Assert.False(WebHost.Gate.Allows(type));
+    }
+
+    [Fact]
+    public void TheScope_IsKnown_AndSettableFromAWindow()
+    {
+        Assert.Equal([DeviceGate.Observe, DeviceGate.Files], DeviceGate.Known([DeviceGate.Observe, DeviceGate.Files, "bogus"]));
+        Assert.Contains(DeviceGate.Files, BeagleTerm.Web.Auth.WebAuth.SettableScopes);
+        Assert.Contains(DeviceGate.Files, BeagleTerm.SessionServer.WebDeviceRpcHandler.SettableScopes);
+    }
+}

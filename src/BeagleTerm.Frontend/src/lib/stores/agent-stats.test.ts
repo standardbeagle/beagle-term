@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { AgentStats, statItems, formatDuration, formatTokens } from './agent-stats.svelte';
-import { parseCopilotQuotas } from '$lib/utils/copilot-usage';
 import { recordAcpUsage } from '$lib/utils/acp-usage';
 import { classifyClaudeMessage, claudeRateLimitLabel } from '$lib/utils/claude-messages';
 
@@ -94,6 +93,15 @@ describe('statItems', () => {
     expect(items.find((i) => i.key === 'quota:5h')).toMatchObject({ text: '5h 10% left resets in 2h14m', warn: true });
   });
 
+  it('coarse (an idle strip on the minute clock) says minutes, never seconds that would stand still', () => {
+    const { stats, now } = clocked();
+    stats.recordQuota({ label: '5h', remainingPct: 60, resetsAt: now() + 2 * 3600_000 + 14 * 60_000 + 37_000 });
+    const items = statItems(stats.snapshot(), now() + 12 * 60_000 + 30_000, false, true);
+    expect(items.find((i) => i.key === 'time')?.text).toMatch(/ \/ 12m$/);
+    expect(items.find((i) => i.key === 'quota:5h')?.text).toBe('5h 60% left resets in 2h02m');
+    expect(statItems(stats.snapshot(), now() + 20_000, false, true).find((i) => i.key === 'time')?.text).toMatch(/ \/ <1m$/);
+  });
+
   it('compact keeps the glanceable few', () => {
     const { stats, now } = clocked();
     stats.recordContext(10, 100);
@@ -142,19 +150,6 @@ describe('provider parsers', () => {
     expect(msg).toEqual({ type: 'rate_limit', status: 'allowed_warning', resetsAt: 1_800_000_000_000, rateLimitType: 'five_hour', utilization: 0.9 });
     expect(claudeRateLimitLabel('five_hour')).toBe('5h');
     expect(claudeRateLimitLabel('seven_day_opus')).toBe('week (Opus)');
-  });
-
-  it('Copilot: quota snapshots in either casing; unlimited ones say nothing', () => {
-    const q = parseCopilotQuotas({
-      premium_interactions: { entitlementRequests: 300, usedRequests: 75, resetDate: '2026-12-01T00:00:00Z' },
-      chat: { entitlementRequests: 0, usedRequests: 0, unlimited: true },
-      completions: { remaining_percentage: 40 }
-    });
-    expect(q).toEqual([
-      { label: 'premium', remainingPct: 75, resetsAt: Date.parse('2026-12-01T00:00:00Z') },
-      { label: 'completions', remainingPct: 40 }
-    ]);
-    expect(parseCopilotQuotas(null)).toEqual([]);
   });
 
   it('ACP: usage_update fills context and the running cost', () => {

@@ -87,6 +87,18 @@ func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
 	}
 }
 
+func TestNoticePostPrintsTheDaemonsHintOnStderr_AndOnlyTheIDOnStdout(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {
+		`{"notice":{"id":"n-2"},"replaced":false,"hint":"use interview_ask for several decisions"}`}}}
+	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--kind", "action", "--title", "Decide these")
+	if code != 0 || out != "n-2\n" {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	if errOut != "hint: use interview_ask for several decisions\n" {
+		t.Fatalf("stderr %q", errOut)
+	}
+}
+
 func TestNoticePostOmitsWhatWasNotGiven_AndAlwaysSendsCwd(t *testing.T) {
 	c := &fakeCaller{}
 	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "hi")
@@ -151,11 +163,11 @@ func TestNoticePostRefusesBeforeSending(t *testing.T) {
 }
 
 func TestNoticeParamsCarryTheSummary(t *testing.T) {
-	params, err := noticePost{Title: "Build", Summary: "Green on build3; 3 flakes noted."}.params("/")
+	params, err := noticePost{Title: "Build", Summary: "Green on buildhost3; 3 flakes noted."}.params("/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if params["summary"] != "Green on build3; 3 flakes noted." {
+	if params["summary"] != "Green on buildhost3; 3 flakes noted." {
 		t.Fatalf("summary not sent: %v", params)
 	}
 	params, _ = noticePost{Title: "Build"}.params("/")
@@ -227,6 +239,14 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 		t.Fatalf("exit %d %q", code, out)
 	}
 	if p := c.last("notice.withdraw"); p["key"] != "build" || p["project"] != "beagle" || p["id"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	// --scope reaches the daemon as given: --scope host names the host's queue, where `post --scope host` filed it.
+	c3 := &fakeCaller{answers: map[string][]string{"notice.withdraw": {`{"withdrawn":1}`}}}
+	if code, _, _ := runNoticeTest(t, c3, noticeTestEnv("", nil), "withdraw", "--key", "disk", "--scope", "host"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if p := c3.last("notice.withdraw"); p["key"] != "disk" || p["scope"] != "host" || p["project"] != nil {
 		t.Fatalf("params %v", p)
 	}
 	for _, args := range [][]string{{"withdraw"}, {"withdraw", "--id", "a", "--key", "b"}} {
@@ -348,3 +368,24 @@ func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
 	}
 }
 
+
+func TestNoticePostSendsScopeAndDemand_AndRefusesBadOnesUnsent(t *testing.T) {
+	c := &fakeCaller{}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Disk 95% full", "--scope", "host", "--demand", "ambient")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if p := c.last("notice.post"); p["scope"] != "host" || p["demand"] != "ambient" {
+		t.Fatalf("params %v", p)
+	}
+	for _, bad := range [][]string{
+		{"post", "--title", "x", "--scope", "galaxy"},
+		{"post", "--title", "x", "--demand", "urgent"},
+		{"post", "--title", "x", "--scope", "host", "--project", "app"},
+	} {
+		c := &fakeCaller{}
+		if code, _, _ := runNoticeTest(t, c, noticeTestEnv("", nil), bad...); code == 0 || c.last("notice.post") != nil {
+			t.Fatalf("%v: exit %d, sent %v", bad, code, c.last("notice.post"))
+		}
+	}
+}

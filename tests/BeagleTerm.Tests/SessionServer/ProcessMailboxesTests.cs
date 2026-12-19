@@ -81,6 +81,18 @@ public class ProcessMailboxesTests
     }
 
     [Fact]
+    public void Ids_FromTwoDaemonLifetimes_NeverCollide()
+    {
+        // One store per daemon process: a restart or a live upgrade is a new store.
+        var first = new ProcessMailboxes();
+        var second = new ProcessMailboxes();
+        var a = Enumerable.Range(0, 50).Select(_ => first.NextId()).ToList();
+        var b = Enumerable.Range(0, 50).Select(_ => second.NextId()).ToList();
+        Assert.Equal(50, a.Distinct().Count());
+        Assert.Empty(a.Intersect(b));
+    }
+
+    [Fact]
     public async Task AWaitingReceive_EndsEmptyAtItsDeadline()
     {
         var box = new ProcessMailboxes();

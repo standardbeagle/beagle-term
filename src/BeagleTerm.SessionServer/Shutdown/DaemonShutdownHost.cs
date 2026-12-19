@@ -15,8 +15,11 @@ internal sealed class DaemonShutdownHost(
     Func<IReadOnlyCollection<ServerClient>> clients,
     Func<string, Task> finalStop,
     Func<IReadOnlyList<LedgerTerminal>>? otherWork = null,
-    Func<LiveUpgradeReadiness>? liveUpgrade = null) : IShutdownHost
+    Func<LiveUpgradeReadiness>? liveUpgrade = null,
+    Action<ShutdownNotice>? planNotice = null) : IShutdownHost
 {
+    public void PlanNotice(ShutdownNotice notice) => planNotice?.Invoke(notice);
+
     public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
 
     public LiveUpgradeReadiness LiveUpgrade()
@@ -38,13 +41,24 @@ internal sealed class DaemonShutdownHost(
             var id = managed.Model.Id;
             var known = processes.Panes.TryGet(id, out var p);
             var pane = known ? PaneRegistry.PaneId(p!.Number) : null;
-            var cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null);
+            // Where its work is (the one rule, ProcessRpcHandler.WorkCwdOf): shown on the plan, and recorded for its restart.
+            string? cwd;
+            try { cwd = processes.WorkCwdOf(managed); }
+            catch (Exception) { cwd = LiveCwd(managed.Model.Pid) ?? managed.LaunchCwd ?? (known ? p!.Cwd : null); }
             string? agent;
             try { agent = managed.DetectedAgent; }
             catch (Exception) { agent = null; }
             var line = managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command;
+            // A /claude chat is a pipes process running claude: no screen, a conversation. It resumes when the CLI has
+            // told us its session id (its resume record, ManagedProcess.BindClaudeResume).
+            var chat = agent == "claude" && !managed.HasScreen;
             rows.Add(new ShutdownTerminal(id, pane, processes.NameOf(id) ?? managed.Model.Name, state, Tilde(cwd),
-                agent, line, managed.RunOnce) { Record = LedgerRecord(managed, state, agent, line, now) });
+                agent, line, managed.RunOnce)
+            {
+                Record = LedgerRecord(managed, state, agent, line, now) with { Cwd = cwd },
+                Chat = chat,
+                Resumable = chat && managed.CurrentResume is not null,
+            });
         }
         return rows;
     }
@@ -62,11 +76,17 @@ internal sealed class DaemonShutdownHost(
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };
-        if (agent != "claude" || !managed.HasScreen || ClaudeResumeArgv.IsClaude(managed.Model.Command)) return record;
+        if (agent is not ("claude" or "agy") || !managed.HasScreen) return record;
+        // A terminal spawned AS the agent is restarted as itself (its resume record or the window's rule); only a shell
+        // the user typed the agent into needs the agent typed back in.
+        if (ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == agent || ClaudeResumeArgv.IsClaude(managed.Model.Command))
+            return record;
         try
         {
-            var (argv, why) = ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
-                pid => LiveCwd(pid), now);
+            var (argv, why) = agent == "agy"
+                ? ShellAgentResume.FindAgy(managed.Model.Pid ?? 0, managed.ProcessTable())
+                : ShellAgentResume.Find(managed.Model.Pid ?? 0, managed.ProcessTable(), processes.ClaudeProjectsRoot(),
+                    pid => LiveCwd(pid), now);
             return record with { ShellResume = argv, ShellResumeWhy = why };
         }
         catch (Exception ex)
@@ -76,12 +96,7 @@ internal sealed class DaemonShutdownHost(
     }
 
     /// <summary>Where the terminal's own process is now (a shell that cd'd is where it went), where /proc says.</summary>
-    private static string? LiveCwd(int? pid)
-    {
-        if (pid is not > 0 || !OperatingSystem.IsLinux()) return null;
-        try { return new DirectoryInfo($"/proc/{pid}/cwd").ResolveLinkTarget(returnFinalTarget: false)?.FullName; }
-        catch (Exception) { return null; }
-    }
+    private static string? LiveCwd(int? pid) => ManagedProcess.ProcCwd(pid);
 
     /// <summary>The host's home as <c>~</c>: what a person reads a path as.</summary>
     internal static string? Tilde(string? path, string? home = null)

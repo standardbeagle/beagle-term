@@ -125,21 +125,32 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
-        Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived };
+        Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived, QuestionSettled = SettleUserWait };
         Consent = new UserConsent(Store);
         Store.Changed = r =>
         {
             Broadcast("surface.changed", new { surface = Wire(r) });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
+            // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
+            else if (r.Finished) Delivery?.Finished(r);
         };
         Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
         Register("surface.publish", RpcWork.Plumbing, HandlePublish);
         Register("surface.update", RpcWork.Plumbing, HandleUpdate);
-        Register("surface.close", RpcWork.Plumbing, HandleClose);
+        Register("surface.close", RpcWork.Plumbing, async (client, request, ct) =>
+        {
+            using (Posts.PostStore.ActAs(ClientKinds.Of(client)))
+                await HandleClose(client, request, ct);
+        });
         Register("surface.list", RpcWork.Plumbing, HandleList);
-        Register("surface.action", RpcWork.Plumbing, HandleAction);
+        // The post a surface's answer resolves records the client it was given on (Posts.PostStore.ActingOn).
+        Register("surface.action", RpcWork.Plumbing, async (client, request, ct) =>
+        {
+            using (Posts.PostStore.ActAs(ClientKinds.Of(client)))
+                await HandleAction(client, request, ct);
+        });
         Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
         Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
         Register("surface.archiveGet", RpcWork.Plumbing, HandleArchiveGet);
@@ -172,8 +183,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// </summary>
     internal Posts.AnswerDelivery UsePosts(Posts.PostStore posts)
     {
-        Delivery = new Posts.AnswerDelivery(Store, posts) { SurfacePostClosed = Archived, Answered = Delivery.Answered };
+        Delivery = new Posts.AnswerDelivery(Store, posts)
+        {
+            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait,
+        };
         return Delivery;
+    }
+
+    /// <summary>
+    /// A question of <paramref name="ownerId"/>'s in <paramref name="thread"/> was answered, withdrawn or closed: its
+    /// terminal stops waiting on the user for it now (<see cref="ManagedProcess.SettleUserWait"/>).
+    /// </summary>
+    private void SettleUserWait(string ownerId, string thread)
+    {
+        if (_resolve(ownerId) is { } owner) owner.Process.SettleUserWait(thread);
     }
 
     /// <summary>The owner process has gone (exit or prune). Wired from <see cref="ProcessRpcHandler.ProcessGone"/>.</summary>
@@ -749,6 +772,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var ownerId = request.GetStringParam("ownerProcessId");
         var id = request.GetStringParam("id");
         var actionId = request.GetStringParam("actionId");
+        if (ownerId is not null && IsCleanId(id) && ConsentSettled(ownerId, id!) is { } settled)
+        {
+            // First answer wins: another window, the phone or a double tap is told where, as the question's state.
+            await RefuseAsync(client, request, settled, ct);
+            return;
+        }
         if (ownerId is null || !IsCleanId(id) || Store.Get(ownerId, id!) is not { } surface)
         {
             await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
@@ -826,6 +855,19 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// A consent question that is already settled, as the refusal a later answer gets: <c>answered</c> with the client
+    /// it was answered on, or <c>expired</c> (nobody answered in time, or the terminal went). Null while it is open.
+    /// </summary>
+    internal Refusal? ConsentSettled(string ownerProcessId, string id)
+    {
+        if (!id.StartsWith(UserConsent.IdPrefix, StringComparison.Ordinal) || Consent.SettledBy(ownerProcessId, id) is not { } by) return null;
+        var on = UserConsent.OnOf(by);
+        return on is null
+            ? new Refusal("This question has ended", new { reason = "expired", on })
+            : new Refusal($"Already answered {ClientKinds.Where(on)}", new { reason = "answered", on });
+    }
+
+    /// <summary>
     /// The paired device a remote window's consent answer names as verified (<c>approvedBy: {deviceId, method:
     /// "webauthn"}</c>, which the web host adds only after checking a fresh assertion), or null.
     /// </summary>
@@ -872,14 +914,16 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
         }
-        if (asks is not null) owner.Process.BeginUserWait(asks);
+        // Keyed by the surface: the answer settles it (Delivery → SettleUserWait) the moment it is recorded, so a
+        // long-poll that outlives it (a second wait on this surface, a caller gone mid-poll) no longer counts.
+        var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
         try
         {
             events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
         }
         finally
         {
-            if (asks is not null) owner.Process.EndUserWait(answered: events.Count > 0, DateTime.UtcNow);
+            if (userWait is not null) owner.Process.EndUserWait(userWait, answered: events.Count > 0, DateTime.UtcNow);
         }
         await client.WriteResponseAsync(request.Id, new { events = events.Select(EventWire).ToArray() }, ct);
     }

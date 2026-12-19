@@ -96,7 +96,7 @@ public partial class MessageRpcTests
     /// the teammate's terminal, and its token — process-wide, so any test may have issued it — makes the
     /// teammate eligible.
     /// </param>
-    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false)
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "claude")
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -108,7 +108,7 @@ public partial class MessageRpcTests
         var leadPty = new QuietPty();
         var lead = NewProcess("p-lead", "bash", leadPty);
         var matePty = new QuietPty();
-        var mate = NewProcess("p-mate", "claude", matePty);
+        var mate = NewProcess("p-mate", mateCommand, matePty);
         var chat = NewProcess("p-chat", "claude", new QuietPty(), hasScreen: false);
         lead.AttachAndStartReading(null);
         mate.AttachAndStartReading(mateHeldByWindow ? window.Client : null);
@@ -540,6 +540,27 @@ public partial class MessageRpcTests
     }
 
     [Fact]
+    public async Task AReplyToAMessageFromBeforeARestart_IsRefused_NeverRoutedToWhoeverSentTheNewDaemonsMessageOfTheSameNumber()
+    {
+        // The daemon before a live upgrade: the lead asks the mate something.
+        var before = NewRig();
+        var question = Result(await CallAsync(before, "msg.send", new { to = before.MatePane, text = "ready?", from = before.LeadPane }));
+        var oldId = question.GetProperty("messageId").GetString()!;
+
+        // The daemon after it (a new store, the same terminals): the mate's first message in it is about something else.
+        var after = NewRig();
+        var unrelated = Result(await CallAsync(after, after.Other, "msg.send", new { to = after.MatePane, text = "note to self", from = after.MatePane }));
+        Assert.NotEqual(oldId, unrelated.GetProperty("messageId").GetString());
+
+        // The mate answers the question it read before the upgrade, by its id alone.
+        var reply = await CallAsync(after, after.Other, "msg.send", new { replyTo = oldId, text = "yes", from = after.MatePane });
+        Assert.Equal("no-recipient", Reason(reply));
+        Assert.Equal(1, after.Handler.Mailboxes.Count(after.MatePane));   // only the note: the answer did not land on the mate
+        Assert.Equal(0, after.Handler.Mailboxes.Count(after.LeadPane));
+        Assert.Null(after.Handler.Mailboxes.Receipts(oldId));
+    }
+
+    [Fact]
     public async Task Directory_MarksTheCallersOwnRow_FromItsToken_AndNoRowForAnUnprovenCaller()
     {
         var rig = NewRig();
@@ -639,7 +660,8 @@ public partial class MessageRpcTests
             new { to = rig.MatePane, text = "hi", mode = "typed", from = "p-chat", force = new[] { holder }, retryOf = id });
         Assert.True(Delivery(retry, rig.MatePane).GetProperty("delivered").GetBoolean());
         Assert.Equal(id, Result(retry).GetProperty("messageId").GetString());
-        Assert.StartsWith($"[from p-chat claude | {id}] hi", rig.MatePty.Typed);
+        // The sender is named as every surface names it (docs/design/terminal-names.md): a claude with no title is "Claude Code".
+        Assert.StartsWith($"[from p-chat Claude Code | {id}] hi", rig.MatePty.Typed);
     }
 
     // ---- typed: the user's draft (UserDraft) ----------------------------------------------------
@@ -820,7 +842,7 @@ public partial class MessageRpcTests
         rig.Mate.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
         var d = await rig.Handler.SendFromDaemonAsync("p-mate", "BeagleTerm fleet", "cap it\nto 2 cores\u001b[0m", typed: true, CancellationToken.None);
         Assert.True(d.Delivered);
-        Assert.Matches(@"^\[BeagleTerm fleet \| m\d+\] cap it to 2 cores\[0m\r$", rig.MatePty.Typed);
+        Assert.Matches(@"^\[BeagleTerm fleet \| m\d+-[0-9a-f]{6}\] cap it to 2 cores\[0m\r$", rig.MatePty.Typed);
     }
 
     [Theory]

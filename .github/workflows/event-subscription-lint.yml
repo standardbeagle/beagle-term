@@ -9,18 +9,48 @@ on:
       - 'tools/lint/event-subscription-allowlist.txt'
       - '.github/workflows/event-subscription-lint.yml'
   pull_request:
-    paths:
-      - 'src/**/*.cs'
-      - 'tools/lint/check-event-subscriptions.sh'
-      - 'tools/lint/event-subscription-allowlist.txt'
-      - '.github/workflows/event-subscription-lint.yml'
 
 permissions:
   contents: read
 
 jobs:
+  # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
+  # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
+  # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
+  # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
+  changes:
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      relevant: ${{ steps.files.outputs.relevant }}
+    steps:
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          relevant=true
+          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+            relevant=false
+            while IFS= read -r f; do
+              for p in 'src/*.cs' 'tools/lint/check-event-subscriptions.sh' 'tools/lint/event-subscription-allowlist.txt' '.github/workflows/event-subscription-lint.yml'; do
+                case "$f" in $p) relevant=true ;; esac
+              done
+            done <<< "$files"
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "checks needed: $relevant"
+
   event-subscription-lint:
     name: Bare += on singleton events
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     steps:

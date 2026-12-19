@@ -1,11 +1,12 @@
 /**
  * THE restart/restore path for anything a daemon restart (or replacement) took: a terminal, a /claude
- * chat, a Copilot chat, an ACP chat. Each is started again from its **resume record** — the daemon's
+ * chat, an ACP chat. Each is started again from its **resume record** — the daemon's
  * answer to "how is this brought back" (`ProgramResumeStore`, docs/guides/ai-cli-hooks.md):
  *
  * - a program's own OSC 7577 report (an argv; e.g. claude's SessionStart hook, nvim),
  * - or a record the daemon synthesised from what it knew (`claude … --resume <id>` from a /claude chat's
- *   init message or an argv that named its conversation; a Copilot or ACP chat's provider id).
+ *   init message or an argv that named its conversation; an ACP chat's provider id). Records of the
+ *   retired Copilot SDK chats (`kind: 'copilot'`) are no longer produced, and old ones are ignored.
  *
  * The per-agent code paths no longer decide how to resume; they PRODUCE records (in the daemon) and this
  * module CONSUMES them. A surface with no record starts over — the fallbacks are unchanged: a provider
@@ -30,7 +31,7 @@ import {
   type RestartResult, type ResumeRecord
 } from '$lib/utils/process-resume';
 
-export type ResumeSurface = 'terminal' | 'claude' | 'copilot' | 'acp';
+export type ResumeSurface = 'terminal' | 'claude' | 'acp';
 
 export type ResumeTarget =
   | {
@@ -42,10 +43,10 @@ export type ResumeTarget =
       spawn(label: string, info: { command: string; args: string[]; cwd?: string }): string | null;
     }
   | {
-      surface: 'claude' | 'copilot' | 'acp';
+      surface: 'claude' | 'acp';
       /** Reopens the chat with this init (the overlay stack's `restartChat`). */
       restart(init: AiChatInit): void;
-      /** What a fresh start of this chat would carry (session manager, flags, model, agent command). */
+      /** What a fresh start of this chat would carry (session manager, flags, agent command). */
       fresh?: AiChatInit;
     };
 
@@ -64,7 +65,6 @@ export function recordFits(surface: ResumeSurface, record: ResumeRecord | null |
   switch (surface) {
     case 'terminal': return record.kind === 'argv';
     case 'claude': return record.kind === 'argv' && isClaudeChatArgv(record.argv);
-    case 'copilot': return record.kind === 'copilot';
     case 'acp': return record.kind === 'acp';
   }
 }
@@ -79,15 +79,13 @@ export function restartLabel(surface: ResumeSurface, record: ResumeRecord | null
  * a fresh start would carry; the record overrides only what it decides.
  */
 export function chatInitFromRecord(
-  surface: 'claude' | 'copilot' | 'acp', record: ResumeRecord | null | undefined, fresh: AiChatInit = {}
+  surface: 'claude' | 'acp', record: ResumeRecord | null | undefined, fresh: AiChatInit = {}
 ): AiChatInit | null {
   if (!recordFits(surface, record)) return null;
   switch (record.kind) {
     case 'argv':
       // Spawned as given: the record already holds the protocol flags, the user's flags and --resume.
       return { ...fresh, resumeArgv: [...record.argv], ...(record.cwd ? { cwd: record.cwd } : {}) };
-    case 'copilot':
-      return { ...fresh, resumeSessionId: record.agentSessionId, ...(fresh.model ? {} : record.model ? { model: record.model } : {}) };
     case 'acp':
       return {
         ...fresh,
@@ -100,7 +98,7 @@ export function chatInitFromRecord(
 
 /** What a chat's restart button carries and says: the record's resume when there is one, else a fresh start. */
 export function chatRestart(
-  surface: 'claude' | 'copilot' | 'acp', record: ResumeRecord | null | undefined, fresh: AiChatInit
+  surface: 'claude' | 'acp', record: ResumeRecord | null | undefined, fresh: AiChatInit
 ): { init: AiChatInit; label: 'Resume' | 'Start over'; resumes: boolean } {
   const resumed = chatInitFromRecord(surface, record, fresh);
   return resumed

@@ -1,9 +1,30 @@
 ---
 name: beagleterm-browser
-description: Open web pages and files from any BeagleTerm host in the user's own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server on a WSL/SSH host and want the user to see it, need a login or OAuth page opened, or want to test a page in the window's browser panel.
+description: Show the user a web page from any BeagleTerm host - a dev server, a preview build, docs, a report page, a login or OAuth flow - in their own browser or in a browser panel inside the BeagleTerm window, with a remote localhost port forwarded automatically, then drive that panel (snapshot, click, type, eval, console, network) or watch its console, errors, network and navigations as they happen. Use when you started a dev server or preview and want the user to see it, are about to print "open http://localhost:5173" or ask the user to copy a URL, need a sign-in page opened, or want to test or debug a page in the window's browser panel.
 ---
 
 # Pages, the user's browser and browser panels
+
+## Instead of printing
+
+Before: "The dev server is up - open http://localhost:5173 in your browser." From a WSL or SSH host
+that address does not even work on the user's machine.
+
+After: `beaglectl open http://localhost:5173` (or `--panel` to put it beside your terminal and drive
+it, MCP `ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"}}`). The port is
+forwarded and the page opens where the user reads. Then watch its console instead of asking the user
+what it shows.
+
+## Start a project's dev server
+
+`beaglectl serve` lists what the current folder (or an `.html` page) can be served with - its
+package.json scripts with the package manager its lockfile implies, deno tasks, Procfile, Django,
+FastAPI/Flask from pyproject.toml, .NET web, Rust web servers, Makefile dev/serve targets, a static
+server - the same list the file explorers' Serve menu shows, with what already runs marked.
+`beaglectl serve run dev` starts one in that folder as an operation, waits until it listens and
+prints its `url`; then `beaglectl open --panel <url>`. One already running is not started twice.
+From MCP: `serve_list {path}` and `serve_run {path, entry}` (absolute path; `host` for another
+connected host) answer the same JSON.
 
 ## Open a page where the user is
 
@@ -28,9 +49,11 @@ server you just started on the remote host opens on their screen. Only `http` an
      "reused":false,"forwarded":true,"desktopId":"…","title":"","notes":["Port 5173 on the host is forwarded to local port 61000."]}
 
 `url` is what the panel actually loaded: on an SSH host whose port landed on another local port it
-differs from `originalUrl`, so show the user `url`. A panel on that desktop already showing the same
-site (same origin) takes the page and reloads (`"reused":true`) instead of stacking a second one;
-`--new` always opens another. `--json` prints a result for the other targets too
+differs from `originalUrl`, so show the user `url`. The panel lands beside your terminal. Opening the
+same site again from your terminal, or from another terminal in the same project, takes the panel you
+opened before and reloads it (`"reused":true`) instead of stacking a second one — wherever the user
+has moved it; `--new` always opens another. Without a terminal identity (run outside a BeagleTerm
+terminal) the panel opens on the active desktop and `notes` says so. `--json` prints a result for the other targets too
 (`{"target":"system","originalUrl":"…","delivered":1}`). When a dev server restarts on a new port,
 point the panel you already have at it by id, forwarded the same way and answered with the same fields:
 
@@ -49,7 +72,7 @@ session server to the window, so they work from a WSL or SSH terminal too. Each 
 newest panel unless you add `--panel <id>`.
 
     beaglectl browser open https://example.com    # always a panel, whatever the setting; returns its id
-    beaglectl browser open <url> --reuse          # load it in a panel already showing that site, if any
+    beaglectl browser open <url> --new            # another panel even if one already shows that site for you
     beaglectl browser list
     beaglectl browser snapshot                    # interactive elements, each with a ref
     beaglectl browser click <ref>

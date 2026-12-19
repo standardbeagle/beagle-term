@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -107,7 +108,8 @@ internal sealed partial class ProcessRpcHandler
             };
         }
 
-        if (launch is not null && Launchers.Contains(launch))
+        // A Windows shell is a name only the spawn resolves; tman could not run it, and it is nobody's build.
+        if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
             if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token) is { } w)
@@ -151,4 +153,32 @@ internal sealed partial class ProcessRpcHandler
         }
         return list;
     }
+
+    /// <summary>
+    /// The adopter books the agent slots of the terminals it was handed, once the donor (which gave them back) has
+    /// gone: <see cref="FleetAllocations.BookAdoptedSlotsAsync"/>. Null when fleet allocation is off here.
+    /// </summary>
+    internal Task? BookAdoptedSlots(IEnumerable<HandedProcess> handed, int donorPid)
+    {
+        if (Allocations is not { } allocations) return null;
+        var slots = handed.Where(h => h.AgentSlot is not null).Select(h => (h.Id, h.AgentSlot!)).ToList();
+        return allocations.BookAdoptedSlotsAsync(slots, donorPid,
+            id => TryGetLiveProcess(id, out _));
+    }
+
+    /// <summary>
+    /// The donor, once its successor serves: hands the agent slots of the terminals it hands over to the successor's
+    /// pid in tman (<see cref="FleetAllocations.TransferHandedOverAsync"/>), bounded so a stuck tman never holds the
+    /// handover; what did not move is given back by <see cref="ForgetHandedOver"/> as before.
+    /// </summary>
+    internal async Task HandSlotsToAsync(IEnumerable<ManagedProcess> handed, int adopterPid)
+    {
+        if (Allocations is not { } allocations || adopterPid <= 0) return;
+        using var cts = new CancellationTokenSource(SlotHandoverBound);
+        try { await allocations.TransferHandedOverAsync(handed.Select(p => p.Id), adopterPid, cts.Token).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"live-upgrade: handing agent slots on: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>How long the donor spends handing slots on before it lets go of its terminals regardless.</summary>
+    internal static readonly TimeSpan SlotHandoverBound = TimeSpan.FromSeconds(20);
 }

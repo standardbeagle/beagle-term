@@ -1,0 +1,44 @@
+# Names that must not appear in this public repository: private machine names, tailnet addresses,
+# personal mailboxes, client projects. Checked by tools/lint/check-private-names.{sh,ps1} (CI:
+# .github/workflows/private-names-lint.yml).
+#
+#   sha256:<hex>  # what it is     a token, stored hashed so this file does not publish the list.
+#                                  Add one with: bash tools/lint/check-private-names.sh --hash 'name'
+#   regex:<pattern>  # what it is  a pattern that is safe to show (Perl/.NET syntax, both must accept it).
+#
+# A token is hashed lowercased. The checker hashes every word of every tracked text file and the
+# pieces of it: path segments and adjacent pairs (`a/b`), the parts of `user@host`, a host's first
+# DNS label, and runs of hyphen-separated parts. So `name`, `NAME`, `me@name:22`, `name.ts.net`,
+# `name-2` and `win-name` all match `sha256(name)`; `name2` and `hostname` do not. Use the public
+# aliases instead (basehub, basebox, buildhostN, 100.64.0.x, /home/dev).
+#
+# The hashes are unsalted: they stop the list being read, not a guess being confirmed.
+
+regex:(?i)\b100\.(?!64\.0\.)(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b  # a tailnet (100.64.0.0/10) address other than the 100.64.0.x examples
+
+sha256:9bce282422198aed08d5d8809e103ce4e6541801d33c5da771fd9342abc010e2  # personal email
+sha256:325aed36ac974a1c24300fb06cc8d3fac45275a9f37e8fe0d366df6db6b48678  # maintainer mailbox
+sha256:08e2e3c8c59bdb0be1d2d6bd4d4a1a5cc2d8705b37792a7bd6b9e04a443b7fe6  # tailnet address
+sha256:449f939a6c9d5f87652d53f7919343e2ccbce3e334fd844810500592533cd554  # tailnet address
+sha256:b48e845c103b4bea435703b2fcd6b7b4f7733295598f7a8840fb95cdd6ab2eee  # tailnet address
+sha256:adbdd9ec8e78f8a22f6fe2bc8429a1f3724ae273d74c0cabe36c6a8298ceeb5d  # tailnet address
+sha256:0820553125a61c25d70ae1f53e7a4fb0b26c9dde35745fa5b4cb9def5b9355ce  # tailnet address
+sha256:6a28a021e02003fd307abbf591e13941a60a5c5abd05983107c826e8c082799d  # tailnet address
+sha256:012425335cec1dd0f9ca802945f2c6a44db165cfd1d9e7ae896c520e4c6f5e4f  # tailnet address
+sha256:3e1e9c261e4235aa44d70ace3c1923896f528ff520e99c0992e7a8907dd8d32f  # tailnet address
+sha256:7736928c23a1fca6c3a3ca8259c5f2843529b24b8e6da689ce6e619804687e36  # machine name (hub)
+sha256:6182492599d5e3cebb1cda1701efbedd3c6c4c9b2c16364b22a22b1aea39375e  # machine name (hub)
+sha256:62351609dd55e0540b73e7e04319df1987aedfa77802169a83ef655347668c1c  # machine name (hub)
+sha256:9a1dc7e463d830400cc868836ba2d89404053e9df8375178c46bf3f14059501b  # machine name (basebox)
+sha256:a3575eb0ede869004351c8043792c11115e71c0f6bbabd654eada3e481c2fe44  # machine name (basebox2)
+sha256:6a6203f891eab5524216afb7c6c038707b35a8dcbc03901911dc0c975572584d  # machine name (buildhost1)
+sha256:391930e122e67020d1ff7c80706c00319dcd54b7dce0730dfc889e9750dbc8da  # machine name (buildhost2)
+sha256:65e7da23460c6ad7058cbea931e3a9d18cdbb77779eddfa505a26a251c8b7544  # machine name (buildhost3)
+sha256:7b8b41af628fbf0b18b7d1ac2a021e22323bb8a32922870fe8654797c9d0a843  # machine name (tablet)
+sha256:424cee0cc24e559ee037cec5b0053d57c77d4533304fd81a69c6660db65dd974  # machine name
+sha256:96a739c1cb218a1f7db11cfbb6215fbd5da67172894e2a4c0319de028795d8dc  # user name
+sha256:fcf10c4f149d47655111bdc09109fbf8f571e4d29e5868d1a50b0459923ab78d  # home directory
+sha256:a07bc06707add788f88b70b1b4245471af9784b01ac2ac9220136ae7ffb9c877  # client project
+sha256:93dfef87c8ec4362a2617bc8bc85ef630277e1d5d79a829ff99bcf0f3018893d  # client project
+sha256:48c678e98cb99e41b62cae31dc03ff52855a6298a8fbe8b4b50ae2b943d9f7e4  # client project
+sha256:478af3c1628116f3c5b65879e6bc6b79121ed7ea73498a77dfa490af98ce67fc  # private repository

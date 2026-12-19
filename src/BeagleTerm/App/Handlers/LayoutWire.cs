@@ -64,6 +64,9 @@ internal static class LayoutWire
         // What was live and blocked in it when it was closed: { live: { kind: n }, blocked: { kind: n } }.
         // Null while it is a tab, and for a desktop detached before this was recorded.
         closeSummary = d.CloseSummary is { } summary ? new { live = summary.Live, blocked = summary.Blocked } : null,
+        // The desktop's home machine (DesktopHomeHost): `local` or its first terminal's source URI. Null for a desktop
+        // that never held a terminal, and from a daemon that predates it.
+        homeHostKey = d.HomeHostKey,
         processes = d.Processes.Select(p => new
         {
             id = p.Id,
@@ -87,7 +90,21 @@ internal static class LayoutWire
             // The tags the daemon mirrored onto the row. Restore reads `beagle:readonly` from them: a
             // read-only terminal lost to a restart offers no Restart (there is nothing to re-run).
             tags = p.Tags,
+            // Where the name came from ("user" | "auto"; null for an older row): the rail and the
+            // dock lead with a chosen name, and with the project for an automatic one.
+            nameSource = p.NameSource,
+            // Where it was last seen working (JSON the window recorded): the Projects lens keeps a
+            // terminal under its project while its host cannot be reached. Null = never reported.
+            place = p.Place,
+            // Pane or drawer, a pinned size, and the dock column: the daemon's, applied by restore
+            // exactly as desktop.changed rows are. Null = never placed = a pane.
+            placement = p.Placement is { } pl
+                ? new { kind = pl.Kind, size = pl.Size, pinned = pl.Pinned, column = pl.Column }
+                : null,
         }).ToArray(),
+        // The dock's columns in order, [{id, type}]. A process's placement.column names one; none, or
+        // one not listed, is the first. Null from a daemon that predates columns: one preview column.
+        dockColumns = d.DockColumns?.Select(c => new { id = c.Id, type = c.Type }).ToArray(),
         // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
         // were the same rows split by kind here and re-joined by the frontend — a split that cost
         // a parallel type, array, message pair and store call per kind, and would have cost a

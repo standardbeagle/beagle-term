@@ -1,3 +1,4 @@
+import { parsePost, postSection } from '$lib/stores/post-model';
 import { describe, expect, it } from 'vitest';
 import { backgroundPhrase, buildInbox, eligibleOf, isEligible, MIN_TURN_MS, nextEligible, type InboxProjectNotice, type InboxReview, type InboxSources } from './inbox-items';
 import { LEAF_ORB, type LeafStatus, type RailNode } from './rail-nodes';
@@ -329,6 +330,34 @@ describe('project notices', () => {
     expect(isEligible(row)).toBe(true);
     expect(nextEligible(lists, null)?.key).toBe('project-notice:n1');
   });
+
+  it("follows the poster's demand over its kind: ambient stays out, blocked asks, outcome is reviewed", () => {
+    const lists = buildInbox(sources({ projectNotices: [
+      notice({ id: 'quiet', kind: 'action', section: null, title: 'Disk 80% full' }),
+      notice({ id: 'stop', kind: 'update', section: 'needs', title: 'Disk full: builds are failing' }),
+      notice({ id: 'done', kind: 'action', section: 'review', title: 'Cleaned 4 GB' })
+    ] }));
+    expect(lists.needs.map((r) => r.key)).toEqual(['project-notice:stop']);
+    expect(lists.needs[0]).toMatchObject({ orb: 'needs', phrases: ['needs you', 'claude · app'] });
+    expect(lists.review.map((r) => r.key)).toEqual(['project-notice:done']);
+  });
+});
+
+describe('postSection', () => {
+  it('places a post by its demand, else by its kind', () => {
+    expect(postSection({ kind: 'action', demand: 'ambient' })).toBeNull();
+    expect(postSection({ kind: 'action', demand: 'outcome' })).toBe('review');
+    expect(postSection({ kind: 'update', demand: 'decide' })).toBe('needs');
+    expect(postSection({ kind: 'update', demand: 'blocked' })).toBe('needs');
+    expect(postSection({ kind: 'action', demand: null })).toBe('needs');
+    expect(postSection({ kind: 'answer', demand: null })).toBe('review');
+  });
+
+  it('reads scope and demand off the wire, and nothing it does not know', () => {
+    const base = { id: 'n-1', projectKey: 'host:', projectName: 'buildhost', kind: 'update' };
+    expect(parsePost({ ...base, scope: 'host', demand: 'ambient' }, 'h', 'sm')).toMatchObject({ scope: 'host', demand: 'ambient' });
+    expect(parsePost({ ...base, scope: 'galaxy', demand: 'urgent' }, 'h', 'sm')).toMatchObject({ scope: 'project', demand: null });
+  });
 });
 
 describe('the state table', () => {
@@ -556,7 +585,7 @@ describe('ended turns in To review', () => {
     expect(lists.review).toEqual([]);
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
-    expect(row.phrases).toEqual(['working in background', 'waiting on 2 subagents, 1 shell']);
+    expect(row.phrases).toEqual(['working', 'waiting on 2 subagents, 1 shell']);
     // The calm orb: not the live turn's spinning one, and nothing for the pulse.
     expect(row.orb).toBe('running');
     expect(row.subagents).toEqual(subagents);
@@ -574,5 +603,128 @@ describe('ended turns in To review', () => {
     expect(buildInbox(sources({ nodes: { d1: [claude({ status: 'working' })] }, outcomes: [outcome()] })).review).toEqual([]);
     expect(buildInbox(sources({ nodes: { d1: [claude({ status: 'needs' })] }, outcomes: [outcome()] })).review).toEqual([]);
     expect(buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome({ desktopId: 'gone' })] })).review).toEqual([]);
+  });
+});
+
+describe('a terminal the daemon names gets a card (docs/design/terminal-names.md)', () => {
+  const claude = node({
+    key: 'process:p1', kind: 'process', title: 'claude --dangerously-skip-permissions -c', activityId: 'dp-1', tile: true,
+    status: 'working', startedAt: NOW - 20 * 60_000, hostKey: 'beagle@buildhost2:22', hostLabel: 'buildhost2'
+  } as Partial<RailNode> & { key: string; kind: 'process' });
+  const describeTerminal: InboxSources['describe'] = (id) => id === 'dp-1' ? {
+    name: 'Fix the login flow', nameSource: 'title', commandLine: 'claude --dangerously-skip-permissions -c', agent: 'claude',
+    project: { name: 'beagle-term' }, status: 'Running the tests', turnStartedAt: NOW - 12 * 60_000
+  } : undefined;
+
+  it('leads with its name, then project · agent, its activity, time on task, work and host', () => {
+    const lists = buildInbox(sources({
+      desktops: [{ id: 'd1', name: 'buildhost2' }],
+      nodes: { d1: [claude] },
+      describe: describeTerminal,
+      backgroundOf: () => ({ agents: 0, shells: 6, monitors: 1 })
+    }));
+    const e = lists.working[0];
+    expect(e.title).toBe('Fix the login flow');
+    expect(e.card).toMatchObject({
+      headline: 'Fix the login flow',
+      context: 'beagle-term · Claude Code',
+      said: 'Running the tests',
+      onTask: 'on task 12m',
+      work: '6 shells, 1 monitor',
+      // Every card here is on one host: the host tells the user nothing, so no card names it.
+      host: null,
+      detail: 'claude --dangerously-skip-permissions -c'
+    });
+    // A desktop named after its host is the tooltip, never a second word for the same machine.
+    expect(e.where).toEqual([]);
+    expect(e.whereTitle).toBe('buildhost2');
+  });
+
+  it('keeps a desktop that says something the card does not', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [claude] }, describe: describeTerminal }));
+    expect(lists.working[0].where).toEqual(['api-server']);
+  });
+
+  it('names an ended turn by the same name', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [{ ...claude, status: 'quiet' }] },
+      describe: describeTerminal,
+      outcomes: [{ daemonProcessId: 'dp-1', desktopId: 'd1', kind: 'finished', about: null, said: 'Done.', at: NOW - 5_000 }]
+    }));
+    expect(lists.review[0].title).toBe('Fix the login flow');
+    expect(lists.review[0].card?.context).toBe('beagle-term · Claude Code');
+  });
+});
+
+describe('the Inbox names a card\'s host only when it tells the user something', () => {
+  const at = (key: string, hostKey: string, activityId: string) => node({
+    key, kind: 'process', activityId, tile: true, status: 'working', startedAt: NOW - 60_000, hostKey,
+    hostLabel: hostKey === 'local' ? null : 'buildhost2'
+  } as Partial<RailNode> & { key: string; kind: 'process' });
+  const describeAll: InboxSources['describe'] = (id) => ({ name: `task ${id}`, nameSource: 'title', agent: 'claude', commandLine: 'claude' });
+
+  it('a mixed list carries one alias chip on each remote card, none on this computer\'s', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [at('process:a', 'local', 'dp-a'), at('process:b', 'beagle@buildhost2:22', 'dp-b')] },
+      describe: describeAll
+    }));
+    const byTitle = Object.fromEntries(lists.working.map((e) => [e.title, e.card?.host ?? null]));
+    expect(byTitle).toEqual({ 'task dp-a': null, 'task dp-b': 'buildhost2' });
+  });
+
+  it('a list on one remote host names no host at all', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [at('process:a', 'beagle@buildhost2:22', 'dp-a'), at('process:b', 'beagle@buildhost2:22', 'dp-b')] },
+      describe: describeAll
+    }));
+    expect(lists.working.map((e) => e.card?.host ?? null)).toEqual([null, null]);
+  });
+});
+
+describe('a terminal held in another window', () => {
+  const ref = { to: 'process' as const, desktopId: 'd1', processId: 'tile-1' };
+  const describeHeld: InboxSources['describe'] = (id) => id === 'dp-9' ? {
+    name: 'Fix the login flow', nameSource: 'title', commandLine: 'claude -c', agent: 'claude', project: { name: 'beagle-term' }
+  } : undefined;
+
+  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Dismiss', () => {
+    const lists = buildInbox(sources({
+      describe: describeHeld,
+      unowned: [{
+        id: 'h1', reason: 'held-elsewhere', at: NOW - 60_000, sessionId: 'dp-9', hostKey: 'local',
+        holderClientId: 'other-window', ref, desktopName: 'api-server', label: 'claude'
+      }]
+    }));
+    const [card] = lists.needs;
+    expect(card.title).toBe('Fix the login flow');
+    expect(card.card?.context).toBe('beagle-term · Claude Code');
+    expect(card.phrases[0]).toBe('held in another window');
+    expect(card.where).toEqual(['api-server']);
+    expect(card.act).toEqual({ act: 'take-over', interruptionId: 'h1' });
+    expect(card.open).toEqual({ act: 'open', ref });
+    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(isEligible(card)).toBe(true);
+  });
+
+  it('names a remote one\'s host on its card when the list spans hosts', () => {
+    const lists = buildInbox(sources({
+      describe: (id) => id === 'dp-1' ? { name: 'local work', nameSource: 'title', commandLine: 'claude', agent: 'claude' } : describeHeld!(id),
+      hosts: [{ key: 'beagle@buildhost2:22', label: 'buildhost2', cell: host('connected'), inUse: true }],
+      unowned: [{ id: 'h1', reason: 'held-elsewhere', sessionId: 'dp-9', hostKey: 'beagle@buildhost2:22', holderClientId: 'x' }],
+      nodes: { d1: [node({ key: 'process:p1', kind: 'process', status: 'working', activityId: 'dp-1', tile: true } as Partial<RailNode> & { key: string; kind: 'process' })] }
+    }));
+    expect(lists.needs[0].card?.host).toBe('buildhost2');
+  });
+
+  it('before the daemon has described it, takes the pane\'s label and where it is; with no holder known it only opens', () => {
+    const lists = buildInbox(sources({
+      unowned: [{ id: 'h1', reason: 'held-elsewhere', what: 'session', sessionId: 'dp-9', hostKey: 'beagle@buildhost2:22', ref, desktopName: 'api-server', label: 'htop' }],
+      hosts: [{ key: 'beagle@buildhost2:22', label: 'buildhost2', cell: host('connected'), inUse: true }]
+    }));
+    const [card] = lists.needs;
+    expect(card.title).toBe('htop');
+    expect(card.where).toEqual(['api-server', 'buildhost2']);
+    expect(card.act).toEqual({ act: 'open', ref });
+    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
   });
 });

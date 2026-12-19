@@ -26,6 +26,12 @@ internal interface ITmanTransport
 
     /// <summary>The program and argument list that runs <c>tman &lt;args&gt;</c> on the machine.</summary>
     (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs);
+
+    /// <summary>
+    /// The program and arguments that run <c>sh &lt;shArgs&gt;</c> on the machine (a script then goes on its stdin), or
+    /// null where there is no POSIX shell to run (a Windows machine). Every argument must be a plain word.
+    /// </summary>
+    (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) => null;
 }
 
 /// <summary>
@@ -45,9 +51,33 @@ internal interface ITmanTransport
 /// shell expands (<see cref="RemoteCommandLine"/> refuses the rest rather than escaping it).
 /// </para>
 /// </summary>
+/// <summary>What a <c>tman kill &lt;id&gt;</c> did, read from its exit.</summary>
+internal enum TmanKillOutcome
+{
+    /// <summary>Exit 0: the run was killed (an older tman also answers 0 when there was nothing to kill).</summary>
+    Killed,
+    /// <summary>Exit 3: no live run matched — it had already ended, or never existed. Nothing was done.</summary>
+    NotLive,
+    /// <summary>Anything else: part of the run's tree survived, or tman refused the command.</summary>
+    Failed,
+}
+
 internal static class TmanExec
 {
     internal const int ConnectTimeoutSeconds = 5;
+
+    /// <summary>
+    /// <c>tman kill &lt;id&gt;</c>'s exit when the id matched no live run. Before it, tman printed "no matching
+    /// live runs" and exited 0, so an older tman's 0 still covers that case; 1 is a tree that survived.
+    /// </summary>
+    internal const int KillNotLive = 3;
+
+    internal static TmanKillOutcome KillOutcome(int exitCode) => exitCode switch
+    {
+        0 => TmanKillOutcome.Killed,
+        KillNotLive => TmanKillOutcome.NotLive,
+        _ => TmanKillOutcome.Failed,
+    };
     internal const int MaxOutputChars = 4 * 1024 * 1024;
 
     /// <summary>The executable name of tman on this host.</summary>
@@ -202,6 +232,9 @@ internal sealed class LocalTmanTransport(string machine) : ITmanTransport
     public string Machine { get; } = machine;
     public bool ViaSsh => false;
     public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => (TmanExec.LocalTman, tmanArgs);
+
+    public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) =>
+        OperatingSystem.IsWindows() || !shArgs.All(TmanExec.IsPlainWord) ? null : ("sh", shArgs);
 }
 
 /// <summary>tman on a machine reached with the OpenSSH client.</summary>
@@ -228,6 +261,17 @@ internal sealed class SshTmanTransport : ITmanTransport
         args.Add(line);
         return (TmanExec.SshClient, args);
     }
+
+    /// <summary>One bare line, <c>sh &lt;words&gt;</c>: a POSIX host's login shell runs it as is.</summary>
+    public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs)
+    {
+        if (!shArgs.All(TmanExec.IsPlainWord)) return null;
+        var args = TmanExec.SshOptions();
+        args.Add("--");
+        args.Add(_target);
+        args.Add("sh " + string.Join(' ', shArgs));
+        return (TmanExec.SshClient, args);
+    }
 }
 
 /// <summary>tman in a WSL distro of this Windows host (<c>wsl.exe -d &lt;distro&gt; -- tman …</c>; no shell in between).</summary>
@@ -245,5 +289,8 @@ internal sealed class WslTmanTransport : ITmanTransport
     public string Machine { get; }
     public bool ViaSsh => true; // a wsl.exe failure is the distro not answering, like ssh's 255
     public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) =>
-        ("wsl.exe", ["-d", _distro, "--", "tman", .. tmanArgs]);
+        (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", "tman", .. tmanArgs]);
+
+    public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) =>
+        shArgs.All(TmanExec.IsPlainWord) ? (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", "sh", .. shArgs]) : null;
 }

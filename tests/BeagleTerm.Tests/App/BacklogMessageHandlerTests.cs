@@ -1,0 +1,168 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// The relay for a host's backlog (<c>backlog:*</c> → <c>backlog.*</c>), as a paired phone's "Start agent" uses it: a
+/// request naming a remote host's route id (<c>host:&lt;connection key&gt;</c>, registered by <c>RemoteHostWatch</c>)
+/// is asked of THAT host's daemon, never this computer's; one naming none goes to this computer's. A start with no task
+/// is relayed with an empty prompt (the agent opens at its own prompt), and the reply carries the route it came by.
+/// </summary>
+public sealed class BacklogMessageHandlerTests
+{
+    private const string Route = "host:me@box:22";
+
+    private sealed class Rig
+    {
+        public readonly RecordingTransport Transport = new();
+        public readonly ScriptBridge Local = new("local");
+        public readonly ScriptBridge Remote = new("box");
+        public readonly SessionTransportRegistry Registry = new();
+        private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
+
+        public Rig()
+        {
+            var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            Registry.Register(Route, new WslTransportConfig { Distro = "box" });
+            var resolver = new SessionManagerBridgeResolver(new StubManager(Local), new StubResolver(new StubManager(Remote)), Registry);
+            var pipeline = new BridgeRequestPipeline(resolver, (_, _) => { }, "test");
+            new BacklogMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
+            foreach (var b in new[] { Local, Remote })
+            {
+                b.On("backlog.add", """{"item":{"id":"bl_1","project":"repo:/w/web","state":"queued"}}""");
+                b.On("backlog.list", """{"items":[],"running":0,"maxRunning":2}""");
+            }
+        }
+
+        public async Task<(string Type, JsonElement Payload)> SendAsync(string type, object payload)
+        {
+            await _routes[type](JsonSerializer.SerializeToElement(payload)).WaitAsync(TestTimeouts.Hang);
+            using var doc = JsonDocument.Parse(Assert.Single(Transport.Snapshot()));
+            return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+        }
+    }
+
+    [Fact]
+    public async Task AStartNamingARemoteHost_IsAskedOfThatHostsDaemon_NeverThisComputers()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("backlog:add", new
+        {
+            correlationId = "c1", sessionManagerId = Route, project = "repo:/w/web", agent = "agy", prompt = "fix the build", priority = "urgent",
+        });
+
+        Assert.Equal("backlog:add:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(Route, payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("bl_1", payload.GetProperty("item").GetProperty("id").GetString());
+        Assert.Empty(rig.Local.Requests);
+        var (method, sent) = Assert.Single(rig.Remote.Requests);
+        Assert.Equal("backlog.add", method);
+        using var args = JsonDocument.Parse(sent);
+        Assert.Equal("repo:/w/web", args.RootElement.GetProperty("project").GetString());
+        Assert.Equal("agy", args.RootElement.GetProperty("agent").GetString());
+        Assert.Equal("urgent", args.RootElement.GetProperty("priority").GetString());
+        Assert.Equal("fix the build", args.RootElement.GetProperty("prompt").GetString());
+    }
+
+    [Fact]
+    public async Task AStartNamingNoHost_GoesToThisComputer()
+    {
+        var rig = new Rig();
+        var (type, _) = await rig.SendAsync("backlog:add", new { correlationId = "c2", project = "repo:/w/web", prompt = "x" });
+        Assert.Equal("backlog:add:result", type);
+        Assert.Equal("backlog.add", Assert.Single(rig.Local.Requests).Method);
+        Assert.Empty(rig.Remote.Requests);
+    }
+
+    [Fact]
+    public async Task AStartWithNoTask_IsRelayedWithAnEmptyPrompt()
+    {
+        var rig = new Rig();
+        var (type, _) = await rig.SendAsync("backlog:add", new { correlationId = "c3", sessionManagerId = Route, project = "repo:/w/web", agent = "claude" });
+        Assert.Equal("backlog:add:result", type);
+        using var args = JsonDocument.Parse(Assert.Single(rig.Remote.Requests).Params);
+        Assert.Equal("", args.RootElement.GetProperty("prompt").GetString());
+    }
+
+    [Fact]
+    public async Task TheQueueOfARemoteHost_IsListedThere_AndSubscribes()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("backlog:list", new { correlationId = "c4", sessionManagerId = Route, project = "repo:/w/web" });
+        Assert.Equal("backlog:list:result", type);
+        Assert.Equal(Route, payload.GetProperty("sessionManagerId").GetString());
+        var (method, sent) = Assert.Single(rig.Remote.Requests);
+        Assert.Equal("backlog.list", method);
+        Assert.Contains("\"subscribe\":true", sent);
+        Assert.Empty(rig.Local.Requests);
+    }
+
+    // -- Stubs ----------------------------------------------------------------
+
+    private sealed class ScriptBridge(string host) : ISessionBridge
+    {
+        private readonly ConcurrentDictionary<string, JsonRpcResponse> _answers = new();
+        private readonly ConcurrentQueue<(string, string)> _log = new();
+        public IReadOnlyList<(string Method, string Params)> Requests => _log.ToArray();
+
+        public void On(string method, string resultJson)
+            => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
+
+        public string Host => host;
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            _log.Enqueue((method, JsonSerializer.Serialize(@params)));
+            return Task.FromResult(_answers.TryGetValue(method, out var r)
+                ? r
+                : new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found")));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose() { }
+    }
+
+    private sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    /// <summary>Every remote config is served by the one remote manager.</summary>
+    private sealed class StubResolver(ISessionBridgeManager remote) : ITransportResolver
+    {
+        public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => config is WslTransportConfig ? remote : null;
+        public bool IsRemoteDaemon(TransportConfig? config) => config is WslTransportConfig;
+        public bool TriggerReconnect(string connectionKey) => false;
+        public bool CancelConnect(string connectionKey) => false;
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

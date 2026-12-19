@@ -8,13 +8,16 @@
   import { processTitle } from '$lib/stores/process-title';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { ClearAction } from '$lib/stores/process-clear';
+  import type { ResumeAction } from '$lib/stores/process-resume-action';
 
   interface Props {
     process: DesktopProcess;
     action: ClearAction;
+    /** Its conversation can be resumed in place (process-resume-action.ts). */
+    resume?: ResumeAction | null;
   }
 
-  let { process, action }: Props = $props();
+  let { process, action, resume = null }: Props = $props();
 
   const what = $derived(
     process.state === 'exited'
@@ -25,7 +28,12 @@
 
 <div class="ended-bar" data-testid="ended-process-bar" role="status">
   <span class="label"><span class="name">{processTitle(process)}</span> {what}</span>
-  <button type="button" class="close-btn" data-testid="ended-process-close" title={action.label} onclick={action.run}>
+  {#if resume}
+    <button type="button" class="close-btn resume-btn" data-testid="ended-process-resume" title={resume.title} onclick={resume.run}>
+      {resume.label}
+    </button>
+  {/if}
+  <button type="button" class="close-btn" class:after-resume={!!resume} data-testid="ended-process-close" title={action.label} onclick={action.run}>
     Close
   </button>
 </div>
@@ -59,8 +67,18 @@
     cursor: pointer;
   }
 
-  .close-btn:hover,
-  .close-btn:focus-visible {
+  .close-btn.after-resume {
+    margin-left: 0;
+  }
+
+  .resume-btn:hover,
+  .resume-btn:focus-visible {
+    border-color: var(--accent, var(--border-color));
+    color: var(--accent, var(--fg-primary));
+  }
+
+  .close-btn:not(.resume-btn):hover,
+  .close-btn:not(.resume-btn):focus-visible {
     border-color: var(--intent-error);
     color: var(--intent-error);
   }

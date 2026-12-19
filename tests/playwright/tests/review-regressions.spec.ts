@@ -4,10 +4,10 @@ import { randomUUID, createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  answerShutdown,
   addDesktop, checkSshFixture, cmContent, desktopSidebar, editorCloseBtn,
   editorSaveBtn, executionOutput, fileEditor, resetAppState, runCommand, tabs,
-  textarea, xtermContainer,
-} from '../fixtures';
+  textarea, xtermContainer, statusMenu} from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -60,8 +60,8 @@ for (const host of ['local', 'SSH'] as const) {
       // Detach must keep it alive; only the following Shut down may stop it.
       await runCommand(page, `Write-Output ('detached-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);
       await expect(executionOutput(page).last()).toContainText('detached-alive=True');
-      page.once('dialog', dialog => dialog.accept());
       await detached.getByRole('button', { name: /^Shut down / }).click();
+      await answerShutdown(page);
       await expect(detached).toHaveCount(0, { timeout: 30_000 });
       await expect.poll(async () => {
         await runCommand(page, `Write-Output ('child-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);
@@ -87,7 +87,7 @@ test('local: editor saves to its original owner after a same-desktop foreground 
   try {
     await addDesktop(page, 'local');
     await runCommand(page, `Set-Location -LiteralPath ${psQuote(ownerDir)}`);
-    await page.locator('.status-bar .new-session-btn').click();
+    await statusMenu(page, 'new');
     const autocomplete = page.locator('.autocomplete-input');
     await expect(autocomplete).toBeVisible();
     await autocomplete.fill('local');

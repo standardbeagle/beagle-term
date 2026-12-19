@@ -52,6 +52,9 @@ internal sealed class SmConnectHandler : IMessageHandler
     /// </summary>
     internal TimeSpan DeadBridgeReconnectWait { get; set; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>The window's Claude Code renderer setting (settings.svelte.ts KEY_CLAUDE_TUI).</summary>
+    internal const string ClaudeTuiKey = "settings.claude.tui";
+
     /// <summary>
     /// Reads the user's default-.psbashrc setting from the store and resolves its content on
     /// this (GUI) host. Returns null when no store is wired or no default is configured.
@@ -81,6 +84,7 @@ internal sealed class SmConnectHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var scope = ReplyScope.On(_sender, "sm:error", ids, resultType: "sm:connected");
         var correlationId = ids.CorrelationId;
+        var connectWatch = System.Diagnostics.Stopwatch.StartNew();
 
         // Determine the transport config. A connect that names a saved profile is served by the
         // PROFILE, not by its URI: the URI is a lossy summary (no auth policy, no identity files,
@@ -141,9 +145,15 @@ internal sealed class SmConnectHandler : IMessageHandler
         // is `u@h:22` here. Re-deriving it from the URI meant a tile's connecting and failed
         // states were reported under a key nothing on the page matched, so the tile said nothing.
         var connectingKey = transportConfig?.ConnectionKey;
+        // And the host's label (an SSH-config alias for an address typed by hand): a host whose
+        // connect fails has never answered sm:connected, so this is the only time the page hears
+        // the name the user knows it by — without it the host reads as its address or its system
+        // name for as long as it is down.
+        var connectingLabel = transportConfig?.HostLabel;
         if (connectingKey is not null)
             scope = scope.WithErrorContext("connectionKey", connectingKey)
-                .WithErrorContext("connectionUri", connectionUri);
+                .WithErrorContext("connectionUri", connectionUri)
+                .WithErrorContext("hostLabel", connectingLabel);
         void SendConnecting(string stage, string? message) => _sender.Send("sm:connecting",
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -152,6 +162,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 ["message"] = message,
                 ["connectionKey"] = connectingKey,
                 ["connectionUri"] = connectionUri,
+                ["hostLabel"] = connectingLabel,
             });
 
         // Get the appropriate bridge for the connection.
@@ -197,9 +208,13 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // the host: the generic text read "Session bridge not available: The request was
                 // cancelled or timed out", which named neither the host nor what was being done,
                 // while connection:stateChanged carried the precise cause for the same failure.
-                scope.Error(ex is OperationCanceledException
+                scope.WithErrorContext("setup", (ex as ConnectionFailedException)?.Setup?.ForClient()).Error(ex is OperationCanceledException
                     ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
-                    : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                    // A composed sentence (a classified connection failure, the local server's start failure)
+                    // already says which component failed and what to do; a prefix only buries it.
+                    : ex is ConnectionFailedException or LocalServerUnavailableException
+                        ? ErrorSanitizer.ForClient(ex)
+                        : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
                 return null;
             }
         }
@@ -251,6 +266,11 @@ internal sealed class SmConnectHandler : IMessageHandler
             rpcParams["defaultPsBashRcOrigin"] = defaultRcMode;
             rpcParams["defaultPsBashRcPlatform"] = PsBashRcDefaults.CurrentPlatform;
         }
+
+        // The user's Claude Code renderer choice (Settings > Shell). The daemon owns what it means
+        // (ClaudeRendererEnvironment); this only carries it. Nothing stored: the daemon's default.
+        if (_store?.GetUiPreference(ClaudeTuiKey) is { Length: > 0 } claudeTui)
+            rpcParams["claudeTui"] = claudeTui;
 
         JsonRpcResponse response;
         try
@@ -325,7 +345,10 @@ internal sealed class SmConnectHandler : IMessageHandler
                     .Error(response.Error?.Message ?? "sm.connect refused");
                 return;
             }
-            scope.Error(response.Error?.Message ?? "sm.connect failed");
+            // What the host needs (psremote): the daemon composed it, the window shows the command and Try again.
+            var setup = response.Error?.Data is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty("setup", out var s)
+                && s.ValueKind == JsonValueKind.Object ? s.Clone() : (JsonElement?)null;
+            scope.WithErrorContext("setup", setup).Error(response.Error?.Message ?? "sm.connect failed");
             return;
         }
 
@@ -386,6 +409,11 @@ internal sealed class SmConnectHandler : IMessageHandler
         // The request's ids (correlation id among them) so the frontend can match the answer.
         scope.Result(merged);
 
+        // Usage statistics: which kind of session, and how long the connect took, as ranges (a no-op without consent).
+        var sessionKind = SessionKindOf(connectedConfig.Kind);
+        Telemetry.AppTelemetry.Count("session." + sessionKind);
+        Telemetry.AppTelemetry.Time("connect." + sessionKind, connectWatch.Elapsed);
+
         // Capability plane: on connect success the GUI negotiates the host's advertised
         // set so feature UI can enable/disable per session (tmux-style, survives reconnect).
         // NegotiateCapabilitiesAsync rethrows OperationCanceledException so the reconnect
@@ -401,6 +429,15 @@ internal sealed class SmConnectHandler : IMessageHandler
             DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
     }
+
+    /// <summary>The statistics word for a transport kind: local, wsl, ssh (SSH workspaces included) or other.</summary>
+    internal static string SessionKindOf(string? kind) => kind switch
+    {
+        LocalTransportConfig.LocalKind => "local",
+        "wsl" => "wsl",
+        "workspace" or "ssh" => "ssh",
+        _ => "other",
+    };
 
     /// <summary>
     /// The host name the daemon reported in an <c>sm.connect</c> reply: <c>hostName</c>, else an

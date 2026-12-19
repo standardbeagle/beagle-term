@@ -42,50 +42,111 @@
   function handleCancel() {
     if (transferId) transferStore.cancel(transferId);
   }
+
+  let openError = $state<string | null>(null);
+  async function handleOpenFolder() {
+    if (!transferId) return;
+    const result = await transferStore.openFolder(transferId);
+    openError = result.ok ? null : result.error;
+  }
+
+  const SKIP_REASONS: Record<string, string> = {
+    symlink: 'symbolic links (not created on this computer)',
+    'link-unsupported': 'links this computer would not create',
+    hardlink: 'hard links to files outside the folder',
+    special: 'devices or pipes',
+    name: 'names this computer cannot store'
+  };
+  /** "2 symbolic links (not created on this computer), 1 name this computer cannot store". */
+  const skippedSummary = $derived.by(() => {
+    const skipped = entry?.skipped ?? [];
+    if (skipped.length === 0) return '';
+    const counts = new Map<string, number>();
+    for (const s of skipped) counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1);
+    const parts = [...counts].map(([reason, n]) => `${n} ${SKIP_REASONS[reason] ?? reason}`);
+    const more = (entry?.skippedCount ?? skipped.length) - skipped.length;
+    return `Not copied: ${parts.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+  });
 </script>
 
-{#if status === 'complete'}
+<!--
+  Every state is one row of the same three parts: the name (the only part that gives way — it
+  truncates with an ellipsis, its full text in a tooltip), what happened to it (never truncated),
+  and the actions (their own non-shrinking container, so a button never sits on the text). The
+  tray beside the status bar sizes itself to these rows; one long summary span with the button
+  squeezed after it is what drew "Open folder" over the text.
+-->
+{#if status === 'complete' && entry?.folder}
+  <div class="widget transfer-complete transfer-folder" data-testid="transfer-folder-complete">
+    <div class="transfer-row">
+      <span class="transfer-icon">&#x2713;</span>
+      <span class="transfer-name" data-testid="transfer-name" title="{filename}/">{filename}/</span>
+      <span class="transfer-detail">({entry.files ?? 0} file{entry.files === 1 ? '' : 's'}, {formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})</span>
+      {#if entry.direction === 'download' && entry.localPath}
+        <span class="transfer-actions" data-testid="transfer-actions">
+          <button class="transfer-retry" data-testid="transfer-open-folder" title={entry.localPath} onclick={handleOpenFolder}>Open folder</button>
+        </span>
+      {/if}
+    </div>
+    {#if skippedSummary}<div class="transfer-note" data-testid="transfer-skipped">{skippedSummary}</div>{/if}
+    {#if openError}<div class="transfer-note transfer-note-error">{openError}</div>{/if}
+  </div>
+{:else if status === 'complete'}
   <div class="widget transfer-complete">
-    <span class="transfer-icon">&#x2713;</span>
-    <span class="transfer-summary">
-      {filename} ({formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})
-    </span>
+    <div class="transfer-row">
+      <span class="transfer-icon">&#x2713;</span>
+      <span class="transfer-name" data-testid="transfer-name" title={filename}>{filename}</span>
+      <span class="transfer-detail">({formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})</span>
+    </div>
   </div>
 {:else if status === 'error'}
   <div class="widget transfer-error">
-    <div class="transfer-header">
+    <div class="transfer-row">
       <span class="transfer-icon error-icon">&#x2717;</span>
-      <span class="transfer-filename">{filename}</span>
+      <span class="transfer-name" data-testid="transfer-name" title={filename}>{filename}</span>
+      <span class="transfer-actions" data-testid="transfer-actions">
+        <button class="transfer-retry" onclick={handleRetry}>Retry</button>
+      </span>
     </div>
     <div class="transfer-error-message">
       {entry?.error ?? 'Transfer failed'}
     </div>
-    <button class="transfer-retry" onclick={handleRetry}>Retry</button>
   </div>
 {:else if status === 'cancelled'}
   <div class="widget transfer-ended" data-testid="transfer-cancelled">
-    <span class="transfer-icon ended-icon">&#x25A0;</span>
-    <span class="transfer-summary">{filename} — cancelled at {formatBytes(bytesTransferred)}</span>
-    {#if entry?.retry}<button class="transfer-retry" onclick={handleRetry}>Retry</button>{/if}
+    <div class="transfer-row">
+      <span class="transfer-icon ended-icon">&#x25A0;</span>
+      <span class="transfer-name" data-testid="transfer-name" title={filename}>{filename}</span>
+      <span class="transfer-detail">— cancelled at {formatBytes(bytesTransferred)}</span>
+      {#if entry?.retry}
+        <span class="transfer-actions" data-testid="transfer-actions">
+          <button class="transfer-retry" onclick={handleRetry}>Retry</button>
+        </span>
+      {/if}
+    </div>
   </div>
 {:else if status === 'starting'}
   <div class="widget transfer-ended" data-testid="transfer-starting">
-    <span class="transfer-icon ended-icon">&#x21BB;</span>
-    <span class="transfer-summary">{filename || 'Transfer'} — starting…</span>
+    <div class="transfer-row">
+      <span class="transfer-icon ended-icon">&#x21BB;</span>
+      <span class="transfer-name" data-testid="transfer-name" title={filename || 'Transfer'}>{filename || 'Transfer'}</span>
+      <span class="transfer-detail">— starting…</span>
+    </div>
   </div>
 {:else if status === 'unknown'}
   <div class="widget transfer-ended" data-testid="transfer-unknown">
-    <span class="transfer-icon ended-icon">?</span>
-    <span class="transfer-summary">
-      {filename || 'Transfer'} — started before this page loaded; its outcome is not known here.
-    </span>
+    <div class="transfer-row">
+      <span class="transfer-icon ended-icon">?</span>
+      <span class="transfer-name" data-testid="transfer-name" title={filename || 'Transfer'}>{filename || 'Transfer'}</span>
+    </div>
+    <div class="transfer-note">Started before this page loaded; its outcome is not known here.</div>
   </div>
 {:else}
   <div class="widget transfer-active">
-    <div class="transfer-header">
-      <span class="transfer-filename">{filename}</span>
-      <span class="transfer-stats">
-        {formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
+    <div class="transfer-row transfer-header">
+      <span class="transfer-name transfer-filename" data-testid="transfer-name" title="{filename}{entry?.folder ? '/' : ''}">{filename}{entry?.folder ? '/' : ''}</span>
+      <span class="transfer-detail transfer-stats">
+        {#if entry?.folder && typeof entry.files === 'number'}{entry.files} file{entry.files === 1 ? '' : 's'} · {/if}{formatBytes(bytesTransferred)} / {formatBytes(totalBytes)}
       </span>
     </div>
     <div class="transfer-bar">
@@ -94,16 +155,62 @@
     <div class="transfer-footer">
       <span class="transfer-speed">{formatSpeed(speed)}</span>
       <span class="transfer-eta">ETA: {eta}</span>
-      <button class="transfer-cancel" onclick={handleCancel}>Cancel</button>
+      <span class="transfer-actions" data-testid="transfer-actions">
+        <button class="transfer-cancel" onclick={handleCancel}>Cancel</button>
+      </span>
     </div>
   </div>
 {/if}
 
 <style>
-  .transfer-complete {
+  .transfer-row {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+  }
+
+  /* The one part that gives way. */
+  .transfer-name {
+    flex: 0 1 auto;
+    min-width: 3ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+  }
+
+  .transfer-detail {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    color: var(--fg-secondary);
+    font-family: var(--font-mono);
+  }
+
+  .transfer-actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  .transfer-actions button {
+    white-space: nowrap;
+  }
+
+  .transfer-note {
+    overflow-wrap: anywhere;
+    color: var(--fg-secondary);
+    font-size: 0.9em;
+    margin-top: 4px;
+  }
+
+  .transfer-note-error {
+    color: var(--intent-error);
+  }
+
+  .transfer-complete {
     padding: 6px 12px;
     border: 1px solid var(--intent-success);
     border-radius: 6px;
@@ -120,11 +227,6 @@
     color: var(--intent-error);
   }
 
-  .transfer-summary {
-    color: var(--fg-secondary);
-    font-family: var(--font-mono);
-  }
-
   .transfer-error {
     padding: 8px 12px;
     border: 1px solid var(--intent-error);
@@ -134,23 +236,15 @@
   }
 
   .transfer-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
     margin-bottom: 4px;
   }
 
   .transfer-filename {
-    color: var(--fg-primary);
     font-weight: 500;
-    font-family: var(--font-mono);
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .transfer-stats {
+    margin-left: auto;
     color: var(--fg-muted);
     font-family: var(--font-mono);
     font-size: 0.9em;
@@ -160,7 +254,8 @@
   .transfer-error-message {
     color: var(--intent-error);
     font-size: 0.9em;
-    margin-bottom: 6px;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
   }
 
   .transfer-retry {
@@ -181,9 +276,6 @@
   }
 
   .transfer-ended {
-    display: flex;
-    align-items: center;
-    gap: 8px;
     padding: 6px 12px;
     border: 1px solid var(--border-color);
     border-radius: 6px;

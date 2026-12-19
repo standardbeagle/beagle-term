@@ -1,0 +1,26 @@
+# BeagleTerm usage-statistics collector. Not deployed by this repository: see README.md for the steps.
+name = "beagleterm-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# No request logs, no traces: the Worker keeps nothing about a request beyond the validated payload.
+[observability]
+enabled = false
+
+# The reserved address the app sends to once its release flips TelemetryPolicy.DefaultCollectorLive.
+# Uncomment after the zone is on this account (README: "Deploy").
+# routes = [{ pattern = "telemetry.dev.standardbeagle.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "beagleterm-telemetry"
+# Filled in by `wrangler d1 create beagleterm-telemetry` (README: "Deploy").
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Daily: raw rows and feedback older than 90 days, rate counters older than a day.
+[triggers]
+crons = ["17 3 * * *"]
+
+# ADMIN_TOKEN (bearer for GET /v1/aggregates) is a secret: `wrangler secret put ADMIN_TOKEN`.

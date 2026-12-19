@@ -79,6 +79,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // Ctrl+Z stopped the program under its job-control parent (Linux/SSH/WSL), or it was
             // continued. Re-sent to a new owner while suspended, so a reload still shows it docked.
             ["process.suspended"] = "process:suspended",
+            // Terminals a crashed daemon left that did not answer the next one at first: it holds them now, and the
+            // panes showing them attach again without being asked to.
+            ["process.recovered"] = "process:recovered",
             ["process.resumed"] = "process:resumed",
             // The fake tmux (pane.*): a program in one of this window's terminals opened, replaced,
             // closed or titled a pane, and the window shows it as a tile beside the leader.
@@ -96,6 +99,14 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // B11: a /claude turn began, ended, or became uncertain — the daemon's whole turn state,
             // plus the ring sequence of the output that held the turn's result line (outputSeq).
             ["process.turn"] = "process:turn",
+            // A /claude chat's prompt queue changed (design §6.1): the queue as it stands, and the prompt the daemon
+            // just handed to Claude (`sent`), which the window shows as the user's message.
+            ["process.queue"] = "process:queue",
+            // A /claude chat handed over to a terminal or came back (design §4.5, D8): the daemon's handover state,
+            // including whether Back to chat may run now (`canReturn`).
+            ["process.handover"] = "process:handover",
+            // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
+            ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
         _pipeline = new BridgeRequestPipeline(
             new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry),
@@ -119,13 +130,20 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // process.list RPCs are untouched — this removes the GUI relay, not the capability.
         register("process:attach", HandleProcessAttachAsync);
         register("process:transcript", HandleProcessTranscriptAsync);
+        // The one Copilot message left: a recorded Copilot SDK chat read back, read-only (LegacyCopilotTranscripts).
+        register("copilot:transcript", HandleCopilotTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
+        register("shell:list", HandleShellListAsync);
         register("process:look", HandleLookAsync);
         register("process:listActivity", HandleListActivityAsync);
+        register("process:messages", HandleMessagesAsync);
         register("process:press-badge", HandlePressBadgeAsync);
+        register("process:queue", HandleQueueAsync);
+        register("process:handover", HandleHandoverAsync);
+        register("process:place", HandlePlaceAsync);
     }
 
     /// <summary>
@@ -290,6 +308,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // A split or new pane opened from a terminal: the daemon starts it where that terminal is now (WorkCwd), which
+        // only the daemon can see. This hop only carries it.
+        if (JsonPayload.String(payload, "cwdOf") is { Length: > 0 and <= 64 } cwdOf) rpcParams["cwdOf"] = cwdOf;
+        // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
+        // drains (its --resume proven) or pauses. This hop only carries it.
+        if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
+        // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
+        if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
+            rpcParams["autoContinue"] = false;
 
         var placement = PlacementOf(payload);
         var continued = new DrainContinuation();
@@ -902,6 +929,44 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
+    /// A recorded GitHub Copilot SDK chat's transcript, read back from the host that ran it — the SDK is gone, so this
+    /// is all that restores one: read-only, offering an ACP chat instead. Request / reply like <c>process:transcript</c>
+    /// (<c>copilot:transcript:result</c> / <c>:error</c>). Never deletes: a transcript is core data.
+    /// </summary>
+    private async Task HandleCopilotTranscriptAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "copilot:transcript", ids);
+
+        if (ids.SessionId is not { Length: > 0 } sessionId)
+        {
+            scope.Error("Missing required 'sessionId' parameter");
+            return;
+        }
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "copilot.transcript",
+            new Dictionary<string, object?> { ["sessionId"] = sessionId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "copilot.transcript failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("copilot.transcript"));
+            return;
+        }
+
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
     /// The last screen lines of the named processes (one session manager), for docked cards. A request /
     /// reply pair like <c>process:transcript</c>. An older daemon has no <c>process.preview</c>: that
     /// surfaces as an error the card treats as "no preview", never as a failure of the terminal.
@@ -1000,8 +1065,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.settleOutcome",
-            new Dictionary<string, object?> { ["processId"] = processId }, scope);
+        // `at`: which outcome the user read. The daemon settles that one only; a turn that ended since stays in every Inbox.
+        var args = new Dictionary<string, object?> { ["processId"] = processId };
+        if (payload.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Number && at.TryGetInt64(out var atMs)) args["at"] = atMs;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.settleOutcome", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -1014,7 +1081,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <summary>
     /// "New terminal here": <c>process:spawnInProject {project, sessionManagerId?}</c> → <c>process.spawnInProject</c> on
     /// the host the request is routed to. Only a project KEY is relayed — the daemon decides the folder (its own record
-    /// of the project) and the program (the user's shell), so no client names a path or a command here. The web host
+    /// of the project) and the program (the user's shell, or one of the host's Windows shells by name), so no client names
+    /// a path or a command here. The web host
     /// allows it only for a device with the Full terminal scope (DeviceGate; W3-contract.md §3.6).
     /// </summary>
     private async Task HandleSpawnInProjectAsync(JsonElement payload)
@@ -1030,7 +1098,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.spawnInProject",
-            new Dictionary<string, object?> { ["project"] = project }, scope);
+            JsonPayload.String(payload, "shell") is { Length: > 0 and <= 32 } shell
+                ? new Dictionary<string, object?> { ["project"] = project, ["shell"] = shell }
+                : new Dictionary<string, object?> { ["project"] = project }, scope);
         if (reply.Answered) return;
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
@@ -1049,6 +1119,25 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         });
     }
 
+    /// <summary>
+    /// <c>shell:list {sessionManagerId}</c> → <c>shell.list</c> on that host: the Windows shells it can open, or why not
+    /// (docs/features/windows-shells.md). Answered <c>shell:list:result</c> with the daemon's reply as it stands.
+    /// </summary>
+    private async Task HandleShellListAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "shell:list", ids);
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "shell.list", new Dictionary<string, object?>(), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            // -32601: a session server from before it had Windows shells.
+            scope.Error(reply.Refusal?.Message ?? "shell.list failed", reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
     private const int MaxProjectKeyChars = 2048;
 
     /// <summary>The most terminals one look names (the daemon holds the real bound, <c>InboxFollow</c>).</summary>
@@ -1059,6 +1148,32 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// relayed as the window to that host's daemon (<c>process.look</c>), which times the dwell and decides
     /// what the look reads (<c>InboxRule</c>). The page decides nothing; an empty list ends the look.
     /// </summary>
+    /// <summary>
+    /// <c>process:place {processId}</c> → <c>process.place</c> on the named host: a pipes chat's place read now (cwd,
+    /// repository, branch, git summary). Answered <c>process:place:result {processId, place}</c>.
+    /// </summary>
+    private async Task HandlePlaceAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:place", ids);
+        if (ProcessIdOf(payload) is not { } processId)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.place",
+            new Dictionary<string, object?> { ["processId"] = processId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "process.place failed",
+                reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
     private async Task HandleLookAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
@@ -1104,7 +1219,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var scope = ReplyScope.ForMethod(_sender, "process:listActivity", ids);
         var args = new Dictionary<string, object?>();
         if (payload.TryGetProperty("needsInput", out var n) && n.ValueKind == JsonValueKind.True) args["needsInput"] = true;
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.listActivity", args, scope);
+        if (await _pipeline.AcquireAsync(sessionManagerId, scope) is not { } bridge) return;
+        var reply = await _pipeline.CallAsync(bridge, "process.listActivity", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
@@ -1121,6 +1237,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                     if (row.TryGetProperty(field, out var v) && v.ValueKind != JsonValueKind.Null) shown[field] = v.Clone();
                 rows.Add(shown);
             }
+        await FillMailAsync(rows, bridge);
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["processes"] = rows,
@@ -1128,12 +1245,98 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         });
     }
 
+    /// <summary>
+    /// A daemon from before <c>mail</c> on its activity rows still counts unread mail in <c>msg.directory</c>: its rows
+    /// are filled from there, so a page that loads shows the same true count from either. Costs nothing on a daemon that
+    /// says it, and a daemon with neither simply shows no count.
+    /// </summary>
+    private static async Task FillMailAsync(List<Dictionary<string, object?>> rows, ISessionBridge bridge)
+    {
+        if (rows.Count == 0 || rows.Any(r => r.ContainsKey("mail"))) return;
+        JsonElement list;
+        try
+        {
+            var reply = await bridge.SendRequestAsync("msg.directory", new Dictionary<string, object?>());
+            if (reply.IsError || reply.Result is not { ValueKind: JsonValueKind.Object } result
+                || !result.TryGetProperty("processes", out list) || list.ValueKind != JsonValueKind.Array) return;
+        }
+        catch (Exception ex)
+        {
+            // The listing itself was answered: it goes out without the count rather than not at all.
+            DiagnosticLog.Log($"[ProcessHandler] msg.directory for unread mail: {ex.GetType().Name}");
+            return;
+        }
+        var unread = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in list.EnumerateArray())
+            if (row.ValueKind == JsonValueKind.Object && ProcessIdOf(row) is { } id
+                && row.TryGetProperty("unread", out var n) && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var count))
+                unread[id] = count;
+        foreach (var row in rows)
+            if (row.TryGetValue("processId", out var v) && v is JsonElement { ValueKind: JsonValueKind.String } e
+                && unread.TryGetValue(e.GetString()!, out var count))
+                row["mail"] = new { unread = count };
+    }
+
     private const int MaxActivityRows = 500;
 
-    /// <summary>What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries.</summary>
-    private static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "state", "phase", "startedAt", "lastOutputAt", "evidence", "background",
-         "tags", "readonly", "ended", "badges", "programStatus", "agent", "title", "status", "outcome", "project"];
+    /// <summary>
+    /// What <c>process:listActivity</c> relays of a daemon row: the fields <c>process:activity</c> also carries. The
+    /// name comes with its source and the command line beside it (docs/design/terminal-names.md): a name relayed without
+    /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
+    /// </summary>
+    internal static readonly string[] ActivityRowFields =
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+         "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
+         "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
+         // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
+         "held", "holderClientId",
+         // Gone quiet while working, as the daemon decided it (ActivityQuiet): the window never decides it from lastOutputAt.
+         "quiet"];
+
+    /// <summary>
+    /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,
+    /// for the user to look at — <c>{processId, unread, messages}</c>. Looking never takes one from the agent. A daemon
+    /// from before <c>msg.waiting</c> is asked the same of <c>msg.recv</c> with <c>peek</c>, which takes nothing either.
+    /// </summary>
+    private async Task HandleMessagesAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:messages", ids);
+        if (ProcessIdOf(payload) is not { Length: <= 128 } processId)
+        {
+            scope.Error("Missing 'processId'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "msg.waiting",
+            Window.Into(new Dictionary<string, object?> { ["processId"] = processId }), scope);
+        if (reply.Answered) return;
+        var older = reply.Refusal?.Code == -32601;
+        if (older)
+        {
+            reply = await _pipeline.SendAsync(sessionManagerId, "msg.recv",
+                Window.Into(new Dictionary<string, object?> { ["as"] = processId, ["peek"] = true, ["max"] = 100 }), scope);
+            if (reply.Answered) return;
+            // It lets only the desktop window look this way, so a phone cannot: say why, not its refusal.
+            if (reply.IsRefused)
+            {
+                scope.Error("This host runs an older BeagleTerm, which cannot show its messages here", "unsupported");
+                return;
+            }
+        }
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The messages could not be read");
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            // A peek leaves every message in the mailbox, so what "remains" is what is unread.
+            ["unread"] = result.TryGetProperty(older ? "remaining" : "unread", out var n) ? n.Clone() : null,
+            ["messages"] = result.TryGetProperty("messages", out var m) ? m.Clone() : null,
+        });
+    }
 
     /// <summary>Longest badge key relayed; the daemon holds the real rule (<c>ProcessBadges</c>).</summary>
     private const int MaxBadgeKeyChars = 64;
@@ -1178,6 +1381,105 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["processId"] = processId, ["key"] = key, ["delivered"] = true,
         });
+    }
+
+    /// <summary>Allowlisted <c>process:queue:error</c> text for a queue op the host did not answer.</summary>
+    internal const string QueueFailedError = "The queue could not be changed.";
+
+    /// <summary>The longest prompt relayed; the daemon holds the real bound (<c>ChatQueueService.MaxTextChars</c>).</summary>
+    private const int MaxQueueTextChars = 100_000;
+
+    /// <summary>
+    /// One op on a <c>/claude</c> chat's prompt queue — the window passes the fact (<c>op</c>, <c>text</c>, <c>itemId</c>),
+    /// the daemon decides what is sent and when (design §6.1). Answered <c>process:queue:result</c> with the queue, or
+    /// <c>process:queue:error</c>; later changes arrive as <c>process:queue</c> notifications.
+    /// </summary>
+    private async Task HandleQueueAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:queue", ids);
+        var processId = ProcessIdOf(payload);
+        var op = JsonPayload.String(payload, "op") is { Length: > 0 and <= 32 } o ? o : null;
+        if (processId is null || op is null)
+        {
+            scope.Error("process:queue needs a processId and an op", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["processId"] = processId, ["op"] = op };
+        if (JsonPayload.String(payload, "text") is { } text)
+        {
+            if (text.Length > MaxQueueTextChars)
+            {
+                scope.Error($"A queued prompt is limited to {MaxQueueTextChars} characters.", "bad-request");
+                return;
+            }
+            args["text"] = text;
+        }
+        if (JsonPayload.String(payload, "itemId") is { Length: > 0 and <= 64 } itemId) args["itemId"] = itemId;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.queue", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // The daemon's refusal is composed for the user (ChatQueueRefusedException, allowlisted there); a host
+            // that predates the queue does not know the method.
+            scope.Error(reply.Refusal!.Code == -32601 ? "This host does not keep a prompt queue yet"
+                : reply.Refusal.Message ?? QueueFailedError);
+            return;
+        }
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
+        if (reply.TryGetResult(out var result) && result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("queue", out var queue))
+            fields["queue"] = queue.Clone();
+        scope.Result(fields);
+    }
+
+    /// <summary>Allowlisted <c>process:handover:error</c> text for a handover the host did not answer.</summary>
+    internal const string HandoverFailedError = "The chat could not be handed over.";
+
+    /// <summary>
+    /// A <c>/claude</c> chat to a terminal and back (design §4.5, D8): the window passes the intent (<c>to</c>, and
+    /// <c>confirmStop</c> once the user confirmed stopping a running turn); the daemon runs the whole sequence and decides
+    /// what may happen. Answered <c>process:handover:result</c> with the handover (and, coming back, the new chat's
+    /// process), or <c>process:handover:error</c> carrying the daemon's reason as <c>code</c>.
+    /// </summary>
+    private async Task HandleHandoverAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:handover", ids);
+        var processId = ProcessIdOf(payload);
+        var to = JsonPayload.String(payload, "to") is "terminal" or "chat" ? JsonPayload.String(payload, "to") : null;
+        if (processId is null || to is null)
+        {
+            scope.Error("process:handover needs a processId and to: terminal or chat", "bad-request");
+            return;
+        }
+        var args = new Dictionary<string, object?> { ["processId"] = processId, ["to"] = to };
+        if (payload.TryGetProperty("confirmStop", out var confirm) && confirm.ValueKind == JsonValueKind.True) args["confirmStop"] = true;
+        if (IntOf(payload, "cols") is { } cols) args["cols"] = cols;
+        if (IntOf(payload, "rows") is { } rows) args["rows"] = rows;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.handover", args, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            // The daemon's refusals are composed for the user (ProcessRpcHandler.ClaudeTerminal); its reason is what the
+            // window acts on (a running turn asks to confirm the Stop). A host that predates D8 does not know the method.
+            scope.Error(reply.Refusal!.Code == -32601 ? "This host cannot hand a chat over to a terminal yet"
+                : reply.Refusal.Message ?? HandoverFailedError, BridgeRefusals.DataString(reply.Refusal, "reason"));
+            return;
+        }
+        if (!reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(BridgeRefusals.NoResult("process.handover"));
+            return;
+        }
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId, ["sessionManagerId"] = sessionManagerId };
+        foreach (var name in new[] { "handover", "chatProcessId", "sessionId", "cwd" })
+            if (result.TryGetProperty(name, out var value)) fields[name] = value.Clone();
+        scope.Result(fields);
     }
 
     private static Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)

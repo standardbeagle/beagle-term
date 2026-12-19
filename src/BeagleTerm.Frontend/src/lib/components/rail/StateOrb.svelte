@@ -3,20 +3,30 @@
    * The rail's state shapes (spec v11 §7.5). Told apart by SHAPE first, colour second, so the
    * greyscale strip in the mockup reads the same as the colour one.
    *
-   *   needs    filled disc with "!"        working  270° arc over a faint track
+   *   needs    filled disc with "!"        working  270° arc turning over a faint track while output
+   *                                            flows; a solid ring of the same colour once it stops
    *   stalled  dashed ring + dot           off      ring + slash
    *   unv      ring + "?"                  fail     filled rounded square with "×"
    *   exit     hollow rounded square       done     check
    *   running  ring + breathing dot (alive, but the daemon cannot say it is busy: a dev server, htop)
    *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
+   *   idle     a small closed faint ring (an agent at its prompt: nothing owed either way)
+   *   shell    the `›_` prompt glyph (a shell at its prompt)
+   *   pending  a 4 px dot (nothing reported yet)
    */
-  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen';
+  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen'
+    | 'idle' | 'shell' | 'pending';
 </script>
 
 <script lang="ts">
   interface Props {
     state: OrbState;
-    /** Output is flowing: the working arc turns. Steady work keeps it still. */
+    /**
+     * Output is flowing: the working arc turns. When it stops the mark becomes a solid ring in the
+     * working colour — never a still partial arc, which read as a spinner frozen mid-turn (and the
+     * removed animation used to snap the arc back to its start angle). No arc, no animation: a
+     * working orb that is not flowing costs nothing between frames.
+     */
     flow?: boolean;
     /** The needs halo. A tree leaf only (§7.5): static on tiles and Inbox cards. */
     halo?: boolean;
@@ -34,7 +44,7 @@
 -->
 <svg
   class="orb"
-  class:flow
+  class:flow={flow && state === 'working'}
   class:halo
   data-s={state}
   width={size}
@@ -47,7 +57,7 @@
     <circle cx="6" cy="6" r="5.75" fill="currentColor" />
     <rect class="on-fill" x="5.15" y="2.4" width="1.7" height="4.6" rx=".85" />
     <circle class="on-fill" cx="6" cy="9.05" r="1" />
-  {:else if state === 'working'}
+  {:else if state === 'working' && flow}
     <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".28" />
     <g class="spin">
       <circle
@@ -55,6 +65,10 @@
         stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
       />
     </g>
+    <!-- Reduced motion: the arc stops turning and gains a centre dot, so working and idle still differ by shape. -->
+    <circle class="still-dot" cx="6" cy="6" r="1.5" fill="currentColor" />
+  {:else if state === 'working'}
+    <circle class="solid" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9" />
   {:else if state === 'running'}
     <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55" />
     <circle class="breathe" cx="6" cy="6" r="2" fill="currentColor" />
@@ -73,6 +87,13 @@
     <path class="on-stroke" d="M3.9 3.9l4.2 4.2M8.1 3.9 3.9 8.1" fill="none" stroke-width="1.7" stroke-linecap="round" />
   {:else if state === 'exit'}
     <rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+  {:else if state === 'idle'}
+    <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1" />
+  {:else if state === 'shell'}
+    <path d="M1.8 3.6 4.6 6 1.8 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M6 9.2h4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+  {:else if state === 'pending'}
+    <circle cx="6" cy="6" r="2" fill="currentColor" />
   {:else if state === 'done'}
     <path d="M2.25 6.5 4.9 9.1 9.9 3.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
   {:else}
@@ -90,13 +111,19 @@
   .orb[data-s='working'],
   .orb[data-s='running'] { color: var(--st-working); }
   .orb[data-s='stalled'] { color: var(--st-stalled); }
-  .orb[data-s='off'],
+  /* Disconnected is its own muted red-grey; an ended terminal with no verdict, and "can't verify", are muted. */
+  .orb[data-s='off'] { color: var(--state-off); }
   .orb[data-s='exit'],
   .orb[data-s='unv'] { color: var(--st-off); }
   .orb[data-s='fail'] { color: var(--st-error); }
   .orb[data-s='done'] { color: var(--st-done); }
-  .orb[data-s='unseen'] { color: var(--accent); }
+  /* Green is done and nothing else: an unseen mark is information, not success. */
+  .orb[data-s='unseen'] { color: var(--intent-info); }
+  .orb[data-s='idle'],
+  .orb[data-s='shell'],
+  .orb[data-s='pending'] { color: var(--fg-faint, var(--text-subtle)); }
 
+  .still-dot { display: none; }
   .on-fill { fill: var(--on-attention); }
   .on-stroke { stroke: var(--on-attention); }
 
@@ -115,14 +142,18 @@
     transform-origin: center;
   }
 
-  /* Running breathes whether or not output flows: it is the "still alive" mark, not a busy one. */
+  /* Running breathes whether or not output flows: it is the "still alive" mark, not a busy one. It breathes a few
+     times when it appears and then rests at its full size: an SVG transform is repainted, not composited, and a
+     rail of long-running terminals breathing forever kept the window drawing at idle. */
   .orb[data-s='running'] .breathe {
-    animation: orb-breathe 2.4s ease-in-out infinite;
+    animation: orb-breathe 2.4s ease-in-out 3;
   }
 
+  /* Needs-you pulses long enough to be seen, then holds a still halo (a box-shadow repaints every frame). */
   .orb.halo {
     border-radius: 50%;
-    animation: orb-halo 1.8s ease-in-out infinite;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent);
+    animation: orb-halo 1.8s ease-in-out 5;
   }
 
   @keyframes orb-spin {
@@ -143,6 +174,8 @@
   @media (prefers-reduced-motion: reduce) {
     .orb.flow .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
+    /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
+    .orb.flow .still-dot { display: inline; }
   }
 
   :global(:root[data-dormant]) .orb.flow .spin,

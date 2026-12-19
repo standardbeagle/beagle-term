@@ -36,6 +36,76 @@ internal static class ShellAgentResume
         return ClaudeResumeArgv.Build(argv, sessionId, keepPrint: false) is { } resume ? (resume, null) : (null, "not-resumable");
     }
 
+    /// <summary>
+    /// The resume command for the agy (Google Antigravity CLI) running under <paramref name="rootPid"/>, or null and the
+    /// reason: its own flags with <c>--continue</c> — agy continues the newest conversation OF ITS DIRECTORY, which is the
+    /// directory the restarted shell comes back in. agy reports no conversation id to BeagleTerm (it runs none of the
+    /// plugin's hooks), so the directory is what names it, as for <c>claude --continue</c>. A one-shot
+    /// (<c>-p</c>/<c>--print</c>/<c>--prompt</c>) has nothing to continue. Pure over its inputs.
+    /// </summary>
+    internal static (IReadOnlyList<string>? Argv, string? Why) FindAgy(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
+    {
+        if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
+        if (FindAgent(rootPid, table, "agy") is not { } agy) return (null, "no-agy-process");
+        return AgyResumeArgv(agy.Args) is { } argv ? (argv, null) : (null, "not-resumable");
+    }
+
+    /// <summary>
+    /// <c>agy &lt;flags&gt; --continue</c> from agy's arguments: what named a conversation (<c>-c</c>, <c>--continue</c>,
+    /// <c>-r</c>/<c>--resume</c>/<c>--conversation</c> and its value) and an initial prompt (<c>-i</c>/
+    /// <c>--prompt-interactive</c> and its value — typed again it would be asked again) are dropped, the rest kept in
+    /// order. Null for a one-shot. agy's flags are Go flags: <c>-x</c> and <c>--x</c> are the same, and a value may be
+    /// joined with <c>=</c>.
+    /// </summary>
+    internal static List<string>? AgyResumeArgv(IReadOnlyList<string> args)
+    {
+        var kept = new List<string> { "agy" };
+        for (var i = 0; i < args.Count; i++)
+        {
+            var a = args[i];
+            if (a == "--") { kept.AddRange(args.Skip(i)); break; }
+            var name = a.StartsWith("--", StringComparison.Ordinal) ? a[2..] : a.StartsWith('-') ? a[1..] : null;
+            var bare = name?.Split('=', 2)[0];
+            var joined = name?.Contains('=') == true;
+            switch (bare)
+            {
+                case "p" or "print" or "prompt":
+                    return null;
+                case "c" or "continue":
+                    continue;
+                case "r" or "resume" or "conversation" or "i" or "prompt-interactive":
+                    if (!joined) i++;
+                    continue;
+            }
+            kept.Add(a);
+        }
+        kept.Add("--continue");
+        return kept;
+    }
+
+    /// <summary>The pid of the nearest <paramref name="agent"/> under the shell, or null: whose directory its conversation is filed under.</summary>
+    internal static int? AgentPid(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent) =>
+        rootPid > 0 && table.Count > 0 ? FindAgent(rootPid, table, agent)?.Pid : null;
+
+    /// <summary>The nearest process of <paramref name="agent"/> under the shell, breadth first.</summary>
+    private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent)
+    {
+        var byParent = table.ToLookup(p => p.ParentPid);
+        var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>();
+        foreach (var p in table) byPid[p.Pid] = p;
+        var seen = new HashSet<int> { rootPid };
+        var queue = new Queue<int>();
+        queue.Enqueue(rootPid);
+        while (queue.Count > 0 && seen.Count < 4096)
+        {
+            var pid = queue.Dequeue();
+            if (pid != rootPid && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == agent) return info;
+            foreach (var child in byParent[pid])
+                if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
+        }
+        return null;
+    }
+
     /// <summary>The nearest Claude under the shell, breadth first (as <see cref="AgentProcessDetector.Find"/> walks).</summary>
     private static AgentProcessDetector.ProcInfo? FindClaude(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
     {

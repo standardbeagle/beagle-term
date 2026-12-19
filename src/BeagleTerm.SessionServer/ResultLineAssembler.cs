@@ -45,6 +45,22 @@ internal sealed class ResultLineAssembler
     internal int TailBytes => _tail.WrittenCount;
 
     /// <summary>
+    /// The partial line it holds and whether it is skipping the rest of one, for a live upgrade: the adopter reads
+    /// the next byte of the same stream, so a line cut by the handover is judged whole there, once.
+    /// </summary>
+    internal (byte[] Tail, bool Discarding) ExportForHandover() => (_tail.WrittenSpan.ToArray(), _discarding);
+
+    /// <summary>An assembler that carries on from <see cref="ExportForHandover"/>.</summary>
+    internal static ResultLineAssembler FromHandover(byte[] tail, bool discarding, int maxLineBytes = DefaultMaxLineBytes)
+    {
+        var assembler = new ResultLineAssembler(maxLineBytes);
+        if (tail.Length > maxLineBytes) { assembler._discarding = true; return assembler; }
+        assembler._tail.Write(tail);
+        assembler._discarding = discarding;
+        return assembler;
+    }
+
+    /// <summary>
     /// Feeds one chunk. <paramref name="onResult"/> is called with the outcome for each complete
     /// result line (<c>done</c>, <c>failed</c>, or null when the line says neither), and
     /// <paramref name="onOverflow"/> once for each line too long to judge.

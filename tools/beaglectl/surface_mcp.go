@@ -51,7 +51,9 @@ func surfaceParams(a map[string]any, params map[string]any) error {
 
 func surfaceCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
 	return s.withClient(a, func(c *Client) (string, error) {
-		r, err := c.Call(method, params)
+		f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+		defer f.Close()
+		r, err := f.Call(method, params)
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
@@ -93,7 +95,8 @@ func postedSurfaceMCPTools() []mcpTool {
 	return []mcpTool{
 		{
 			Name: "surface_post",
-			Description: "Show something richer than text beside your terminal or chat: a plan or summary (markdown), a " +
+			Description: "Show something richer than text beside your terminal or chat - use it instead of printing a markdown table, " +
+				"test results, a report or a dashboard: a plan or summary (markdown), a " +
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
 				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
 				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
@@ -123,7 +126,8 @@ func postedSurfaceMCPTools() []mcpTool {
 		{
 			Name: "surface_update",
 			Description: "Change part of a surface you posted: data, title, actions, placement, or state (fresh | stale). " +
-				"Only the fields you pass change. A frame receives new data through window.beagle.onData.",
+				"Only the fields you pass change. A frame receives new data through window.beagle.onData. Use it for progress " +
+				"over time (rows as tests finish, a chart as runs land) instead of printing a new copy each time.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        str("The surface's id."),
 				"title":     str("New title."),
@@ -169,7 +173,7 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "note_pin",
 			Description: "Pin a short markdown note to the top of your terminal or chat — a progress summary that stays " +
 				"visible while the transcript scrolls. Calling it again with the same id replaces the note. It stays " +
-				"(read-only) after you exit until the user dismisses it.",
+				"(read-only) after you exit until the user dismisses it. Use it instead of repeating \"step 3/5 done\" in your output.",
 			InputSchema: schema(map[string]map[string]any{
 				"markdown": str("The note. Keep it to a few lines."),
 				"title":    str("Optional heading."),
@@ -223,8 +227,9 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "surface_ask",
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
-				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan to approve, a question with " +
-				"choices (one action each), or a form to fill (kind form; the values come back by field name). " +
+				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan or document to approve, or a form " +
+				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
+				"question.options; several decisions are interview_ask, one card each. " +
 				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":           str("Your stable id for this question."),
@@ -262,7 +267,9 @@ func postedSurfaceMCPTools() []mcpTool {
 					wait = 600
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					r, err := askSurface(c, self, id, params, wait)
+					f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+					defer f.Close()
+					r, err := askSurface(f, self, id, params, wait)
 					if err != nil {
 						return "", err
 					}

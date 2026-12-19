@@ -26,17 +26,25 @@
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { openDesktop, openNode } from '$lib/utils/rail-open';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { keybindingsStore, type RailAction } from '$lib/stores/keybindings.svelte';
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
-  import { hostTitleOf } from '$lib/utils/host-name';
+  import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
+  import { desktopHomeHostKey } from '$lib/stores/desktop-home';
+  import { terminalPlace } from '$lib/stores/process-identity';
+  import { copyText } from '$lib/utils/terminal-copy';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import PlaceCard from '../PlaceCard.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
-  import type { Desktop } from '$lib/types/desktop';
+  import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
+  import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
+  import { connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
   import {
@@ -53,7 +61,9 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { desktopBadges } from '$lib/terminal/activity-badges';
   import { clearActionFor } from '$lib/stores/process-clear';
+  import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
+  import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
 
   interface Props {
     collapsed: boolean;
@@ -257,6 +267,7 @@
   function hostAct(desktopId: string, hostKey: string, act: HostActName) {
     performHostAct(act, hostKey, {
       desktopId,
+      confirm: (message) => confirm(message),
       diagnose: (uri) => onDiagnose?.(uri),
       newDesktop: (uri) => hostDesktopsStore.createOn(uri)
     });
@@ -299,6 +310,25 @@
   let renamingKey = $state<string | null>(null);
 
   /**
+   * The place card opened from a row's menu (`Location…`, Decision 2): the same card as the tile's `⋯ → Location…`,
+   * anchored at the row. Its facts are read live, so the card follows the terminal while it is open.
+   */
+  let placeCardFor = $state<{ desktopId: string; processId: string; rowKey: string } | null>(null);
+  const placeCard = $derived.by(() => {
+    if (!placeCardFor) return null;
+    const proc = desktopStore.desktops.find((d) => d.id === placeCardFor!.desktopId)?.processes.find((p) => p.id === placeCardFor!.processId);
+    const anchor = rowEl(placeCardFor.rowKey);
+    if (!proc || !anchor) return null;
+    return { proc, anchor, place: terminalPlace(proc), hostLine: hostLabelOf(processConnectionKey(proc)) };
+  });
+
+  async function copyPlacePath(path: string | null) {
+    if (!path) return;
+    const ok = await copyText(path);
+    notificationStore.showToast(ok ? 'Copied path' : 'Could not copy the path', ok ? path : '', ok ? 'info' : 'warning');
+  }
+
+  /**
    * The desktop process a child row presents: a process row's own, or the agent process a chat
    * row is the view of. A chat that is not a desktop process (an overlay chat) and a terminal
    * block inside a shell present none, and get no process menu.
@@ -312,49 +342,58 @@
     return node.kind === 'agent' && proc.type !== 'agent' ? undefined : id;
   }
 
+  /** Middle-click on a row: the same Close its menu offers (process-close.ts — asks before ending running work). */
   function closeProcess(desktopId: string, processId: string) {
-    desktopStore.killProcess(desktopId, processId);
+    closeActFor(desktopId, processId)?.run();
   }
 
   function processMenuItems(desktopId: string, node: RailNode, processId: string): ContextMenuItem[] {
     const proc = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc) return [];
-    const docked = dockStore.isDocked(desktopId, processId);
-    const smState = sessionManagerStore.getStateForProcess(proc);
+    const facts = processMenuFacts(desktopId, processId);
+    if (!proc || !facts) return [];
+    const docked = facts.docked;
     const clear = clearActionFor(desktopId, processId);
     return buildProcessMenu(
-      {
-        type: proc.type,
-        docked,
-        remote: sessionManagerStore.isRemoteProcess(proc),
-        disconnected: smState === 'disconnected' || smState === 'failed',
-        connecting: proc.connectionStatus === 'Connecting...',
-        ...(clear ? { clear: { label: clear.label, removesProcess: clear.removesProcess } } : {})
-      },
+      facts,
       {
         rename: () => { renamingKey = node.key; },
+        location: () => { placeCardFor = { desktopId, processId, rowKey: node.key }; },
         toggleDock: () => {
           // A docked terminal goes back into the main panel when it can (inline-pty-dock.ts).
           if (docked && desktopStore.canMergeTerminal(desktopId, processId)) {
             const outcome = desktopStore.mergeTerminal(desktopId, processId);
             if (outcome.ok) { openNode({ to: 'process', desktopId, processId: outcome.processId }); return; }
           }
-          dockStore.toggle(desktopId, processId);
+          if (!docked) { desktopStore.dockProcess(desktopId, processId); return; }
+          dockStore.undock(desktopId, processId);
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
-          if (docked) openNode({ to: 'process', desktopId, processId });
+          openNode({ to: 'process', desktopId, processId });
         },
         detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
         clear: () => clear?.run(),
-        close: () => closeProcess(desktopId, processId)
+        close: () => { endProcess(desktopId, processId); }
       }
     );
   }
 
+  /** The keyboard's way to a row's unread messages (its mark is the pointer's): the first line of its menu. */
+  function mailItems(node: RailNode): ContextMenuItem[] {
+    const id = 'activityId' in node ? node.activityId : null;
+    return id ? messagesMenuItem([id], node.title, () => rowEl(node.key)) : [];
+  }
+
+  /** A desktop's terminals that have no row of their own on screen: folded away, or past "+ n more". */
+  function mailIdsOf(desktop: Desktop): string[] {
+    const shown = new Set((children.get(desktop.id)?.shown ?? []).map((n) => ('activityId' in n ? n.activityId : null)));
+    return desktop.processes.flatMap(terminalIdsOf).filter((id) => !shown.has(id));
+  }
+
   function openProcessMenu(desktopId: string, node: RailNode, at?: { x: number; y: number }) {
     const processId = processOf(desktopId, node);
-    if (!processId) return;
+    const items = [...mailItems(node), ...(processId ? processMenuItems(desktopId, node, processId) : [])];
+    if (items.length === 0) return;
     const r = rowEl(node.key)?.getBoundingClientRect();
-    onMenu?.(at?.x ?? (r?.left ?? 0) + 24, at?.y ?? r?.bottom ?? 0, processMenuItems(desktopId, node, processId));
+    onMenu?.(at?.x ?? (r?.left ?? 0) + 24, at?.y ?? r?.bottom ?? 0, items);
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
@@ -467,9 +506,30 @@
 
   // --- Desktop row facts (unchanged from the card list) -------------------------------------------
 
-  /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
-  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string } {
-    for (const proc of desktop.processes) {
+  const badgesOf = (processes: readonly DesktopProcess[]) =>
+    desktopBadges(processes, (id) => processActivity.telemetryCell(id)?.badges);
+
+  /** The badge's tooltip, with what is wrong when its host failed ("WSL isn't responding — …"). */
+  function withFailure(title: string, key: string | undefined): string {
+    const cs = key ? connectionStore.getConnectionState(key) : undefined;
+    return cs?.state === 'failed' ? `${title} · ${formatFailureReason(cs)}` : title;
+  }
+
+  /**
+   * Where a desktop runs, said once at the end of its meta line (Decision 3): its HOME machine — the daemon's stored
+   * fact, the host of its first terminal (`desktopHomeHostKey`). On a remote home the tag is the host's
+   * `connection-badge` (its dot says the connection's state). A desktop at home on this computer that also runs
+   * something remote keeps the tag of that remote host, as before: the tag is what says a remote connection is up.
+   * Otherwise this computer is named in plain text, never as a connection badge (a local desktop has none).
+   */
+  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; home?: { label: string; title: string }; color?: string; key?: string } {
+    const homeKey = desktopHomeHostKey(desktop);
+    const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
+    const remoteHome = !!homeKey && !isThisComputer(homeKey);
+    const procs = remoteHome
+      ? [...desktop.processes].sort((a, b) => Number(processConnectionKey(b) === homeKey) - Number(processConnectionKey(a) === homeKey))
+      : desktop.processes;
+    for (const proc of procs) {
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
@@ -480,12 +540,19 @@
       const profile = proc.connectionProfileId
         ? sessionStore.profiles.find((p) => p.id === proc.connectionProfileId)
         : undefined;
+      // The tag says the host only when the row does not already: a desktop named after its host, this computer, or a
+      // host known only by its system name (no alias) shows its status dot, the name in the tooltip.
+      const quiet = !!key && (isThisComputer(key) || same(label) || same(hostComputerOf(key, sm?.hostLabel))
+        || (!!parseSshKey(key) && labelIsSystemName(key, sm?.hostLabel)));
       return {
-        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color },
-        color: profile?.color
+        host: { label: label || kind, title: label ? `${kind} ${tip}` : kind, color: profile?.color, quiet },
+        color: profile?.color,
+        key
       };
     }
-    return {};
+    if (!homeKey) return {};
+    const label = hostLabelOf(homeKey);
+    return same(label) ? {} : { home: { label, title: hostTitleOf(homeKey) } };
   }
 
   // --- Dragging: desktops reorder, processes move to another desktop ---------------------------
@@ -512,7 +579,7 @@
     | { kind: 'process'; key: string; desktopId: string; processId: string; dy: number; target: string | null };
 
   /** A press on these is the control's own, never a drag (the row buttons are spans, §5.3). */
-  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts, .activity-badge.pressable`;
+  const ROW_DRAG_IGNORE = `${DRAG_INTERACTIVE}, .chev, .acts, .activity-badge.pressable, .count-mark`;
 
   let drag = $state<DragState | null>(null);
   /** The row that was just dropped: it animates home instead of jumping. */
@@ -622,16 +689,17 @@
         const d = drag;
         if (d?.kind !== 'process') return;
         processDrag.move(ev.clientX, ev.clientY);
-        const target = processDrag.current?.overDock ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
+        const target = processDrag.current?.overDock || processDrag.current?.pane ? null : desktopAt(ev.clientX, ev.clientY, desktopId);
         drag = { ...d, dy: ev.clientY - startY, target };
       },
       onEnd: (commit) => {
         endDrag = null;
         const d = drag;
         drag = null;
-        if (processDrag.end(commit)) {
+        const dropped = processDrag.end(commit);
+        if (dropped) {
           settle(node.key);
-          railStore.say(`Docked ${node.title}.`);
+          railStore.say(dropped === 'dock' ? `Docked ${node.title}.` : `Placed ${node.title}.`);
           return;
         }
         const target = commit && d?.kind === 'process' ? d.target : null;
@@ -647,6 +715,10 @@
     });
     if (cancel) endDrag = cancel;
   }
+
+  // A pane's header dragged over the rail: another desktop's row takes it (process-drag.svelte.ts
+  // moves it there, as this tree's own row drag does).
+  $effect(() => processDrag.registerDesktops({ desktopAt }));
 
   $effect(() => () => {
     endDrag?.();
@@ -706,7 +778,11 @@
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
       connectionIndicator={connection}
-      host={hasRemote && connInfo.host ? { ...connInfo.host, state: connection } : undefined}
+      host={hasRemote && connInfo.host
+        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        : undefined}
+      home={hasRemote ? undefined : connInfo.home}
+      localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
       profileColor={connInfo.color}
       gitBranch={isActive ? fgEnv?.gitBranch : undefined}
       cwd={isActive
@@ -719,7 +795,8 @@
       renameRequested={renamingDesktopId === desktop.id}
       tabStop={tabStop === desktopRowKey(desktop.id)}
       aggregate={graph.aggregateOf(desktop.id)}
-      badges={desktopBadges(desktop.processes, (id) => processActivity.telemetryCell(id)?.badges)}
+      badges={desktop.processes.length === 1 && !kids ? badgesOf(desktop.processes) : []}
+      mailIds={mailIdsOf(desktop)}
       expanded={!!kids}
       {groupId}
       posinset={idx + 1}
@@ -731,7 +808,7 @@
       onRenameHandled={() => onRenameRequest(null)}
       onContextMenu={(e) => onDesktopMenu(e, desktop.id)}
       dragging={lifted}
-      dropTarget={drag?.kind === 'process' && drag.target === desktop.id}
+      dropTarget={(drag?.kind === 'process' && drag.target === desktop.id) || processDrag.current?.desktop === desktop.id}
       onPressDrag={(e) => pressDesktop(e, desktop.id)}
     />
     {#if kids}
@@ -762,11 +839,12 @@
             processId={pid}
             processType={proc?.type}
             process={proc}
+            badges={proc ? badgesOf([proc]) : []}
             chat={proc?.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
             executing={!!proc && desktopStore.isProcessExecuting(proc.id)}
             desktopName={desktop.name}
             foreground={!!pid && desktop.foregroundProcessId === pid}
-            onContextMenu={pid ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
+            onContextMenu={pid || mailItems(node).length ? (e) => openProcessMenu(desktop.id, node, { x: e.clientX, y: e.clientY }) : undefined}
             onClose={pid ? () => closeProcess(desktop.id, pid) : undefined}
             renaming={!!pid && renamingKey === node.key}
             onRename={pid ? (name) => renameProcess(desktop.id, pid, name) : undefined}
@@ -774,7 +852,11 @@
             onPressDrag={pid ? (e) => pressProcess(e, desktop.id, node, pid) : undefined}
             dragOffset={drag?.kind === 'process' && drag.key === node.key ? { x: 0, y: drag.dy } : null}
             settling={settlingKey === node.key}
+            actions={pid && proc?.type === 'pty' && proc.state === 'exited' ? endedActions : undefined}
           />
+          {#snippet endedActions()}
+            <EndedTileActions desktopId={desktop.id} processId={pid!} compact />
+          {/snippet}
         {/each}
         {#if kids.hidden > 0}
           <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
@@ -796,6 +878,16 @@
     </div>
   {/each}
 </div>
+
+
+{#if placeCard}
+  <PlaceCard place={placeCard.place} anchor={placeCard.anchor} id="rail-place-card" hostLine={placeCard.hostLine}
+    desktopId={placeCardFor?.desktopId ?? null} ownerProcessId={placeCard.proc.id}
+    onCopy={() => void copyPlacePath(placeCard.place.cwd)}
+    onEnter={() => {}}
+    onLeave={() => {}}
+    onClose={() => { const key = placeCardFor?.rowKey; placeCardFor = null; if (key) rowEl(key)?.focus(); }} />
+{/if}
 
 <style>
   .sidebar-cards {

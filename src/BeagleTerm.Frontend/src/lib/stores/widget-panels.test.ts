@@ -53,9 +53,9 @@ afterEach(() => {
 
 describe('repoLabel', () => {
   it('names a panel by its last path segment, on either separator', () => {
-    expect(repoLabel('/home/andy/api')).toBe('api');
+    expect(repoLabel('/home/jdoe/api')).toBe('api');
     expect(repoLabel('C:\\src\\web')).toBe('web');
-    expect(repoLabel('/home/andy/api/')).toBe('api');
+    expect(repoLabel('/home/jdoe/api/')).toBe('api');
     expect(repoLabel('api')).toBe('api');
   });
 });
@@ -67,7 +67,7 @@ describe('repoLabel', () => {
  */
 describe('panel identity', () => {
   it('refreshes in place when the same repo reports again', () => {
-    const target = { sessionManagerId: 'sm-1', repoPath: '/home/andy/api' };
+    const target = { sessionManagerId: 'sm-1', repoPath: '/home/jdoe/api' };
     const first = widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', target, { Branch: 'main' });
     const again = widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', { ...target }, { Branch: 'dev' });
 
@@ -78,13 +78,13 @@ describe('panel identity', () => {
 
   it('spawns a second panel after a cd, rather than re-pointing the first', () => {
     widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
-      { sessionManagerId: 'sm-1', repoPath: '/home/andy/api' }, { Branch: 'main' });
+      { sessionManagerId: 'sm-1', repoPath: '/home/jdoe/api' }, { Branch: 'main' });
     widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
-      { sessionManagerId: 'sm-1', repoPath: '/home/andy/web' }, { Branch: 'dev' });
+      { sessionManagerId: 'sm-1', repoPath: '/home/jdoe/web' }, { Branch: 'dev' });
 
     const panels = widgetPanelStore.panelsFor(DESKTOP);
     expect(panels).toHaveLength(2);
-    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/andy/api', '/home/andy/web']);
+    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/jdoe/api', '/home/jdoe/web']);
     expect(panels[0].data.Branch).toBe('main');
   });
 

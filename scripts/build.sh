@@ -86,6 +86,14 @@ payload_hash() {
     local dir="$1"
     local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
     if [ ! -f "$server_dll" ]; then
+        # The app publish no longer builds it as a side effect (-p:SkipSessionServer=true, below),
+        # so build the hashing tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
+        # payload or app publish copies from.
+        dotnet build "$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj" \
+            -c "$CONFIGURATION" -p:SkipFrontend=true --nologo -v:q \
+            ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} >&2 || exit 1
+    fi
+    if [ ! -f "$server_dll" ]; then
         echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
         exit 1
     fi
@@ -104,6 +112,41 @@ write_payload_hash() {
         exit 1
     fi
 }
+
+# BEAGLE_VERSION also stamps the .NET assemblies, as publish-windows.ps1's -Version does: the app,
+# the local session server, the web host and both remote session-server payloads report it as their
+# version (the payloads said 1.0.0 in v1.2.0-beta.1: `--version` and every remote daemon's health).
+VERSION_ARGS=()
+if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
+# A fleet runner's booking (FLEET_RUN_CORES, exported by fleet-run): -m:N holds every build and publish
+# below to its MSBuild nodes (scripts/fleet-cores.ps1 does the same for the pwsh paths). Nothing when unset.
+FLEET_MSBUILD_ARGS=()
+if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]]; then
+    FLEET_MSBUILD_ARGS=("-m:$FLEET_RUN_CORES")
+    # And every compiler's own fan-out: lowered to the booking, never raised (see fleet-cores.ps1).
+    if ! [[ "${DOTNET_PROCESSOR_COUNT:-}" =~ ^[1-9][0-9]*$ ]] || [ "$DOTNET_PROCESSOR_COUNT" -gt "$FLEET_RUN_CORES" ]; then
+        export DOTNET_PROCESSOR_COUNT=$FLEET_RUN_CORES
+    fi
+fi
+
+# The date of the commit being built, stamped into every assembly (Directory.Build.props, BuildInfo.CommitDate)
+# for the window's build chip. The commit's date, not the clock's, so a rebuild stays byte-identical and the
+# payload hash redeploys no host; a variable, so the nested payload publishes inherit it.
+if [ -z "${BEAGLE_COMMIT_DATE:-}" ]; then
+    BEAGLE_COMMIT_DATE="$(git -C "$REPO_ROOT" log -1 --format=%cI 2>/dev/null || true)"
+fi
+export BEAGLE_COMMIT_DATE
+
+# BEAGLE_SELF_CONTAINED=1 publishes the app, its local session server and the web host add-on with the
+# .NET runtime (and, for beagle-web, ASP.NET Core) inside the package, so the machine needs no .NET at all.
+# scripts/release-unix.sh sets it for the Linux and macOS archives. Windows (publish-windows.ps1) stays
+# framework-dependent: Velopack installs the runtime there. The remote-host payloads below are unaffected,
+# they always ship both flavors.
+APP_SC_ARGS=()
+if [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ]; then
+    APP_SC_ARGS=("-p:SelfContained=true")
+    echo "Self-contained app: the package carries the .NET runtime"
+fi
 
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
@@ -132,12 +175,20 @@ for rid in "${RIDS[@]}"; do
     # build's files survive and get shipped. That is how six-month-old session servers
     # ended up inside a fresh package.
     rm -rf "$outdir"
+    # SkipSessionServer: this script publishes every session-server payload itself (below). Without
+    # it the app project's PublishSessionServer target runs a nested, UNVERSIONED `dotnet publish
+    # -r linux-x64` of the session server, which rebuilds Core/Services/Capabilities into the very
+    # bin/<cfg>/net10.0/linux-x64/ this linux-x64 publish copies from: the package shipped a 1.0.0.0
+    # BeagleTerm.Core.dll under a deps.json naming 1.2.0.0, and its session server could not start
+    # (v1.2.0-beta.1, caught by verify-package). Other RIDs build into other directories and never
+    # showed it; a version-less dry run (0.0.0) cannot show it either.
     dotnet publish "$PROJECT" \
         -c "$CONFIGURATION" \
         -r "$rid" \
         -o "$outdir" \
         -p:SkipFrontend=true \
-        --no-restore
+        -p:SkipSessionServer=true \
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # LOCAL session server, alongside the app binary.
     #
@@ -159,7 +210,7 @@ for rid in "${RIDS[@]}"; do
         -p:SkipFrontend=true \
         -o "$local_srv_stage" \
         --no-restore \
-        --nologo -v:q
+        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
 
     # Copy only what the app does not already carry. App and server are built from the same
     # source in the same run, so their shared Core/Services assemblies are identical, but
@@ -191,7 +242,7 @@ for rid in "${RIDS[@]}"; do
             -p:SkipFrontend=true \
             -o "$web_stage" \
             --no-restore \
-            --nologo -v:q
+            --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
         (
             cd "$web_stage"
             find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
@@ -224,6 +275,8 @@ for rid in "${RIDS[@]}"; do
     esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
+    # The menu icon scripts/install.sh gives the .desktop entry (Linux) and the launcher bundle (macOS).
+    case "$rid" in win-*) ;; *) cp -f "$REPO_ROOT/assets/icon/beagle-term-256.png" "$outdir/beagle-term.png" ;; esac
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -250,7 +303,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -r "$server_rid" \
         -p:SelfContained=true \
         -o "$server_outdir" \
-        --no-restore
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
 
     server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
     echo "==> Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
@@ -261,7 +314,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -p:OutputPath="bin/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -o "$server_fd_outdir" \
-        --no-restore
+        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
 
     # Native SQLite asset guard: the db capability is dead without the platform's native
     # e_sqlite3 sitting next to the managed provider. A stripped/absent asset must fail the

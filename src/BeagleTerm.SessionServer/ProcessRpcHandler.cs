@@ -88,6 +88,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal void SeedOwnerForTest(string processId, string clientId) => _processOwners[processId] = clientId;
 
     /// <summary>
+    /// The clock process.listActivity reads activity at, and a process.reportActivity report is stamped with. Test
+    /// hook: a test host on a fake clock sets it (with <see cref="ManagedProcess.StatusClock"/>).
+    /// </summary>
+    internal TimeProvider ActivityClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
     /// Set by the <see cref="ActivityPublisher"/>: asks it for an early tick. Every indexed process is
     /// wired to it (<see cref="ManagedProcess.ActivityNudge"/>) through a forwarder, so a process
     /// indexed before the publisher exists is still heard.
@@ -95,7 +101,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action? ActivityNudge { get; set; }
 
     /// <summary>Settles a process's unread ended turn (<see cref="ActivityPublisher.Settle"/>), once wired.</summary>
-    internal Func<string, bool>? SettleOutcome { get; set; }
+    internal Func<string, long?, bool>? SettleOutcome { get; set; }
 
     /// <summary>A process's unread ended turn (<see cref="ActivityPublisher.OutcomeOf"/>), once wired: listed with its row.</summary>
     internal Func<string, ActivityPublisher.TurnOutcome?>? OutcomeOf { get; set; }
@@ -106,6 +112,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// client can group terminals by project without reading a path.
     /// </summary>
     internal Func<string?, (string Key, string Name)?>? ProjectOfCwd { get; set; }
+
+    /// <summary>
+    /// The branch a directory's checkout is on (<see cref="TerminalPlaceFacts.BranchOf"/>), or null; once wired. A listed
+    /// row's project carries it, so two terminals in one repository on different branches are told apart.
+    /// </summary>
+    internal Func<string?, string?>? BranchOfCwd { get; set; }
+
+    /// <summary>The home directory a terminal's folder label is relative to (<see cref="TerminalPlaceFacts.FolderLabel"/>).</summary>
+    internal string? HomeDirectory { get; set; } = SafeHome();
+
+    private static string? SafeHome()
+    {
+        try { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } h ? h : null; }
+        catch (Exception) { return null; }
+    }
 
     private void NudgeActivity() => ActivityNudge?.Invoke();
 
@@ -137,6 +158,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal Action<ManagedProcess, ActivityClassifier.Verdict>? MailboxActivity { get; set; }
 
     /// <summary>
+    /// Set by <see cref="MessageRpcHandler"/>: how many messages wait unread in a process's mailbox. The daemon's word,
+    /// said on every <c>process.activity</c> and listing row (<see cref="MailWire"/>); no client counts for itself.
+    /// </summary>
+    internal Func<ManagedProcess, int>? UnreadMailOf { get; set; }
+
+    /// <summary>The <c>mail</c> field of an activity frame or row; null only where nothing keeps mailboxes.</summary>
+    internal static object? MailWire(int? unread) => unread is { } n ? new { unread = n } : null;
+
+    /// <summary>
     /// Raised once a process leaves the index, by exit (<see cref="OnProcessExited"/>) or by the
     /// backstop (<see cref="PruneExitedProcesses"/>). Set by <see cref="Surfaces.SurfaceRpcHandler"/>:
     /// its surfaces close with it.
@@ -150,6 +180,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its token goes with it: a leftover tool still holding it acts as nobody.
         ProcessTokens.Revoke(processId);
         _lastScreenSinks.TryRemove(processId, out _);
+        // An agent terminal disposed without an exit of its own still ends for its chat (a no-op after OnProcessExited).
+        ReportAgentTerminalExit(processId, null, null);
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
@@ -287,6 +319,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.run", RpcWork.NewWork, HandleProcessRun);
         Register("process.spawn", RpcWork.NewWork, HandleProcessSpawn);
         RegisterTemplateMethods();
+        RegisterWindowsShellMethods();
         Register("process.list", RpcWork.Plumbing, HandleProcessList);
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
@@ -319,6 +352,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterReadonlyMethods();
         RegisterLookMethods();
         RegisterProjectTerminalMethods();
+        RegisterNameMethods();
+        InitChatQueue();
+        RegisterClaudeTerminalMethods();
+        RegisterChatPlaceMethods();
         _panes.Changed = (processId, pane, opened) => Bus?.Emit(
             opened ? Events.EventTypes.PaneOpened : Events.EventTypes.PaneClosed,
             new Events.EventSubject(ProcessId: processId, PaneId: PaneRegistry.PaneId(pane.Number),
@@ -414,8 +451,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Optional working directory, so an operation can start somewhere other than where the session
         // happens to be. Absent keeps the session's cwd (every existing caller).
-        string? cwd = null;
-        if (request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
+        // A restart of a terminal a stop or replace cut off starts where its work WAS (the ledger's record), and a split
+        // or new pane opened from a terminal starts where that terminal IS: facts the caller cannot have (WorkCwd).
+        // Either one stands in for the caller's cwd, which only says where the terminal was first started.
+        string? cwd = WorkCwd.ForSpawn(
+            ContinueOf(autoContinueAsk) is { } restartOf ? Ledger?.Peek(restartOf)?.Cwd : null,
+            BesideCwd(request.GetStringParam("cwdOf")));
+        if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
             if (!Path.IsPathRooted(requestedCwd) || !Directory.Exists(requestedCwd))
             {
@@ -527,6 +569,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A restart of a terminal a stop or replace cut off names it: the ledger's record is taken once the program runs.
         var continueOf = ContinueOf(autoContinueAsk);
 
+        // The chat and the terminal never run one conversation at once (D8): a /claude --resume of one in a terminal waits.
+        if (HandoverRefusesSpawn(command, args, usePty) is { } handoverRefusal)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, handoverRefusal,
+                new { reason = HandoverRefusals.ConversationInTerminal }, cancellationToken);
+            return;
+        }
+
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
         if (admission.Refused) return;
         var bound = false;
@@ -560,10 +610,18 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request));
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
+            // A /claude chat keeps a prompt queue (design §6.1): its facts are read from the first byte, and a restart
+            // of a recovered chat takes over that chat's queue once its CLI says which conversation it runs.
+            var queues = IsClaudeChat(managed);
+            if (queues)
+            {
+                WireChatQueue(managed, midStream: false);
+                ExpectQueueAdoption(managed, request.GetStringParam("adoptQueueOf"), command, args);
+            }
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
 
@@ -598,6 +656,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         fleet = admission.Wire,
                         // A pipes chat a replace cut off mid-turn: the words its window sends to continue (ShutdownLedger).
                         @continue = ContinueFor(continued, usePty),
+                        // A /claude chat: this host keeps its prompt queue (process.queue). Absent otherwise.
+                        queues = queues ? true : (bool?)null,
+                        // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                        place = ChatPlaceNow(managed),
                     }, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
@@ -642,6 +704,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
 
             managed.AttachAndStartReading(client);
+            RefreshChatPlaceInBackground(managed);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
@@ -661,7 +724,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // "Internal error" left a /claude panel with nothing to act on.
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+                new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -747,27 +810,40 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         var onlyWaiting = request.GetParam("needsInput") is { ValueKind: JsonValueKind.True };
-        var now = DateTime.UtcNow;
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
         var rows = new List<object>();
         // One project read per start directory per listing: many terminals share a checkout.
-        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
+        var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
         foreach (var managed in LiveProcesses())
         {
             var verdict = managed.CurrentActivity(now);
             if (onlyWaiting && verdict?.State != ActivityClassifier.NeedsInput) continue;
-            rows.Add(ActivityRow(managed, verdict, projects));
+            rows.Add(ActivityRow(managed, verdict, projects, client));
         }
+        // hostName: the computer these terminals run on, as it calls itself (ComputerName) — a CLI prints it beside them.
         await client.WriteResponseAsync(request.Id,
-            new { processes = rows, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
+            new { processes = rows, daemonInstanceId = SessionServer.InstanceId, hostName = BeagleTerm.Utilities.ComputerName.Current }, cancellationToken);
     }
+
+    /// <summary>When a process's current turn began (<see cref="ActivityPublisher.TurnStartedAt"/>), once wired.</summary>
+    internal Func<string, DateTime?>? TurnStartedAt { get; set; }
 
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
-        Dictionary<string, (string Key, string Name)?>? projects = null)
+        Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null, ServerClient? viewer = null)
     {
         var m = managed.Model;
         var outcome = OutcomeOf?.Invoke(m.Id);
-        var project = projects is null ? null : ProjectOfRow(managed, projects);
+        string? paneId = null, paneCwd = null;
+        if (_panes.TryGet(m.Id, out var pane)) { paneId = PaneRegistry.PaneId(pane.Number); paneCwd = pane.Cwd; }
+        // Where it is now, not only where it started: a shell that cd'd into a repository is in that repository.
+        var cwd = CurrentCwdOf(managed) ?? paneCwd;
+        var where = CwdFactsOf(managed);
+        var project = projects is null ? null : ProjectOfRow(cwd, projects);
+        var surface = managed.CurrentSurface();
+        // The listing has read the project for this folder already: the name uses that read, never a second one.
+        var name = TerminalNameOf(managed, projects is null ? null
+            : (project?.Key, project?.Name, project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null));
         return new
         {
             processId = m.Id,
@@ -776,13 +852,25 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // (beaglectl top). Meaningless to a caller on another machine.
             pid = m.Pid,
             command = m.Command,
-            name = m.Name,
+            // What every surface calls it (TerminalNaming): the user's name, the agent's session title, "<agent> · <project>",
+            // a short command, or the shell. The spawn name it had before is `spawnName`; the raw line is `commandLine`.
+            name = name.Name,
+            nameSource = name.Source,
+            commandLine = name.CommandLine,
+            spawnName = m.Name,
             state = verdict?.State ?? ActivityClassifier.Unknown,
             phase = ActivityPublisher.PhaseOf(verdict),
+            // When the current turn began (the agent went from idle or waiting to working): "time on task", never the
+            // process's age. Null when it is not working.
+            turnStartedAt = TurnStartedAt?.Invoke(m.Id) is { } began
+                ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
+            // Gone quiet while working, as the daemon decides it (ActivityQuiet): when the last sign of life was and what
+            // was checked. Null when it is not quiet. A window never decides this from lastOutputAt.
+            quiet = ActivityQuiet.Wire(managed.QuietOf(verdict, ActivityClock.GetUtcNow().UtcDateTime)),
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
             @readonly = ReadonlyFlag(managed),
@@ -794,24 +882,53 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // would describe it: the agent CLI it runs, its title, and its unread ended turn. Without them a client
             // knew only working and waiting terminals until each next changed (an idle agent looked like a shell).
             agent = managed.DetectedAgent,
-            title = managed.CurrentSurface().Title,
+            title = surface.Title,
+            // Messages other processes sent it that it has not read yet (process messaging).
+            mail = MailWire(UnreadMailOf?.Invoke(managed)),
+            // The rest of what the push carries about the program's own words (status line, progress, OSC 1337
+            // user variables): a page that reloaded, or missed the one push, fills its row from this listing and
+            // would otherwise show them only after the terminal next changed state.
+            status = surface.Status,
+            progress = surface.Progress,
+            progressState = surface.ProgressState,
+            userVars = surface.UserVars,
+            // A model's guess from the screen (StateSummary), marked inferred; absent when the program's own word is newer.
+            inferred = surface.Inferred?.Wire(),
             outcome = outcome is null ? null : new
             {
                 at = new DateTimeOffset(DateTime.SpecifyKind(outcome.At, DateTimeKind.Utc)).ToUnixTimeMilliseconds(),
                 said = outcome.Said,
                 kind = outcome.Kind,
             },
-            // The project it was started in (listing only): a key and a display name, never a path.
-            project = project is { } p ? new { key = p.Key, name = p.Name } : null,
+            // The project it was started in (listing only): a key, a display name and the branch its checkout is on —
+            // never a path. A terminal in no project says its folder instead, as a short label (the last two segments,
+            // or relative to home), so a card always leads with WHERE it works (docs/design/web-client/DESIGN.md).
+            project = project is { } p ? new { key = p.Key, name = p.Name, branch = p.Branch } : null,
+            folder = projects is not null && project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null,
+            // Where it is working now and which fact said it, as process.activity carries it (PlaceObserver).
+            cwd = where?.Cwd,
+            cwdSource = where?.Source,
+            cwdHost = where?.Host,
+            cwdObservedAgoMs = where?.AgoMs(DateTime.UtcNow),
+            startedIn = where?.StartedIn,
+            // Its tmux pane (%3) when it is one: what tells two panes of one agent in one project apart.
+            pane = paneId,
+            // Who holds it, as the caller sees it (ProcessHolding): what a window re-checks a "held in another
+            // window" card against. Listing only; process.waitActivity has no viewer to say it to.
+            held = viewer is null ? null : ProcessHolding.HeldFor(managed.LiveHolderId, viewer),
+            holderClientId = viewer is null ? null : ProcessHolding.HolderIdFor(managed.LiveHolderId, viewer),
         };
     }
 
-    private (string Key, string Name)? ProjectOfRow(ManagedProcess managed, Dictionary<string, (string Key, string Name)?> cache)
+    private (string Key, string Name, string? Branch)? ProjectOfRow(string? cwd, Dictionary<string, (string Key, string Name, string? Branch)?> cache)
     {
-        if (ProjectOfCwd is null || managed.LaunchCwd is not { Length: > 0 } cwd) return null;
+        if (ProjectOfCwd is null || cwd is not { Length: > 0 }) return null;
         if (cache.TryGetValue(cwd, out var known)) return known;
-        (string Key, string Name)? project;
-        try { project = ProjectOfCwd(cwd); }
+        (string Key, string Name, string? Branch)? project;
+        try
+        {
+            project = ProjectOfCwd(cwd) is { } p ? (p.Key, p.Name, BranchOfCwd?.Invoke(cwd)) : null;
+        }
         catch (Exception ex)
         {
             ServerLog.Log($"process.listActivity: project read failed ({ex.GetType().Name})");
@@ -907,7 +1024,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 "Missing required 'processId' parameter", cancellationToken);
             return;
         }
-        var settled = SettleOutcome?.Invoke(processId) ?? false;
+        // `at`: the outcome the reader was shown (its unix ms). Only that one is settled (ActivityPublisher.Settle).
+        long? readAt = request.GetParam("at") is { ValueKind: JsonValueKind.Number } a && a.TryGetInt64(out var ms) ? ms : null;
+        var settled = SettleOutcome?.Invoke(processId, readAt) ?? false;
         await client.ReplyAsync(request, new { processId, settled }, cancellationToken);
     }
 
@@ -920,11 +1039,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var progressState = request.GetStringParam("progressState");
         var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
         var background = request.GetParam("background") is { ValueKind: JsonValueKind.Object } bg ? bg : (JsonElement?)null;
+        // `event`: which of the agent's hooks fired (beaglectl activity hook), with the tool call or subagent it names —
+        // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
+        // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
+        var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
+        // `at`: when the hook fired, by its own clock (unix ms) — what orders hooks that land out of order. Bounded to the
+        // last FiredWindow up to now: a clock that lies cannot place a report in the future, where nothing could overtake it.
+        var fired = FiredAt(request, ActivityClock.GetUtcNow().UtcDateTime);
+        var hasEvent = request.GetStringParam("event") is not null;
         var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
         string? error = null;
         if (string.IsNullOrEmpty(processId)) error = "Missing required 'processId' parameter";
         else if (badgeError is not null) error = badgeError;
-        else if (state is null && status is null && progressState is null && !hasNotify && background is null && badgeChange is null)
+        else if (state is null && status is null && progressState is null && !hasNotify && background is null && badgeChange is null && !hasEvent)
             error = "Nothing to report: pass 'state', 'status', 'progressState', 'notify', 'background', 'badges' or 'clearBadges'";
         else if (background is { } b && !(b.TryGetProperty("tasks", out var tl) && tl.ValueKind == JsonValueKind.Array))
             error = "'background' must carry a 'tasks' array";
@@ -944,6 +1071,50 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId!), cancellationToken);
             return;
+        }
+
+        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from beaglectl's activity hook) reporting for a
+        // terminal whose agent is not Claude is a Claude that agent started: its turn and its background are not the
+        // terminal's (ClaudeHookScope). Nothing of the report lands.
+        var claudeHook = AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is not null
+            || request.GetStringParam("hook") == ClaudeHookScope.Agent;
+        if (claudeHook && !ClaudeHookScope.SpeaksFor(managed, state is null ? "its background" : $"{state} ({request.GetStringParam("lifecycle")})"))
+        {
+            await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
+            return;
+        }
+        // `cwd`: where the agent says it works (its hook's input). Stamped with the daemon's clock on arrival, never the
+        // hook's; it outranks the polled foreground directory only when it came after that directory last changed.
+        if (request.GetStringParam("cwd") is { } agentCwd) managed.NoteAgentCwd(agentCwd, DateTime.UtcNow);
+
+        // `agentState`: the lifecycle a hook that fired with an agent_id would report (beaglectl cannot tell whose it is).
+        // A subagent's tool calls are not the terminal's turn; a `claude --agent x` session puts an agent_id on every hook
+        // of its own. The daemon knows which ids SubagentStart announced (ManagedProcess.IsSubagent): any other is the
+        // terminal's agent, and its report is the terminal's (#8 of the review).
+        var lifecycleParam = request.GetStringParam("lifecycle");
+        if (state is null && request.GetStringParam("agentState") is ActivityClassifier.NeedsInput or ActivityClassifier.Working or ActivityClassifier.Idle
+            && AgentHook.Id(request.GetStringParam("agentId")) is { } hookAgent && !managed.IsSubagent(hookAgent))
+        {
+            state = request.GetStringParam("agentState");
+            lifecycleParam = request.GetStringParam("agentLifecycle");
+        }
+
+        if (hookEvent is not null)
+        {
+            // What runs behind the agent's silence decides whether it is shown as stuck, so only the terminal itself may
+            // say it (AGENTS.md §6), as for its lifecycle.
+            var caller = CallerIdentity.Of(client, request).ProcessId;
+            if (caller != processId)
+            {
+                var refusal = caller is null ? CallerIdentity.NoIdentity : CallerIdentity.NotYou;
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal.Message,
+                    new { reason = refusal.Reason }, cancellationToken);
+                return;
+            }
+            managed.ReportHook(new AgentHook(hookEvent, AgentHook.Id(request.GetStringParam("toolUseId")),
+                AgentHook.Id(request.GetStringParam("toolName")), AgentHook.Id(request.GetStringParam("agentId")),
+                AgentHook.Id(request.GetStringParam("agentType")), fired ?? ActivityClock.GetUtcNow().UtcDateTime));
+            ActivityNudge?.Invoke();
         }
 
         if (badgeChange is not null)
@@ -979,7 +1150,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     new { reason = refusal.Reason }, cancellationToken);
                 return;
             }
-            managed.ReportBackground(ActivityClassifier.FromReportedTasks(ReportedTasks(reported)));
+            var tasks = ReportedTasks(reported).ToList();
+            // A SubagentStop's list is what the subagent saw, never the agent's account of its turn (#7 of the review).
+            if (hookEvent == "SubagentStop") managed.ReportSubagentBackground(tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            else managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
             ActivityNudge?.Invoke();
         }
 
@@ -991,7 +1165,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // `lifecycle: "hook:<event>"`: the agent's own hook (beaglectl activity hook), which holds until its next
             // report (AgentLifecycle). Like background work it decides whether the agent is done, so only the terminal
             // itself, proven by its token, may say it.
-            if (AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is { } lifecycle)
+            if (AgentLifecycle.SourceOf(lifecycleParam) is { } lifecycle)
             {
                 var caller = CallerIdentity.Of(client, request).ProcessId;
                 if (caller != processId)
@@ -1001,9 +1175,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                managed.ReportLifecycle(state, lifecycle, evidence, DateTime.UtcNow);
+                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime, fired);
             }
-            else managed.ReportActivity(state, evidence, DateTime.UtcNow);
+            else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();
         }
 
@@ -1026,6 +1200,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             : (object)new { processId, state, badges = ProcessBadges.Wire(managed.Badges) }, cancellationToken);
     }
 
+    /// <summary>How far back a hook's own <c>at</c> is believed: older, and it is placed at the edge of the window.</summary>
+    internal static readonly TimeSpan FiredWindow = TimeSpan.FromMinutes(2);
+
+    /// <summary>A report's <c>at</c> (unix ms) as a time within <see cref="FiredWindow"/> of <paramref name="now"/>; null when absent.</summary>
+    internal static DateTime? FiredAt(JsonRpcRequest request, DateTime now)
+    {
+        if (request.GetParam("at") is not { ValueKind: JsonValueKind.Number } a || !a.TryGetInt64(out var ms)) return null;
+        DateTime at;
+        try { at = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime; }
+        catch (ArgumentOutOfRangeException) { return null; }
+        if (at > now) return now;
+        return at < now - FiredWindow ? now - FiredWindow : at;
+    }
+
     /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>
     private static IEnumerable<ActivityClassifier.ReportedTask> ReportedTasks(JsonElement background)
     {
@@ -1040,9 +1228,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 continue;
             }
             if (t.ValueKind != JsonValueKind.Object) continue;
-            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"));
+            yield return new ActivityClassifier.ReportedTask(Str(t, "type"), Str(t, "status"), Str(t, "description"), Str(t, "agentType"),
+                Str(t, "id") is { } taskId && ProgramStatusProtocol.IsId(taskId) ? taskId : null);
         }
     }
+
+    /// <summary>This daemon's host as the browser reuse key knows it (<see cref="BrowserPanelReuse.HostIdentity"/>); tests pin it.</summary>
+    internal string BrowserHostIdentity { get; set; } = BrowserPanelReuse.HostIdentity();
 
     /// <summary>Longest address <c>process.openUrl</c> carries; an OAuth URL is long, a megabyte is not one.</summary>
     internal const int MaxOpenUrlChars = 8192;
@@ -1108,12 +1300,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // If the window opens it in a panel, which panel and beside whom is the same decision a
+        // `browser open` gets (BrowserPanelReuse), keyed on the terminal its token proves — never the
+        // processId claimed above, which only routes the request to a window.
+        var caller = CallerIdentity.Of(client, request).ProcessId;
+        var reuse = BrowserPanelReuse.Decide(url, caller, caller is null ? null : ProjectKeyOf(caller), null, BrowserHostIdentity);
         var notification = JsonRpcProtocol.SerializeNotification("process.urlRequested", new
         {
             url,
             target,
             processId = string.IsNullOrEmpty(processId) ? null : processId,
             sessionManagerId,
+            reusePanelId = reuse.PanelId,
+            besideProcessId = caller,
         });
         var delivered = 0;
         foreach (var t in targets)
@@ -1221,6 +1420,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A check stopped on purpose ends as cancelled, not failed (Checks/CheckTracker).
         Checks?.OnCancelRequested(managed.Id);
         var outcome = await EndProcessAsync(managed, cancellationToken);
+        // The user's end of a /claude chat: its prompt queue goes with it (a file left behind is logged, never a failed kill).
+        if (_queuedChats.ContainsKey(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
 
         if (!request.IsNotification)
         {
@@ -1278,6 +1479,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Closing the chat discards its resume record too.
                     ProgramResumeStore.Forget(forgetStore, processId);
                 }
+                // ...and its prompt queue, unless a restart of it is about to take that over.
+                if (!_claudeQueue.AdoptionPendingFor(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
+                // ...and a handover the user closed the chat in the middle of (D8): the conversation is nobody's to come back to.
+                ForgetHandoverOnClose(processId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1318,6 +1523,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 found = false,
                 daemonInstanceId = SessionServer.InstanceId,
                 resume,
+                // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
+                queue = QueueWireOf(processId, live: false),
+                // A /claude chat continuing in a terminal (D8), and whether it may come back now.
+                handover = HandoverWireOf(processId),
             }, cancellationToken);
             return;
         }
@@ -1343,6 +1552,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
             continuable = Ledger?.Peek(processId)?.Wire(),
+            // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
+            queue = QueueWireOf(processId, live: false),
+            // A /claude chat continuing in a terminal (D8), and whether it may come back now.
+            handover = HandoverWireOf(processId),
         }, cancellationToken);
     }
 
@@ -1350,12 +1563,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private OwnershipGuard.Subject SubjectOf(ManagedProcess managed) =>
         new(managed.Id, NameOf(managed.Id) ?? managed.Id);
 
-    /// <summary>A live process's display name: its pane title, else its program. Null when gone.</summary>
-    internal string? NameOf(string processId)
-    {
-        if (!_processIndex.TryGetValue(processId, out var managed)) return null;
-        return _panes.TryGet(processId, out var pane) && pane.Title is { Length: > 0 } title ? title : managed.Model.Name;
-    }
+    /// <summary>A live process's name, as every surface shows it (<see cref="TerminalNameOf"/>). Null when gone.</summary>
+    internal string? NameOf(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) ? TerminalNameOf(managed).Name : null;
 
     /// <summary>
     /// Whether <paramref name="callerPid"/> (proved by its token) and <paramref name="targetPid"/> work
@@ -1443,6 +1653,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
         var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
+        // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
+        ObserveChatInput(processId, data);
         InputOutcome outcome;
         try
         {
@@ -1620,7 +1832,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (await OwnershipGuard.RefuseIfForeignAsync(
+        // Any of the user's windows may resume: it types nothing and takes nothing from the holder, and a phone
+        // that suspended a terminal the desktop shows must be able to bring it back.
+        client.TryDeclareWindow(request);
+        if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
                 client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
         {
             return;
@@ -1791,6 +2006,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>The terminals a crashed server left that do not answer yet (<see cref="SessionServer.LeftRunning"/>), and another try at them.</summary>
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+
     private async Task HandleProcessAttach(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1804,9 +2023,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
-            return;
+            // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
+            // that it is gone, so it is never said of one that runs.
+            if (RetryLeft is { } retry) await retry(cancellationToken);
+            if (!_processIndex.TryGetValue(processId, out managed))
+            {
+                if (LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Contains(processId)))
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                        left.StillRunning.Contains(processId) ? SessionServer.StillRunningMessage : "It may still be running; BeagleTerm is still reconnecting to terminals.", cancellationToken);
+                else
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                        $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
+                return;
+            }
         }
 
         var cols = GetIntParam(request, "cols");
@@ -1860,6 +2089,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                    // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.
+                    queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
+                    // A /claude chat handing over to a terminal (D8) while its CLI still ends.
+                    handover = HandoverWireOf(processId),
+                    // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
+                    place = ChatPlaceNow(managed),
                 }, cancellationToken);
             }
         }
@@ -1867,6 +2102,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             await managed.ResumeAfterAttachAsync();
         }
+        RefreshChatPlaceInBackground(managed);
     }
 
     /// <summary>
@@ -1930,23 +2166,52 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return endedWithParent;
     }
 
+    /// <summary>
+    /// The outcome of a terminal's exit (<see cref="RunOutcome"/>): lost with its PTY host is the machinery's fault;
+    /// a placeholder code (a terminal adopted in a live upgrade) is not known; otherwise its exit code decides.
+    /// </summary>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command) =>
+        lostWithHost ? new(RunOutcome.InfraFailed, "lost")
+        : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : RunOutcome.FromExit(exitCode, command);
+
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}");
+        _processIndex.TryGetValue(processId, out var exiting);
+        // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
+        // passed off as the program's: the window then says "ended", not "failed with -1".
+        var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
+        var lostWithHost = exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true };
+        if (lostWithHost) PtyHost.LostWithHost.Note(processId);
+        // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
+        // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
+        // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
+        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
+        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
+        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
+            ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
+        OnChatExited(processId);
+        // A /claude chat's terminal (D8) exited: Back to chat may run now.
+        OnHandoverProcessExited(processId);
+        try { ExitObserved?.Invoke(processId, exitCode); }
+        catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
         // and once it is unresolvable there is nothing left to read it from. A pipes process has no
         // screen, so its tail is null (its stream is the transcript, served by process.transcript).
-        _processIndex.TryGetValue(processId, out var exiting);
         // Named before RetireExited forgets its pane.
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
         var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
         // Watchers get the final frame and the exit while the screen can still be read.
         EndWatches(processId, exitCode);
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
-            endedWithParent is null ? (object)new { exitCode } : new { exitCode, endedWithParent });
+            endedWithParent is null ? (object)new { exitCode, outcome = outcome.Wire() } : new { exitCode, endedWithParent, outcome = outcome.Wire() });
         DeliverLastScreen(processId, exiting);
+        // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
+        ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
         if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
@@ -1957,7 +2222,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             processId,
             sessionManagerId,
-            exitCode
+            exitCode,
+            exitCodeKnown,
+            lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            outcome = outcome.Wire()
         });
 
         // Notify only the owning client; never fan out to every connection.

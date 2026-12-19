@@ -38,7 +38,17 @@ public sealed record DesktopSnapshot(
     DateTime? DetachedAt = null,
     // What was live and blocked in it when it was closed, by kind ("closed 2h ago · 1 agent was
     // working"). Null while it is a tab, and for a desktop detached before this was recorded.
-    DesktopCloseSummary? CloseSummary = null);
+    DesktopCloseSummary? CloseSummary = null,
+    // The dock's columns, in order (DockColumns.Resolve: never empty from this daemon). A process's
+    // Placement.Column names one; null or a column not listed is the first. Null from a daemon that
+    // predates columns, which a reader takes as DockColumns.Default.
+    IReadOnlyList<DockColumn>? DockColumns = null,
+    // No console at all (its shells all ended, or an older build made it with terminal tiles only): restore
+    // makes a fresh CLI on this computer's default shell (CliRoles). False from a daemon that predates the CLI.
+    bool NeedsCli = false,
+    // The desktop's home machine (DesktopHomeHost): `local` or the first terminal's source URI; null for a desktop that
+    // has never held a terminal, and from a daemon that predates it (the window then derives it as it used to).
+    string? HomeHostKey = null);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.
@@ -99,4 +109,15 @@ public sealed record ProcessSnapshot(
     // that owns the process, so the CLI can dock from any host (it was a GUI preference).
     ProcessPlacement? Placement = null,
     // The tags the daemon mirrored onto the row (docs/features/events.md). Null = none.
-    IReadOnlyList<string>? Tags = null);
+    IReadOnlyList<string>? Tags = null,
+    // Where Name came from: "user" (chosen) or "auto" (the launch line). Null for an older row.
+    string? NameSource = null,
+    // Where the process was last seen working (ProcessPlaces): JSON the window recorded. Null = never.
+    string? Place = null,
+    // What this row is to the desktop's one CLI (CliRoles): "cli", "extra-shell", "machine-shell", or null for
+    // anything that is not a console. Decided by the desktop owner's daemon; the window renders it.
+    string? Role = null,
+    // For a machine shell: the CLI it belongs to.
+    string? ConsoleOf = null,
+    // For the CLI: its machines (sticky numbers), target and shell. Null until it has any.
+    ConsoleSettings? Console = null);

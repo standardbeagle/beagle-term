@@ -10,7 +10,9 @@ internal sealed record MachinePoll(
     DateTimeOffset? PolledAt,
     TmanQueueReport? Queue,
     IReadOnlyList<TmanEntry>? Runs,
-    TmanCaps Caps)
+    TmanCaps Caps,
+    // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
+    FleetDiskReading? Disk = null)
 {
     public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
 }
@@ -27,6 +29,9 @@ internal sealed class FleetMachinePoller : IDisposable
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 10);
     internal static readonly TimeSpan CapsEvery = TimeSpan.FromMinutes(5);
 
+    /// <summary>How often the machine's free disk is read (<see cref="FleetDisk"/>): a disk fills over minutes, not seconds.</summary>
+    internal static readonly TimeSpan DiskEvery = TimeSpan.FromMinutes(2);
+
     private readonly ITmanTransport _transport;
     private readonly TimeProvider _time;
     private readonly TimeSpan _interval;
@@ -34,8 +39,20 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly object _gate = new();
     private MachinePoll _last = MachinePoll.Never;
+    // Polls overlap (the loop, a retry, the spawn gate, a handover's explicit poll): each is numbered when it starts,
+    // and one that finishes after a later-started one has landed is not taken as the machine's state.
+    private long _pollSeq;
+    private long _lastSeq;
+    // One capability probe at a time: a poll that finds one running waits for its answers rather than reading the
+    // flags' defaults (all false) as the machine's capabilities.
+    private readonly SemaphoreSlim _capsGate = new(1, 1);
     private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
-    private bool _holdJson, _holdWait, _watch;
+    private DateTimeOffset _diskAt = DateTimeOffset.MinValue;
+    private FleetDiskReading? _disk;
+
+    /// <summary>Test seam: the next poll asks tman what it supports again.</summary>
+    internal void ResetCapsForTests() => _capsAt = DateTimeOffset.MinValue;
+    private bool _holdJson, _holdWait, _holdRunning, _holdTransfer, _watch;
     private Process? _watcher;
     private Task? _loop;
 
@@ -52,6 +69,9 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Test seam: how a tman command runs.</summary>
     internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } = TmanExec.RunAsync;
+
+    /// <summary>How the machine's free disk is read (<see cref="FleetDisk.ReaderFor"/>); null where it cannot be, and the disk is unknown.</summary>
+    internal Func<CancellationToken, Task<FleetDiskReading?>>? ReadDisk { get; set; }
 
     public string Machine => _transport.Machine;
     public ITmanTransport Transport => _transport;
@@ -88,7 +108,18 @@ internal sealed class FleetMachinePoller : IDisposable
             var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
             // Nobody looking: a remote machine is asked rarely (a Wake still asks at once).
             if (Active is { } active && !active()) wait = IdleInterval;
-            try { await _wake.WaitAsync(wait, ct).ConfigureAwait(false); }
+            try
+            {
+                // A watch line arriving sooner than the plain interval after the last poll is held to the end of it
+                // (WatchLine), and polled for then: what it announced is still read, at most an interval late.
+                var spacing = WatchSpacingLeft();
+                if (spacing > TimeSpan.Zero && spacing < wait)
+                {
+                    if (await _wake.WaitAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
+                    wait -= spacing;
+                }
+                await _wake.WaitAsync(wait, ct).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { return; }
         }
     }
@@ -96,7 +127,11 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>One poll: the capability probe when due, then the queue and the runs.</summary>
     internal async Task<MachinePoll> PollOnceAsync(CancellationToken ct)
     {
+        var seq = Interlocked.Increment(ref _pollSeq);
         var now = _time.GetUtcNow();
+        // Whatever a watch line announced before this poll started, this poll reads.
+        Interlocked.Exchange(ref _lastPollStartTicks, now.UtcTicks);
+        Volatile.Write(ref _watchPending, 0);
         var queue = await Run(_transport, ["queue", "--json"], CallTimeout, ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
         MachinePoll next;
@@ -126,27 +161,54 @@ internal sealed class FleetMachinePoller : IDisposable
             }
             else
             {
-                if (now - _capsAt > CapsEvery)
+                await _capsGate.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    _capsAt = now;
-                    _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
-                    _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
-                    _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                    if (now - _capsAt > CapsEvery)
+                    {
+                        _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
+                        _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
+                        _holdRunning = await HelpMentionsAsync(["help", "hold"], "--running", ct).ConfigureAwait(false);
+                        // tman hold transfer: an admitted --wait hold moves to another owner pid without leaving the queue.
+                        _holdTransfer = _holdWait && await HelpMentionsAsync(["help", "hold"], "tman hold transfer", ct).ConfigureAwait(false);
+                        _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                        // Only once every answer is in: a poll that sees the probe done reads its answers.
+                        _capsAt = now;
+                    }
                 }
+                finally { _capsGate.Release(); }
                 var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
-                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait));
+                var disk = await DiskAsync(now, ct).ConfigureAwait(false);
+                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer), disk);
             }
         }
         bool changed;
         lock (_gate)
         {
+            // A poll that started before the one already applied says less than it: dropped.
+            if (seq < _lastSeq) return next;
+            _lastSeq = seq;
             changed = !SameContent(_last, next);
             _last = next;
         }
         Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         return next;
+    }
+
+    /// <summary>
+    /// The machine's free disk: read when due, else the last reading. A read that fails is unknown (null) until the
+    /// next one — never the reading before it, which would claim a figure nobody has.
+    /// </summary>
+    private async Task<FleetDiskReading?> DiskAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (ReadDisk is not { } read) return null;
+        if (now - _diskAt <= DiskEvery) return _disk;
+        _diskAt = now;
+        try { _disk = await read(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { _disk = null; }
+        return _disk;
     }
 
     private async Task<bool> HelpMentionsAsync(IReadOnlyList<string> args, string needle, CancellationToken ct)
@@ -156,7 +218,39 @@ internal sealed class FleetMachinePoller : IDisposable
             && !(r.Stdout + r.Stderr).Contains("unknown command", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Starts <c>tman watch --json</c> once; every line it prints wakes a poll.</summary>
+    // When the last poll started, and whether a watch line has come in since (see WatchLine).
+    private long _lastPollStartTicks = DateTimeOffset.MinValue.UtcTicks;
+    private int _watchPending;
+
+    /// <summary>
+    /// A line from <c>tman watch</c>: the queue changed. It wakes a poll, but never sooner than the plain interval after
+    /// the last one started. tman announces every change, its queues' CPU budgets included, which move with the host's
+    /// load: on a busy runner that was a line every second or two, and each one ran <c>tman queue</c> and
+    /// <c>tman ls</c> — on a host whose tman store sits on a Windows mount, 180 ms of CPU a poll, more than the daemon
+    /// spent on everything else. A line inside the interval is held and polled for when it ends (the loop), so the
+    /// change is still read, at most one interval late; an explicit <see cref="Wake"/> (an admission, a cancel) still
+    /// polls at once.
+    /// </summary>
+    internal void WatchLine()
+    {
+        Volatile.Write(ref _watchPending, 1);
+        if (WatchSpacingLeft() <= TimeSpan.Zero) Wake();
+    }
+
+    /// <summary>How long a watch line must still wait before it may wake a poll: zero once an interval has passed.</summary>
+    internal TimeSpan WatchSpacingLeft()
+    {
+        var since = _time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastPollStartTicks);
+        return since >= _interval.Ticks ? TimeSpan.Zero : TimeSpan.FromTicks(_interval.Ticks - since);
+    }
+
+    /// <summary>Test seam: whether a wake is waiting for the loop.</summary>
+    internal bool WakePendingForTest => _wake.CurrentCount > 0;
+
+    /// <summary>Test seam: whether a watch line is waiting to be polled for.</summary>
+    internal bool WatchPendingForTest => Volatile.Read(ref _watchPending) == 1;
+
+    /// <summary>Starts <c>tman watch --json</c> once; every line it prints asks for a poll (<see cref="WatchLine"/>).</summary>
     private void EnsureWatcher()
     {
         if (_watcher is { HasExited: false }) return;
@@ -169,7 +263,7 @@ internal sealed class FleetMachinePoller : IDisposable
         {
             var p = Process.Start(psi);
             if (p is null) return;
-            p.OutputDataReceived += (_, e) => { if (e.Data is { } d && TmanJson.WatchRev(d) is not null) Wake(); };
+            p.OutputDataReceived += (_, e) => { if (e.Data is { } d && TmanJson.WatchRev(d) is not null) WatchLine(); };
             p.ErrorDataReceived += (_, _) => { };
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
@@ -200,7 +294,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Whether two polls report the same thing (the time of the poll aside).</summary>
     private static bool SameContent(MachinePoll a, MachinePoll b) =>
-        a.State == b.State && a.Error == b.Error
+        a.State == b.State && a.Error == b.Error && a.Disk == b.Disk
         && System.Text.Json.JsonSerializer.Serialize(new { a.Queue, a.Runs }) == System.Text.Json.JsonSerializer.Serialize(new { b.Queue, b.Runs });
 
     public void Dispose()

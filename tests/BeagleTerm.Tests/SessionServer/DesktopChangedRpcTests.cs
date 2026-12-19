@@ -230,6 +230,45 @@ public class DesktopChangedRpcTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SetDockColumns_IsAnnounced_AndAPlacementNamesOnlyAColumnItsDesktopHas()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "a", name = "A" });
+        await _cli.SendAsync("desktop.addProcess", new { desktopId = "a", process = new { id = "p1", name = "shell" } });
+        Result(await SubscribeWindow());
+
+        var listed = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("dockColumns");
+        Assert.Equal("main", listed[0].GetProperty("id").GetString());
+        Assert.Equal("preview", listed[0].GetProperty("type").GetString());
+
+        Assert.True((await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "drawer", column = "icons" }))
+            .TryGetProperty("error", out _));
+
+        Result(await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "a", columns = new[] { new { id = "main", type = "preview" }, new { id = "icons", type = "compact" } },
+        }));
+        var n = await _window.NextAsync("desktop.changed");
+        Assert.Equal("setDockColumns", n.GetProperty("op").GetString());
+        Assert.Equal("compact", n.GetProperty("desktops")[0].GetProperty("dockColumns")[1].GetProperty("type").GetString());
+
+        // A type or a position names a column too; the stored value is its id.
+        Result(await _cli.SendAsync("desktop.setPlacement", new { processId = "p1", placement = "drawer", column = "compact" }));
+        var row = Result(await _cli.SendAsync("desktop.list")).GetProperty("desktops")[0].GetProperty("processes")[0];
+        Assert.Equal("icons", row.GetProperty("placement").GetProperty("column").GetString());
+
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new { desktopId = "a", columns = Array.Empty<object>() }))
+            .TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "a", columns = new[] { new { id = "x", type = "huge" } },
+        })).TryGetProperty("error", out _));
+        Assert.True((await _cli.SendAsync("desktop.setDockColumns", new
+        {
+            desktopId = "nope", columns = new[] { new { id = "x", type = "preview" } },
+        })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task Focus_WithNoWindow_FailsNoWindow_AndWithOne_IsDeliveredToTheWindow()
     {
         var none = await _cli.SendAsync("desktop.focus", new { desktop = "fleet" });
@@ -341,6 +380,57 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         Assert.False(stolen.GetProperty("settled").GetBoolean());
         Result(await _window.SendAsync("desktop.forwardResult", new { forwardId = id, ok = false, reason = "not-found" }));
         Assert.Equal("not-found", Reason(await pending));
+    }
+
+    private async Task<Task<JsonElement>> CliShutsDownADesktopWithWorkElsewhere()
+    {
+        Result(await SubscribeWindow());
+        Result(await _cli.SendAsync("desktop.create", new { id = "mixed", name = "mixed" }));
+        Result(await _cli.SendAsync("desktop.addProcess", new
+        {
+            desktopId = "mixed",
+            process = new { id = "far", name = "pwsh", type = "powershell", sourceKind = "workspace", sourceUri = "workspace://me@elsewhere.invalid" },
+        }));
+        return _cli.SendAsync("desktop.shutdown", new { id = "mixed" });
+    }
+
+    /// <summary>
+    /// A CLI's shutdown of a desktop with work on another host goes to the window, which ends it there and
+    /// asks this daemon for the same shutdown. It used to tell the caller to go and click.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OfWorkOnAnotherHost_GoesThroughTheWindow()
+    {
+        var pending = await CliShutsDownADesktopWithWorkElsewhere();
+        var req = await _window.NextAsync("desktop.forwardRequested");
+        Assert.Equal("desktop.shutdown", req.GetProperty("method").GetString());
+        Assert.Equal("mixed", req.GetProperty("desktop").GetString());
+        Result(await _window.SendAsync("desktop.shutdown", new { id = "mixed", stopped = new[] { "far" } }));
+        Result(await _window.SendAsync("desktop.forwardResult", new { forwardId = req.GetProperty("forwardId").GetString(), ok = true }));
+
+        var answer = Result(await pending);
+        Assert.True(answer.GetProperty("forwarded").GetBoolean());
+        Assert.Equal("far", Assert.Single(answer.GetProperty("stoppedElsewhere").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public async Task Shutdown_TheWindowCouldNotFinish_NamesTheHost_AndKeepsTheDesktop()
+    {
+        var pending = await CliShutsDownADesktopWithWorkElsewhere();
+        var req = await _window.NextAsync("desktop.forwardRequested");
+        Result(await _window.SendAsync("desktop.forwardResult", new
+        {
+            forwardId = req.GetProperty("forwardId").GetString(), ok = false, reason = "work-running",
+            result = new { failures = new[] { new { id = "far", kind = "terminal", host = new { key = "k", label = "elsewhere" }, unreachable = true } } },
+        }));
+
+        var error = (await pending).GetProperty("error");
+        var failure = Assert.Single(error.GetProperty("data").GetProperty("failures").EnumerateArray());
+        Assert.StartsWith("elsewhere can't be reached", failure.GetProperty("reason").GetString());
+        // The window's own request is refused here, never handed back to a window.
+        var own = await _window.SendAsync("desktop.shutdown", new { id = "mixed" });
+        Assert.Equal("work-running", Reason(own));
+        Assert.False(_window.TryNext("desktop.forwardRequested", out _));
     }
 
     [Fact]

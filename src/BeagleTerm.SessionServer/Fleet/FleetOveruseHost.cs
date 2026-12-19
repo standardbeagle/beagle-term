@@ -49,8 +49,13 @@ internal sealed class FleetOveruseHost(
         if (allocations.Poller(machine) is not { } poller || !TmanExec.IsPlainWord(runId)) return false;
         var result = await TmanExec.RunAsync(poller.Transport, ["kill", runId, "--reason", "cancelled from BeagleTerm by user: over its booking"],
             FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
-        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return false;
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
+        var outcome = TmanExec.KillOutcome(result.ExitCode);
+        if (outcome == TmanKillOutcome.Failed) return false;
         poller.Wake();
+        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
+        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
+        if (outcome == TmanKillOutcome.NotLive) return true;
         bus?.Emit(EventTypes.FleetCancelled, EventSubject.None, new { allocationId = runId, machine, source = "tman", by = "user", why = "overuse" });
         return true;
     }
@@ -59,4 +64,94 @@ internal sealed class FleetOveruseHost(
 
     public void Emit(string type, string? processId, object data) =>
         bus?.Emit(type, processId is null ? EventSubject.None : new EventSubject(processId), data);
+
+    /// <summary>How long a trace may take: the run's host is read over ssh, and an ssh hop asks every host through the window.</summary>
+    internal static readonly TimeSpan TraceTimeout = TimeSpan.FromSeconds(60);
+
+    public async Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct)
+    {
+        if (allocations.ProvenanceHandler is not { } provenance) return null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TraceTimeout);
+        BeagleTerm.SessionServer.Provenance.ProvenanceAnswer? answer;
+        try { answer = (await provenance.OfAsync(machine, null, runId, relayed: true, cts.Token).ConfigureAwait(false)).Answer; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        if (answer?.Terminal is not { } t) return null;
+        var how = "provenance:" + answer.Method;
+        var name = t.Name ?? t.Agent;
+        if (processes.TryGetLiveProcess(t.ProcessId, out _)) return new OveruseTrace(true, t.ProcessId, null, name, how);
+        return t.HostKey is { } hk ? new OveruseTrace(false, t.ProcessId, hk, name, how) : null;
+    }
+
+    public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
+        messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
+
+    public async Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct)
+    {
+        // Core's one reader of a host's process chains, over the machine's own tman transport (FleetProvenanceSource).
+        var chains = await new FleetProvenanceSource(allocations).ReadChainAsync(machine, pids, ct).ConfigureAwait(false);
+        if (chains is null) return null;
+        var byStart = new Dictionary<int, IReadOnlyList<int>>();
+        foreach (var chain in chains)
+            if (chain.Count > 0) byStart.TryAdd(chain[0].Pid, chain.Select(step => step.Pid).ToList());
+        return byStart;
+    }
+
+    /// <summary>Test seam: runs the scan (program, arguments, stdin) and returns its stdout, or null.</summary>
+    internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>> RunCaps { get; set; } =
+        (file, args, stdin, ct) => BeagleTerm.SessionServer.Provenance.ProcChain.RunShAsync(file, args, stdin, FleetCaps.Timeout, ct);
+
+    public async Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller) return null;
+        var run = poller.Last.Runs?.FirstOrDefault(r => r.Id == runId);
+        // A plain absolute path only: it goes to the machine's shell as an argument.
+        if (run?.ProjectRoot is not { } root || !TmanExec.IsPlainWord(root) || !root.StartsWith('/')) return null;
+        if (poller.Transport.ShellFor(["-s", "--", root]) is not { } cmd) return null;
+        var output = await RunCaps(cmd.File, cmd.Args, FleetCaps.Script, ct).ConfigureAwait(false);
+        return output is null ? null : (root, FleetCaps.Parse(output));
+    }
+
+    public string Owner { get; } = OwnerName();
+
+    /// <summary>This daemon's stable name for its bookings: its machine and its instance, as plain characters.</summary>
+    private static string OwnerName()
+    {
+        var raw = Environment.MachineName + "." + BeagleTerm.Utilities.BeagleTermPaths.InstanceName;
+        return new string(raw.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').ToArray());
+    }
+
+    public async Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || pid <= 0 || cores <= 0) return null;
+        var args = new List<string>
+        {
+            "hold", "--wait", "--running", "--pid", pid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--cores", ((int)Math.Ceiling(cores)).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--label", FleetOveruse.IncidentLabel + "=" + incident, "--label", FleetOveruse.OwnerLabel + "=" + Owner, "--label", "kind=other",
+        };
+        if (memMb > 0) args.AddRange(["--mem", memMb.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+        if (queue is { Length: > 0 } q && TmanExec.IsPlainWord(q)) args.AddRange(["--queue", q]);
+        var result = await TmanExec.RunAsync(poller.Transport, args, FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return null;
+        poller.Wake();
+        // `hold --wait` prints the hold's id and nothing else on stdout; anything else is not an id to release by.
+        var id = result.Stdout.Trim();
+        return id.Length >= 8 && TmanExec.IsPlainWord(id) && !id.Contains('/') ? id : null;
+    }
+
+    public async Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || holdId.Length < 8 || !TmanExec.IsPlainWord(holdId)) return false;
+        var result = await TmanExec.RunAsync(poller.Transport, ["release", holdId, "--reason", "over-use ended"],
+            FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
+        var outcome = TmanExec.KillOutcome(result.ExitCode);
+        if (outcome == TmanKillOutcome.Failed) return false;
+        poller.Wake();
+        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
+        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
+        if (outcome == TmanKillOutcome.NotLive) return true;
+        return true;
+    }
 }

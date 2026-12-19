@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Store;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -35,16 +36,54 @@ internal sealed class UiPreferencesHandler : IMessageHandler
     {
         _sender = sender;
         _store = store;
+        ResetForE2eIfAsked(_store, Environment.GetEnvironmentVariable(ResetVariable), BeagleTermPaths.IsDefaultInstance);
         PruneTombstones();
     }
 
+    /// <summary>Set to <c>1</c> by <c>scripts/start-backend-e2e.ps1</c>: start from no UI preferences.</summary>
+    internal const string ResetVariable = "BEAGLE_E2E_RESET_UI_PREFS";
+
+    /// <summary>
+    /// The E2E backend starts from no UI preferences, as a CI runner's fresh database does. They are
+    /// persisted per instance and the e2e instance outlives every run on a box, so one failed test
+    /// poisoned every later run there: a collapse test that stopped half way left
+    /// <c>sidebar.collapsed=true</c>, the rail drew no process rows, and every spec that counts them
+    /// failed on that box until someone deleted the row by hand. run-e2e.ps1 restarts the backend
+    /// before each batch, so each batch starts clean. Never on the default instance, whatever the
+    /// variable says: those are a user's real preferences.
+    /// </summary>
+    internal static int ResetForE2eIfAsked(SessionStore store, string? flag, bool isDefaultInstance)
+    {
+        if (flag != "1") return 0;
+        if (isDefaultInstance)
+        {
+            DiagnosticLog.Log($"[UiPreferences] {ResetVariable}=1 ignored on the default instance");
+            return 0;
+        }
+        try
+        {
+            var removed = store.ClearUiPreferences();
+            DiagnosticLog.Log($"[UiPreferences] {ResetVariable}: cleared {removed} preference row(s)");
+            return removed;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[UiPreferences] {ResetVariable}: reset failed: {ex.Message}");
+            return 0;
+        }
+    }
+
+    private readonly SerialChain _chain = new();
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("ui:pref:get", p => { HandleGet(p); return Task.CompletedTask; });
-        register("ui:pref:list", p => { HandleList(p); return Task.CompletedTask; });
-        register("ui:pref:set", p => { HandleSet(p); return Task.CompletedTask; });
-        register("ui:pref:delete", p => { HandleDelete(p); return Task.CompletedTask; });
-        register("ui:pref:rekey", p => { HandleRekey(p); return Task.CompletedTask; });
+        // sessions.db I/O, so off the read thread and in arrival order (SerialChain): a sidebar drag
+        // or a view toggle used to write SQLite on the thread every keystroke waits behind.
+        register("ui:pref:get", p => _chain.Enqueue(() => HandleGet(p)));
+        register("ui:pref:list", p => _chain.Enqueue(() => HandleList(p)));
+        register("ui:pref:set", p => _chain.Enqueue(() => HandleSet(p)));
+        register("ui:pref:delete", p => _chain.Enqueue(() => HandleDelete(p)));
+        register("ui:pref:rekey", p => _chain.Enqueue(() => HandleRekey(p)));
     }
 
     /// <summary>

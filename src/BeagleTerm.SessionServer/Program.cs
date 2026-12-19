@@ -28,6 +28,7 @@ return mode switch
     Mode.Attach => await RunAttachAsync(),
     Mode.TcpRelay => await RunTcpRelayAsync(args),
     Mode.Run => await RunScriptAsync(args),
+    Mode.PsHost => await RunPsHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
     Mode.Paths => RunPaths(),
@@ -49,6 +50,7 @@ static Mode ParseMode(string[] args)
         "--attach" => Mode.Attach,
         BeagleTerm.Utilities.TcpRelayHandshake.Mode => Mode.TcpRelay,
         "--run" => Mode.Run,
+        BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
         "--paths" => Mode.Paths,
@@ -167,33 +169,37 @@ static void ConfigurePowerShellSdk()
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
 }
 
-// The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive
-// it. A fresh daemon (not an adopter) first ends what a crashed predecessor left there unheld.
-static async Task ConfigurePtyHostAsync(string[] args, bool production)
+/// <summary>
+/// <c>--ps-host</c>: one PowerShell session's runspace host (docs/design/live-upgrade.md §11), started by a
+/// daemon from a content-addressed copy of this build. PowerShell is configured first, as in every mode
+/// that hosts it; the rest is <see cref="BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain"/>.
+/// </summary>
+static Task<int> RunPsHostAsync(string[] args)
 {
-    if (!production) return;
-    var options = BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment();
-    BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(options);
-    if (options is null || BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args)) return;
-    try
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await BeagleTerm.SessionServer.PtyHost.PtyHostRouting.SweepOrphansAsync(cts.Token);
-    }
-    catch (Exception ex)
-    {
-        ServerLog.Log($"ptyhost: orphan sweep skipped: {ex.GetType().Name}: {ex.Message}");
-    }
+    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
+    // commands must not inherit them.
+    DaemonLaunchEnvironment.RemoveFromProcess();
+    ConfigurePowerShellSdk();
+    return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
+
+// The PTY host (docs/design/live-upgrade.md §10): where this daemon's terminals live, so they outlive it. What a
+// crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
+static void ConfigurePtyHost() =>
+    BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Before the first await, so the main thread does it (see ProcessTitle): a low-memory killer
+    // matching `dotnet` — what builds are called — must be able to tell this process apart.
+    ProcessTitle.Set(ProcessTitle.Daemon);
     SessionServer.LaunchArgs = args;
 
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
+    if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
 
@@ -210,12 +216,17 @@ static async Task<int> RunDaemonAsync(string[] args)
     // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
     // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
     DaemonLaunchEnvironment.RemoveFromProcess();
+    if (GlobalizationFallback.IsActive)
+        ServerLog.Log("no usable ICU on this host: running without language-specific sorting and formatting (invariant globalization)");
+
+    // E2E only (MinimalShells): say once whether this daemon's shells skip profile and rc files.
+    MinimalShellPolicy.Announce();
 
     // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);
 
-    await ConfigurePtyHostAsync(args, production: true);
+    ConfigurePtyHost();
 
     // A live upgrade's successor (docs/design/live-upgrade.md): take the terminals BEFORE binding —
     // the donor releases the socket only once we hold them.
@@ -228,9 +239,11 @@ static async Task<int> RunDaemonAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer();
-    if (SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
+    var runspaceHosts = ConfigureRunspaceHosts();
+    if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
+    server.EnableStateSummarizer();
 
     try
     {
@@ -257,13 +270,13 @@ static async Task<int> RunDaemonAsync(string[] args)
     }
 
     Console.Error.WriteLine(
-        $"beagle-session-server listening on {server.SocketPath} (pid {Environment.ProcessId})");
+        $"{SocketPathBuilder.DaemonListeningPrefix}{server.SocketPath} (pid {Environment.ProcessId})");
 
     // Same prewarm the local daemon does (see RunLocalAsync): the one-time PowerShell SDK cost
     // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
     // WSL/SSH session. This path used to skip it, so every remote daemon's first sm.connect was
     // the cold ~6.5s one.
-    WarmPowerShellInBackground();
+    WarmPowerShellInBackground(runspaceHosts);
 
     // Housekeeping for the host: the runtime endpoints killed .NET processes left in the temp
     // directory (ours above all — daemons here are killed routinely). Once, after a delay that
@@ -272,6 +285,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // And the install directories other named instances left on this host and stopped using
     // (never the default's, never one with a live daemon). See InstanceDirSweeper.
     InstanceDirSweeper.ScheduleAfterStartup();
+    // Leftover processes its terminals' agents leave behind (a Monitor's `tail -F` whose agent ended): noticed every
+    // minute from the shared process table, the provable ones ended. Linux only. See Leftovers/LeftoverWatch.
+    server.StartLeftoverWatch();
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -283,6 +299,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         Console.Error.WriteLine($"Received server.shutdown ({reason}), stopping...");
         shutdownCts.Cancel();
     });
+    _ = KeepEndpointAsync(server, publishDiscovery: false, shutdownCts.Token);
 
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
@@ -292,6 +309,9 @@ static async Task<int> RunDaemonAsync(string[] args)
         sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
         {
             Console.Error.WriteLine("Received SIGTERM, saving state...");
+            // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
+            // the next boot line otherwise follows the last request with nothing to say why.
+            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
             server.SaveState();
             shutdownCts.Cancel();
         });
@@ -323,7 +343,7 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     Console.Error.WriteLine("Shutting down...");
 
-    await server.DisposeAsync();
+    await DisposeDaemonAsync(server);
     handover?.Dispose();
 
     sigterm?.Dispose();
@@ -333,9 +353,72 @@ static async Task<int> RunDaemonAsync(string[] args)
     return 0;
 }
 
+// The daemon looks after its endpoint (SessionServer.CheckEndpointAsync): a socket file that has gone (its directory
+// cleaned under it) is bound again, so it stays the one every client reaches and no second daemon is started beside it;
+// and a path another daemon answers on is no longer its to claim. Then, in local mode, it keeps the discovery entry
+// naming it.
+//
+// The daemon serving the local socket keeps the discovery entry naming it. The entry is how a window, the installer's
+// --stop-local and --upgrade-daemon find the daemon, and it can stop naming it while the daemon runs: a write that failed
+// (on Windows a rename over a file someone is reading fails), a donor's entry a live upgrade left behind, a file removed
+// by hand. Checked every few seconds and rewritten only when it names anything else; stops for good once this daemon no
+// longer serves the socket (handed over, stopping).
+static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer server, bool publishDiscovery, CancellationToken ct)
+{
+    var reported = false;
+    try
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            if (server.HandedOver || server.Displaced) return;
+            await server.CheckEndpointAsync(verify: server.SomeoneElseClaimsEndpoint(), ct);
+            if (!publishDiscovery) continue;
+            // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
+            if (!server.ServesLocalSocket) continue;
+            try
+            {
+                if (BeagleTerm.Utilities.LocalServerDiscovery.EnsurePublished(server.LocalSocketPath) is { } replaced)
+                    ServerLog.Log(replaced < 0
+                        ? "discovery: there was no entry for this daemon; published it"
+                        : $"discovery: the entry named pid {replaced}, not this daemon; published this one");
+                reported = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!reported) ServerLog.Log($"discovery: could not publish this daemon ({ex.GetType().Name}: {ex.Message}); still trying");
+                reported = true;
+            }
+        }
+    }
+    catch (OperationCanceledException) { }
+}
+
+// A daemon that handed its terminals to a successor must end: still running, it is parent of every shell, holds
+// every master and its fleet holds, and a host showed four of five such donors still alive hours later. Its
+// teardown is bounded, then the process ends anyway (every thread the daemon starts is a background thread): the
+// successor holds its own copy of every master, so this exit hangs nothing up, and nothing of the terminals is
+// this daemon's to save.
+static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer server)
+{
+    if (!server.HandedOver)
+    {
+        await server.DisposeAsync();
+        return;
+    }
+    try { await server.DisposeAsync().AsTask().WaitAsync(BeagleTerm.SessionServer.SessionServer.HandedOverDisposeBound); }
+    catch (TimeoutException)
+    {
+        Console.Error.WriteLine("Handed over: teardown did not finish in time; exiting anyway.");
+        BeagleTerm.SessionServer.ServerLog.Log("live-upgrade: the handed-over daemon's teardown overran its bound; exiting anyway");
+    }
+}
+
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
+    if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     SessionServer.LaunchArgs = args;
 
     var port = 0;
@@ -369,9 +452,10 @@ static async Task<int> RunLocalAsync(string[] args)
     // before PosixSignalRegistration, so .NET installs a real handler over SIG_DFL. See
     // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
     NativeSignals.ClearInheritedSignalIgnores();
+    MinimalShellPolicy.Announce(); // E2E only: see RunDaemonAsync
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
-    await ConfigurePtyHostAsync(args, production: port == 0);
+    if (port == 0) ConfigurePtyHost();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
@@ -382,13 +466,19 @@ static async Task<int> RunLocalAsync(string[] args)
         return 4;
     }
 
-    var server = new SessionServer(port);
+    var server = new SessionServer(port)
+    {
+        CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+    };
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
-    if (port == 0 && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
+    var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
+    if (port == 0 && !runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     if (port == 0) server.EnableIdleMemoryTrim();
+    if (port == 0) server.EnableStateSummarizer();
     try
     {
+        if (SlowStartForTests.Start is { } slow && slow > TimeSpan.Zero) await Task.Delay(slow);
         await server.StartLocalAsync();
         if (handover is not null) await handover.CompleteAsync(server);
     }
@@ -423,8 +513,16 @@ static async Task<int> RunLocalAsync(string[] args)
     // — a second GUI, a reattach after Dispose, the spawn-race retry — found no entry and reported
     // "another local SessionServer holds the socket, but it could not be discovered or reached"
     // against a daemon that was alive and healthy. Publish, then announce.
+    //
+    // A failure is LOGGED, not only printed: a live upgrade's successor has no reader on stderr (the donor started it,
+    // and the window that read the donor's is gone), and an entry that does not name the daemon serving the socket is
+    // what started a daemon every ~13s against a live one after an upgrade. The keeper below repairs it.
     try { BeagleTerm.Utilities.LocalServerDiscovery.Write(server.LocalSocketPath); }
-    catch (Exception ex) { Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}"); }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}");
+        ServerLog.Log($"discovery: could not publish this daemon ({ex.GetType().Name}: {ex.Message}); retrying in the background");
+    }
 
     // Print the bound socket path to stdout so the parent process can read it
     Console.WriteLine(server.LocalSocketPath);
@@ -444,11 +542,13 @@ static async Task<int> RunLocalAsync(string[] args)
     //
     // Best-effort and fully swallowed. A failure here must never affect serving — the health
     // probe and the first real session both still work, they are just cold again.
-    WarmPowerShellInBackground();
+    WarmPowerShellInBackground(runspaceHosts);
 
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
     InstanceDirSweeper.ScheduleAfterStartup();
+    // And of the leftover processes its terminals' agents leave (Linux only). See Leftovers/LeftoverWatch.
+    server.StartLeftoverWatch();
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
@@ -470,7 +570,11 @@ static async Task<int> RunLocalAsync(string[] args)
 
     try
     {
-        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => shutdownCts.Cancel());
+        sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
+        {
+            ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
+            shutdownCts.Cancel();
+        });
         sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ => shutdownCts.Cancel());
     }
     catch (PlatformNotSupportedException)
@@ -485,6 +589,8 @@ static async Task<int> RunLocalAsync(string[] args)
     if (idleSeconds > 0)
         server.EnableIdleShutdown(TimeSpan.FromSeconds(idleSeconds), () => shutdownCts.Cancel());
 
+    _ = KeepEndpointAsync(server, publishDiscovery: true, shutdownCts.Token);
+
     try
     {
         await Task.Delay(Timeout.Infinite, shutdownCts.Token);
@@ -497,9 +603,10 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    // Not after a live upgrade: the entry is the successor's now.
-    if (!server.HandedOver) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
-    await server.DisposeAsync();
+    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path (displaced): the
+    // entry names it, or will in a moment.
+    if (!server.HandedOver && !server.Displaced) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    await DisposeDaemonAsync(server);
     handover?.Dispose();
 
     sigterm?.Dispose();
@@ -552,11 +659,18 @@ static int RunStopLocal(string[] args)
     // running and is not stopped; one that refuses (an older build, a platform without a handover yet)
     // is stopped as before — gracefully, its cut-off work recorded in the shutdown ledger.
     var upgraded = new List<string>();
+    // The daemons asked for that nothing sent to their socket reaches (another daemon serves it): reported, and the exit
+    // code says so, because "upgraded" printed for the namespace would otherwise read as "they were".
+    var unreachable = new List<BeagleTerm.Utilities.LocalServerDiscovery.Discovered>();
+    var asked = onlyPids is null ? null : new HashSet<int>(onlyPids);
+    foreach (var found in BeagleTerm.Utilities.LocalServerDiscovery.FindAll(allInstances))
+        if (found.Unreachable is { } lost && (asked is null || asked.Contains(lost.Pid))) unreachable.Add(found);
     if (Array.IndexOf(args, "--live-first") >= 0)
     {
         var remaining = new HashSet<int>();
         foreach (var found in BeagleTerm.Utilities.LocalServerDiscovery.FindAll(allInstances))
         {
+            // found.Endpoint is the daemon that ANSWERS on the socket, which is the one the upgrade reaches and the one named.
             if (onlyPids is not null && !onlyPids.Contains(found.Endpoint.Pid)) continue;
             var (code, line) = BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeClient
                 .UpgradeAtAsync(found.Endpoint.SocketPath, key: null, command: null).GetAwaiter().GetResult();
@@ -574,6 +688,17 @@ static int RunStopLocal(string[] args)
         allInstances, reason: "--stop-local", log: Console.Error.WriteLine, onlyPids: onlyPids,
         immediately: immediately, grace: grace);
     foreach (var line in upgraded) Console.WriteLine(line);
+    foreach (var u in unreachable)
+    {
+        // Machine-readable for the installer, then said for a person.
+        Console.WriteLine($"BEAGLE_UNREACHABLE pid={u.Unreachable!.Pid} servedBy={u.Endpoint.Pid}");
+        Console.Error.WriteLine($"Session daemon pid {u.Unreachable.Pid} ({u.Namespace}) no longer serves its socket: pid {u.Endpoint.Pid} " +
+            "answers on it. It was neither upgraded nor stopped — nothing sent to the socket reaches it — and it may still run " +
+            "terminals. Retire it by stopping that process; where terminals live in the PTY host (Windows), the serving daemon " +
+            "takes them over once it has gone.");
+    }
+    // 5: a daemon asked for could not be reached at all. Whatever else happened is printed above.
+    if (unreachable.Count > 0) return 5;
     if (stopped.Count == 0 && upgraded.Count > 0) return 0;
 
     if (stopped.Count == 0)
@@ -596,7 +721,10 @@ static int RunStopLocal(string[] args)
 
 static async Task<int> RunAttachAsync()
 {
-    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build("session-server");
+    ProcessTitle.Set(ProcessTitle.Attach); // before the first await, on the main thread: see RunDaemonAsync
+    // Where the daemon IS, not where one starting now would be: the XDG runtime dir can appear after
+    // the daemon chose the temp directory (WSLg, on a freshly booted distro).
+    var socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
 
     using var cts = new CancellationTokenSource();
 
@@ -682,7 +810,19 @@ static async Task<int> RunScriptAsync(string[] args)
 /// waited on a Lowest-priority build (measured: 6.2s, the prewarm itself 8.7s, 21.7s under load).
 /// </para>
 /// </summary>
-static void WarmPowerShellInBackground()
+/// <summary>
+/// Turns runspace hosts on for this daemon when <c>BEAGLE_PS_HOST</c> asks (docs/design/live-upgrade.md §11).
+/// The in-daemon spare pool is then not built: a session's runspace is in its own process.
+/// </summary>
+static bool ConfigureRunspaceHosts()
+{
+    var options = BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.FromEnvironment(defaultOn: false);
+    BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Configure(
+        options is null ? null : new BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher(options));
+    return options is not null;
+}
+
+static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
@@ -704,6 +844,15 @@ static void WarmPowerShellInBackground()
             // Bounded: a shell that never answers must not leave the daemon cold for good. The
             // probe keeps running past this and applies its answer whenever it lands.
             shellEnvironment.Wait(TimeSpan.FromSeconds(15));
+
+            if (runspaceHosts && BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.Current is { } launcher)
+            {
+                // Sessions run in host processes: what is worth paying ahead here is the copy they
+                // start from, not a runspace in this process that no session will use.
+                var copy = launcher.EnsureInstalled();
+                BeagleTerm.SessionServer.RunspaceHost.RunspaceHostLauncher.PruneCopies(launcher.Settings, keep: copy);
+                return;
+            }
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             using (var jobs = new BeagleJobManager(() => Environment.CurrentDirectory))
@@ -750,6 +899,7 @@ static void WarmPowerShellInBackground()
 
 enum Mode
 {
+    PsHost,
     Upgrade,
     Paths,
     TcpRelay,

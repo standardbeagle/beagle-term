@@ -23,6 +23,13 @@ internal sealed record HandoverManifest
     /// <summary>Every format this build can read, offered in its <c>hello</c>.</summary>
     internal static readonly int[] ReadableFormats = [Format, HostFormat];
 
+    /// <summary>
+    /// What an adopter says in its <c>hello</c> (<c>slots</c>) when it claims agent slots the donor hands it in
+    /// place (<see cref="HandedAgentSlot.TmanId"/>). A donor moves a slot only to an adopter that says this: an
+    /// older one would book the slot again beside the moved booking.
+    /// </summary>
+    internal const string SlotTransfer = "transfer";
+
     public int FormatVersion { get; init; } = Format;
     public string DonorInstanceId { get; init; } = "";
     /// <summary>
@@ -36,6 +43,24 @@ internal sealed record HandoverManifest
     public List<HandedProcess> Processes { get; init; } = [];
     public List<HandedSession> Sessions { get; init; } = [];
     public List<HandedManager> Managers { get; init; } = [];
+
+    /// <summary>
+    /// Pipes processes (<c>process.spawn {usePty: false}</c>, a <c>/claude</c> chat) whose child the PTY host runs: each
+    /// names its host session (<see cref="HandedProcess.Host"/>, attached from the offset this daemon had read to) and
+    /// carries its line-protocol state (<see cref="HandedProcess.PipeState"/>). A list of its own, written only to an
+    /// adopter that said it reads it (<see cref="FeaturePipes"/>): an older one would adopt them as terminals with a
+    /// screen, or ignore them and leave them held by nobody.
+    /// </summary>
+    public List<HandedProcess>? Pipes { get; init; }
+
+    /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
+    public List<HandedSurfaceOwner>? Surfaces { get; init; }
+
+    /// <summary>An adopter's <c>hello</c> lists this when it adopts <see cref="Pipes"/>.</summary>
+    internal const string FeaturePipes = "pipes";
+
+    /// <summary>What this build reads beyond its formats, offered in its <c>hello</c>.</summary>
+    internal static readonly string[] ReadableFeatures = [FeaturePipes];
 
     /// <summary>How many descriptors follow the manifest, in the order the entries index them.</summary>
     public int FdCount { get; init; }
@@ -76,6 +101,15 @@ internal sealed record HandedProcess
     public int? PaneWindow { get; init; }
     public string? PaneTitle { get; init; }
     public string? PaneCwd { get; init; }
+    /// <summary>
+    /// What the terminal's shell last reported as its directory (<c>OSC 7</c> / <c>OSC 9;9</c>) and the host it named:
+    /// where it is now, which a PowerShell's own process directory never says. Absent when it reported none, and from an
+    /// older donor.
+    /// </summary>
+    public string? ReportedCwd { get; init; }
+    public string? ReportedCwdHost { get; init; }
+    /// <summary>The name someone chose for the terminal (<c>process.rename</c>): what it is called on every surface.</summary>
+    public string? GivenName { get; init; }
     public List<string>? Tags { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
@@ -91,7 +125,122 @@ internal sealed record HandedProcess
     public int? ExitCode { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
+    /// <summary>
+    /// The agent slot the terminal ran under (a tman hold of the donor's). Where tman can hand a hold to another pid
+    /// (<c>tman hold transfer</c>) the donor moves it to the adopter and the adopter claims it; otherwise the adopter
+    /// books it again once the donor has gone. Absent for a terminal with no slot, and from an older donor.
+    /// </summary>
+    public HandedAgentSlot? AgentSlot { get; init; }
+    /// <summary>What the program said about itself (<see cref="HandedProgramState"/>); absent when it said nothing, and from an older donor.</summary>
+    public HandedProgramState? Program { get; init; }
+    /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
+    public HandedActivity? Activity { get; init; }
+    /// <summary>A pipes process: its line-protocol state.</summary>
+    public HandedPipeState? PipeState { get; init; }
 }
+
+/// <summary>
+/// What the daemon holds about an agent's activity that no output re-derives (docs/design/live-upgrade.md §4): its
+/// lifecycle report and the input since it, an RPC report, the background work it reported and the hold that work put
+/// the verdict under, and the questions waiting on the user. Without it an adopted agent was read from its screen until
+/// its next hook, and an open question read "working" behind a spinner.
+/// </summary>
+internal sealed record HandedActivity
+{
+    public HandedLifecycle? Lifecycle { get; init; }
+    public HandedReport? Reported { get; init; }
+    public bool HasReportedBackground { get; init; }
+    public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
+    public bool TurnOverSinceReport { get; init; }
+    public ActivityClassifier.BackgroundWork? HeldFor { get; init; }
+    public DateTime? HeldAt { get; init; }
+    /// <summary>Questions a wait was open on (a surface, a notice's answer thread).</summary>
+    public List<HandedUserWait>? UserWaits { get; init; }
+    /// <summary>The last wait that ran out unanswered, with when: the grace before its caller's next poll.</summary>
+    public HandedUserWait? LapsedWait { get; init; }
+    public DateTime? LastOutputAt { get; init; }
+    /// <summary>
+    /// What the agent's hooks said is running (AgentWork): its open tool calls and subagents, when a hook was last heard,
+    /// and the turn's and session's ends by the hooks' clock. Without them an adopted agent in the middle of a long Bash
+    /// call read as quiet a minute after the upgrade, and a hook that fired before the upgrade's Stop could land after it.
+    /// </summary>
+    public List<HandedWork>? Tools { get; init; }
+    public List<HandedWork>? Subagents { get; init; }
+    public DateTime? LastHookAt { get; init; }
+    public DateTime? TurnEndedAt { get; init; }
+    public DateTime? SessionEndedAt { get; init; }
+
+    [JsonIgnore]
+    internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
+        && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
+        && LastHookAt is null && SessionEndedAt is null;
+}
+
+/// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
+internal sealed record HandedWork(string Id, string What, DateTime Since);
+
+/// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
+internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null);
+
+internal sealed record HandedReport(string State, string? Evidence, DateTime At);
+
+internal sealed record HandedUserWait(string Thread, string Evidence, DateTime? At = null);
+
+/// <summary>A pipes process's line-protocol state (<see cref="ManagedProcess.DescribePipeState"/>).</summary>
+internal sealed record HandedPipeState
+{
+    /// <summary>The retained transcript: every chunk under its sequence, and the counters behind it.</summary>
+    public RingHandover? Ring { get; init; }
+    public DateTime? LastOutputAt { get; init; }
+    public BeagleTerm.Agents.AgentTurnHandover? Turns { get; init; }
+    public bool TurnTrackingRequested { get; init; }
+    public bool AtLineStart { get; init; } = true;
+    /// <summary>The partial line the turn reader holds (base64), or null when it has not started.</summary>
+    public string? AssemblerTail { get; init; }
+    public bool AssemblerDiscarding { get; init; }
+    public HandedClaudeInit? ClaudeInit { get; init; }
+    /// <summary>The argv a /claude chat's resume record is built from, and its directory.</summary>
+    public string[]? ClaudeArgv { get; init; }
+    public string? ClaudeCwd { get; init; }
+    /// <summary>The ring is mirrored into a transcript file (kind <c>pipes</c>, keyed by the process id).</summary>
+    public bool TranscriptBound { get; init; }
+}
+
+/// <summary>One owner's surfaces and the user's acts queued on them, as a live upgrade carries them.</summary>
+internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events);
+
+/// <summary>
+/// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,
+/// its OSC 1337 user variables, its badges, and its OSC 7501 status records. None of it is on the screen, so a
+/// handover that carried only the screen came back with none of it: an agent's task lines and badges vanished from
+/// its dock card on every deploy, until the program happened to say each one again.
+/// </summary>
+internal sealed record HandedProgramState
+{
+    public string? Status { get; init; }
+    public string? ProgressState { get; init; }
+    public int? Progress { get; init; }
+    public Dictionary<string, string>? UserVars { get; init; }
+    public List<ProcessBadge>? Badges { get; init; }
+    /// <summary>The OSC 7501 records, oldest first (the order the set evicts in).</summary>
+    public List<ProgramStatusRecord>? StatusRecords { get; init; }
+    /// <summary>A real OSC 7501 report had muted the alias sequences.</summary>
+    public bool AliasesMuted { get; init; }
+    /// <summary>
+    /// The window title the program set (OSC 0/2) — an agent's session title, what its terminal is named by. The screen
+    /// snapshot carries it too, but a snapshot can be skipped or reset; the name must not ride on that.
+    /// </summary>
+    public string? Title { get; init; }
+}
+
+/// <summary>
+/// What an agent terminal's slot was booked for: what the adopter books it again with. <see cref="TmanId"/> and
+/// <see cref="HoldLabel"/> name the donor's booking itself (a <c>tman hold --wait</c>, by its tman id and its
+/// <c>bthold</c> label), which a donor and adopter that both know how hand over in place
+/// (<see cref="HandoverManifest"/>'s hello: <c>slots: "transfer"</c>) instead of releasing and rebooking it. Absent
+/// from an older donor, and for a booking a <c>tman hold</c> process keeps.
+/// </summary>
+internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession

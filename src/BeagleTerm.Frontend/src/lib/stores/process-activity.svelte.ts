@@ -6,14 +6,44 @@
  * Absence means "unknown", never "idle": an older daemon sends nothing, and a program the
  * classifier does not recognise is not reported at all.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
+import { tryRequest } from './rpc';
+import { processMessages } from './process-messages.svelte';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
 import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '$lib/terminal/program-status';
+import type { PlaceDelivery } from '$lib/types/session-models';
+import type { Quiet } from '$lib/utils/activity-state';
+import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
+
+/** The daemon's `inferred` (StateSummary): a model's guess from the screen. */
+export interface InferredStatus {
+  state: 'needs-input' | 'working' | 'idle' | 'done';
+  title: string;
+  /** Epoch ms of the screen it was read from. */
+  at: number;
+  model: string;
+}
+
+const INFERRED_STATES = new Set(['needs-input', 'working', 'idle', 'done']);
+
+/** The wire's `inferred`, re-checked: a known state and a bounded, non-empty title; anything else is none. */
+export function readInferred(raw: unknown): InferredStatus | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.state !== 'string' || !INFERRED_STATES.has(r.state)) return undefined;
+  if (typeof r.title !== 'string' || !r.title.trim()) return undefined;
+  return {
+    state: r.state as InferredStatus['state'],
+    title: r.title.trim().slice(0, 120),
+    at: typeof r.at === 'number' ? r.at : 0,
+    model: typeof r.model === 'string' ? r.model.slice(0, 64) : ''
+  };
+}
 
 export interface ProcessActivity {
   state: DaemonActivity;
@@ -25,7 +55,13 @@ export interface ProcessActivity {
   phase?: 'background';
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
   evidence?: string;
+  /** As of the frame that carried it: frames are sent on change, so this is never "how long has it been quiet". */
   lastOutputAt?: string;
+  /**
+   * Gone quiet while working, as the daemon decided it (`ActivityQuiet.cs`): its last sign of life and what it checked
+   * before saying so. The one source of "no output for a while" for a terminal; absent when it is not quiet.
+   */
+  quiet?: Quiet;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -58,7 +94,35 @@ export interface ProcessActivity {
    * keeps them: display text, re-checked here (program-status.ts). The state above already reflects them.
    */
   programStatus?: ProgramStatusRecord[];
+  /**
+   * A cheap model's guess at what the terminal is doing, read from its screen by the daemon's optional state
+   * summarizer — sent only while the program has said nothing newer of itself, so its own word always wins.
+   * Display text marked as a guess; never the state above, never acted on.
+   */
+  inferred?: InferredStatus;
+  /**
+   * The project the process is in, as the daemon names it (a listing row or a push; a push into no project
+   * clears it). Prefer `placeOf`, which a listing refreshes for a known process too. The
+   * daemon's word, read wherever the page has no directory of its own for the process: a terminal
+   * docked from an inline block, or the block itself.
+   */
+  project?: { key: string; name: string };
+  /** Epoch ms its current turn began (the daemon's `turnStartedAt`): what "time on task" is measured from. */
+  turnStartedAt?: number;
 }
+
+/**
+ * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md): the name every surface shows,
+ * where it came from, and the raw command line as detail. Kept for every terminal the daemon has described — a plain
+ * shell the activity record forgets still has a name.
+ */
+export interface TerminalNameFacts {
+  name: string;
+  nameSource: string;
+  commandLine?: string;
+}
+
+export type { TerminalPlace } from './terminal-places.svelte';
 
 export interface ActivityOutcome {
   /** When the turn ended, epoch ms (daemon clock). */
@@ -98,6 +162,7 @@ interface ActivityPayload {
   phase?: string | null;
   evidence?: string | null;
   lastOutputAt?: string | null;
+  quiet?: { since?: unknown; why?: unknown } | null;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -107,6 +172,26 @@ interface ActivityPayload {
   userVars?: unknown;
   badges?: unknown;
   programStatus?: unknown;
+  inferred?: unknown;
+  project?: { key?: string | null; name?: string | null; branch?: string | null } | null;
+  folder?: string | null;
+  name?: string | null;
+  nameSource?: string | null;
+  commandLine?: string | null;
+  turnStartedAt?: number | null;
+  /** Unread messages in its mailbox (`process-messages` reads it). */
+  mail?: unknown;
+}
+
+function quietOfPayload(q: ActivityPayload['quiet']): Quiet | undefined {
+  if (!q || typeof q.since !== 'number' || !Number.isFinite(q.since)) return undefined;
+  const why = typeof q.why === 'string' && q.why.trim() ? q.why.trim().slice(0, 200) : undefined;
+  return { since: q.since, ...(why ? { why } : {}) };
+}
+
+function projectOf(p: ActivityPayload): ProcessActivity['project'] {
+  const name = typeof p.project?.name === 'string' ? p.project.name.trim() : '';
+  return name ? { key: typeof p.project?.key === 'string' ? p.project.key : '', name } : undefined;
 }
 
 function outcomeOf(p: ActivityPayload): ActivityOutcome | undefined {
@@ -157,6 +242,11 @@ interface NotifyPayload {
 
 const KNOWN = new Set<string>(['needs-input', 'working', 'idle']);
 
+/** `process:listActivity`'s reply: one row per live process, in `process:activity`'s shape. */
+interface ListActivityResult {
+  processes?: ActivityPayload[];
+}
+
 /**
  * Per-process cells (SPEC 2.5). `apply` replaces the whole `byProcess` record, so a reader of it
  * wakes on every process's update; a reader of a cell wakes only when that cell changes.
@@ -165,18 +255,25 @@ export interface StatusCell {
   state: DaemonActivity;
   /** When this state began — carried across updates that do not change the state. */
   since: number;
+  /**
+   * Working but gone quiet (the daemon's `quiet`), carried here as well as on the telemetry so the rail's derivations
+   * (a desktop's `N quiet`) read it from the state relay. Changes once per stall, so it costs the relay nothing.
+   */
+  quiet?: Quiet;
 }
 
 /** The leaf telemetry: what one row shows and nothing derives from. */
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
+  return a.lastOutputAt === b.lastOutputAt && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+    && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
-    && a.agent === b.agent
+    && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
     && sameBackground(a.background, b.background) && a.outcome?.at === b.outcome?.at
     && sameUserVars(a.userVars, b.userVars) && sameBadges(a.badges, b.badges)
-    && sameProgramStatus(a.programStatus, b.programStatus);
+    && sameProgramStatus(a.programStatus, b.programStatus)
+    && a.inferred?.at === b.inferred?.at && a.inferred?.title === b.inferred?.title && a.inferred?.state === b.inferred?.state;
 }
 
 /** Told of every change, in order — for a consumer that reacts to transitions, not to the latest value. */
@@ -187,7 +284,25 @@ export interface ProcessActivityListener {
 }
 
 function createProcessActivityStore() {
-  let byProcess = $state<Record<string, ProcessActivity>>({});
+  // Keyed reactivity (SvelteMap): an update to one process wakes the readers of THAT process. It was a record replaced
+  // whole on every push (`{ ...byProcess, [id]: next }`), which copied every process's entry and woke every reader of
+  // any process — each card, row and ring re-derived on every other terminal's push, O(terminals) per event.
+  const byProcess = new SvelteMap<string, ProcessActivity>();
+  /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
+  const names = new SvelteMap<string, TerminalNameFacts>();
+
+  function noteName(id: string, payload: ActivityPayload, listed = false) {
+    // Where it is is kept apart from the activity record: a plain shell the record forgets is still in a project.
+    // A listing row settles it even when it names none (terminal-places `listed`).
+    terminalPlaces.note(id, payload as PlaceDelivery, listed);
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+    // An older daemon sends its spawn name as `name` with no source: that is not a resolved name.
+    if (!name || typeof payload.nameSource !== 'string' || !payload.nameSource) return;
+    const commandLine = typeof payload.commandLine === 'string' && payload.commandLine ? payload.commandLine : undefined;
+    const was = names.get(id);
+    if (was && was.name === name && was.nameSource === payload.nameSource && was.commandLine === commandLine) return;
+    names.set(id, { name, nameSource: payload.nameSource, ...(commandLine ? { commandLine } : {}) });
+  }
   /**
    * `needs-input` the GUI itself knows of, and the daemon cannot: a question about this process's host
    * that only the user can answer (a secret consent, SPEC §6.2). It outranks the daemon's word while
@@ -197,7 +312,7 @@ function createProcessActivityStore() {
   let held = $state<Record<string, ProcessActivity>>({});
 
   function effective(id: string): ProcessActivity | undefined {
-    return held[id] ?? byProcess[id];
+    return held[id] ?? byProcess.get(id);
   }
   const statusCells = new SvelteMap<string, StatusCell>();
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
@@ -205,7 +320,10 @@ function createProcessActivityStore() {
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
   function writeCells(id: string, next: ProcessActivity, now: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state) statusCells.set(id, { state: next.state, since: now });
+    if (!status || status.state !== next.state || status.quiet?.since !== next.quiet?.since) {
+      const since = status && status.state === next.state ? status.since : now;
+      statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
+    }
     const { state: _state, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);
@@ -217,14 +335,70 @@ function createProcessActivityStore() {
   }
   let unsubs: Array<() => void> = [];
   const listeners = new Set<ProcessActivityListener>();
+  // When each process was last told anything (a push, or forgotten), on a counter: a listing answered
+  // after that is older than what the page already holds, and must not replace it.
+  let clock = 0;
+  const touched = new Map<string, number>();
+  const seeding = new Set<string>();
+  // Whether a listing that may name places is still to come: one in flight, or none answered yet since the page
+  // loaded. A row reserves the line for its place only then — at load, never for a terminal started later.
+  let listingsInFlight = $state(0);
+  let listedOnce = $state(false);
+  const MAX_TOUCHED = 4096;
+
+  function touch(id: string) {
+    touched.delete(id);
+    touched.set(id, ++clock);
+    // Bounded: only a listing in flight reads it, and that is about the newest processes.
+    if (touched.size > MAX_TOUCHED) touched.delete(touched.keys().next().value!);
+  }
+
+  /**
+   * Asks a host for every process's current activity (`process:listActivity`) and fills in the ones this
+   * page has heard nothing about. The daemon pushes `process:activity` once per state to each of its
+   * clients, and the client is the GUI backend's bridge, which outlives the page: a reloaded page was
+   * never told again about a terminal whose state had not changed since, and neither was a page that
+   * missed the one push. Its row then lost the agent's mark, the project and the title the daemon
+   * reports, and fell back to the bare command ("claude") until the terminal next changed state, which
+   * for an agent idling at its prompt can be hours. A listing on every connect closes that, whatever
+   * dropped the push. What a push said after the request was sent wins over the listing.
+   */
+  async function seed(sessionManagerId: string): Promise<void> {
+    if (!sessionManagerId || seeding.has(sessionManagerId)) return;
+    seeding.add(sessionManagerId);
+    listingsInFlight++;
+    const asked = clock;
+    const mailAsked = processMessages.mark();
+    try {
+      const outcome = await tryRequest<ListActivityResult>('process:listActivity', { sessionManagerId });
+      // A host whose daemon predates the listing has nothing to add; the pushes still come.
+      if (!outcome.ok) return;
+      for (const row of outcome.value.processes ?? []) {
+        const id = row?.processId;
+        // Its unread messages, for every terminal: a count can have moved while nothing else about it did.
+        processMessages.listed(row, sessionManagerId, mailAsked);
+        // The name is always the listing's to give: a known terminal's push may have come from a daemon that
+        // named it before the user renamed it from another client.
+        if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
+        if (!id || byProcess.has(id) || (touched.get(id) ?? 0) > asked) continue;
+        apply(row);
+      }
+    } finally {
+      seeding.delete(sessionManagerId);
+      listingsInFlight--;
+      listedOnce = true;
+    }
+  }
 
   function apply(payload: ActivityPayload) {
     const id = payload.processId;
     if (!id) return;
+    touch(id);
     // A state this build does not know is treated as no information, not as a guess. The exception is a
     // program that has told us something itself (a status line, progress): the daemon cannot classify a
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
     const known = !!payload.state && KNOWN.has(payload.state);
+    noteName(id, payload);
     const userVars = readUserVars(payload.userVars);
     const badges = readBadges(payload.badges);
     const programStatus = readProgramStatus(payload.programStatus);
@@ -240,6 +414,7 @@ function createProcessActivityStore() {
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
+      ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
@@ -249,13 +424,18 @@ function createProcessActivityStore() {
       outcome: outcomeOf(payload),
       userVars,
       badges,
-      programStatus
+      programStatus,
+      inferred: readInferred(payload.inferred),
+      // A push that settles the place (a folder: it is in no project now) replaces it; one silent on the place keeps it.
+      // Surfaces read the place (`placeOf`), which a listing also refreshes for a terminal already known.
+      project: projectOf(payload) ?? ('folder' in payload ? undefined : untrack(() => byProcess.get(id))?.project),
+      ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
-    byProcess = { ...byProcess, [id]: next };
+    byProcess.set(id, next);
     if (id in held) return;
     writeCells(id, next, Date.now());
     flushSync();
-    for (const l of listeners) l.activity?.(id, byProcess[id]);
+    for (const l of listeners) l.activity?.(id, next);
   }
 
   function hold(id: string, evidence: string) {
@@ -272,7 +452,7 @@ function createProcessActivityStore() {
     if (!(id in held)) return;
     const { [id]: _gone, ...rest } = held;
     held = rest;
-    const daemon = byProcess[id];
+    const daemon = byProcess.get(id);
     if (daemon) writeCells(id, daemon, Date.now());
     else dropCells(id);
     flushSync();
@@ -293,9 +473,9 @@ function createProcessActivityStore() {
   }
 
   function forget(id: string) {
-    if (!(id in byProcess)) return;
-    const { [id]: _gone, ...rest } = byProcess;
-    byProcess = rest;
+    touch(id);
+    if (!byProcess.has(id)) return;
+    byProcess.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
     if (id in held) return;
     dropCells(id);
@@ -314,7 +494,9 @@ function createProcessActivityStore() {
       held = rest;
     }
     forget(id);
-    if (!(id in byProcess)) dropCells(id);
+    names.delete(id);
+    terminalPlaces.forget(id);
+    if (!byProcess.has(id)) dropCells(id);
     if (!(id in notifications)) return;
     const { [id]: _gone, ...rest } = notifications;
     notifications = rest;
@@ -337,6 +519,26 @@ function createProcessActivityStore() {
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
       return processId ? effective(processId) : undefined;
+    },
+    /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
+    nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
+      return processId ? names.get(processId) : undefined;
+    },
+    /**
+     * A PowerShell tab's place, from its session's `sm:complete` / connect reply (`place`), under the tab's process id —
+     * the id its row reads by. A shell is no daemon process, so no activity push or listing ever names it. Absent
+     * (an older daemon) leaves what is held.
+     */
+    notePlaceOf(processId: string | undefined | null, place: PlaceDelivery | null | undefined): void {
+      terminalPlaces.noteShell(processId, place);
+    },
+    /** Where the daemon says this terminal works (project · branch, else a folder), or undefined. Reactive. */
+    placeOf(processId: string | undefined | null): TerminalPlace | undefined {
+      return terminalPlaces.of(processId);
+    },
+    /** A listing that may name terminals' places is still to come (one in flight, or none answered yet). Reactive. */
+    placesPending(): boolean {
+      return listingsInFlight > 0 || !listedOnce;
     },
     /** The user typed into it: whatever it was waiting for has been answered. */
     answered: forget,
@@ -364,20 +566,32 @@ function createProcessActivityStore() {
       unsubs = [
         on<ActivityPayload>('process:activity', apply),
         on<NotifyPayload>('process:notify', applyNotify),
-        on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId))
+        on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId)),
+        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
+          if (p?.sessionManagerId) void seed(p.sessionManagerId);
+        })
       ];
     },
+    /** Fills in what a host says about processes this page has not heard of (see `seed`). */
+    seed,
     stop() {
       for (const u of unsubs) u();
       unsubs = [];
     },
     /** Test seam. */
     reset() {
-      byProcess = {};
+      byProcess.clear();
       held = {};
       notifications = {};
       statusCells.clear();
       telemetryCells.clear();
+      names.clear();
+      terminalPlaces.clear();
+      touched.clear();
+      seeding.clear();
+      listingsInFlight = 0;
+      listedOnce = false;
+      clock = 0;
     }
   };
 }

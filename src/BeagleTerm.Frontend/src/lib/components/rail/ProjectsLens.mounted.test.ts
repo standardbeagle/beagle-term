@@ -178,6 +178,53 @@ describe('the Projects lens (spec v11 §6)', () => {
     sessionManagerStore.cleanup();
   });
 
+  it('a shell whose host is down stays under the project its row last recorded, never Unknown repository', async () => {
+    // A reload with the host unreachable: no session manager, only the layout row's `place`.
+    const place = JSON.stringify({
+      cwd: '/home/dev/work/app/src',
+      repo: { state: 'repo', root: '/home/dev/work/app', mainRoot: '/home/dev/work/app', branch: 'main', originUrl: 'github.com/acme/app', projectKey: 'origin:github.com/acme/app' }
+    });
+    restore([
+      { id: 'p1', name: 'pwsh', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'workspace', sourceUri: 'workspace://dev@buildbox', place },
+      // A tile on the same host, started in the same repository: its repository travels with its row too.
+      { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: false, sourceKind: 'workspace', sourceUri: 'workspace://dev@buildbox',
+        cwd: '/home/dev/work/app', args: [], daemonProcessId: 'dp1', place: JSON.stringify({ cwd: '/home/dev/work/app', repo: { state: 'repo', root: '/home/dev/work/app', originUrl: 'github.com/acme/app', projectKey: 'origin:github.com/acme/app' } }) }
+    ]);
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]');
+    expect(tree).not.toBeNull();
+    expect(tree!.querySelector<HTMLElement>('[data-kind="project"]')!.getAttribute('aria-label')).toMatch(/^app, project, main/);
+    expect(tree!.querySelector('[data-row-key="process:p1"]')).not.toBeNull();
+    expect(tree!.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
+  });
+
+  it("records a shell's live place on its row, once, and keeps it when the session goes", async () => {
+    const { startProcessPlaces } = await import('$lib/stores/process-places.svelte');
+    restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
+    const stop = startProcessPlaces();
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
+      repo: { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/Acme/App' }
+    });
+    desktopStore.desktops[0].processes[0].sessionManagerId = 'sm1';
+    flushSync();
+    await settle();
+    const updates = () => mockSend.mock.calls.filter(([t, p]) => t === 'desktop:updateProcess' && (p as { place?: string }).place);
+    expect(updates()).toHaveLength(1);
+    const sent = JSON.parse((updates()[0][1] as { place: string }).place);
+    expect(sent).toEqual({ cwd: '/w/app/src', repo: { state: 'repo', root: '/w/app', mainRoot: '/w/app', branch: 'main', originUrl: 'github.com/Acme/App' } });
+    // The session goes (its host dropped): nothing new is recorded, and the shell stays in its project.
+    sessionManagerStore.cleanup();
+    flushSync();
+    await settle();
+    expect(updates()).toHaveLength(1);
+    await render();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    expect(host!.querySelector('[role="tree"][aria-label="Projects"] [data-row-key="process:p1"]')).not.toBeNull();
+    stop();
+  });
+
   it("a project's name opens its detail panel (the dock's mini view's), keyed as the project view keys it", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({
@@ -324,20 +371,20 @@ describe('identities a launch path is asked for (the Unknown repository bug)', (
 
   it("an agent's launch cwd on a remote host is asked of THAT host's daemon", async () => {
     adopt('sm-local');
-    adopt('sm-haam', 'u@haam:22');
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')).toBeUndefined();
+    adopt('sm-widgetco', 'u@widgetco:22');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/src')).toBeUndefined();
     await settle();
     const [req] = identifyRequests();
-    expect(req.sessionManagerId).toBe('sm-haam');
-    expect(req.paths).toEqual(['/home/u/work/client/haam/src']);
+    expect(req.sessionManagerId).toBe('sm-widgetco');
+    expect(req.paths).toEqual(['/home/u/work/client/widgetco/src']);
     emit('project:identify:result', {
       correlationId: req.correlationId,
-      identities: [{ path: '/home/u/work/client/haam/src', repo: { state: 'repo', root: '/home/u/work/client/haam', mainRoot: '/home/u/work/client/haam', originUrl: 'example.com/client/haam' } }]
+      identities: [{ path: '/home/u/work/client/widgetco/src', repo: { state: 'repo', root: '/home/u/work/client/widgetco', mainRoot: '/home/u/work/client/widgetco', originUrl: 'example.com/client/widgetco' } }]
     });
     await settle();
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/src')?.originUrl).toBe('example.com/client/haam');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/src')?.originUrl).toBe('example.com/client/widgetco');
     // And anything else under that root on that host resolves from the same answer.
-    expect(projectsStore().identityOf('u@haam:22', '/home/u/work/client/haam/docs')?.root).toBe('/home/u/work/client/haam');
+    expect(projectsStore().identityOf('u@widgetco:22', '/home/u/work/client/widgetco/docs')?.root).toBe('/home/u/work/client/widgetco');
   });
 });
 
@@ -545,7 +592,8 @@ describe('runs as info lines under their project (§6.6)', () => {
     const run = {
       id: 'c1', kind: 'test', tool: 'vitest', state: 'failed', cwd: '/w/docs/src',
       repoRoot: '/w/docs', startedAt: new Date(Date.now() - 5 * 60_000).toISOString(), endedAt: new Date(Date.now() - 4 * 60_000).toISOString(),
-      counts: { failed: 2, passed: 10 }
+      counts: { failed: 2, passed: 10 }, exitCode: 1,
+      outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false }
     };
     checksStore.changed({ sessionManagerId: 'sm1', run });
     await render();
@@ -557,7 +605,11 @@ describe('runs as info lines under their project (§6.6)', () => {
     expect(line.textContent).toContain('4m');
     expect(line.getAttribute('aria-label')).toMatch(/^test vitest, failed, 2 failed · 10 passed, .*Enter opens its checks\.$/);
     const project = host!.querySelector<HTMLElement>('[data-kind="project"]')!;
-    expect(project.getAttribute('aria-label')).toContain('1 run failing');
+    // Failing tests are a finding the run delivered, never "failing": that word is the machinery's.
+    expect(project.getAttribute('aria-label')).toContain('1 with findings');
+    expect(project.getAttribute('aria-label')).not.toContain('failing');
+    expect(line.classList).toContain('finding');
+    expect(line.classList).not.toContain('failed');
 
     line.focus();
     line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -567,3 +619,21 @@ describe('runs as info lines under their project (§6.6)', () => {
   });
 });
 
+
+describe("a terminal is filed under the project its daemon says it is in", () => {
+  it('a tile started in one folder whose program works in a repository is listed under that repository, by the daemon\'s word', async () => {
+    const { terminalPlaces } = await import('$lib/stores/terminal-places.svelte');
+    restore([
+      { id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/home/u/client/site', daemonProcessId: 'dp1', args: [] }
+    ]);
+    terminalPlaces.note('dp1', { project: { key: 'origin:github.com/acme/tool', name: 'tool', branch: 'fix/deploy' }, folder: null }, true);
+    await render();
+    const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]');
+    expect(tree).not.toBeNull();
+    expect([...tree!.querySelectorAll<HTMLElement>('[data-kind="project"]')].map((r) => r.getAttribute('aria-label')))
+      .toEqual(['tool, project, fix/deploy, 1 item']);
+    expect(tree!.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
+    expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    terminalPlaces.clear();
+  });
+});

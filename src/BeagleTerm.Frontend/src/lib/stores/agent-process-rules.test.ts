@@ -12,17 +12,29 @@ describe('agent processes and the foreground', () => {
   const ps = { id: 'ps', type: 'powershell' as const };
   const tile = { id: 'tile', type: 'pty' as const };
   const chat = { id: 'chat', type: 'agent' as const };
+  const none = () => false;
 
   it('falls back to a shell, then a tile, and to a chat only when it is all there is', () => {
-    expect(fallbackForegroundProcessId([chat, tile, ps])).toBe('ps');
-    expect(fallbackForegroundProcessId([chat, tile])).toBe('tile');
-    expect(fallbackForegroundProcessId([chat])).toBe('chat');
-    expect(fallbackForegroundProcessId([])).toBeNull();
+    expect(fallbackForegroundProcessId([chat, tile, ps], none)).toBe('ps');
+    expect(fallbackForegroundProcessId([chat, tile], none)).toBe('tile');
+    expect(fallbackForegroundProcessId([chat], none)).toBe('chat');
+    expect(fallbackForegroundProcessId([], none)).toBeNull();
   });
 
   it('hands the front from a docked chat to the shell beside it', () => {
     const procs = [{ ...chat, state: 'running' as const }, { ...ps, state: 'running' as const }];
-    expect(successorForegroundProcessId(procs, 'chat')).toBe('ps');
+    expect(successorForegroundProcessId(procs, 'chat', none)).toBe('ps');
+  });
+
+  it('never hands the front to a docked process: the next one on the desktop, else the one docked stays', () => {
+    const live = [ps, tile, { id: 'ps2', type: 'powershell' as const }].map((p) => ({ ...p, state: 'running' as const }));
+    expect(successorForegroundProcessId(live, 'ps', (id) => id === 'ps2')).toBe('tile');
+    expect(successorForegroundProcessId(live, 'ps', (id) => id !== 'ps')).toBe('ps');
+  });
+
+  it('falls back to a docked shell only when everything left is docked', () => {
+    expect(fallbackForegroundProcessId([ps, tile], (id) => id === 'ps')).toBe('tile');
+    expect(fallbackForegroundProcessId([tile, ps], () => true)).toBe('ps');
   });
 
   it('a chat in front hides the command input like a tile does, and says why', () => {

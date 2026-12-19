@@ -7,7 +7,9 @@ namespace BeagleTerm.SessionServer;
 /// <param name="State">idle, working or needs-input (<see cref="ActivityClassifier"/>'s vocabulary).</param>
 /// <param name="Source">Which hook said it (<c>hook:Stop</c>, <c>hook:SessionStart</c>, <c>hook:beagle-state</c>…), for the log.</param>
 /// <param name="InputMark">The terminal's input count (anyone's) when it was said: input since then is a new turn.</param>
-internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark);
+/// <param name="Fired">When the hook fired, by the hook's own clock (<c>beaglectl activity hook</c>'s <c>at</c>), or null
+/// from a sender that does not say: what orders two reports, never their arrival (<see cref="ManagedProcess.ReportLifecycle"/>).</param>
+internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark, DateTime? Fired = null);
 
 /// <summary>
 /// The one rule for a terminal whose agent reports its lifecycle (Claude Code's hooks through
@@ -61,8 +63,10 @@ internal static class AgentLifecycle
             case ActivityClassifier.Idle:
                 if (screen.Busy && inputSince)
                     return (screen with { Source = HeuristicPrefix + "busy-after-input" }, HeuristicPrefix + "busy-after-input");
+                // The footer's reading of background work rides along: it is what holds the turn working when the
+                // agent's Stop said nothing about its background (a Claude Code too old for background_tasks).
                 return (new ActivityClassifier.Verdict(ActivityClassifier.Idle, report.Evidence ?? (screen.State == ActivityClassifier.Idle ? screen.Evidence : null),
-                    Marked: true, Source: report.Source, ReportedAt: report.At), report.Source);
+                    Marked: true, Background: screen.Background, Source: report.Source, ReportedAt: report.At), report.Source);
 
             case ActivityClassifier.NeedsInput:
                 // Answered: someone typed into it (the question's own answer), or the tool it asked about now runs.
@@ -90,4 +94,29 @@ internal static class AgentLifecycle
     /// <summary>A report's source as the wire may give it: <c>hook:&lt;event&gt;</c>, bounded, printable; null otherwise.</summary>
     internal static string? SourceOf(string? source) =>
         source is { Length: > 5 and <= 64 } s && s.StartsWith("hook:", StringComparison.Ordinal) && !s.Any(char.IsControl) ? s : null;
+}
+
+/// <summary>
+/// Whose word a Claude Code plugin hook is. The beagleterm plugin's hooks (<c>beaglectl activity hook</c>, <c>msg hook</c>)
+/// run in EVERY Claude that inherits a terminal's identity (<c>BEAGLE_PROCESS_ID</c>, its token,
+/// <c>CLAUDE_CODE_PLUGIN_DIRS</c>) — including a <c>claude -p</c> that another agent runs as a tool. Under an agy
+/// terminal such a Claude's SessionStart said "idle" in the middle of agy's turn and its Stop held "idle" until agy
+/// next spoke (agy states only changes over OSC 7501, so for the rest of the turn), and its mail hook read — and acked —
+/// the mail addressed to agy. A Claude hook therefore speaks for a terminal only when the terminal's own agent is
+/// Claude (or no agent is found, which proves nothing); for a terminal running another agent it is that agent's
+/// child talking, and is ignored (logged once per terminal).
+/// </summary>
+internal static class ClaudeHookScope
+{
+    internal const string Agent = "claude";
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> s_logged = new(StringComparer.Ordinal);
+
+    /// <summary>True when a Claude hook about <paramref name="process"/> is the terminal's own agent's word.</summary>
+    internal static bool SpeaksFor(ManagedProcess process, string what)
+    {
+        if (!process.RunsAnotherAgentThan(Agent, DateTime.UtcNow)) return true;
+        if (s_logged.Count < 4096 && s_logged.TryAdd(process.Id, 0))
+            ServerLog.Log($"activity: {process.Id} runs {process.DetectedAgent}: a Claude it started reported {what}; ignored (it is not this terminal's agent)");
+        return false;
+    }
 }

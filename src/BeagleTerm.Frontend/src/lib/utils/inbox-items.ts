@@ -20,6 +20,9 @@ import { IN_BACKGROUND_WORD, isBlockedNode, LEAF_ORB, lostReason, STATUS_WORD } 
 import type { HostCell } from '$lib/stores/rail-cells';
 import type { BackgroundWork, Subagent } from '$lib/stores/process-activity.svelte';
 import { hostLabelOf, hostPhrases } from './connection-summary';
+import { hostTitleOf } from './host-name';
+import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
+import { hostWorthShowing } from './card-identity';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
@@ -57,7 +60,11 @@ export type InboxAct =
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
   | { act: 'open-notices'; windowKey: string; noticeId: string }
-  | { act: 'restart'; interruptionId: string };
+  | { act: 'restart'; interruptionId: string }
+  /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
+  | { act: 'take-over'; interruptionId: string }
+  /** Put a return record away (the pane marker's Dismiss). */
+  | { act: 'dismiss'; interruptionId: string };
 
 export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
@@ -79,6 +86,8 @@ export interface InboxEntry {
   deadline?: number;
   /** The visible button. Null for a status-only card (a dialog is up and in front of it). */
   act: InboxAct | null;
+  /** A second, quieter button beside it ("Dismiss"); absent on most cards. */
+  dismiss?: InboxAct;
   /** What Enter / a click on the body does: open, never approve (§3.6 Safety). */
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
@@ -87,6 +96,14 @@ export interface InboxEntry {
   hostLine?: string[];
   /** An agent's background agents, under its row: what each is about, and what it waits on. */
   subagents?: Subagent[];
+  /**
+   * A terminal's card (docs/design/terminal-names.md): its name, its context (project · agent), what it is doing,
+   * how long it has been on its task, the work it holds and its host — the shared descriptor's desktop layout. The
+   * phone card is built from the same descriptor. Absent for anything that is not a terminal the daemon describes.
+   */
+  card?: InboxCardModel;
+  /** The tooltip of the place: the desktop a card's terminal is on, when its line does not print it. */
+  whereTitle?: string;
 }
 
 export interface InboxLists {
@@ -124,6 +141,17 @@ export interface InboxUnowned {
   reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere';
   what?: string;
   at?: number;
+  /**
+   * `held-elsewhere`: the terminal's daemon process id, which the card is named from (`describe`, the shared
+   * descriptor), the host it runs on, the client holding it (Take over names it) and where this page shows it.
+   */
+  sessionId?: string;
+  hostKey?: string | null;
+  holderClientId?: string;
+  ref?: ActivateRef | null;
+  /** The desktop this page shows it on, and the pane's own label there: the name when the daemon has said none. */
+  desktopName?: string | null;
+  label?: string | null;
 }
 
 /** A daemon-wide stop (`daemon-stopped`): one notice per host, never a row per session. */
@@ -189,6 +217,8 @@ export interface InboxProjectNotice {
   projectName: string;
   /** `action` asks the user to do something: listed under Needs you, and counted. */
   kind: 'update' | 'answer' | 'action';
+  /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
+  section?: 'needs' | 'review' | null;
   title: string;
   /** Who posted it: the terminal's name, else the agent's. */
   from: string | null;
@@ -226,10 +256,18 @@ export interface InboxSources {
    * turn is over, and the work it started will wake it. Listed under Working as such, never as finished.
    */
   inBackground?(activityId: string): boolean;
+  /**
+   * What the daemon says about a terminal, by daemon id: its resolved name, command line, agent, project, its own
+   * words and when its turn began. Absent → the row is named as before (the rail's title).
+   */
+  describe?(activityId: string): DescribedTerminal | undefined;
   /** When a review row first appeared: its order key, set once (§3.2). */
   returnedAt(key: string, fallback: number): number;
   now: number;
 }
+
+/** The daemon's facts about a terminal, as `describe` gives them: everything a card needs but its host and state. */
+export type DescribedTerminal = Omit<TerminalRecord, 'host' | 'hostTitle' | 'stateLabel' | 'stateSince' | 'background' | 'inBackground'>;
 
 /** A command turn shorter than this, unwatched, creates nothing (§3.1). Working is listed from it. */
 export const MIN_TURN_MS = 5_000;
@@ -332,8 +370,11 @@ export function buildInbox(src: InboxSources): InboxLists {
   const working: InboxEntry[] = [];
 
   const hostByKey = new Map(src.hosts.map((h) => [h.key, h]));
-  const labelOf = (key: string | null | undefined, label?: string | null): string | null =>
-    key ? hostLabelOf(key, label ?? hostByKey.get(key)?.label ?? null) : label ?? null;
+  // `local` is a key, never a label (docs/design/terminal-names.md, Decision 3): a label that says it names this computer.
+  const labelOf = (key: string | null | undefined, label?: string | null): string | null => {
+    const said = key ? hostLabelOf(key, label ?? hostByKey.get(key)?.label ?? null) : label ?? null;
+    return said === 'local' ? hostLabelOf('local') : said;
+  };
 
   // Hosts with a card of their own this pass: a question beats an outage (one host, one card).
   const hostsWithQuestion = new Set<string>();
@@ -354,6 +395,35 @@ export function buildInbox(src: InboxSources): InboxLists {
     return said ? [said] : [];
   };
 
+  /**
+   * A terminal row's card and its place. The card names the host (by its one label, local included, since a card
+   * that names hosts must name every one); the desktop is printed only when it says something the card does not —
+   * a desktop named after its host or its project would read as the same word twice — and is always the tooltip.
+   */
+  /** Each card's host key: whether it names its host is decided once every card is known (hostWorthShowing). */
+  const cardHosts = new Map<InboxCardModel, string>();
+  const cardOf = (n: RailNode, desktopName: string, stateWord: string, since: number | undefined):
+    { card?: InboxCardModel; title?: string; where?: string[]; whereTitle?: string } => {
+    const id = activityIdOf(n);
+    const facts = id ? src.describe?.(id) : undefined;
+    if (!id || !facts) return {};
+    const key = n.hostKey ?? 'local';
+    const host = labelOf(key, n.hostLabel) ?? key;
+    const d = terminalDescriptor({
+      ...facts,
+      host,
+      hostTitle: hostTitleOf(key, n.hostLabel ?? hostByKey.get(key)?.label ?? null),
+      stateLabel: stateWord,
+      stateSince: since ?? null,
+      background: src.backgroundOf?.(id) ?? null
+    }, src.now);
+    const card = inboxCardModel(d);
+    cardHosts.set(card, key);
+    const same = (a: string | null | undefined) => !!a && a.toLowerCase() === desktopName.toLowerCase();
+    const printDesktop = !!desktopName && !same(host) && !same(d.project) && !same(card.headline);
+    return { card, title: card.headline, where: printDesktop ? [desktopName] : [], whereTitle: desktopName };
+  };
+
   for (const d of src.desktops) {
     const nodes = src.nodesOf(d.id);
 
@@ -365,13 +435,15 @@ export function buildInbox(src: InboxSources): InboxLists {
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
       const where = [d.name, ...(host ? [host] : [])];
+      const firstPhrase = threadPhrases(n)[0] ?? STATUS_WORD[n.status];
       const base = {
         key: `thread:${n.key}`,
         item: { kind: 'thread' as const, key: n.key, node: n },
         title: n.title,
         orb: orbOf(n.status),
         where,
-        open: { act: 'open', ref: n.activate } as InboxAct
+        open: { act: 'open', ref: n.activate } as InboxAct,
+        ...cardOf(n, d.name, firstPhrase, n.status === 'needs' ? n.blockedSince ?? n.startedAt : n.startedAt)
       };
 
       if (n.status === 'needs') {
@@ -441,15 +513,18 @@ export function buildInbox(src: InboxSources): InboxLists {
     const open: InboxAct = { act: 'open', ref: node.activate, settles: o.daemonProcessId };
     // Finished, but a dev server or a watch it started is still going: said, so "finished" is not read as "nothing runs".
     const still = backgroundPhrase(src.backgroundOf?.(o.daemonProcessId));
+    const described = cardOf(node, d.name, o.kind === 'asked' ? 'asked' : 'finished', o.at);
+    const named = described.title ?? node.title;
     review.push({
       key,
       item: { kind: 'outcome', key, daemonProcessId: o.daemonProcessId, outcome: o.kind, node },
       section: 'review',
-      title: o.about ? `${node.title} (${o.about})` : node.title,
+      ...described,
+      title: o.about ? `${named} (${o.about})` : named,
       // A question is the user's move even though nothing blocks: it takes the needs orb.
       orb: o.kind === 'asked' ? 'needs' : 'done',
       phrases: [o.kind === 'asked' ? 'asked' : 'finished', ...(said ? [said] : []), ...(still ? [`${still} still running`] : [])],
-      where: [d.name, ...(host ? [host] : [])],
+      where: described.where ?? [d.name, ...(host ? [host] : [])],
       since: o.at,
       act: open,
       open,
@@ -480,15 +555,18 @@ export function buildInbox(src: InboxSources): InboxLists {
   // --- Project notices: what an agent posted for the user, unread --------------------------------
 
   for (const n of src.projectNotices ?? []) {
+    const section = n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
+    // Ambient: only in its queue and the history, never asks for the Inbox.
+    if (section === null) continue;
     const key = `project-notice:${n.id}`;
     const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
-    (n.kind === 'action' ? needs : review).push({
+    (section === 'needs' ? needs : review).push({
       key,
-      item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: n.kind === 'action' },
-      section: n.kind === 'action' ? 'needs' : 'review',
+      item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
+      section,
       title: n.title,
-      orb: n.kind === 'action' ? 'needs' : 'done',
-      phrases: [n.kind === 'action' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
+      orb: section === 'needs' ? 'needs' : 'done',
+      phrases: [section === 'needs' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
       where: [n.projectName],
       since: n.since,
       act: open,
@@ -614,18 +692,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const key = `return:${u.id}`;
     const what = u.what ?? 'session';
     if (u.reason === 'held-elsewhere') {
-      needs.push({
-        key,
-        item: { kind: 'return', key, interruptionId: u.id, reason: u.reason },
-        section: 'needs',
-        title: capitalise(what),
-        orb: 'needs',
-        phrases: ['held in another window'],
-        where: [],
-        since: u.at,
-        act: null,
-        open: null
-      });
+      needs.push(heldElsewhereEntry(u, key, what));
       continue;
     }
     review.push({
@@ -755,6 +822,54 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
+  /**
+   * A terminal another window holds: named as every terminal card is (the shared descriptor, from what the daemon
+   * says about THAT terminal), with Take over here (when the holder is known), Open (when this page shows it) and
+   * Dismiss. It used to be titled by its kind alone ("Session") with no act, and nothing took it down.
+   */
+  function heldElsewhereEntry(u: InboxUnowned, key: string, what: string): InboxEntry {
+    const ref = u.ref ?? null;
+    const open: InboxAct | null = ref ? { act: 'open', ref } : null;
+    const act: InboxAct | null = u.holderClientId ? { act: 'take-over', interruptionId: u.id } : open;
+    const base = {
+      key,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason } as InboxItem,
+      section: 'needs' as const,
+      orb: 'needs' as const,
+      phrases: ['held in another window'],
+      since: u.at,
+      act,
+      open,
+      dismiss: { act: 'dismiss', interruptionId: u.id } as InboxAct
+    };
+    const facts = u.sessionId ? src.describe?.(u.sessionId) : undefined;
+    const hostKey = u.hostKey ?? 'local';
+    const host = labelOf(hostKey, hostByKey.get(hostKey)?.label ?? null) ?? hostKey;
+    if (facts) {
+      const card = inboxCardModel(terminalDescriptor({
+        ...facts,
+        host,
+        hostTitle: hostTitleOf(hostKey, hostByKey.get(hostKey)?.label ?? null),
+        stateLabel: 'Held in another window',
+        stateSince: u.at ?? null
+      }, src.now));
+      cardHosts.set(card, hostKey);
+      const desk = u.desktopName ?? '';
+      const same = (a: string | null | undefined) => !!a && a.toLowerCase() === desk.toLowerCase();
+      const printDesktop = !!desk && !same(host) && !same(card.headline);
+      return { ...base, title: card.headline, card, where: printDesktop ? [desk] : [], ...(desk ? { whereTitle: desk } : {}) };
+    }
+    // Not described yet (an older daemon, or before its first activity frame): the pane's own label, else its kind,
+    // and always where it is.
+    const where = [u.desktopName, hostKey !== 'local' ? host : null].filter((x): x is string => !!x);
+    return { ...base, title: u.label?.trim() || capitalise(what), where };
+  }
+
+  // --- A card names its host only when that tells the user something (docs/design/terminal-names.md) ---
+  // The cards span hosts, and this one is not the window's own; then once, as its alias.
+  const shows = hostWorthShowing(cardHosts.values());
+  for (const [card, key] of cardHosts) if (!shows(key)) card.host = null;
+
   // --- Order (§3.2): keys are immutable, the list changes by insert and remove only -------------
 
   needs.sort((a, b) => needsRank(a) - needsRank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
@@ -827,7 +942,3 @@ export function nextEligible(lists: InboxLists, cursorKey: string | null): Inbox
   return all[(at + 1) % all.length];
 }
 
-/** "3 need you" — the pulse's first phrase. */
-export function needsCountText(n: number): string {
-  return `${n} ${n === 1 ? 'needs' : 'need'} you`;
-}

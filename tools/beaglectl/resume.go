@@ -76,7 +76,12 @@ func cmdResume(args []string) {
 			return
 		}
 		if err := writeTTY(seq); err != nil {
-			fmt.Fprintln(errOut, "beaglectl resume claude-hook: could not write to the terminal:", err)
+			// Claude Code starts its hooks with no controlling terminal (2.1.3xx: a session of their own, stdin a
+			// socket), so /dev/tty fails with ENXIO and the report never reached the terminal — no PTY claude was
+			// resumable. Claude's own stdio still is the terminal: the report goes there.
+			if ownerErr := writeOwnerTTY(seq, os.Getppid()); ownerErr != nil {
+				fmt.Fprintln(errOut, "beaglectl resume claude-hook: could not write to the terminal:", err, "; nor to claude's:", ownerErr)
+			}
 		}
 	default:
 		fatal(usage)
@@ -354,6 +359,38 @@ func (procReader) cmdline(pid int) ([]string, bool) {
 		return nil, false
 	}
 	return strings.Split(strings.TrimRight(string(data), "\x00"), "\x00"), true
+}
+
+// writeOwnerTTY writes s to the terminal the claude process that started this hook runs on: the hook's
+// own fallback when it has no controlling terminal. A variable so tests can see what was written.
+var writeOwnerTTY = func(s string, start int) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("no /proc on this host")
+	}
+	owner, _ := findClaudeOwner(start, procReader{})
+	dev := ownerTerminal(owner, os.Readlink)
+	if dev == "" {
+		return fmt.Errorf("process %d is not on a terminal", owner)
+	}
+	return writeTerminalDevice(dev, s)
+}
+
+// ownerTerminal is the terminal device pid's stdin, stdout or stderr is open on (/dev/pts/N, /dev/ttyN), or "".
+// Never /dev/tty itself: that names the CALLER's controlling terminal, which is what the hook lacks.
+func ownerTerminal(pid int, readlink func(string) (string, error)) string {
+	if pid <= 1 {
+		return ""
+	}
+	for fd := 0; fd <= 2; fd++ {
+		target, err := readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd))
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(target, "/dev/pts/") || (strings.HasPrefix(target, "/dev/tty") && target != "/dev/tty") {
+			return target
+		}
+	}
+	return ""
 }
 
 var hookShells = map[string]bool{"sh": true, "bash": true, "dash": true, "zsh": true, "fish": true, "busybox": true}

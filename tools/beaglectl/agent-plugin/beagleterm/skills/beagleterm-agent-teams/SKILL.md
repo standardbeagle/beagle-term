@@ -19,6 +19,9 @@ Inside a BeagleTerm terminal you are in a tmux pane as far as any program can te
 So Claude Code agent teams and other tmux-aware tools spawn their teammates into visible BeagleTerm
 panes with no setup. Use ordinary tmux commands.
 
+Instead of running a helper agent in a hidden background shell, split a pane for it: the user can
+watch it, answer it and stop it, and you talk to it through its mailbox (beagleterm-messaging).
+
 To start a known specialist as a teammate, use an agent template instead of spelling out its
 command line and role: `beaglectl templates` lists them, and
 `beaglectl term split --template reviewer "Review src/x.rs only."` opens it in a pane beside yours
@@ -69,8 +72,8 @@ into its prompt reads to it as the user, and races the user's own keys. A messag
 authority, and the receiving agent is told so.
 
 Teammates on other machines work the same way. `beaglectl msg peers --agents` lists every agent on
-every host the BeagleTerm window is connected to, and `beaglectl msg send build3/agnt-34 "…"` (or
-`message_send` with `to: "build3/agnt-34"`) reaches one. Replies route back by themselves. With no
+every host the BeagleTerm window is connected to, and `beaglectl msg send buildhost3/agnt-34 "…"` (or
+`message_send` with `to: "buildhost3/agnt-34"`) reaches one. Replies route back by themselves. With no
 BeagleTerm window open, a cross-host send is refused (`no-window`) and the error names the host.
 
 As in tmux, a command with no `-t` after `new-window` or `split-window` (without `-d`) means the
@@ -83,6 +86,9 @@ new pane, so this opens six titled htops tiled on their own desktop:
 The same holds for `kill-pane` and `respawn-pane`: `tmux split-window \; kill-pane` ends the new
 pane, not yours. Reading commands (`display-message`, `list-panes`, `send-keys`, `capture-pane`)
 with no `-t` still mean your own pane.
+
+Unlike tmux, `kill-pane`, `respawn-pane` and `send-keys` refuse a blank `-t ""` (`can't find pane: `): it is
+an unset variable, not your own pane. Leave `-t` out to mean the current pane.
 
 ## Scope: what kill-pane may end
 

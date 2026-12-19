@@ -29,7 +29,7 @@ public sealed class InboxFollowTests : IDisposable
         _follow = new InboxFollow(_store, _time, startTimer: false)
         {
             OutcomeOf = pid => _outcomes.TryGetValue(pid, out var o) ? o : null,
-            SettleOutcome = pid => _outcomes.Remove(pid),
+            SettleOutcome = (pid, _) => _outcomes.Remove(pid),
         };
     }
 
@@ -41,6 +41,8 @@ public sealed class InboxFollowTests : IDisposable
 
     private Post Get(Post n) => _store.Get(n.Id)!;
 
+    private static readonly PostAction[] Approve = [new PostAction("yes", "Approve", "event")];
+
     private void Advance(double seconds) => _time.Advance(TimeSpan.FromSeconds(seconds));
 
     // ── Acted: the user typed into the terminal ──────────────────────────────────────────────────
@@ -48,7 +50,7 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void Typing_into_the_poster_resolves_its_action_notice_and_reads_its_update()
     {
-        var action = Post("action");
+        var action = Post("action", actions: Approve);
         var update = Post("update");
         var answer = Post("answer");
         var elsewhere = Post("action", from: Other);
@@ -64,6 +66,28 @@ public sealed class InboxFollowTests : IDisposable
         // Another terminal's notice is not this terminal's answer.
         Assert.Null(Get(elsewhere).ReadAt);
         Assert.Null(Get(elsewhere).Resolved);
+    }
+
+    [Fact]
+    public void Typing_into_the_poster_only_reads_an_action_notice_that_asked_with_nothing_to_press()
+    {
+        // n-ee7229dc304f43af: an agent posted three decisions as a body ending "Decide", with no options and no
+        // buttons. The user typed into its terminal and the notice closed as "answered" — nothing was answered.
+        var decide = Post("action");
+        Assert.True(InboxRule.IsQuestion(decide));
+        Advance(1);
+
+        _follow.Acted(Agent);
+
+        var after = Get(decide);
+        Assert.NotNull(after.ReadAt);
+        Assert.Null(after.Resolved);
+        Assert.True(InboxRule.IsOpen(after));
+        Assert.True(PostAsks.TakesAnswer(after));
+        // A second act changes nothing more: only its answer resolves it.
+        Advance(1);
+        _follow.Acted(Agent);
+        Assert.Null(Get(decide).Resolved);
     }
 
     [Fact]
@@ -95,7 +119,7 @@ public sealed class InboxFollowTests : IDisposable
     {
         var heard = new List<Post>();
         _store.Changed = heard.Add;
-        Post("action");
+        Post("action", actions: Approve);
         heard.Clear();
         Advance(1);
 
@@ -231,20 +255,20 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void A_re_post_by_key_is_unread_and_unresolved_again()
     {
-        var first = Post("action", key: "deploy");
+        var first = Post("action", key: "deploy", actions: Approve);
         Advance(1);
         _follow.Acted(Agent);
         Assert.NotNull(Get(first).Resolved);
 
         Advance(1);
-        var again = Post("action", key: "deploy");
+        var again = Post("action", key: "deploy", actions: Approve);
         Assert.Equal(first.Id, again.Id);
         Assert.Null(again.Resolved);
         Assert.Null(again.ReadAt);
     }
 
     [Fact]
-    public void The_poster_ending_resolves_an_action_whose_buttons_only_it_could_hear()
+    public void The_poster_ending_resolves_an_action_only_it_could_hear()
     {
         var buttons = Post("action", actions: [new PostAction("yes", "Approve", "event"), new PostAction("run", "Run", "command:make")]);
         var noButtons = Post("action");
@@ -254,7 +278,8 @@ public sealed class InboxFollowTests : IDisposable
         _follow.ProcessGone(Agent);
 
         Assert.Equal(InboxRule.PosterGoneReason, Get(buttons).Resolved?.Reason);
-        Assert.True(InboxRule.IsOpen(Get(noButtons)));
+        // Its only answer was a reply to the poster, and nobody is left to hear one.
+        Assert.Equal(InboxRule.PosterGoneReason, Get(noButtons).Resolved?.Reason);
         Assert.True(InboxRule.IsOpen(Get(opensFile)));
         Assert.Null(Get(update).ReadAt);
     }

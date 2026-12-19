@@ -53,7 +53,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private static partial Regex ActionIdPattern();
 
     /// <summary>Windows listening on <c>post.list</c> (every post) and on <c>notice.list</c> (the notices an older window knows).</summary>
-    private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
+    /// <summary>Windows (and phones, through the web host) listening on <c>post.list</c>: every post, revisioned.</summary>
+    internal PostFeed Feed { get; } = new();
     private readonly ConcurrentDictionary<string, ServerClient> _noticeSubscribers = new();
     private readonly ConcurrentDictionary<string, List<TaskCompletionSource<Post>>> _waiters = new();
     private readonly ProjectRpcHandler _projects;
@@ -109,14 +110,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Store.Changed = p =>
         {
             if (p.Round is not null) RoundChanged?.Invoke(p);
-            Broadcast(_subscribers, "post.changed", new { post = Store.Wire(p, withHtml: false, withData: p.InQueue) });
+            Feed.Publish("post.changed", new Dictionary<string, object?> { ["post"] = Store.Wire(p, withHtml: false, withData: p.InQueue) });
             if (p.Surface is not null) return;
             if (p.InQueue) Broadcast(_noticeSubscribers, "notice.changed", new { notice = Store.Wire(p, withHtml: false) });
             else Broadcast(_noticeSubscribers, "notice.removed", new { ids = new[] { p.Id }, reason = p.State == Post.Withdrawn ? "withdrawn" : "dismissed" });
         };
         Store.Removed = (posts, reason) =>
         {
-            Broadcast(_subscribers, "post.removed", new { ids = posts.Select(p => p.Id).ToArray(), reason });
+            Feed.Publish("post.removed", new Dictionary<string, object?> { ["ids"] = posts.Select(p => p.Id).ToArray(), ["reason"] = reason });
             var notices = posts.Where(p => p.Surface is null && p.InQueue).Select(p => p.Id).ToArray();
             if (notices.Length > 0) Broadcast(_noticeSubscribers, "notice.removed", new { ids = notices, reason });
             var fromSurfaces = posts.Where(p => p.Surface is not null).Select(p => p.Id).ToArray();
@@ -134,8 +135,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         UseDelivery(delivery ?? new AnswerDelivery(new Surfaces.SurfaceStore(), store));
         foreach (var (name, handler) in new (string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>)[]
         {
-            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", HandleRead), ("dismiss", HandleDismiss),
-            ("action", HandleAction), ("answer", HandleAnswer), ("withdraw", HandleWithdraw),
+            ("post", HandlePost), ("list", HandleList), ("get", HandleGet), ("read", ActingOn(HandleRead)), ("dismiss", ActingOn(HandleDismiss)),
+            ("action", ActingOn(HandleAction)), ("answer", ActingOn(HandleAnswer)), ("withdraw", HandleWithdraw),
         })
         {
             Register("post." + name, RpcWork.Plumbing, handler);
@@ -145,6 +146,18 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Register("post.roundDiff", RpcWork.Plumbing, HandleRoundDiff);
         Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
     }
+
+    /// <summary>
+    /// The user's acts record the client they were done on (<see cref="PostStore.ActingOn"/>): whatever the call
+    /// resolves — an answer through any delivery path, a press, a dismissal — says "on the desktop" or "on the web
+    /// client" to every other client.
+    /// </summary>
+    private static Func<ServerClient, JsonRpcRequest, CancellationToken, Task> ActingOn(
+        Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler) => async (client, request, ct) =>
+    {
+        using (PostStore.ActAs(ClientKinds.Of(client)))
+            await handler(client, request, ct);
+    };
 
     /// <summary>Puts this handler on the daemon's one answer path (the surface event queue it shares).</summary>
     internal void UseDelivery(AnswerDelivery delivery)
@@ -165,7 +178,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     internal void CleanupClient(string clientId)
     {
-        _subscribers.TryRemove(clientId, out _);
+        Feed.Unsubscribe(clientId);
         _noticeSubscribers.TryRemove(clientId, out _);
     }
 
@@ -245,6 +258,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return new(key, name, null, null);
     }
 
+    internal static string HostName()
+    {
+        try { return string.IsNullOrWhiteSpace(Environment.MachineName) ? "this host" : Environment.MachineName; }
+        catch (InvalidOperationException) { return "this host"; }
+    }
+
     private static bool LooksLikePath(string s) =>
         s.StartsWith('/') || s.StartsWith('~') || s.StartsWith('.') || s.Contains('\\') || (s.Length >= 2 && s[1] == ':');
 
@@ -270,6 +289,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var html = request.GetStringParam("html");
         if (!Kinds.Contains(kind)) { await BadAsync(client, request, "kind is update, answer or action", ct); return; }
         if (!Severities.Contains(severity)) { await BadAsync(client, request, "severity is info, warning or error", ct); return; }
+        var scope = request.GetStringParam("scope");
+        if (scope is not null && scope != "project" && scope != Post.HostScope)
+        { await BadAsync(client, request, "scope is project or host", ct); return; }
+        var demand = request.GetStringParam("demand");
+        if (demand is not null && !Post.Demands.Contains(demand))
+        { await BadAsync(client, request, "demand is ambient, outcome, decide or blocked", ct); return; }
         if (category is not null && (category.Length > MaxCategoryChars || !CategoryPattern().IsMatch(category)))
         { await BadAsync(client, request, "category is <tool>.<kind>, lower case", ct); return; }
         if (key is not null && !IsClean(key, MaxKeyChars)) { await BadAsync(client, request, "key is invalid", ct); return; }
@@ -306,7 +331,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var reference = request.GetStringParam("project");
         if (reference is not null && !IsClean(reference, ProjectRpcHandler.MaxKeyChars))
         { await BadAsync(client, request, "project is invalid", ct); return; }
-        var project = ResolveProject(reference, request.GetStringParam("cwd"), who.LaunchCwd);
+        var host = scope == Post.HostScope;
+        if (host && reference is not null) { await BadAsync(client, request, "A host notice names no project", ct); return; }
+        // A host notice is about the machine (its server, its disk), filed in the host's own queue beside the projects.
+        var project = host ? new(Post.HostProjectKey, HostName(), null, null) : ResolveProject(reference, request.GetStringParam("cwd"), who.LaunchCwd);
         if (project.Key is null)
         {
             await RefuseAsync(client, request, project.Message!, project.Candidates is null
@@ -318,7 +346,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var (stored, replaced) = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
-            Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd));
+            Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
+            Scope: host ? Post.HostScope : null, Demand: demand));
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
         if (replaced) Drain(stored);
         var wire = Store.Wire(stored, withHtml: false);
@@ -328,8 +357,35 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             post = wire,
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
+            hint = AskedWithoutOptionsHint(stored),
         }, ct);
     }
+
+    /// <summary>What the poster is told when it asked the user to act with nothing to choose (no question, no actions).</summary>
+    internal const string WithoutOptionsHint =
+        "This action notice asks without options, so the user can only type a reply (it reaches your mailbox and " +
+        "notice_wait). For one decision, post it with question.options (recommended first, a one-line consequence " +
+        "each). For several decisions, use interview_ask: one card per decision. Never list decisions in a body.";
+
+    /// <summary>
+    /// The daemon's note to the poster when a post asks something in a shape the user cannot answer well: an
+    /// <c>action</c> notice with neither a question nor buttons can be answered only in free text
+    /// (<see cref="InboxRule.IsQuestion"/>), and an <c>update</c> whose title or summary ends in a question cannot be
+    /// answered at all. An <c>answer</c> is left alone: its title often restates the user's own question. Null otherwise.
+    /// </summary>
+    internal static string? AskedWithoutOptionsHint(Post p)
+    {
+        if (p.Asks || p.Actions.Count > 0) return null;
+        if (p.Kind == "action") return WithoutOptionsHint;
+        return p.Kind == "update" && (EndsInQuestion(p.Title) || EndsInQuestion(p.Summary)) ? QuestionAsUpdateHint : null;
+    }
+
+    /// <summary>What the poster is told when an update reads as a question: the user has nothing to answer it with.</summary>
+    internal const string QuestionAsUpdateHint =
+        "This update ends in a question, but an update cannot be answered in place. If you need the user's answer, post it " +
+        "with question.options (recommended first, a one-line consequence each), or interview_ask for several decisions.";
+
+    private static bool EndsInQuestion(string? text) => text?.TrimEnd().EndsWith('?') == true;
 
     /// <summary>The actions, validated; an empty list when there are none; null when any is invalid.</summary>
     internal static IReadOnlyList<PostAction>? ParseActions(JsonElement? raw)
@@ -372,9 +428,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         client.TryDeclareWindow(request);
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
-            var to = legacy ? _noticeSubscribers : _subscribers;
-            to[client.Id] = client;
-            if (LateRegistration.UndoIfClientGone(client, () => to.TryRemove(client.Id, out _))) return;
+            if (legacy)
+            {
+                _noticeSubscribers[client.Id] = client;
+                if (LateRegistration.UndoIfClientGone(client, () => _noticeSubscribers.TryRemove(client.Id, out _))) return;
+            }
+            else
+            {
+                Feed.Subscribe(client.Id, line => client.WriteLineAsync(line, CancellationToken.None));
+                if (LateRegistration.UndoIfClientGone(client, () => Feed.Unsubscribe(client.Id))) return;
+            }
         }
         if (request.IsNotification) return;
         var unread = request.GetParam("unread") is { ValueKind: JsonValueKind.True };
@@ -400,6 +463,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         // An older window lists notices; a window lists every post, a closed one without its surface's data
         // (post.get fetches it whole).
+        // The revision this list is current to, read BEFORE the list: a change that lands between the two is in the
+        // list and arrives again as rev+1, which is harmless (a change carries the whole post), never missed.
+        var rev = Feed.Rev;
         var listed = Store.List(projectKey, unread, limit, legacy ? IsLegacyNotice : null);
         var wires = listed.Select(x => Store.Wire(x, withHtml: false, withData: x.InQueue)).ToArray();
         await client.ReplyAsync(request, new
@@ -409,6 +475,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             project = projectWire,
             persistent = Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
+            rev,
         }, ct);
     }
 
@@ -539,13 +606,30 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null) ids = [id];
         else if (key is not null)
         {
-            var project = ResolveProject(request.GetStringParam("project"), request.GetStringParam("cwd"), DescribeProcess(pid)?.LaunchCwd);
-            if (project.Key is null)
+            // Where the key is looked up. A host notice (`notice post --scope host`) is filed under the host's queue,
+            // not under the project the poster stands in, so a lookup of the project alone never found it (#437).
+            // Named: --scope host is the host's queue alone, --project that project alone. Unnamed: the caller's
+            // project AND the host's queue, since the key is the caller's own either way (the filter below takes
+            // only its own posts); a caller standing in no project still reaches its host notices.
+            var reference = request.GetStringParam("project");
+            var scope = request.GetStringParam("scope");
+            if (scope is not null && scope != "project" && scope != Post.HostScope)
+            { await BadAsync(client, request, "scope is project or host", ct); return; }
+            if (scope == Post.HostScope && reference is not null)
+            { await BadAsync(client, request, "A host notice names no project", ct); return; }
+            var keys = new List<string>(2);
+            if (scope != Post.HostScope)
             {
-                await RefuseAsync(client, request, project.Message!, new { reason = project.Reason }, ct);
-                return;
+                var project = ResolveProject(reference, request.GetStringParam("cwd"), DescribeProcess(pid)?.LaunchCwd);
+                if (project.Key is not null) keys.Add(project.Key);
+                else if (reference is not null || scope == "project")
+                {
+                    await RefuseAsync(client, request, project.Message!, new { reason = project.Reason }, ct);
+                    return;
+                }
             }
-            ids = Store.List(project.Key).Where(n => n.Key == key).Select(n => n.Id).ToArray();
+            if (scope == Post.HostScope || (scope is null && reference is null)) keys.Add(Post.HostProjectKey);
+            ids = keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key).Select(n => n.Id).ToArray();
         }
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own, in the queue: a terminal takes down what it posted, never another's. A surface's post goes
@@ -553,6 +637,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid && n.Surface is null && n.InQueue, "withdrawn");
         foreach (var r in removed)
         {
+            Delivery.Settle(pid, r.AnswerThread);
             CancelWaiters(r.Id);
             // An answer the poster never collected goes with the question it took back.
             Drain(r);
@@ -592,7 +677,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
         // it waits on one of its surfaces.
-        var endUserWait = post.Asks ? WaitOnUser?.Invoke(pid, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
+        var endUserWait = InboxRule.IsQuestion(post) ? WaitOnUser?.Invoke(pid, post.AnswerThread, $"Waiting for your answer: {post.Title ?? post.Summary ?? "a notice"}") : null;
         var answered = false;
         try
         {

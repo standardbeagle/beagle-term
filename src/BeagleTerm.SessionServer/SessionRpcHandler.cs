@@ -182,12 +182,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var envSm = psSessionId != null && _sessionManagers.TryGetValue(psSessionId, out var envBySession)
             ? envBySession
             : null;
-        var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
+        var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay(),
+            claudeTui: envSm?.ClaudeTuiSetting);
         var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, ptyEnv);
         var (app, commandLine) = AiCliOverride.Resolve(program, programArgs);
         // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);
         // ptyEnv's PATH is the owning session's own, searched first.
         var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
+        // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
+        (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
 
         IPtyConnection ptyConnection;
         try
@@ -486,7 +489,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             {
                 sessionId,
                 type = "ps",
-                name = sm.Host.Name,
+                name = sm.HostName,
                 cwd = sm.Cwd,
                 // A manager is in this list only while it is live. Without the field the GUI's
                 // reconcile read every surviving PowerShell session as exited after a reconnect.

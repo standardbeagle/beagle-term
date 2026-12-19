@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
   /**
    * "Not open here" (spec v11 §4.3): desktops that exist but are not open as tabs in this window,
    * in two kinds of sub-group — **On <host>**, a connected host's own desktops not open here, and
@@ -9,7 +8,12 @@
    *
    * Always mounted: the host listings are refreshed whenever the set of connected hosts changes,
    * collapsed or not, and Closed here's expansion survives a collapse. `collapsed` only decides
-   * whether anything renders.
+   * whether anything renders. Between refreshes a listing follows its daemon (`host-desktops`).
+   *
+   * Every row shuts its desktop down where it stands: one a host owns used to offer only Attach, so
+   * ending it meant opening it first. A desktop a host lists is shown there and not again in Closed
+   * here, even when it was closed in this window. A group with two or more closed or empty desktops
+   * clears them out with one question.
    */
   import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -17,6 +21,9 @@
   import { hostLabelOf, hostReconnect, performHostAct } from '$lib/utils/connection-summary';
   import { closedSummaryPhrases } from '$lib/utils/rail-nodes';
   import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
+  import { pinnedHosts } from '$lib/stores/pinned-hosts.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
 
   interface Props {
     collapsed: boolean;
@@ -42,18 +49,57 @@
 
   const openDesktopIds = $derived(new Set(desktopStore.desktops.map((d) => d.id)));
 
+  // The rail is reading configured hosts: let the sources that fetch theirs run.
+  $effect(() => pinnedHosts.start());
+
+  // Configured to always show (pinned-hosts): listed in configured order whether or not anything is
+  // open or connected there. Nothing here connects one; Connect and New desktop are the user's.
+  const pinned = $derived(pinnedHosts.list());
+
+  type Group = { key: string; label: string; listing: HostListing; unopened: HostListing['desktops']; pinnedOrder: number | null };
+
   /**
    * One sub-group per listed host, with its desktops not open here. A host that cannot own
-   * desktops has nothing to offer; one that answered with nothing new is not shown either. While
-   * a host is first being asked its header alone says so ("On devbox · checking…", §4.4).
+   * desktops has nothing to offer, and one that answered with nothing new is not shown, configured or
+   * not: a connected host with nothing to offer here takes no space. While a host is first being asked
+   * its header alone says so ("On devbox · checking…", §4.4). Configured hosts come first, in their
+   * configured order; the rest by name.
    */
-  const hostGroups = $derived(
-    Object.values(hostDesktopsStore.listings)
-      .filter((l) => l.status !== 'unsupported')
-      .map((l) => ({ listing: l, label: hostLabelOf(l.key, l.label), unopened: l.desktops.filter((d) => !openDesktopIds.has(d.id)) }))
-      .filter((g) => g.listing.status === 'loading' || g.unopened.length > 0)
-      .sort((a, b) => a.label.localeCompare(b.label))
-  );
+  const hostGroups = $derived.by((): Group[] => {
+    const order = new Map(pinned.map((p) => [p.key, p.order]));
+    const groups: Group[] = Object.values(hostDesktopsStore.listings)
+      .filter((l) => l.status !== 'unsupported' || order.has(l.key))
+      .map((l) => ({
+        key: l.key,
+        label: hostLabelOf(l.key, order.has(l.key) ? pinned.find((p) => p.key === l.key)?.label ?? l.label : l.label),
+        listing: l,
+        unopened: l.desktops.filter((d) => !openDesktopIds.has(d.id)),
+        pinnedOrder: order.get(l.key) ?? null
+      }))
+      .filter((g) => g.listing.status === 'loading' || g.unopened.length > 0);
+    return groups.sort((a, b) =>
+      a.pinnedOrder !== null && b.pinnedOrder !== null ? a.pinnedOrder - b.pinnedOrder
+        : a.pinnedOrder !== null ? -1 : b.pinnedOrder !== null ? 1
+          : a.label.localeCompare(b.label));
+  });
+
+  /**
+   * Configured hosts nothing here is connected to, one line each under one heading, below everything that
+   * holds the user's own desktops. Each used to be a group of its own, above them.
+   */
+  const away = $derived.by(() => {
+    const shown = new Set([...hosts.map((h) => h.key), ...hostGroups.map((g) => g.key)]);
+    return pinned.filter((p) => !shown.has(p.key)).map((p) => {
+      const state = connectionStore.getConnectionState(p.key)?.state;
+      const busy = state === 'connecting' || state === 'reconnecting';
+      return { key: p.key, label: hostLabelOf(p.key, p.label), busy, note: busy ? `${state}…` : state === 'failed' ? 'unreachable' : null };
+    });
+  });
+  let awayExpanded = $state(false);
+
+  function connectHost(key: string, label: string) {
+    performHostAct('connect', key, { label });
+  }
 
   function groupNote(l: HostListing): string | null {
     // A host that is no longer connected keeps its last good listing (§4.2): say how old it is.
@@ -77,7 +123,10 @@
 
   // --- Detached desktops (the reconnect list) ------------------------------
 
-  const detached = $derived(desktopStore.detachedDesktops);
+  // A host's own group already lists the ones it owns, while it can be asked.
+  const listedByHost = $derived(new Set(
+    hostGroups.filter((g) => g.listing && canEnd(g.listing)).flatMap((g) => g.unopened.map((d) => d.id))));
+  const detached = $derived(desktopStore.detachedDesktops.filter((d) => !listedByHost.has(d.id)));
   let detachedExpanded = $state(true);
 
   /**
@@ -95,13 +144,41 @@
     return `${Math.round(hours / 24)}d ago`;
   }
 
-  async function confirmShutdown(id: string, name: string, processCount: number) {
-    await confirmShutdownDesktop({ id, name, processCount }, {
-      confirm: (m) => confirm(m),
-      shutdown: (desktopId, force) => desktopStore.shutdownDesktop(desktopId, force)
-    });
+  // --- Shutting down ---------------------------------------------------------
+
+  /** Only the host's own daemon can end its desktop, so one that cannot be asked offers nothing. */
+  function canEnd(l: HostListing): boolean {
+    return !l.stale && l.status === 'ok';
   }
+
+  /** What a group's "Shut down closed desktops…" is about: closed or empty, never one open with work on it. */
+  const closable = (g: Group) => g.unopened.filter((d) => d.detachedAt || d.empty);
 </script>
+
+  {#snippet shutdownNote(id: string)}
+    {@const phase = desktopShutdowns.phaseOf(id)}
+    {#if phase?.phase === 'checking'}checking…
+    {:else if phase?.phase === 'stopping'}shutting down…
+    {:else if phase?.phase === 'kept'}<span class="shutdown-kept" role="status" data-testid="shutdown-kept">Not shut down. {phase.message}</span>
+    {/if}
+  {/snippet}
+
+  <!-- One act for the lot; a single one has its own ⏻. `label` is the host's, null for Closed here. -->
+  {#snippet clearOut(desktops: readonly { id: string; name: string }[], label: string | null)}
+    {#if desktops.length >= 2}
+      <div class="host-why">
+        <button
+          type="button"
+          class="host-reconnect"
+          data-act="clear-out"
+          aria-label={label ? `Shut down ${desktops.length} closed desktops on ${label}` : `Shut down ${desktops.length} closed desktops`}
+          title="Lists them and what each would end, then asks once"
+          disabled={desktops.some((d) => desktopShutdowns.isBusy(d.id))}
+          onclick={() => void desktopShutdowns.several(desktops)}
+        >Shut down closed desktops…</button>
+      </div>
+    {/if}
+  {/snippet}
 
   <!--
     Detached desktops. Closing a tab does not end its work — the sessions go on running in
@@ -114,12 +191,12 @@
       On <host>: a host's own desktops, minus the ones already open here as tabs (attaching those
       again does nothing new).
     -->
-    {#each hostGroups as g (g.listing.key)}
+    {#each hostGroups as g (g.key)}
       {@const listing = g.listing}
       {@const note = groupNote(listing)}
       {@const down = listing.status === 'unreachable' || listing.stale}
       {@const view = listing.stale ? hostActs.view(listing.key) : undefined}
-      <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key} data-stale={listing.stale || undefined}>
+      <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key} data-stale={listing.stale || undefined} data-pinned={g.pinnedOrder !== null || undefined}>
         <div class="host-header">
           <span class="host-header-name" class:host-down={down}>On {g.label}</span>
           {#if note}<span class="host-count" class:host-down={down} data-testid="not-open-host-note">· {note}</span>{/if}
@@ -134,6 +211,7 @@
             >{view?.phase === 'reconnecting' ? 'Reconnecting…' : 'Reconnect'}</button>
           {/if}
         </div>
+        {#if canEnd(listing)}{@render clearOut(closable(g), g.label)}{/if}
         {#if view?.phase === 'nothing-to-reconnect'}
           <div class="host-why">
             <span>Nothing to reconnect: no session is open on {g.label}.</span>
@@ -145,18 +223,22 @@
         <ul class="host-list" class:host-down={down}>
           {#each g.unopened as d (d.id)}
             {@const failed = listing.attaching === null && listing.attachError?.id === d.id ? listing.attachError.message : null}
-            <li class="host-item" class:failed={!!failed} data-desktop-id={d.id}>
+            {@const ending = desktopShutdowns.isBusy(d.id)}
+            {@const phase = desktopShutdowns.phaseOf(d.id)}
+            <li class="host-item" class:failed={!!failed || phase?.phase === 'kept'} data-desktop-id={d.id}>
               <button
                 type="button"
                 class="host-name"
                 title={listing.stale ? `${g.label} is not connected` : `Attach ${d.name}`}
-                disabled={listing.stale || listing.status !== 'ok' || listing.attaching !== null}
+                disabled={listing.stale || listing.status !== 'ok' || listing.attaching !== null || ending}
                 onclick={() => hostDesktopsStore.attach(listing.key, d.id)}
               >
                 <span class="host-title">{d.name}</span>
                 <span class="host-meta">
                   {#if listing.attaching === d.id}
                     attaching…
+                  {:else if phase}
+                    {@render shutdownNote(d.id)}
                   {:else if failed}
                     <span class="detached-failed" title={failed}>Couldn't attach · {failed}</span>
                   {:else}
@@ -174,6 +256,14 @@
                   onclick={() => hostDesktopsStore.attach(listing.key, d.id)}
                 >⟳</button>
               {/if}
+              <button
+                type="button"
+                class="host-action shutdown"
+                title={canEnd(listing) ? `Shut down ${d.name} — ends everything still running on it` : `${g.label} is not connected`}
+                aria-label={`Shut down ${d.name}`}
+                disabled={!canEnd(listing) || listing.attaching === d.id || ending}
+                onclick={() => void desktopShutdowns.one(d)}
+              >⏻</button>
             </li>
           {/each}
         </ul>
@@ -195,21 +285,26 @@
       </button>
 
       {#if detachedExpanded}
+        {@render clearOut(detached, null)}
         <ul class="detached-list">
           {#each detached as d (d.id)}
             {@const failure = d.reattaching ? undefined : reattachFailures.get(d.id)}
-            <li class="detached-item" class:failed={!!failure}>
+            {@const ending = desktopShutdowns.isBusy(d.id)}
+            {@const phase = desktopShutdowns.phaseOf(d.id)}
+            <li class="detached-item" class:failed={!!failure || phase?.phase === 'kept'}>
               <button
                 type="button"
                 class="detached-name"
                 title={d.reattaching ? `Reattaching ${d.name}…` : `Reattach ${d.name}`}
-                disabled={d.reattaching}
+                disabled={d.reattaching || ending}
                 onclick={() => desktopStore.reattachDesktop(d.id)}
               >
                 <span class="detached-title">{d.name}</span>
                 <span class="detached-meta">
                   {#if d.reattaching}
                     reattaching…
+                  {:else if phase}
+                    {@render shutdownNote(d.id)}
                   {:else if failure}
                     <span class="detached-failed" title={failure}>Couldn't attach · {failure}</span>
                   {:else}
@@ -224,7 +319,7 @@
                 class="detached-action"
                 title={d.reattaching ? `Reattaching ${d.name}…` : failure ? `Try again to reattach ${d.name}` : `Reattach ${d.name}`}
                 aria-label={failure ? `Try again to reattach ${d.name}` : `Reattach ${d.name}`}
-                disabled={d.reattaching}
+                disabled={d.reattaching || ending}
                 onclick={() => desktopStore.reattachDesktop(d.id)}
               >⟳</button>
               <button
@@ -232,8 +327,42 @@
                 class="detached-action shutdown"
                 title={`Shut down ${d.name} — ends everything still running on it`}
                 aria-label={`Shut down ${d.name}`}
-                onclick={() => confirmShutdown(d.id, d.name, d.processCount)}
+                disabled={d.reattaching || ending}
+                onclick={() => void desktopShutdowns.one(d)}
               >⏻</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+
+  {#if away.length > 0 && !collapsed}
+    <div class="detached-section" data-testid="hosts-away">
+      <button
+        type="button"
+        class="away-header"
+        aria-expanded={awayExpanded}
+        onclick={() => (awayExpanded = !awayExpanded)}
+      >
+        <span class="detached-caret">{awayExpanded ? '▾' : '▸'}</span>
+        <span>Hosts not connected</span>
+        <span class="detached-count">{away.length}</span>
+      </button>
+      {#if awayExpanded}
+        <ul class="host-list">
+          {#each away as h (h.key)}
+            <li class="away-host" data-testid="host-away" data-connection-key={h.key}>
+              <span class="away-name" title={h.label}>{h.label}</span>
+              {#if h.note}<span class="host-count">· {h.note}</span>{/if}
+              <button
+                type="button"
+                class="host-reconnect"
+                data-act="connect"
+                aria-label={`Connect ${h.label}`}
+                disabled={h.busy}
+                onclick={() => connectHost(h.key, h.label)}
+              >Connect</button>
             </li>
           {/each}
         </ul>
@@ -254,7 +383,8 @@
     padding-top: 6px;
   }
 
-  .detached-header {
+  .detached-header,
+  .away-header {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -269,7 +399,24 @@
     letter-spacing: 0.04em;
   }
 
-  .detached-header:hover {
+  .away-host {
+    display: flex;
+    align-items: center;
+    padding: 2px 8px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+
+  .away-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text-primary);
+  }
+
+  .detached-header:hover,
+  .away-header:hover {
     color: var(--text-primary, #eee);
   }
 
@@ -505,7 +652,21 @@
     color: var(--intent-success, #6cc96c);
   }
 
-  .detached-action.shutdown:hover {
+  .detached-action.shutdown:hover:not(:disabled),
+  .host-action.shutdown:hover:not(:disabled) {
     color: var(--intent-error, #e06c6c);
+  }
+
+  .detached-action:disabled,
+  .host-action:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  /* Why it is still here: the whole sentence, since the host it names is the point of it. */
+  .shutdown-kept {
+    display: block;
+    color: var(--tx-error);
+    overflow-wrap: anywhere;
   }
 </style>

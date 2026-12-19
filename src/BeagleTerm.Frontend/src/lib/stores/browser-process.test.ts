@@ -48,6 +48,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 import { desktopStore } from './desktop.svelte';
 import { dockStore } from './dock.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
+import { leaves } from '$lib/utils/pane-layout';
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -143,6 +144,33 @@ describe('a browser panel is a desktop process', () => {
     expect(browserPanelStore.get(panel.id)).toBeUndefined();
     expect(layoutCalls('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: panel.id }));
     expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('closing the focused panel of a layout hands the front to its neighbour pane: the layout stays on screen', async () => {
+    // A shell that is not one of the panes, and two shells side by side with the page beside them.
+    // The fallback front (a PowerShell process first) is the shell outside the layout: handing it
+    // the front hid the whole layout and showed that shell alone.
+    seed([
+      shell,
+      { id: 'a', name: 'A', type: 'powershell', command: 'pwsh', isForeground: false },
+      { id: 'b', name: 'B', type: 'powershell', command: 'pwsh', isForeground: false }
+    ]);
+    desktopStore.foregroundProcess('d1', 'a');
+    desktopStore.tileProcess('d1', 'b');
+    const panel = await browserPanelStore.open('d1', 'http://localhost:5173/');
+    expect(desktopStore.visiblePaneLayout('d1')).not.toBeNull();
+    const before = leaves(desktopStore.visiblePaneLayout('d1')!.root);
+    expect(before).toContain(panel.id);
+    expect(before).not.toContain('ps');
+
+    desktopStore.focusSplitPane('d1', panel.id);
+    expect(d1().foregroundProcessId).toBe(panel.id);
+    browserPanelStore.close(panel.id);
+
+    const after = desktopStore.visiblePaneLayout('d1');
+    expect(after).not.toBeNull();
+    expect(leaves(after!.root)).toEqual(before.filter((id) => id !== panel.id));
+    expect(d1().foregroundProcessId).toBe(before[before.indexOf(panel.id) - 1]);
   });
 
   it('restore brings a panel back from its row: its page loads, nothing connects, and it is not the anchor', async () => {

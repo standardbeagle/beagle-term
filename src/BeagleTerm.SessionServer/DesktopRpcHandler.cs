@@ -74,6 +74,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.reattach", RpcWork.Plumbing, HandleReattach);
         Register("desktop.shutdown", RpcWork.Plumbing, HandleShutdown);
         Register("desktop.rename", RpcWork.Plumbing, Mutate("rename", HandleRename));
+        Register("desktop.setHomeHost", RpcWork.Plumbing, Mutate("setHomeHost", HandleSetHomeHost));
         Register("desktop.reorder", RpcWork.Plumbing, Mutate("reorder", HandleReorder));
         Register("desktop.addProcess", RpcWork.Plumbing, Mutate("addProcess", HandleAddProcess));
         Register("desktop.removeProcess", RpcWork.Plumbing, Mutate("removeProcess", HandleRemoveProcess));
@@ -83,6 +84,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.forgetAttachment", RpcWork.Plumbing, Mutate("forgetAttachment", HandleForgetAttachment));
         Register("desktop.moveProcess", RpcWork.Plumbing, Mutate("moveProcess", HandleMoveProcess));
         Register("desktop.setPlacement", RpcWork.Plumbing, Mutate("setPlacement", HandleSetPlacement));
+        Register("desktop.setDockColumns", RpcWork.Plumbing, Mutate("setDockColumns", HandleSetDockColumns));
+        // The CLI (docs/features/cli.md): its machines, target and shell, the accepted-command order and the move
+        // trail. One table of ops shared with the GUI's own layout (ConsoleOps); each is desktop.{op}.
+        foreach (var op in ConsoleOps.All)
+            Register("desktop." + op, RpcWork.Plumbing, ConsoleMutate(op));
         // Live updates, window requests and cross-host forwarding (DesktopRpcHandler.Live.cs).
         Register("desktop.subscribe", RpcWork.Plumbing, HandleSubscribe);
         Register("desktop.focus", RpcWork.Plumbing, HandleFocus);
@@ -137,6 +143,36 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             foreach (var vacated in outcome.Vacated ?? [])
                 CloseIfEmptiedTmuxWindow(vacated);
             if (!request.IsNotification) await client.WriteResponseAsync(request.Id, WithRev(outcome.Result, rev), ct);
+        };
+
+    /// <summary>
+    /// A CLI op on this client's <c>desktop:layout</c> chain, so two windows' accepts get one order. A refusal is
+    /// InvalidParams with fixed text and a <c>reason</c> word; an op that changed the console's rows is announced
+    /// as <c>desktop.changed</c> (the rows carry the machines and target), and a queue or trail change as one naming
+    /// the console, so a second window re-reads it.
+    /// </summary>
+    private Func<ServerClient, JsonRpcRequest, CancellationToken, Task> ConsoleMutate(string op) =>
+        async (client, request, ct) =>
+        {
+            ConsoleOpResult result;
+            try
+            {
+                result = ConsoleOps.Invoke(_layout, op, request.Params ?? default);
+            }
+            catch (ConsoleOpException refused)
+            {
+                if (!request.IsNotification)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused.Message, new { reason = refused.Reason }, ct);
+                return;
+            }
+            long? rev = null;
+            if (result.DesktopId is { } desktopId)
+            {
+                var consoleId = request.GetStringParam("consoleId");
+                rev = Publish(result.ChangedRows ? op : "console", client.Id, OriginRequestId(request),
+                    ForDesktop(desktopId, new Dictionary<string, object?> { ["consoleId"] = consoleId, ["consoleOp"] = op }));
+            }
+            if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { result = result.Result, rev }, ct);
         };
 
     /// <summary>The origin a daemon-made close is announced under: no window's own echo.</summary>
@@ -253,6 +289,60 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <c>process.unplaced</c> subtracts. Null when the store could not be read: an unreadable record
     /// is not an empty one.
     /// </summary>
+    private (long Rev, IReadOnlyDictionary<string, string> Names)? _userNames;
+
+    /// <summary>
+    /// The names the user gave this daemon's processes on its own desktops (a row renamed with
+    /// <c>nameSource: "user"</c>), by daemon process id — one of the facts <see cref="TerminalNaming"/> reads, so a
+    /// rename made in the window names the terminal on every surface, and survives a restart with its row. Cached per
+    /// change-feed revision (every write publishes one); a store that cannot be read names nothing.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string> UserNamedDaemonProcesses()
+    {
+        var rev = _feed.Rev;
+        if (_userNames is { } cached && cached.Rev == rev) return cached.Names;
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var d in _layout.ListDesktops().Desktops)
+                foreach (var p in d.Processes)
+                    if (p.NameSource == ProcessNameSources.User && p.DaemonProcessId is { Length: > 0 } pid && !string.IsNullOrWhiteSpace(p.Name))
+                        names[pid] = p.Name;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for terminal names failed: {ex.GetType().Name}");
+            return names;
+        }
+        _userNames = (rev, names);
+        return names;
+    }
+
+    /// <summary>The origin a rename made through <c>process.rename</c> is announced under.</summary>
+    internal const string ProcessRenameOrigin = "daemon:process.rename";
+
+    /// <summary>
+    /// <c>process.rename</c>'s half on the layout: every row that shows <paramref name="daemonProcessId"/> takes the
+    /// name as the user's (or, cleared, goes back to an automatic one), announced to every window like any edit.
+    /// </summary>
+    internal void NameRowsOf(string daemonProcessId, string? name)
+    {
+        try
+        {
+            foreach (var d in _layout.ListDesktops().Desktops)
+                foreach (var p in d.Processes.Where(p => p.DaemonProcessId == daemonProcessId))
+                {
+                    if (name is null) _layout.UpdateProcess(p.Id, nameSource: ProcessNameSources.Auto);
+                    else _layout.UpdateProcess(p.Id, name: name, nameSource: ProcessNameSources.User);
+                    Publish("updateProcess", ProcessRenameOrigin, null, ForDesktop(d.Id, ProcessField(p.Id)));
+                }
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"renaming a terminal's desktop rows failed: {ex.GetType().Name}");
+        }
+    }
+
     internal IReadOnlySet<string>? RecordedDaemonProcesses()
     {
         try
@@ -395,7 +485,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _shuttingDown = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// <c>desktop.shutdown { id, expected?, stopped?, force? }</c> — ends the desktop's recorded work
+    /// <c>desktop.shutdown { id, expected?, stopped?, abandoned?, force? }</c> — ends the desktop's recorded work
     /// on this host, then forgets its rows. The GUI, <c>beaglectl desktop shutdown</c> and the MCP
     /// tool all end here; none of them decides what is stopped.
     ///
@@ -414,6 +504,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     /// <item><description><c>stopped</c> lists records the caller ended on other hosts (the GUI reaches
     /// every host through its bridges). A fact, not a verdict: anything live here is ended here
     /// regardless.</description></item>
+    /// <item><description><c>abandoned</c> lists records the user confirmed leaving behind because their host
+    /// cannot be reached. Everything else is ended as usual and any other failure still keeps the
+    /// desktop; only those records may be forgotten unended.</description></item>
     /// <item><description><c>force: true</c> forgets the rows without stopping anything: the user
     /// confirmed abandoning work that could not be verified (a decommissioned host).</description></item>
     /// </list>
@@ -429,13 +522,14 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         string id;
         DesktopSnapshot? expected;
-        HashSet<string> stoppedElsewhere, onOwnerHost;
+        HashSet<string> stoppedElsewhere, onOwnerHost, abandoned;
         try
         {
             id = Id(request, "id");
             expected = ParseExpected(request);
             stoppedElsewhere = ParseIds(request, "stopped");
             onOwnerHost = ParseIds(request, "onOwnerHost");
+            abandoned = ParseIds(request, "abandoned");
         }
         catch (Invalid bad)
         {
@@ -450,10 +544,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 "Desktop shutdown is already in progress", new { reason = "in-progress" }, ct);
             return;
         }
+        var askWindow = false;
+        DesktopStopVerdict? verdict = null;
         try
         {
             var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Id == id);
-            DesktopStopVerdict? verdict = null;
             if (desktop is not null && !force)
             {
                 if (expected is not null && DesktopStopNames.GainedWork(desktop, expected))
@@ -472,8 +567,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                             new { reason = "work-running", kept = true }, ct);
                         return;
                     }
-                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct, onOwnerHost);
-                    if (!verdict.Complete)
+                    verdict = await WorkStop.StopAsync(desktop, stoppedElsewhere, ct, onOwnerHost, abandoned);
+                    // What this host cannot reach, an open window can. Not for a window's own request (it
+                    // sends what it ended, and would be asked to ask itself), nor over a stop that failed here.
+                    askWindow = verdict.Failures.Any(f => f.Elsewhere) && verdict.Failures.All(f => f.Elsewhere)
+                        && !client.IsWindow
+                        && expected is null && request.GetParam("stopped") is null && _feed.HasWindow;
+                    if (!verdict.Complete && !askWindow)
                     {
                         await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownIncompleteMessage,
                             new
@@ -488,36 +588,42 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 }
             }
 
-            try
+            if (!askWindow)
             {
-                // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
-                _layout.ShutdownDesktop(id, force ? null : desktop);
+                try
+                {
+                    // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
+                    _layout.ShutdownDesktop(id, force ? null : desktop);
+                }
+                catch (InvalidOperationException)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                        new { reason = "changed", kept = true, stopped = verdict?.Stopped ?? [] }, ct);
+                    return;
+                }
+                var rev = Publish("shutdown", client.Id, OriginRequestId(request),
+                    new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
+                if (request.IsNotification) return;
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    ok = true,
+                    rev,
+                    // The verdict, for the CLI and MCP to show as it is: ended, kept because another
+                    // desktop still uses it, and ended by the caller on another host.
+                    stopped = verdict?.Stopped ?? [],
+                    keptForOtherDesktops = verdict?.KeptForOtherDesktops ?? [],
+                    stoppedElsewhere = verdict?.StoppedElsewhere ?? [],
+                    abandoned = verdict?.Abandoned ?? [],
+                    forced = force,
+                }, ct);
             }
-            catch (InvalidOperationException)
-            {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
-                    new { reason = "changed", kept = true, stopped = verdict?.Stopped ?? [] }, ct);
-                return;
-            }
-            var rev = Publish("shutdown", client.Id, OriginRequestId(request),
-                new Change([], [id], new Dictionary<string, object?> { ["desktopId"] = id }));
-            if (request.IsNotification) return;
-            await client.WriteResponseAsync(request.Id, new
-            {
-                ok = true,
-                rev,
-                // The verdict, for the CLI and MCP to show as it is: ended, kept because another
-                // desktop still uses it, and ended by the caller on another host.
-                stopped = verdict?.Stopped ?? [],
-                keptForOtherDesktops = verdict?.KeptForOtherDesktops ?? [],
-                stoppedElsewhere = verdict?.StoppedElsewhere ?? [],
-                forced = force,
-            }, ct);
         }
         finally
         {
             _shuttingDown.TryRemove(id, out _);
         }
+        // After the guard is released: the window ends what it reaches and then asks for this same shutdown.
+        if (askWindow) await ShutdownThroughWindowAsync(client, request, id, verdict!, ct);
     }
 
     /// <summary>The desktop's work-half collaborator; null in a daemon built without one, which then refuses to forget work.</summary>
@@ -541,8 +647,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// A bounded id list the caller sends with a shutdown: <c>stopped</c> (records it ended) or
-    /// <c>onOwnerHost</c> (records it routed to this daemon's own host and left to it).
+    /// A bounded id list the caller sends with a shutdown: <c>stopped</c> (records it ended),
+    /// <c>onOwnerHost</c> (records it routed to this daemon's own host and left to it) or
+    /// <c>abandoned</c> (records the user confirmed leaving behind).
     /// </summary>
     private static HashSet<string> ParseIds(JsonRpcRequest r, string name)
     {
@@ -566,6 +673,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         _layout.RenameDesktop(id, name);
         return Done(ForDesktop(id));
     }
+
+    private Outcome HandleSetHomeHost(JsonRpcRequest r)
+    {
+        var key = Text(r, "homeHostKey", MaxHomeHostChars);
+        if (!DesktopHomeHost.IsValidKey(key)) throw new Invalid("Invalid 'homeHostKey'");
+        var id = Id(r, "id");
+        if (!_layout.SetHomeHost(id, key!)) throw new Invalid("Unknown desktop");
+        return Done(ForDesktop(id));
+    }
+
+    private const int MaxHomeHostChars = 512;
 
     private Outcome HandleReorder(JsonRpcRequest r)
     {
@@ -614,6 +732,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             DaemonInstanceId = JsonString(el, "daemonInstanceId", MaxFieldChars),
             SessionKey = JsonString(el, "sessionKey", MaxFieldChars),
             Args = JsonArgs(el),
+            NameSource = ProcessNameSources.Normalize(JsonString(el, "nameSource", 16)),
+            Place = ProcessPlaces.Normalize(JsonString(el, "place", ProcessPlaces.MaxChars)),
         });
         return new Outcome(Ok, new Change(from is null || from == desktopId ? [desktopId] : [desktopId, from], null,
             ProcessField(processId)), from is null || from == desktopId ? null : [from]);
@@ -646,7 +766,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             daemonInstanceId: Text(r, "daemonInstanceId", MaxFieldChars),
             sessionKey: Text(r, "sessionKey", MaxFieldChars),
             name: Text(r, "name", MaxNameChars),
-            command: Text(r, "command", MaxFieldChars));
+            command: Text(r, "command", MaxFieldChars),
+            nameSource: ProcessNameSources.Normalize(Text(r, "nameSource", 16)),
+            place: ProcessPlaces.Normalize(Text(r, "place", ProcessPlaces.MaxChars)));
         return Done(ForDesktop(DesktopOfProcess(processId), ProcessField(processId)));
     }
 
@@ -665,7 +787,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (desktops.All(d => d.Processes.All(p => p.Id != processId))) throw new Invalid("Unknown process");
         if (target.Processes.Count >= MaxProcessesPerDesktop && target.Processes.All(p => p.Id != processId))
             throw new Invalid("Process limit reached");
-        var from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process");
+        string from;
+        try { from = _layout.MoveProcess(processId, toDesktopId) ?? throw new Invalid("Unknown process"); }
+        catch (ConsoleOpException refused) { throw new Invalid(refused.Message); }
         return new Outcome(new { ok = true, fromDesktopId = from },
             new Change(from == toDesktopId ? [toDesktopId] : [toDesktopId, from], null,
                 new Dictionary<string, object?> { ["processId"] = processId, ["fromDesktopId"] = from }),
@@ -673,8 +797,11 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Pane or drawer, and a pinned size. <c>placement</c> is <c>pane</c> | <c>drawer</c> (omitted:
-    /// unchanged); <c>size</c> is a percent, 1-100; <c>pinned</c> a bool. An unknown process is an error.
+    /// Pane or drawer, a pinned size, and the dock column. <c>placement</c> is <c>pane</c> |
+    /// <c>drawer</c> (omitted: unchanged); <c>size</c> is a percent, 1-100; <c>pinned</c> a bool;
+    /// <c>column</c> one of the desktop's dock columns, by id, 1-based position or type
+    /// (<see cref="DockColumns.Find"/>). An unknown process, or a column its desktop does not have,
+    /// is an error.
     /// </summary>
     private Outcome HandleSetPlacement(JsonRpcRequest r)
     {
@@ -696,9 +823,40 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 _ => throw new Invalid("Invalid 'pinned'"),
             }
             : null;
-        if (kind is null && size is null && pinned is null) throw new Invalid("Nothing to set");
-        var desktopId = _layout.SetPlacement(processId, kind, size, pinned) ?? throw new Invalid("Unknown process");
+        var column = Text(r, "column", DockColumns.MaxIdChars);
+        if (column is not null)
+        {
+            // An id, a 1-based position or a type (DockColumns.Find): the stored value is always the id.
+            var owner = DesktopOfProcess(processId) ?? throw new Invalid("Unknown process");
+            column = DockColumns.Find(_layout.DockColumnsOf(owner), column)?.Id ?? throw new Invalid("Unknown column");
+        }
+        if (kind is null && size is null && pinned is null && column is null) throw new Invalid("Nothing to set");
+        var desktopId = _layout.SetPlacement(processId, kind, size, pinned, column) ?? throw new Invalid("Unknown process");
         return Done(ForDesktop(desktopId, ProcessField(processId)));
+    }
+
+    /// <summary>
+    /// <c>desktop.setDockColumns {desktopId, columns: [{id, type}]}</c>: the dock's columns, in
+    /// order. Types are <c>preview</c> | <c>compact</c>; 1 to <see cref="DockColumns.MaxColumns"/>
+    /// columns with unique ids. A process in a column that is no longer listed moves to the first.
+    /// </summary>
+    private Outcome HandleSetDockColumns(JsonRpcRequest r)
+    {
+        var desktopId = Id(r, "desktopId");
+        if (r.GetParam("columns") is not { ValueKind: JsonValueKind.Array } arr) throw new Invalid("Invalid 'columns'");
+        if (arr.GetArrayLength() > DockColumns.MaxColumns) throw new Invalid($"A dock holds at most {DockColumns.MaxColumns} columns");
+        var columns = new List<DockColumn>();
+        foreach (var c in arr.EnumerateArray())
+        {
+            if (c.ValueKind != JsonValueKind.Object
+                || !c.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String
+                || !c.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+                throw new Invalid("Invalid 'columns'");
+            columns.Add(new DockColumn(id.GetString()!, type.GetString()!));
+        }
+        if (DockColumns.Validate(columns) is { } why) throw new Invalid(why);
+        if (!_layout.SetDockColumns(desktopId, columns)) throw new Invalid("Unknown desktop");
+        return Done(ForDesktop(desktopId));
     }
 
     private static Dictionary<string, object?> ProcessField(string? processId) => new() { ["processId"] = processId };

@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/shared';
 import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeDockedProcesses, resetAppState, textarea } from '../fixtures/index';
+import { closeDockedProcesses, resetAppState, textarea, statusMenu } from '../fixtures/index';
 
 /**
  * Escape reaches the program in every kind of live terminal pane.
@@ -182,7 +182,7 @@ test('a side panel beside a focused terminal leaves Escape to the program, and s
   const p = await openInlineKeyEcho(page, token);
   const envPanel = page.locator('.env-panel');
   try {
-    await page.locator('.status-bar .env-btn').click();
+    await statusMenu(page, 'env');
     await expect(envPanel).toBeVisible({ timeout: 10_000 });
 
     await pressEscapeAndExpectDelivery(p, 1, 'terminal with the ENV panel open');
@@ -193,7 +193,7 @@ test('a side panel beside a focused terminal leaves Escape to the program, and s
     await page.keyboard.press('Escape');
     await expect(envPanel, 'Escape no longer closes the side panel outside a terminal').toHaveCount(0, { timeout: 5_000 });
   } finally {
-    if (await envPanel.count()) await page.locator('.status-bar .env-btn').click().catch(() => {});
+    if (await envPanel.count()) await statusMenu(page, 'env').catch(() => {});
     await quit(p);
   }
 });
@@ -263,7 +263,7 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
  * program was started in, then whatever directory and title the program reports in-band
  * (OSC 9;9 / OSC 7 for the directory, OSC 0/2 for the title).
  */
-test('a terminal block header shows its host and directory, and follows what the program reports', async ({ localPage: page }) => {
+test('a terminal block header shows its directory (no host on this computer), and follows what the program reports', async ({ localPage: page }) => {
   test.setTimeout(120_000);
   const token = randomUUID().slice(0, 8);
   const reportedDir = 'C:\\Windows\\System32';
@@ -278,16 +278,14 @@ test('a terminal block header shows its host and directory, and follows what the
   await expect(p).toHaveCount(1, { timeout: 45_000 });
   try {
     const header = blockOf(page, token).locator('.command-header');
-    // The host by the one host-name rule: this computer's name, as the rail and status bar print it.
-    const thisPc = await page.evaluate(async () => {
-      const m = (await import('/src/lib/utils/host-name.ts' as string)) as { hostLabelOf(k: string): string };
-      return m.hostLabelOf('local');
-    });
-    await expect(header.locator('[data-testid="pty-host"]')).toHaveText(thisPc, { timeout: 10_000 });
-    await expect(header.locator('[data-testid="pty-title"]'), 'the program\'s title never reached the header')
-      .toHaveText(`beagle-title-${token}`, { timeout: 10_000 });
-    await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')
-      .toHaveAttribute('title', reportedDir, { timeout: 10_000 });
+    // The program's own title is in the title's tooltip (one header row, core-state UI Decision 2).
+    await expect(header.locator('[data-testid="tile-title"]'), 'the program\'s title never reached the header')
+      .toHaveAttribute('title', new RegExp(`beagle-title-${token}`), { timeout: 10_000 });
+    // Every tile names its machine; on the desktop's own machine as plain text, never the chip.
+    await expect(header.locator('[data-testid="pty-host"]')).not.toHaveClass(/chip/);
+    // The title's place piece (the project, else its folder, by default) carries the directory and its card.
+    await expect(header.locator('[data-testid="tile-title"] [data-path]'), 'the directory the program reported never reached the header')
+      .toHaveAttribute('data-path', reportedDir, { timeout: 10_000 });
   } finally {
     await quit(p);
   }

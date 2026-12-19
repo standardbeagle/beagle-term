@@ -338,6 +338,51 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Equal("Bravo", all[1].Name);
     }
 
+    // -- Always show (pinned hosts) --------------------------------------------
+
+    [Fact]
+    public void AlwaysShow_IsOffForAnExistingOrNewProfile_AndRoundTripsThroughTheStore()
+    {
+        var created = _service.Create(MakeSshProfile("Plain"));
+        Assert.False(_service.Get(created.Id)!.AlwaysShow);
+
+        var pinned = _service.Create(MakeSshProfile("Pinned") with { AlwaysShow = true });
+        Assert.True(_service.Get(pinned.Id)!.AlwaysShow);
+    }
+
+    [Fact]
+    public void SetAlwaysShow_PinsAnImportedProfile_WhichTheSyncKeeps_AndAnEditNeverUnpins()
+    {
+        var configPath = WriteSshConfig("""
+            Host devbox
+                HostName dev.example.com
+                User alice
+            """);
+        _service.SyncSshConfigProfiles(configPath);
+        var imported = _service.GetAll().Single();
+
+        var pinned = _service.SetAlwaysShow(imported.Id, true);
+        Assert.True(pinned.AlwaysShow);
+
+        File.WriteAllText(configPath, """
+            Host devbox
+                HostName new-dev.example.com
+                User bob
+            """);
+        _service.SyncSshConfigProfiles(configPath);
+        var synced = _service.GetAll().Single();
+        Assert.Equal("new-dev.example.com", synced.Hostname);
+        Assert.True(synced.AlwaysShow);
+
+        var manual = _service.SetAlwaysShow(_service.Create(MakeSshProfile("Manual")).Id, true);
+        var edited = _service.Update(manual with { Name = "Renamed", AlwaysShow = false });
+        Assert.Equal("Renamed", edited.Name);
+        Assert.True(_service.Get(manual.Id)!.AlwaysShow);
+
+        Assert.False(_service.SetAlwaysShow(manual.Id, false).AlwaysShow);
+        Assert.Throws<KeyNotFoundException>(() => _service.SetAlwaysShow("missing", true));
+    }
+
     // -- SSH Config Sync ------------------------------------------------------
 
     [Fact]
@@ -366,7 +411,9 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Equal("dev.example.com", devbox.Hostname);
         Assert.Equal("alice", devbox.Username);
         Assert.Equal(2222, devbox.Port);
-        Assert.Equal("keyfile", devbox.AuthMethod);
+        // The block's own policy (SshHostConfig.ImpliedAuthMethod), the one a parse of the alias
+        // gets — never "keyfile" for naming an IdentityFile.
+        Assert.Equal("agent", devbox.AuthMethod);
         Assert.Equal("devbox", devbox.SshConfigHost);
 
         var staging = all.First(p => p.Name == "staging");
@@ -694,7 +741,7 @@ public class ConnectionProfileServiceTests : IDisposable
         _service.SyncSshConfigProfiles(configPath);
 
         var profile = _service.GetAll().Single();
-        Assert.Equal("keyfile", profile.AuthMethod);
+        Assert.Equal("agent", profile.AuthMethod);
         Assert.NotNull(profile.IdentityFiles);
         // Should be semicolon-separated with expanded tilde paths
         var parts = profile.IdentityFiles!.Split(';');

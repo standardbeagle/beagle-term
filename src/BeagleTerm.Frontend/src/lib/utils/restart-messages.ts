@@ -1,46 +1,13 @@
 /**
- * The restart family's coalesced wording (`notification-coalesce.ts`): reconnected, lost,
- * interrupted, daemon restarted / stopped, not restarted after a replace. An upgrade lands on every
+ * The restart family's coalesced wording (`notification-coalesce.ts`): reconnected, lost, not
+ * restarted after a replace. (Interrupted and daemon restarted / stopped are no longer toasts: the
+ * pane marker and the Inbox say them, and the history keeps one entry per host.) An upgrade lands on every
  * host at once; each summary says the whole burst once, naming the hosts, and a single report
  * keeps its own sentence. One module so the family reads alike wherever it is raised.
  */
 import { memberCount, nameList, plural, type CoalesceSummary } from './notification-coalesce';
 
 const labelsOf = (members: Parameters<CoalesceSummary>[0]) => nameList(members.map((m) => m.label));
-
-/** Casualties of an interruption, across hosts. */
-export const summarizeInterrupted: CoalesceSummary = (members) => {
-  if (members.length === 1 && (members[0].count ?? 1) === 1) {
-    return { title: 'Sessions interrupted', message: members[0].detail ?? '' };
-  }
-  return {
-    title: 'Sessions interrupted',
-    message: `${plural(memberCount(members), 'pane')} on ${labelsOf(members)} lost their sessions. Each pane says so, with Restart.`
-  };
-};
-
-/** Daemons that restarted while this page was away from them. */
-export const summarizeDaemonRestarted: CoalesceSummary = (members) => {
-  if (members.length === 1) {
-    return {
-      title: 'Session daemon restarted',
-      message: `The session daemon on ${members[0].label} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`
-    };
-  }
-  return {
-    title: `${members.length} session daemons restarted`,
-    message: `The session daemons on ${labelsOf(members)} restarted, so the sessions they were running are gone. Each pane that held one says so, with Restart.`
-  };
-};
-
-/** Daemons somebody stopped on purpose. */
-export const summarizeDaemonStopped: CoalesceSummary = (members) => {
-  if (members.length === 1) return { title: 'Session daemon stopped', message: members[0].detail ?? '' };
-  return {
-    title: `${members.length} session daemons stopped`,
-    message: `The session daemons on ${labelsOf(members)} were stopped. Their sessions are gone — reconnecting will not bring them back.`
-  };
-};
 
 /** Panes a requested replace could not bring back. Every one is a failure, listed by host. */
 export const summarizeReplaceRestart: CoalesceSummary = (members) => {

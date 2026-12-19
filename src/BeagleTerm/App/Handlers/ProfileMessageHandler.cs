@@ -34,23 +34,30 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         _store = store;
     }
 
+    // Profiles and connection history are sessions.db I/O: off the read thread, in arrival order (SerialChain).
+    private readonly SerialChain _chain = new();
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("profile:list", p => { HandleProfileList(p); return Task.CompletedTask; });
-        register("profile:get", p => { HandleProfileGet(p); return Task.CompletedTask; });
-        register("profile:create", p => { HandleProfileCreate(p); return Task.CompletedTask; });
-        register("profile:update", p => { HandleProfileUpdate(p); return Task.CompletedTask; });
-        register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
-        register("profile:import-ssh", p => { HandleProfileImportSsh(p); return Task.CompletedTask; });
+        register("profile:list", p => _chain.Enqueue(() => HandleProfileList(p)));
+        register("profile:get", p => _chain.Enqueue(() => HandleProfileGet(p)));
+        register("profile:create", p => _chain.Enqueue(() => HandleProfileCreate(p)));
+        register("profile:update", p => _chain.Enqueue(() => HandleProfileUpdate(p)));
+        register("profile:delete", p => _chain.Enqueue(() => HandleProfileDelete(p)));
+        register("profile:pin", p => _chain.Enqueue(() => HandleProfilePin(p)));
+        register("profile:import-ssh", p => _chain.Enqueue(() => HandleProfileImportSsh(p)));
         register("profile:detect-wsl", HandleDetectWslAsync);
-        register("profile:detect-docker", p => { HandleDetectDocker(p); return Task.CompletedTask; });
+        // Off the transport's read thread: `docker ps` waits up to 5s, and with Docker Desktop's WSL backend down it
+        // does — every message behind it (keystrokes, heartbeats) waited too.
+        register("profile:detect-docker", p => Task.Run(() => HandleDetectDocker(p)));
         register("profile:connect", HandleProfileConnect);
 
         // desktop:* layout persistence moved to LayoutHandler / LayoutService
         // (authoritative backend ownership of desktop layout).
 
-        register("history:recent", p => { HandleHistoryRecent(p); return Task.CompletedTask; });
-        register("history:clear", p => { HandleHistoryClear(p); return Task.CompletedTask; });
+        register("history:recent", p => _chain.Enqueue(() => HandleHistoryRecent(p)));
+        register("history:clear", p => _chain.Enqueue(() => HandleHistoryClear(p)));
+        register("history:add", p => _chain.Enqueue(() => HandleHistoryAdd(p)));
     }
 
     // -- Profile CRUD ---------------------------------------------------------
@@ -122,6 +129,39 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileCreate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// <c>profile:pin {id, alwaysShow}</c>: lists the profile's host in the rail always, or stops.
+    /// Its own message because an imported profile refuses <c>profile:update</c>, and pinning one is
+    /// exactly what a user with an SSH config wants. Answered with <c>profile:updated</c>.
+    /// </summary>
+    private void HandleProfilePin(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var id = payload.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+        if (string.IsNullOrEmpty(id)
+            || !payload.TryGetProperty("alwaysShow", out var showEl)
+            || showEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            _sender.ReplyErrorAs("profile:error", ids, "profile:pin requires an id and alwaysShow");
+            return;
+        }
+        try
+        {
+            var updated = _profileService.SetAlwaysShow(id, showEl.GetBoolean());
+            _sender.ReplyAs("profile:updated", ids, new Dictionary<string, object?> { ["profile"] = ProfileWire.Of(updated) });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfilePin failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, "Profile not found");
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfilePin failed: {ex}");
             _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
@@ -228,8 +268,15 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         try
         {
-            var distros = await ConnectionProfileService.DetectWslDistrosAsync();
-            _sender.ReplyAs("profile:wsl:result", ids, new Dictionary<string, object?> { ["distros"] = distros });
+            // WslHealth answers (bounded, shared, cached), and says WHY a list is empty: a hung or missing WSL used
+            // to come back as "no distros", indistinguishable from a working WSL with none installed.
+            var health = await BeagleTerm.Utilities.WslHealth.GetAsync(force: true);
+            _sender.ReplyAs("profile:wsl:result", ids, new Dictionary<string, object?>
+            {
+                ["distros"] = health.Distros,
+                ["wslState"] = health.Wire,
+                ["wslMessage"] = health.UserMessage,
+            });
         }
         catch (Exception ex)
         {
@@ -258,6 +305,10 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
         var desktopId = payload.TryGetProperty("desktopId", out var dEl) ? dEl.GetString() : null;
+        // `into: console`: the window adds the machine to the current desktop's console instead of opening a tab
+        // (docs/features/cli.md, Decision 7). Echoed so the window's tab-opening subscription can tell the two apart.
+        var intoConsole = payload.TryGetProperty("into", out var intoEl) && intoEl.ValueKind == JsonValueKind.String
+            && intoEl.GetString() == "console";
 
         if (string.IsNullOrEmpty(id))
         {
@@ -285,14 +336,16 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 UsedAt = DateTime.UtcNow,
             });
 
-            _sender.ReplyAs("profile:connecting", ids, new Dictionary<string, object?>
+            var reply = new Dictionary<string, object?>
             {
                 ["profileId"] = profile.Id,
                 ["name"] = profile.Name,
                 ["transportKind"] = profile.TransportKind,
                 ["host"] = sourceUri,
                 ["desktopId"] = desktopId,
-            });
+            };
+            if (intoConsole) reply["into"] = "console";
+            _sender.ReplyAs("profile:connecting", ids, reply);
         }
         catch (ArgumentException ex)
         {
@@ -308,18 +361,97 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
     // -- Connection History ----------------------------------------------------
 
+    /// <summary>
+    /// What a Recent row says: an ssh config alias, <c>user@host</c> or the host
+    /// (<see cref="WorkspaceTransportConfig.ShortLabel"/>), a WSL distro's name. Never the raw URI;
+    /// null when the entry names no host (the row then says its kind).
+    /// </summary>
+    internal static string? RecentLabel(string? sourceUri, string? sshConfigPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUri)) return null;
+        try
+        {
+            var config = sshConfigPath is null ? TransportConfig.Parse(sourceUri) : TransportConfig.Parse(sourceUri, sshConfigPath);
+            return config switch
+            {
+                WorkspaceTransportConfig ws => ws.ShortLabel,
+                WslTransportConfig wsl => wsl.Distro is { Length: > 0 } d ? $"WSL {d}" : "WSL",
+                { } other => other.HostLabel,
+                null => null,
+            };
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private void HandleHistoryRecent(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         try
         {
             var limit = payload.TryGetProperty("limit", out var limEl) ? limEl.GetInt32() : 50;
-            var entries = _store.GetRecentHistory(limit);
+            var entries = _store.GetRecentHistory(limit).Select(e => new
+            {
+                e.Id,
+                e.ConnectionProfileId,
+                e.SourceKind,
+                e.SourceUri,
+                e.Cwd,
+                e.Command,
+                e.UsedAt,
+                Label = RecentLabel(e.SourceUri),
+            }).ToList();
             _sender.ReplyAs("history:recent:result", ids, new Dictionary<string, object?> { ["entries"] = entries });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryRecent failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
+        }
+    }
+
+    /// <summary>
+    /// Records a connect made from a typed host (the picker's Host box) once it has connected, so
+    /// it comes back under Recent and can be saved by name. A profile connect is recorded by
+    /// <c>profile:connect</c>; this is the only other writer, and it takes only a URI the
+    /// transport can parse — the kind is read from the parse, never from the client.
+    /// </summary>
+    private void HandleHistoryAdd(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var uri = payload.TryGetProperty("sourceUri", out var uriEl) && uriEl.ValueKind == JsonValueKind.String
+            ? uriEl.GetString()
+            : null;
+        TransportConfig? config;
+        try
+        {
+            config = uri is { Length: > 0 and <= 1024 } ? TransportConfig.Parse(uri) : null;
+        }
+        catch (ArgumentException)
+        {
+            config = null;
+        }
+        if (uri is null || config is null || config.Kind is not ("workspace" or "wsl"))
+        {
+            _sender.ReplyErrorAs("profile:error", ids, "history:add needs a workspace:// or wsl:// URI");
+            return;
+        }
+
+        try
+        {
+            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            {
+                SourceKind = config.Kind,
+                SourceUri = uri,
+                UsedAt = DateTime.UtcNow,
+            });
+            _sender.ReplyAs("history:added", ids, new Dictionary<string, object?> { ["success"] = true });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryAdd failed: {ex}");
             _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
@@ -373,6 +505,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             Color = profileEl.TryGetProperty("color", out var clEl) ? clEl.GetString() : null,
             Icon = profileEl.TryGetProperty("icon", out var icEl) ? icEl.GetString() : null,
             SortOrder = profileEl.TryGetProperty("sortOrder", out var soEl) ? soEl.GetInt32() : 0,
+            AlwaysShow = profileEl.TryGetProperty("alwaysShow", out var asEl) && asEl.ValueKind == JsonValueKind.True,
         };
     }
 

@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
-internal sealed class AdoptedPtyConnection : IPtyConnection
+internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledge
 {
     /// <summary>The exit code reported when this daemon could not learn it (it is not the child's parent).</summary>
     internal const int UnknownExitCode = -1;
@@ -77,7 +77,7 @@ internal sealed class AdoptedPtyConnection : IPtyConnection
     internal int Pidfd => _pidfd;
 
     /// <summary>Whether the code reported at exit is the child's own (false: <see cref="UnknownExitCode"/>).</summary>
-    internal bool ExitCodeKnown { get; private set; }
+    public bool ExitCodeKnown { get; private set; }
 
     public bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
@@ -143,6 +143,17 @@ internal sealed class AdoptedPtyConnection : IPtyConnection
         Signal(UnixHandles.SigHup, entireProcessTree);
         await Task.WhenAny(_exitedTask.Task, Task.Delay(wait)).ConfigureAwait(false);
         if (!HasExited || entireProcessTree) Signal(UnixHandles.SigKill, entireProcessTree);
+    }
+
+    /// <summary>
+    /// Signals the child through its pidfd, so never a reused pid; 0 only asks whether it still exists.
+    /// False when it has gone, or there is no pidfd to name it by.
+    /// </summary>
+    internal bool SignalChild(int signal)
+    {
+        // Counted like a master transfer: Release closes the pidfd too, and its number must not be reissued under this.
+        try { return _pidfd >= 0 && WithMaster(_ => UnixHandles.PidfdSendSignal(_pidfd, signal) == 0); }
+        catch (ObjectDisposedException) { return false; }
     }
 
     private int Signal(int signal, bool group)

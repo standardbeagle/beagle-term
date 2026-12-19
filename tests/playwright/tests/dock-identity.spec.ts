@@ -69,7 +69,8 @@ async function startAndDock(page: Page, base: string, agent: 'claude' | 'codex',
   // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
   const exe = (isWindows ? join(base, `${agent}.cmd`) : join(base, agent)).replace(/\\/g, '/');
   await runCommand(page, `/x ${exe}`);
-  const block = page.locator(ACTIVE).filter({ hasText: `${agent}` }).filter({ hasText: '/x' }).last();
+  // The header leads with the daemon's name for it (its title, `<agent>-task`); the `/x` command line is its tooltip.
+  const block = page.locator(ACTIVE).filter({ hasText: `${agent}` }).filter({ has: page.locator('[data-testid="pane-dock"]') }).last();
   await expect(block.locator('[data-testid="pane-dock"]')).toBeVisible({ timeout: 30_000 });
   await block.locator('[data-testid="pane-dock"]').click();
 }
@@ -152,8 +153,10 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(tip.locator('[data-row="host"] .value')).toHaveText(thisPc);
   await expect(tip.locator('[data-row="state"] .value')).not.toBeEmpty();
   await expect(tip.locator('[data-row="desktop"] .value')).not.toBeEmpty();
-  const claudeId = await claude.getAttribute('aria-describedby');
-  expect(claudeId).toBe(await tip.getAttribute('id'));
+  // The card is described by its details AND by the dock's keyboard help (dock-keys-<desktop>):
+  // aria-describedby is a list of ids, and the details must be one of them.
+  const describedBy = async (el: typeof claude) => ((await el.getAttribute('aria-describedby')) ?? '').split(/\s+/);
+  expect(await describedBy(claude)).toContain(await tip.getAttribute('id'));
   // The card keeps focus where it was: opening details moves nothing.
   expect(await page.evaluate(() => document.activeElement?.closest('[data-testid="dock-hover"]') ?? null)).toBeNull();
   await page.screenshot({ path: join(SHOTS, 'after-hover.png') });
@@ -188,10 +191,12 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(codexRow).toHaveCount(1, { timeout: 15_000 });
   await expect(claudeRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cl');
   await expect(codexRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cx');
-  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('alpha-proj');
-  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('beta-proj');
-  await expect(claudeRow).toContainText('feat/alpha · claude-task');
-  await expect(codexRow).toContainText('fix/beta · codex-task');
+  // The row leads with the terminal's one name (docs/design/terminal-names.md: here the title each fake set), the
+  // project and branch under it.
+  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('claude-task', { timeout: 15_000 });
+  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('codex-task', { timeout: 15_000 });
+  await expect(claudeRow).toContainText('alpha-proj · feat/alpha');
+  await expect(codexRow).toContainText('beta-proj · fix/beta');
   // The raw path the row used to lead with is gone from it (kept only as the tooltip).
   await expect(claudeRow.locator('[data-testid="rail-lead"]')).not.toContainText('/');
   expect(await stripe(claudeRow)).not.toBe(await stripe(codexRow));
@@ -203,7 +208,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   await expect(rowTip).toBeVisible({ timeout: 3_000 });
   await expect(rowTip.locator('[data-testid="dock-hover-lead"]')).toHaveText('alpha-proj');
   await expect(rowTip.locator('[data-row="project"] .value')).toHaveText('alpha-proj · feat/alpha');
-  expect(await claudeRow.getAttribute('aria-describedby')).toBe(await rowTip.getAttribute('id'));
+  expect(await describedBy(claudeRow)).toContain(await rowTip.getAttribute('id'));
   await page.screenshot({ path: join(SHOTS, 'rail-after-hover.png') });
   await page.mouse.move(5, 5);
   await expect(rowTip).toHaveCount(0, { timeout: 2_000 });

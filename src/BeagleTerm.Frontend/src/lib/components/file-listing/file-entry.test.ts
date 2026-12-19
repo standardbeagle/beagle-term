@@ -8,6 +8,7 @@ import {
   cycleSort,
   extensionOf,
   humanSize,
+  isDirectoryObject,
   isFileKind,
   kindLabel,
   lsDate,
@@ -139,6 +140,15 @@ describe('classification', () => {
     expect(isFileKind('fileEntry')).toBe(true);
     expect(isFileKind('directory')).toBe(false);
     expect(isFileKind('process')).toBe(false);
+  });
+
+  it('isDirectoryObject reads every producer\'s sign of a folder', () => {
+    expect(isDirectoryObject(pwshDir('d'))).toBe(true);
+    expect(isDirectoryObject(pwshFile('x.ts'))).toBe(false);
+    expect(isDirectoryObject({ kind: 'fileEntry', properties: { IsDirectory: true } } as unknown as ObjectData)).toBe(true);
+    expect(isDirectoryObject({ kind: 'fileEntry', properties: { IsDirectory: 'True' } } as unknown as ObjectData)).toBe(true);
+    expect(isDirectoryObject({ kind: 'fileEntry', properties: { Permissions: 'drwxr-xr-x' } } as unknown as ObjectData)).toBe(true);
+    expect(isDirectoryObject({ kind: 'fileEntry', properties: { Permissions: '-rw-r--r--' } } as unknown as ObjectData)).toBe(false);
   });
 
   it('kindLabel names the family and extension', () => {

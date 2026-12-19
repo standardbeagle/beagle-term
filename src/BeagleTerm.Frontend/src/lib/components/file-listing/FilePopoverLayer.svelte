@@ -11,7 +11,10 @@
   import { primaryAction, type FileEntry } from './file-entry';
   import type { FilePopovers } from './file-popovers.svelte';
   import FileDetails from './FileDetails.svelte';
-import { withFocusOrigin } from '$lib/utils/focus-return';
+  import { withFocusOrigin } from '$lib/utils/focus-return';
+  import ServeMenu from '../ServeMenu.svelte';
+  import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     pop: FilePopovers;
@@ -34,6 +37,21 @@ import { withFocusOrigin } from '$lib/utils/focus-return';
   let menuPos = $state({ left: 0, top: 0, ready: false });
   let peekPos = $state({ left: 0, top: 0, ready: false });
 
+  /** The Serve submenu, when one is open: the entry's path on the session that listed it. */
+  let serveAt = $state<{ sessionManagerId: string; path: string; x: number; y: number } | null>(null);
+
+  // Opening a row's menu asks the host what the row can be served with; "Serve ▸" appears once it answers that
+  // something can (the host decides, for a file as for a folder — the page keeps no list of either).
+  $effect(() => {
+    const m = pop.menu;
+    if (m) void serveStore.ensure(rowActions.producingSessionManagerId(), m.entry.fullPath);
+  });
+
+  function openServe(e: FileEntry, anchor: { x: number; y: number }) {
+    const sessionManagerId = rowActions.producingSessionManagerId();
+    if (sessionManagerId) serveAt = { sessionManagerId, path: e.fullPath, x: anchor.x, y: anchor.y };
+  }
+
   const menuItems = $derived.by<MenuItem[]>(() => {
     const m = pop.menu;
     if (!m) return [];
@@ -44,6 +62,10 @@ import { withFocusOrigin } from '$lib/utils/focus-return';
     const run = (a: ObjectActionDef) => () => rowActions.dispatch(a, e.obj);
     if (e.isDir && e.listPath) items.push({ key: 'open', icon: '▸', label: openLabel(e), run: () => onOpen(e) });
     if (primary) items.push({ key: 'primary', icon: primary.icon, label: primary.label, title: primary.title, run: run(primary) });
+    if (hasServeEntries(serveStore.get(rowActions.producingSessionManagerId(), e.fullPath))) {
+      const anchor = { x: m.anchor.x, y: m.sheet ? m.anchor.y : m.anchor.bottom };
+      items.push({ key: 'serve', icon: '▶', label: 'Serve ▸', title: 'Start a server for this in a new terminal', run: () => openServe(e, anchor) });
+    }
     for (const a of actions) {
       if (a === primary) continue;
       items.push({ key: `${a.actionType}:${a.label}`, icon: a.icon, label: a.label, title: a.title, run: run(a) });
@@ -177,6 +199,13 @@ import { withFocusOrigin } from '$lib/utils/focus-return';
     };
   });
 </script>
+
+{#if serveAt}
+  {@const at = serveAt}
+  {@const beside = rowActions.producingProcess()}
+  <ServeMenu sessionManagerId={at.sessionManagerId} path={at.path} x={at.x} y={at.y} onClose={() => (serveAt = null)}
+    place={{ desktopId: desktopStore.activeDesktopId, beside: beside?.desktopId === desktopStore.activeDesktopId ? beside.processId : null }} />
+{/if}
 
 {#if pop.menu || pop.peek}
   <div class="fl-layer" use:portal>

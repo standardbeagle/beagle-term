@@ -115,6 +115,24 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         _hub.Send(Frame("screen:watch:result", new { correlationId, watchId, sessionManagerId = "sm-1", processId = "p1" }));
 
     [Fact]
+    public async Task EverySocket_IsSentTheHelloFirst()
+    {
+        _hub.Hello = () => Frame("web:hello", new { build = "/assets/mobile-x.js" });
+        _hub.Send(Frame("post:changed", new { }));   // before anyone is connected: nobody gets it
+        var (a, _) = Connect("dev-a");
+        _hub.Send(Frame("post:changed", new { }));
+        var first = await a.NextAsync(_ => true);
+        Assert.Equal("web:hello", first.GetProperty("type").GetString());
+        Assert.Equal("/assets/mobile-x.js", first.GetProperty("payload").GetProperty("build").GetString());
+        Assert.Equal("post:changed", (await a.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        _hub.Hello = () => throw new InvalidOperationException("boom");
+        var (b, _) = Connect("dev-b");
+        _hub.Send(Frame("post:changed", new { }));
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+    }
+
+    [Fact]
     public async Task AWatch_IsHeldByTheSocketThatAsked_AndItsFramesGoThereAlone()
     {
         var (a, _) = Connect("dev-a");
@@ -139,6 +157,58 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         _hub.Send(Frame("screen:event", new { watchId = "w1", @event = new { type = "exit" } }));
         await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:event");
         Assert.Equal(0, _hub.WatchCount);
+    }
+
+    [Fact]
+    public async Task AChatWatch_IsHeldByTheSocketThatAsked_HasItsOwnBound_AndEndsWithTheSocket()
+    {
+        var chats = new[] { DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Chats };
+        var (a, run) = Connect("dev-a", chats);
+        var (b, _) = Connect("dev-b", chats);
+
+        // Terminal views do not use up the chat views' bound, nor the other way round.
+        for (var i = 0; i < DeviceSocketHub.MaxWatchesPerDevice; i++)
+            a.Deliver(Frame("screen:watch", new { processId = $"p{i}", correlationId = $"s{i}" }));
+        a.Deliver(Frame("chat:watch", new { chatId = "chat-1", correlationId = "c1" }));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.MaxWatchesPerDevice + 1);
+        _hub.Send(Frame("chat:watch:result", new { correlationId = "c1", watchId = "cw1", chatId = "chat-1", sessionManagerId = "sm-1" }));
+        var reply = await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:watch:result");
+        Assert.Equal("cw1", reply.GetProperty("payload").GetProperty("watchId").GetString());
+
+        _hub.Send(Frame("chat:event", new { watchId = "cw1", chatId = "chat-1", @event = new { method = "acp.delta", @params = new { content = "hi" } } }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:event");
+        _hub.Send(Frame("post:changed", new { }));   // b sees the broadcast, never the chat
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        // A screen:unwatch cannot end a chat watch, nor b's unwatch a's.
+        b.Deliver(Frame("chat:unwatch", new { watchId = "cw1", correlationId = "u1" }));
+        Assert.Equal("forbidden", (await b.NextAsync(e => e.GetProperty("type").GetString() == "error")).GetProperty("payload").GetProperty("code").GetString());
+
+        a.Hangup();
+        await run.WaitAsync(Bound);
+        var unwatch = Routed().Select(r => JsonDocument.Parse(r).RootElement).Single(e => e.GetProperty("type").GetString() == "chat:unwatch");
+        Assert.Equal("cw1", unwatch.GetProperty("payload").GetProperty("watchId").GetString());
+        Assert.Equal("sm-1", unwatch.GetProperty("payload").GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task AChatList_IsAnsweredToTheSocketThatAsked_Only()
+    {
+        var chats = new[] { DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Chats };
+        var (a, _) = Connect("dev-a", chats);
+        var (b, _) = Connect("dev-b", chats);
+        a.Deliver(Frame("chat:list", new { correlationId = "l1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        _hub.Send(Frame("chat:list:result", new { correlationId = "l1", chats = Array.Empty<object>() }));
+        await a.NextAsync(e => e.GetProperty("type").GetString() == "chat:list:result");
+        _hub.Send(Frame("post:changed", new { }));
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+
+        // Without the scope, nothing reaches the router.
+        var (c, _) = Connect("dev-c");
+        c.Deliver(Frame("chat:list", new { correlationId = "l2" }));
+        Assert.Equal("forbidden", (await c.NextAsync(e => e.GetProperty("type").GetString() == "error")).GetProperty("payload").GetProperty("code").GetString());
+        Assert.Single(Routed());
     }
 
     [Fact]
@@ -219,4 +289,56 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         Assert.Single(Routed());
         Assert.Equal(0, _hub.Rescope("dev-other", []));
     }
+
+    // -- File transfer (files:*): replies carry file bytes and host paths, so they go to the asking socket alone ----
+
+    [Fact]
+    public async Task AFileTransferReply_GoesToTheSocketThatAsked_AndNoOther()
+    {
+        var (a, _) = Connect("dev-a", DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Files);
+        var (b, _) = Connect("dev-b", DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Files);
+        a.Deliver(Frame("files:download", new { path = "/home/me/secret.pdf", correlationId = "f1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        Assert.Equal(1, _hub.PrivatePending);
+
+        _hub.Send(Frame("rpc:progress", new { correlationId = "f1" }));
+        _hub.Send(Frame("files:download:result", new { correlationId = "f1", data = "AQID" }));
+        var reply = await a.NextAsync(e => e.GetProperty("type").GetString() == "files:download:result");
+        Assert.Equal("AQID", reply.GetProperty("payload").GetProperty("data").GetString());
+        Assert.Equal(0, _hub.PrivatePending);
+
+        // A reply nobody asked for (or asked for again) is dropped, never broadcast.
+        _hub.Send(Frame("files:download:result", new { correlationId = "f1", data = "AQID" }));
+        _hub.Send(Frame("files:uploadEnd:result", new { correlationId = "nobody", path = "/x" }));
+        _hub.Send(Frame("post:changed", new { }));   // a broadcast, as a marker
+        Assert.Equal("rpc:progress", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task AFileTransfer_NeedsTheScope_ACorrelationId_AndABound()
+    {
+        var (plain, _) = Connect("dev-plain");
+        plain.Deliver(Frame("files:uploadBegin", new { name = "a", size = 1, correlationId = "c0" }));
+        Assert.Equal("forbidden", (await plain.NextAsync(e => e.GetProperty("type").GetString() == "error"))
+            .GetProperty("payload").GetProperty("code").GetString());
+
+        var (a, _) = Connect("dev-a", DeviceGate.Observe, DeviceGate.Files);
+        a.Deliver(Frame("files:uploadBegin", new { name = "a", size = 1 }));
+        Assert.Equal("forbidden", (await a.NextAsync(e => e.GetProperty("type").GetString() == "error"))
+            .GetProperty("payload").GetProperty("code").GetString());
+
+        for (var i = 0; i < DeviceSocketHub.MaxPrivatePerSocket; i++)
+            a.Deliver(Frame("files:uploadBegin", new { name = "a", size = 1, correlationId = $"c{i}" }));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.MaxPrivatePerSocket);
+        a.Deliver(Frame("files:uploadBegin", new { name = "a", size = 1, correlationId = "c-over" }));
+        Assert.Equal("limit", (await a.NextAsync(e => e.GetProperty("type").GetString() == "error"))
+            .GetProperty("payload").GetProperty("code").GetString());
+
+        // One that is never answered (a cancel) is forgotten after a while, so the socket is not stuck at its bound.
+        _time.Advance(DeviceSocketHub.PrivatePendingTtl + TimeSpan.FromSeconds(1));
+        a.Deliver(Frame("files:uploadBegin", new { name = "a", size = 1, correlationId = "c-later" }));
+        await UntilRoutedAsync(r => r.Length == DeviceSocketHub.MaxPrivatePerSocket + 1);
+    }
+
 }

@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // Mounts the REAL SurfaceChart; force Svelte's client build (see file-editor.test.ts).

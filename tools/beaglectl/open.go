@@ -62,9 +62,9 @@ forwarded first, so the page loads where the user is.
 
   (no flag)   where Settings > General > "Open web pages in" says (the system browser unless changed)
   --system    always the user's own browser
-  --panel     always a BeagleTerm browser panel, on this terminal's desktop. A panel there already
-              showing the same site (same origin) takes the page and reloads, instead of a second
-              panel; --new always opens another. Prints one JSON line:
+  --panel     always a BeagleTerm browser panel, beside this terminal. A panel this terminal (or
+              another terminal in its project) opened for the same site takes the page and
+              reloads, instead of a second panel; --new always opens another. Prints one JSON line:
                 {"target":"panel","panelId":"browser-…","url":"<what the panel loaded>",
                  "originalUrl":"<the address given>","reused":false,"forwarded":true,
                  "desktopId":"…","title":"","notes":["Port 5173 is forwarded from the host."]}

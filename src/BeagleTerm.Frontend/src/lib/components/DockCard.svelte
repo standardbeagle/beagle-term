@@ -28,14 +28,22 @@
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
-  import { isInterview } from '$lib/stores/interview-popup.svelte';
+  import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
+  import CountMark from './marks/CountMark.svelte';
+  import { openMessages, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
   import InterviewChip from './surfaces/interview/InterviewChip.svelte';
   import PostMarker from './posts/PostMarker.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { markHoverRows, previewScale } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
+  import ChatPlaceChip from './ChatPlaceChip.svelte';
+  import { chatPlaces } from '$lib/stores/chat-places.svelte';
 
   /** A task line's mark, by its record's state (read out as `stateLabel`). */
   const TASK_MARK: Record<ProgramStatusState, string> = { working: '●', blocked: '!', done: '✓', error: '✗', idle: '○' };
@@ -85,6 +93,14 @@
     tabIndex?: number;
     /** An element that describes the card beyond its name — the dock's key help (DockSidebar). */
     describedBy?: string;
+    /**
+     * How the terminal's screen is drawn. `clip` (the default): the bottom rows at a fixed size,
+     * clipped to the card. `scaled` (a preview dock column): the whole screen, every row and column,
+     * scaled down as one to the card's width — a mid-sized live view, the same for every program.
+     */
+    screen?: 'clip' | 'scaled';
+    /** The card's menu (a ⋯ button and right-click): moving it to another column, and the rest. */
+    menuItems?: () => ContextMenuItem[];
   }
 
   let {
@@ -102,8 +118,23 @@
     desktopName,
     dragging = false,
     tabIndex = 0,
-    describedBy
+    describedBy,
+    screen: screenMode = 'clip',
+    menuItems
   }: Props = $props();
+
+  // The scaled screen (a preview column): measured, never guessed from a font metric.
+  let viewWidth = $state(0);
+  let screenWidth = $state(0);
+  let screenHeight = $state(0);
+  const scale = $derived(previewScale(viewWidth, screenWidth));
+
+  let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  function openMenu(x: number, y: number) {
+    if (!menuItems) return;
+    hover.cancel();
+    menu = { x, y, items: menuItems() };
+  }
 
   /** The one process-name rule: a shell named only after its host shows the host's name now. */
   const displayName = $derived(processTitle(process));
@@ -224,6 +255,7 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat));
+  const chatPlace = $derived(chat ? chatPlaces.get(chat.session.sessionId) : null);
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
@@ -233,12 +265,17 @@
     if (dragging) hover.cancel();
   });
 
+  /** Messages its terminals' agents have not read (the daemon's count). */
+  const mailIds = $derived(terminalIdsOf(process));
+  const unread = $derived(processMessages.unread(mailIds));
   const hoverRows = $derived(
-    hover.open ? processHoverRows(process, { identity, state: ringState, chat, desktopName }) : []
+    hover.open
+      ? [...processHoverRows(process, { identity, state: ringState, chat, desktopName }), ...markHoverRows({ unread })]
+      : []
   );
 
   const accessibleName = $derived(
-    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}`
+    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${unread ? `, ${unreadWords(unread)}` : ''}`
   );
 
   /**
@@ -248,7 +285,7 @@
    */
   const interviews = $derived(
     surfaces.forProcess(process.id, undefined, process.daemonProcessId, { includeAnswered: true })
-      .filter((s) => isInterview(s) && surfaceRoute(s) !== 'post')
+      .filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post')
   );
   /** What this process asks the user, as posts: a marker that opens the post column (never the post here). */
   const asksPosts = $derived(askingPostsOf(posts.all, [process.daemonProcessId]).length > 0);
@@ -262,6 +299,8 @@
 <div
   class="dock-card"
   data-testid="dock-card"
+  data-state={ringState}
+  data-view={screenMode === 'scaled' ? 'preview' : null}
   data-process-type={process.type}
   data-process-id={process.id}
   class:foreground={isForeground}
@@ -294,17 +333,26 @@
   }}
   oncontextmenu={(e) => {
     hover.cancel();
+    if (menuItems) {
+      e.preventDefault();
+      // The menu key fires this at (0, 0): open by the card instead.
+      const r = e.clientX === 0 && e.clientY === 0 ? cardEl?.getBoundingClientRect() : undefined;
+      openMenu(r ? r.left + 12 : e.clientX, r ? r.top + 12 : e.clientY);
+      return;
+    }
     onContextMenu?.(e);
   }}
-  onpointerenter={(e) => {
-    if (e.pointerType !== 'touch') hover.enter('anchor');
-  }}
+  onpointerenter={(e) => hover.pointerEnter(e)}
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} announce={false} />
+  <StateRing state={ringState} announce={false} tooltip={false} />
+  {#if collapsed}
+    <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+      onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
+  {/if}
 
   <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
   <span
@@ -312,7 +360,7 @@
     data-testid="dock-mark"
     data-agent={identity.agent}
     data-mark={identity.mark}
-    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : sourceKind}
+    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
     aria-hidden="true"
   ></span>
 
@@ -323,8 +371,16 @@
         {#if sourceKind !== 'local'}
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
+        <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
+          onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
       </span>
-      {#if identity.branch || identity.task}
+      {#if chatPlace}
+        <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
+        <span class="dock-sub" data-testid="dock-sub">
+          <ChatPlaceChip place={chatPlace} compact />
+          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+        </span>
+      {:else if identity.branch || identity.task}
         <span class="dock-sub" data-testid="dock-sub">
           {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
           {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
@@ -333,6 +389,9 @@
       {#if process.type === 'browser'}
         <!-- A page's card: its title is the lead; its address is what the miniature is for a terminal. -->
         <span class="dock-detail browser-url" data-testid="dock-browser-url" title={process.command}>{process.command}</span>
+      {:else if process.type === 'viewer'}
+        <!-- A viewer's card: the file's name is the lead; its path is under it. -->
+        <span class="dock-detail browser-url" data-testid="dock-viewer-path" title={process.command}>{process.command}</span>
       {:else if process.type === 'agent'}
         {#if !chat}
           <span class="dock-detail interrupted">chat not attached</span>
@@ -352,6 +411,11 @@
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if status}
         <span class="dock-detail status" title={status}>{status}</span>
+      {:else if daemonActivity?.inferred}
+        <!-- A model's guess from the screen (the daemon's state summarizer): marked as one, never the state. -->
+        <span class="dock-detail inferred" data-testid="dock-inferred"
+          title={`Inferred from the screen by ${daemonActivity.inferred.model || 'a model'} — not the program's own report`}
+        >≈ {daemonActivity.inferred.title}<span class="inferred-mark"> · inferred</span></span>
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}
@@ -380,6 +444,22 @@
         onUndock();
       }}
     >&#8599;</button>
+    {#if menuItems}
+      <button
+        type="button"
+        class="dock-menu"
+        data-testid="dock-tile-menu"
+        title="Move to another column, and more"
+        aria-label={`${displayName}: menu`}
+        aria-haspopup="menu"
+        onclick={(e) => {
+          e.stopPropagation();
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          openMenu(r.left, r.bottom + 2);
+        }}
+        onkeydown={(e) => e.stopPropagation()}
+      >&#8943;</button>
+    {/if}
     {#if onClear}
       <button
         type="button"
@@ -438,7 +518,7 @@
 
   <!--
     A bar only when it says something the ring does not: a percentage, or an error. "Busy, no
-    percentage" is what the ring's working pulse already shows, and a sliding bar on top of it was
+    percentage" is what the ring's running light already shows, and a sliding bar on top of it was
     motion for nothing on every busy card. A static bar never moves; only its width changes.
   -->
   {#if showPreview && progressState && progressState !== 'clear' && (progress !== undefined || progressState === 'error')}
@@ -458,7 +538,24 @@
   {#if showPreview && chatLines.length > 0}
     <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{chatLines.join('\n')}</pre>
   {:else if showPreview && !isViewProcess(process) && preview && preview.lines.some((l) => l.trim() !== '')}
-    {#if miniature}
+    {#if miniature && screenMode === 'scaled'}
+      <!-- The whole screen at the terminal's own geometry, scaled as one to the card's width. -->
+      <div class="dock-view" aria-hidden="true" data-testid="dock-view" bind:clientWidth={viewWidth}
+        style:height={screenHeight ? `${Math.ceil(screenHeight * scale)}px` : null}
+        style:background-color={miniature.bg}>
+        <div
+          class="dock-screen"
+          data-testid="dock-mini"
+          data-cols={miniature.cols}
+          data-rows={miniature.rows}
+          bind:offsetWidth={screenWidth}
+          bind:offsetHeight={screenHeight}
+          style:color={miniature.fg}
+          style:width="{miniature.cols}ch"
+          style:transform="scale({scale})"
+        ><pre class="dock-screen-rows" data-testid="dock-preview">{#if miniature.runs}{#each miniature.runs as row, i}{#each row as run}<span style={runStyle(run, miniature.defaults)}>{run.t}</span>{/each}{#if i < miniature.runs.length - 1}{'\n'}{/if}{/each}{:else}{miniature.lines.join('\n')}{/if}</pre></div>
+      </div>
+    {:else if miniature}
       <!--
         The panel's rows at a fixed, readable size, clipped to the card's width: the card never
         scrolls sideways and never scales a wide terminal down to illegibility. The bottom rows
@@ -485,6 +582,10 @@
   <span class="sr-only" role="status">{identity.who}, {identity.lead}: {ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
 
+{#if menu}
+  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${displayName} menu`} onClose={() => { menu = null; }} />
+{/if}
+
 {#if hover.open}
   <DockHoverCard
     id={hover.id}
@@ -498,13 +599,16 @@
 {/if}
 
 <style>
+  /* A collapsed card is its ring and mark: the messages mark takes the corner, over nothing that moves. */
+  .corner { position: absolute; top: 0; right: 0; z-index: 6; display: flex; }
+
   .dock-card {
     position: relative; /* StateRing anchors to this */
     display: flex;
     align-items: center;
     gap: var(--spacing-sm, 6px);
     padding: 6px 8px;
-    border-radius: 4px;
+    border-radius: 8px;
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
     cursor: pointer;
@@ -528,6 +632,13 @@
   }
 
   /* Selected (the desktop's foreground process): the accent border, with a soft glow that eases in. */
+  /* Waiting on the user: the card says so with its edge and a tint of the needs colour, as the docs site's
+     "needs you" card does, beside the ring. The needs colour, not the accent: the accent means working. */
+  .dock-card[data-state='needs-input']:not(.foreground) {
+    border-color: var(--st-needs);
+    background-color: color-mix(in srgb, var(--st-needs) 8%, var(--bg-primary));
+  }
+
   .dock-card.foreground {
     border-color: var(--accent, #4a9eff);
     box-shadow: 0 0 0 1px var(--accent, #4a9eff), 0 0 10px -2px var(--accent, #4a9eff);
@@ -563,6 +674,16 @@
 
   .dock-detail.status {
     opacity: 0.85;
+  }
+
+  /* A guess, not the program's word: quieter and slanted, and says so in words (the mark), not only in style. */
+  .dock-detail.inferred {
+    opacity: 0.7;
+    font-style: italic;
+  }
+
+  .dock-detail.inferred .inferred-mark {
+    opacity: 0.8;
   }
 
   .dock-tasks {
@@ -749,6 +870,8 @@
     min-width: 0;
   }
 
+  .dock-head :global(.count-mark) { margin: -1px 0 -1px auto; }
+
   .dock-name {
     font-size: 12px;
     font-weight: 600;
@@ -847,6 +970,48 @@
   .dock-clear:focus-visible {
     opacity: 1;
     color: var(--intent-error, inherit);
+  }
+
+  .dock-menu {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.6;
+    padding: 0 2px;
+    font-size: 13px;
+  }
+
+  .dock-menu:hover,
+  .dock-menu:focus-visible { opacity: 1; }
+
+  /* A preview column's screen: a frame exactly the card's width, the screen scaled into it. */
+  .dock-view {
+    flex: 1 1 100%;
+    position: relative;
+    min-width: 0;
+    min-height: 24px;
+    overflow: hidden;
+    border-radius: 3px;
+    background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
+    pointer-events: none;
+  }
+
+  .dock-screen {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: top left;
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    line-height: 1.2;
+  }
+
+  .dock-screen-rows {
+    margin: 0;
+    font: inherit;
+    white-space: pre;
   }
 
   .dock-card:hover .dock-restore,

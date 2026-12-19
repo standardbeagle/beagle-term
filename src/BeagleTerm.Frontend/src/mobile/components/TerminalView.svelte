@@ -13,12 +13,22 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
-  import { KEYS, type KeyName } from '../screen-model';
+  import { KEYS } from '../screen-model';
+  import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
+  import PathSheet from './PathSheet.svelte';
+  import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
+  import CountMark from '$lib/components/marks/CountMark.svelte';
+  import { unreadWords } from '$lib/utils/unread-messages';
+  import FilesSheet from './FilesSheet.svelte';
+  import { createFileTransfer } from '../file-transfer.svelte';
+  import { commandText, filterCommands, type AgentCommand } from '../commands-model';
+  import { pastedFiles } from '$lib/utils/terminal-image-paste';
+  import { droppedFiles } from '$lib/utils/host-file-transfer';
 
   interface Props {
     transport: MobileTransport;
@@ -27,9 +37,12 @@
     /** The device's scopes (`terminal` = Full terminal). */
     scopes: readonly string[];
     onclose: () => void;
+    /** Messages its agent has not read, and how to show them. */
+    unread?: number;
+    onmessages?: () => void;
   }
 
-  let { transport, target, name, scopes, onclose }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -41,6 +54,30 @@
   });
 
   $effect(() => view.setScopes(scopes));
+
+  // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
+  const files = createFileTransfer(transport, () => view.target, () => scopes, {
+    type: (text) => view.keys(text)
+  });
+  let filesOpen = $state(false);
+  /** Opens the Files sheet, optionally offering `path` to save — the hook a tapped path in the terminal uses. */
+  export function openFiles(path = ''): void {
+    filesPath = path;
+    filesOpen = true;
+  }
+  let filesPath = $state('');
+
+  /** A file pasted into the compose box, or dropped on the view, is attached like one chosen in the sheet. */
+  function attachFrom(list: File[], e: Event): void {
+    if (!list.length) return;
+    e.preventDefault();
+    if (!view.canType) {
+      openFiles();
+      void files.upload(list);
+      return;
+    }
+    void files.attach(list);
+  }
   $effect(() => view.setAgent(target.agent));
 
   const ring = $derived.by((): ActivityState | null => {
@@ -52,7 +89,101 @@
     return null;
   });
 
-  const BAR: KeyName[] = ['esc', 'tab', 'up', 'down', 'left', 'right', 'ctrlC', 'pageUp', 'pageDown', 'enter'];
+  // The key bar: one row that fits the width (never scrolls), Enter pinned last, the rest by use on this device; what
+  // does not fit is behind ⋯. The order is read once per view so a key never moves under a finger.
+  const ranked = orderByUsage(loadKeyUsage());
+  // `/` is the agent's commands: a plain shell has none to list.
+  const order = $derived(target.agent ? ranked : ranked.filter((k) => k !== 'slash'));
+  let barWidth = $state(0);
+  const bar = $derived(layoutKeyBar(barWidth, order));
+  let moreOpen = $state(false);
+  /**
+   * Ctrl is a menu, not a modifier: the combinations people use (by use on this device), then the rest of the
+   * alphabet. It opens above the key bar inside the view, so it stays within the visual viewport with the keyboard
+   * up and never covers the compose box; Ctrl again, ✕ or Esc closes it, and so does sending a combination.
+   */
+  let ctrlOpen = $state(false);
+  /**
+   * The `/` sheet: the agent's slash commands, read on its host (common first, then its own), with a filter. A tap
+   * puts `/name ` in the compose box for arguments; ▶ (or a press and hold) sends it with Enter. Placed like the Ctrl
+   * menu, and the two never open together.
+   */
+  let commandsOpen = $state(false);
+  let commandFilter = $state('');
+  const shownCommands = $derived(filterCommands(view.commands?.commands ?? [], commandFilter));
+  let compose = $state<HTMLTextAreaElement | null>(null);
+  let menu = $state(ctrlMenu(loadCtrlUsage()));
+
+  const LABELS: Record<BarKey | 'more', string> = {
+    ...Object.fromEntries(Object.entries(KEYS).map(([k, v]) => [k, v.label])),
+    ctrl: 'Ctrl',
+    slash: '/',
+    more: '⋯'
+  } as Record<BarKey | 'more', string>;
+  const NAMES: Partial<Record<BarKey | 'more', string>> = {
+    enter: 'Enter', esc: 'Escape', tab: 'Tab', ctrlC: 'Control C', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
+    pageUp: 'Page up', pageDown: 'Page down', ctrl: 'Control key combinations', slash: 'Slash commands', more: 'More keys'
+  };
+
+  function press(k: BarKey | 'more') {
+    if (k === 'more') {
+      moreOpen = !moreOpen;
+      return;
+    }
+    recordKeyUse(k);
+    if (k === 'ctrl') {
+      if (!ctrlOpen) menu = ctrlMenu(loadCtrlUsage()); // re-ranked on open, never while it is up
+      ctrlOpen = !ctrlOpen;
+      commandsOpen = false;
+      return;
+    }
+    if (k === 'slash') {
+      commandsOpen = !commandsOpen;
+      ctrlOpen = false;
+      if (commandsOpen) {
+        commandFilter = '';
+        void view.loadCommands(); // refreshed on every open; the last list shows meanwhile
+      }
+      return;
+    }
+    void view.keys(KEYS[k].keys);
+  }
+
+  /** One tap: Ctrl+`ch` goes to the terminal and the menu closes. */
+  function sendCtrl(ch: string) {
+    const code = ctrlChar(ch);
+    if (code === null) return;
+    recordCtrlUse(ch);
+    ctrlOpen = false;
+    void view.keys(code);
+  }
+
+  /** A tap: `/name ` into the compose box, ready for arguments — nothing is sent. */
+  function pickCommand(c: AgentCommand) {
+    text = commandText(c);
+    commandsOpen = false;
+    compose?.focus();
+  }
+
+  /** ▶ or a press and hold: the command goes in with Enter. */
+  async function runCommand(c: AgentCommand) {
+    commandsOpen = false;
+    await view.compose(`/${c.name}`);
+  }
+
+  function onCommandsKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      commandsOpen = false;
+    }
+  }
+
+  function onCtrlMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      ctrlOpen = false;
+    }
+  }
 
   let text = $state('');
   async function send() {
@@ -66,13 +197,30 @@
   }
 
   const sending = $derived(view.status?.kind === 'sending');
+
+  /** The link whose sheet is open: a path tapped, a link held, or (with `links`) the screen's list to choose from. */
+  let path = $state<ScreenLink | null>(null);
+  let links = $state<ScreenLink[] | null>(null);
+  function closeLinks() {
+    path = null;
+    links = null;
+  }
+  function insert(label: string) {
+    text = text && !/\s$/.test(text) ? `${text} ${label}` : `${text}${label}`;
+  }
 </script>
 
-<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}">
+<section class="term" use:fitVisualViewport data-testid="terminal-view" data-process-id={target.processId} aria-label="Terminal {name}"
+  ondragover={(e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }}
+  ondrop={(e) => attachFrom(droppedFiles(e.dataTransfer).files, e)}>
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
-    {#if ring}<StateRing state={ring} announce={false} />{/if}
+    {#if ring}<StateRing state={ring} still announce={false} />{/if}
     <h2 class="name">{name}</h2>
+    <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
+    {#if !view.screen?.exited}
+      <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
+    {/if}
   </header>
 
   {#if view.watchError}
@@ -80,13 +228,20 @@
   {/if}
 
   {#if view.screen}
-    <WatchScreen screen={view.screen} />
+    <WatchScreen screen={view.screen} onscroll={view.canType && !view.screen.exited ? (b) => void view.scroll(b) : undefined} onpath={(link) => { links = null; path = link; }}
+      onlinks={(all, link) => { links = link ? null : all; path = link ?? null; }} />
   {:else if !view.watchError}
     <p class="muted center">Loading the screen…</p>
   {/if}
 
   {#if view.screen?.exited}
     <p class="muted" data-testid="terminal-ended">This terminal has ended.</p>
+  {:else if view.screen?.state === 'suspended'}
+    <!-- Nothing typed reaches a stopped program, so the keys give way to the one act that helps. -->
+    <div class="status" data-kind="refused" role="status" data-testid="terminal-suspended">
+      <span>{view.status?.kind === 'refused' ? view.status.text : 'Paused by Ctrl+Z.'}</span>
+      <button type="button" class="answer" disabled={sending} onclick={() => void view.resume()} data-testid="terminal-resume">Resume</button>
+    </div>
   {:else if view.canType}
     {#if view.answers.length}
       <div class="answers" role="group" aria-label="Quick answers" data-testid="terminal-answers">
@@ -107,10 +262,78 @@
       </div>
     {/if}
 
-    <div class="keys" role="toolbar" aria-label="Keys" data-testid="terminal-keys">
-      {#each BAR as k (k)}
-        <button type="button" class="key" disabled={sending} onclick={() => void view.keys(KEYS[k].keys)}
-          data-testid="terminal-key" data-key={k} aria-label={k}>{KEYS[k].label}</button>
+    {#if commandsOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc closes it; every item is a button) -->
+      <div class="ctrl-menu commands" role="dialog" aria-label="Slash commands" data-testid="terminal-commands" tabindex="-1"
+        onkeydown={onCommandsKey}>
+        <div class="ctrl-head">
+          <input class="filter" type="search" bind:value={commandFilter} placeholder="Filter commands" aria-label="Filter commands"
+            autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-testid="terminal-commands-filter" />
+          <button type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
+        </div>
+        {#if view.commandsError}
+          <p class="muted" role="status" data-testid="terminal-commands-error">{view.commandsError}</p>
+        {:else if !view.commands && view.commandsLoading}
+          <p class="muted" data-testid="terminal-commands-loading">Reading the commands…</p>
+        {:else if view.commands && !view.commands.commands.length}
+          <p class="muted">No slash commands for this terminal.</p>
+        {:else if view.commands && !shownCommands.length}
+          <p class="muted">Nothing matches “{commandFilter}”.</p>
+        {/if}
+        <ul class="command-list" aria-label="Commands">
+          {#each shownCommands as c (c.name)}
+            <li class="command" data-source={c.source}>
+              <button type="button" class="command-pick" onclick={() => pickCommand(c)}
+                oncontextmenu={(e) => { e.preventDefault(); void runCommand(c); }}
+                data-testid="terminal-command" data-name={c.name} aria-label="/{c.name}{c.description ? `: ${c.description}` : ''}">
+                <b>/{c.name}</b>{#if c.description}<span>{c.description}</span>{/if}
+              </button>
+              <button type="button" class="command-run" disabled={sending} onclick={() => void runCommand(c)}
+                data-testid="terminal-command-run" aria-label="Run /{c.name}">▶</button>
+            </li>
+          {/each}
+        </ul>
+        {#if view.commands?.truncated}<p class="muted">Not every command file was read.</p>{/if}
+      </div>
+    {/if}
+    {#if ctrlOpen}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc closes it; every item is a button) -->
+      <div class="ctrl-menu" role="dialog" aria-label="Control keys" data-testid="terminal-ctrl-menu" tabindex="-1"
+        onkeydown={onCtrlMenuKey}>
+        <div class="ctrl-head">
+          <span>Ctrl +</span>
+          <button type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
+        </div>
+        <div class="ctrl-common" role="group" aria-label="Common">
+          {#each menu.common as c (c.ch)}
+            <button type="button" class="ctrl-item" disabled={sending} onclick={() => sendCtrl(c.ch)}
+              data-testid="terminal-ctrl" data-ch={c.ch} aria-label="Control {c.ch}: {c.hint}">
+              <b>^{c.ch}</b><span>{c.hint}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="ctrl-rest" role="group" aria-label="Other letters">
+          {#each menu.rest as c (c.ch)}
+            <button type="button" class="ctrl-key" disabled={sending} onclick={() => sendCtrl(c.ch)}
+              data-testid="terminal-ctrl" data-ch={c.ch} aria-label="Control {c.ch}">^{c.ch}</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+    {#if moreOpen && bar.overflow.length}
+      <div class="keys more-row" role="toolbar" aria-label="More keys" data-testid="terminal-keys-more">
+        {#each bar.overflow as k (k)}
+          <button type="button" class="key" disabled={sending && k !== 'ctrl'} onclick={() => press(k)}
+            data-testid="terminal-key" data-key={k} aria-label={NAMES[k]}
+            aria-expanded={k === 'ctrl' ? ctrlOpen : k === 'slash' ? commandsOpen : undefined}>{LABELS[k]}</button>
+        {/each}
+      </div>
+    {/if}
+    <div class="keys" role="toolbar" aria-label="Keys" data-testid="terminal-keys" bind:clientWidth={barWidth}>
+      {#each bar.row as k (k)}
+        <button type="button" class="key" class:enter={k === 'enter'} disabled={sending && k !== 'more' && k !== 'ctrl'}
+          onclick={() => press(k)} data-testid={k === 'more' ? 'terminal-keys-toggle' : 'terminal-key'} data-key={k}
+          aria-label={NAMES[k]} aria-expanded={k === 'more' ? moreOpen : k === 'ctrl' ? ctrlOpen : k === 'slash' ? commandsOpen : undefined}>{LABELS[k]}</button>
       {/each}
     </div>
 
@@ -119,8 +342,9 @@
     {/if}
 
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
-      <textarea bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
-        enterkeyhint="send" onkeydown={onKeydown} data-testid="terminal-compose" aria-label="Compose"></textarea>
+      <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
+        enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
+        data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
       <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
@@ -130,7 +354,22 @@
       BeagleTerm › Settings › Remote access on your computer.
     </p>
   {/if}
+  {#if path || links}
+    <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
+      ondownload={(p) => { closeLinks(); openFiles(p); }} onclose={closeLinks} />
+  {/if}
+
+  {#if files.status && !filesOpen}
+    <div class="status" data-kind={files.status.kind === 'error' ? 'refused' : 'sent'} role="status" data-testid="terminal-files-status">
+      <span>{files.status.text}</span>
+      <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+    </div>
+  {/if}
 </section>
+
+{#if filesOpen}
+  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} />
+{/if}
 
 <style>
   .term {
@@ -163,6 +402,17 @@
     line-height: 1;
   }
 
+  .files {
+    margin-left: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+  }
+
   .name {
     font-size: 17px;
     font-weight: 650;
@@ -175,13 +425,194 @@
     flex: 1;
   }
 
-  .answers,
-  .keys {
+  .answers {
     display: flex;
     gap: 6px;
     overflow-x: auto;
     flex: none;
     -webkit-overflow-scrolling: touch;
+  }
+
+  /* One row that fits (key-bar.ts sizes it from this width): every key shares the width, none under 44px, no
+     sideways scroll. The gap is key-bar.ts's KEY_GAP_PX. */
+  .keys {
+    display: flex;
+    gap: 6px;
+    flex: none;
+    overflow: hidden;
+  }
+
+  .keys .key {
+    flex: 1 1 0;
+    padding: 0 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+  }
+
+  .keys .key.enter {
+    flex-grow: 1.6;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+
+  .keys .key[aria-pressed='true'],
+  .keys .key[aria-expanded='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .more-row {
+    flex-wrap: wrap;
+  }
+
+  /* The Ctrl menu: inside the view (which fits the visual viewport), above the key bar, scrolling within itself so
+     the screen, the bar and the compose box stay on screen with the keyboard up. */
+  .ctrl-menu {
+    flex: none;
+    max-height: 42%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+  }
+
+  .ctrl-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--text-muted);
+    padding-left: 4px;
+  }
+
+  .ctrl-head .link {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .filter {
+    flex: 1;
+    min-height: 44px;
+    padding: 0 10px;
+    margin-right: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 16px;
+  }
+
+  .command-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .command {
+    display: flex;
+    gap: 6px;
+  }
+
+  .command-pick {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 4px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: left;
+  }
+
+  .command-pick b {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 600;
+  }
+
+  .command-pick span {
+    font-size: 13px;
+    color: var(--text-muted);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .command-run {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--accent);
+    font: inherit;
+  }
+
+  .ctrl-common {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+  }
+
+  .ctrl-rest {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+    gap: 6px;
+  }
+
+  .ctrl-item,
+  .ctrl-key {
+    min-height: 44px;
+    min-width: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-base);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 15px;
+  }
+
+  .ctrl-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    text-align: left;
+  }
+
+  .ctrl-item b {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    min-width: 2.2ch;
+  }
+
+  .ctrl-item span {
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .more-row .key {
+    flex: 1 0 calc((100% - 18px) / 4);
   }
 
   .answers {

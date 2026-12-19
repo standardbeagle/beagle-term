@@ -52,7 +52,12 @@ export type KeybindingAction =
   | 'desktop:overview'
   | 'goto:open'
   | 'goto:blocked'
+  | 'questions:open'
   | 'shelf:jump'
+  | 'console:target'
+  | 'console:undo-move'
+  | 'console:move'
+  | `console:machine-${number}`
   | 'pane:split'
   | 'desktop:kill-all'
   // Sidebar (prefix b; Ctrl+B is the prefix key now)
@@ -61,6 +66,7 @@ export type KeybindingAction =
   // Command input
   | 'command:focus'
   // General
+  | 'app:settings'
   | 'help:toggle';
 
 /** Moving through the command history blocks (context: `blocks`). */
@@ -200,12 +206,14 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   })),
   { keys: 'Ctrl+Shift+B', action: 'rail:focus-toggle', description: 'Move focus to the rail and back to where you were', context: 'global', tier: 1 },
   { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
+  // The convention every editor and browser shares. Also the status bar's Settings and its ⋯ menu.
+  { keys: 'Ctrl+,', action: 'app:settings', description: 'Open Settings', context: 'global', tier: 1 },
   // The dock pair. Both also act from inside a focused terminal (terminal-focus.ts isDockChord), so
   // a running program can be sent away without first leaving its terminal. Never an Alt+arrow:
   // Claude Code and shells use every Alt+arrow combination (Shift+Alt included). Ctrl+Shift+D is a
   // different key event from Ctrl+D, so a terminal's EOF is untouched. Ctrl+Shift+E was passed
   // over: IBus (Linux) binds it to emoji input.
-  { keys: 'Ctrl+Shift+D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+D', action: 'dock:send', description: 'Send to dock: the terminal you are using, else the process in front', context: 'global', tier: 1 },
   { keys: 'Ctrl+Shift+F', action: 'dock:focus', description: 'Into the dock: select the most recently docked process', context: 'global', tier: 1 },
 
   // Tier 2: Shift+Alt
@@ -217,7 +225,18 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
-  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: 'Jump to what is still running out of view (the live shelf)', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+M', action: 'console:move', description: 'Move the focused terminal out of the console (or back)', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+Z', action: 'console:undo-move', description: 'Undo the last move out of the console (for 10 s)', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+H', action: 'console:target', description: 'Change the machine or shell the next command runs on', context: 'global', tier: 3 },
+  ...Array.from({ length: 9 }, (_, i) => ({
+    keys: `Ctrl+Alt+${i + 1}`,
+    action: `console:machine-${i + 1}` as KeybindingAction,
+    description: `Run the next command on machine ${i + 1} (numbers are in the target dialog)`,
+    context: 'global' as KeyContext,
+    tier: 3 as const
+  })),
+  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: "Focus the console's live strip (the live shelf in other panes)", context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
 
@@ -344,7 +363,7 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
  * is the literal pass-through (prefix-key.svelte.ts), and `?` is matched on its character.
  */
 const PREFIX_BINDINGS: KeyBinding<PrefixAction>[] = [
-  { keys: 'D', action: 'dock:send', description: 'Send to dock: the process in front goes to the dock', context: 'prefix' },
+  { keys: 'D', action: 'dock:send', description: 'Send to dock: the terminal you are using, else the process in front', context: 'prefix' },
   { keys: 'E', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
   { keys: 'Tab', action: 'dock:focus', description: 'Into the dock', context: 'prefix' },
   { keys: 'Left', action: 'pane:focus-left', description: 'Focus the pane to the left', context: 'prefix' },

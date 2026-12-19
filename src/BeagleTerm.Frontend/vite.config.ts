@@ -3,6 +3,7 @@ import type { Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
+import { readChangelog } from './src/changelog-build/changelog-gen';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
@@ -53,6 +54,34 @@ function serviceWorkerChunkPlugin(): Plugin {
   };
 }
 
+/** Where the phone's "What's new" list is written, relative to the build's root (`src/mobile/changelog.ts`). */
+export const CHANGELOG_FILE = 'changelog.json';
+
+/**
+ * The checkout's history as the phone's "What's new" list (`src/changelog-build/changelog-gen.ts`), read once per build: written
+ * beside the pages at build, served live by the dev server. Every build path (`tman build`, `scripts/build.sh`,
+ * `publish-windows.ps1`, `tman push-win`) runs `vite build`, so every package carries it.
+ */
+const changelog = readChangelog(__dirname);
+
+function changelogPlugin(): Plugin {
+  const body = () => JSON.stringify(changelog);
+  return {
+    name: 'beagle-changelog',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: CHANGELOG_FILE, source: body() });
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split('?')[0] !== `/${CHANGELOG_FILE}`) return next();
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(body());
+      });
+    }
+  };
+}
+
 function mobileRoutePlugin(): Plugin {
   const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
     req.url = mobileRoute(req.url);
@@ -70,7 +99,9 @@ function mobileRoutePlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), mobileRoutePlugin(), serviceWorkerChunkPlugin()],
+  plugins: [svelte(), mobileRoutePlugin(), serviceWorkerChunkPlugin(), changelogPlugin()],
+  // The commit this bundle was built from: the phone's "What's new" starts from the one it last ran.
+  define: { __BEAGLE_COMMIT__: JSON.stringify(changelog.head ?? '') },
   base: './',
   // A parallel E2E run starts one dev server per lane from this directory
   // (scripts/start-frontend.ps1). Each gets its own dependency-optimizer cache, so two servers
@@ -152,8 +183,18 @@ export default defineConfig({
     // being environment setup (happy-dom) and worker preparation. The cost is memory: a VM
     // context's modules are only reclaimed when its worker is recycled past memoryLimit, so the
     // run peaks at ~2.0GB against threads' ~1.1GB. Four workers rather than the default seven
-    // (2.6GB peak, ~2s faster) because this machine runs builds beside it.
+    // (2.6GB peak, ~2s faster) because this machine runs builds beside it. Fewer when a fleet runner
+    // booked fewer cores for the run (FLEET_RUN_CORES): the booking is a limit, not a hint.
+    // (Vitest 4 moved these out of `poolOptions.vmThreads`: `memoryLimit` is `vmMemoryLimit`,
+    // `maxThreads` is `maxWorkers`.)
     pool: 'vmThreads',
-    poolOptions: { vmThreads: { memoryLimit: '300MB', maxThreads: 4 } },
+    vmMemoryLimit: '300MB',
+    maxWorkers: Math.max(1, Math.min(4, Number(process.env.FLEET_RUN_CORES) || 4)),
+    // A test's console output goes straight to the worker's stdout, not over its RPC to the main
+    // process. A worker recycled past vmMemoryLimit while a log was still in flight failed the
+    // whole run with `EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`
+    // and every test green (four PRs on 2026-12-13; "originated in" named whichever file ran next).
+    // The cost: a line is no longer labelled with the test that printed it.
+    disableConsoleIntercept: true,
   }
 });

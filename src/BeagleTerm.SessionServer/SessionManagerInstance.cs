@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.SessionServer.WindowsShells;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.PowerShell;
@@ -30,6 +31,26 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>The remote channel of a <c>psremote://</c> session, else null.</summary>
     internal PsRemote.PsRemoteChannel? Remote => _remote;
+
+    /// <summary>
+    /// The runspace host this session's runspace lives in (docs/design/live-upgrade.md §11), else null.
+    /// When set, <see cref="_host"/>, <see cref="_jobManager"/> and <see cref="_env"/> are null: every
+    /// runspace method below answers through it instead, with the same results and the same exceptions.
+    /// </summary>
+    private readonly RunspaceHost.HostedRunspace? _hosted;
+
+    /// <summary>The runspace host of a hosted session, else null.</summary>
+    internal RunspaceHost.HostedRunspace? Hosted => _hosted;
+
+    /// <summary>Whether this session's runspace lives in a runspace host process.</summary>
+    public bool IsHosted => _hosted is not null;
+
+    /// <summary>
+    /// Whether <see cref="ExecuteAsync"/> appends the command to the PSReadLine history file. A runspace
+    /// host's own manager does not: its daemon decides, because only the daemon holds the secrets a line
+    /// must not be written with (SPEC §7.2).
+    /// </summary>
+    internal bool RecordsHistory { get; init; } = true;
     private readonly BeagleJobManager _jobManager;
     private readonly object _cwdLock = new();
     private readonly SessionEnvironment _env;
@@ -173,7 +194,16 @@ internal sealed class SessionManagerInstance : IDisposable
     public ShellConfig ShellConfig { get; private set; } = null!;
 
     /// <summary>Which .psbashrc this session's host sourced (<see cref="PowerShellHost.PsBashRcSource"/>).</summary>
-    public string PsBashRcSource => _host.PsBashRcSource;
+    public string PsBashRcSource => _hosted?.Info.PsBashRcSource ?? _host.PsBashRcSource;
+
+    /// <summary>The PowerShell host's name (<see cref="PowerShellHost.Name"/>).</summary>
+    public string HostName => _hosted?.Info.HostName ?? _host.Name;
+
+    /// <summary>Whether ps-bash loaded into this session's runspace.</summary>
+    public bool PsBashModuleLoaded => _hosted?.Info.PsBashLoaded ?? _host.PsBashModuleLoaded;
+
+    /// <summary>Why ps-bash did not load, when it did not.</summary>
+    public string? PsBashLoadError => _hosted is { } h ? h.Info.PsBashError : _host.PsBashLoadError;
 
     /// <summary>
     /// The authoritative current working directory. Updated after every successful
@@ -305,6 +335,53 @@ internal sealed class SessionManagerInstance : IDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// A session whose runspace runs in a runspace host (docs/design/live-upgrade.md §11), already
+    /// connected and built (<see cref="RunspaceHost.RunspaceHostLauncher.LaunchAsync"/>). Owned from here
+    /// on: stopping or disposing the manager ends the host, unless a live upgrade let it go first.
+    /// </summary>
+    internal SessionManagerInstance(string sessionId, string clientId, RunspaceHost.HostedRunspace hosted,
+        ConnectionKind connectionKind = ConnectionKind.Local, string? connectionUri = null)
+    {
+        Id = sessionId;
+        ClientId = clientId;
+        ConnectionKind = connectionKind;
+        ConnectionUri = connectionUri;
+        Created = DateTime.UtcNow;
+        _hosted = hosted;
+        _host = null!;
+        _jobManager = null!;
+        _env = null!;
+        // The daemon's own answer, which the launcher waited for and handed the host: one shell
+        // config, whichever side of the pipe the runspace is on.
+        InitializeShellConfig();
+        var info = hosted.Info;
+        _cwd = info.Cwd;
+        _psVersion = info.PsVersion;
+        _console = new ConsoleProcess(sessionId);
+        JobNotificationWiring.WireHosted(this, hosted, _jobEventSubscriptions);
+        Action<RunspaceHost.HostedRunspace, string> lost = (_, reason) => OnRunspaceLost(reason);
+        _jobEventSubscriptions.Track(() => hosted.Lost += lost, () => hosted.Lost -= lost);
+        ServerLog.Log($"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} hosted in pid {hosted.HostPid}");
+    }
+
+    /// <summary>
+    /// The host went away under this session (§11.7): its executions have already failed (never a
+    /// hang); the timeline says why, and every attached window is told so it can offer a restart.
+    /// </summary>
+    private void OnRunspaceLost(string reason)
+    {
+        if (IsStopping) return;
+        try { _console.AppendSystem(new { kind = "runspace-lost", message = reason }); } catch { }
+        _ = SendNotificationAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("sm.runspaceLost", new { sessionId = Id, reason }));
+    }
+
+    /// <summary>
+    /// Whether this hosted session's host is gone (<see cref="OnRunspaceLost"/>). Its commands fail with
+    /// the reason until the session is restarted.
+    /// </summary>
+    public bool RunspaceLost => _hosted?.IsLost == true;
 
     /// <summary>
     /// A <c>psremote://</c> session: its console runs in <paramref name="remote"/>'s runspace on
@@ -607,7 +684,9 @@ internal sealed class SessionManagerInstance : IDisposable
         Action<string> onError,
         CancellationToken cancellationToken = default,
         string? syncCwd = null,
-        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null)
+        Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null,
+        string? executionId = null,
+        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -635,6 +714,22 @@ internal sealed class SessionManagerInstance : IDisposable
         try
         {
             if (IsStopping) throw new InvalidOperationException(StoppingMessage);
+            if (_hosted is { } hosted)
+            {
+                // The host runs the same body (its own manager's ExecuteAsync: syncCwd, $sel, the exit
+                // capture) under its own gate; this gate keeps the daemon's view (IsExecuting, stop).
+                try
+                {
+                    var result = await hosted.ExecuteAsync(executionId ?? Guid.NewGuid().ToString("N"), command, syncCwd,
+                        onXray is not null, onOutput, onObject, onError, onXray, cancellationToken).ConfigureAwait(false);
+                    LastExitCode = result.ExitCode;
+                }
+                finally
+                {
+                    if (hosted.LastReportedCwd is { Length: > 0 } cwd) SetCwd(cwd);
+                }
+                return;
+            }
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {
                 // A command that is about to write relative paths must not run somewhere the
@@ -650,14 +745,14 @@ internal sealed class SessionManagerInstance : IDisposable
             if (CapturesExitCode)
             {
                 _host.SetVariable(ExitCaptureVar, null);
-                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray);
+                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 LastExitCode = ReadCapturedExitCode();
             }
             else
             {
                 // A constrained endpoint (JEA: NoLanguage) refuses the capture suffix's script, and
                 // would refuse the user's command along with it. Success is "it did not throw".
-                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray);
+                await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 LastExitCode = 0;
             }
             RefreshCwd();
@@ -674,7 +769,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // what you typed, not only what succeeded. Never let a history-file problem surface
             // as a command failure.
             // A line carrying a held secret's value is never written (SPEC §7.2).
-            try { if (!Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
+            try { if (RecordsHistory && !Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
             catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
 
             _execGate.Release();
@@ -690,6 +785,13 @@ internal sealed class SessionManagerInstance : IDisposable
         if (string.IsNullOrEmpty(path) || path == Cwd)
             return null;
 
+        if (_hosted is { } hosted)
+        {
+            var (failure, cwd) = hosted.SyncCwd(path);
+            if (cwd.Length > 0) SetCwd(cwd);
+            return failure;
+        }
+
         return WithRunspace(() =>
         {
             var failure = _host.SetCurrentDirectory(path);
@@ -698,7 +800,17 @@ internal sealed class SessionManagerInstance : IDisposable
         }, ReadWait);
     }
 
-    public void Cancel() => _host.Cancel();
+    public void Cancel()
+    {
+        if (_hosted is { } hosted)
+        {
+            // A host that is gone has nothing left to cancel; its executions already failed.
+            try { hosted.Cancel(); }
+            catch (Exception ex) when (ex is RunspaceHost.RunspaceHostLostException or InvalidOperationException) { }
+            return;
+        }
+        _host.Cancel();
+    }
 
     // ---- grids: selection ($sel) and cell edits -------------------------------------------------
 
@@ -717,6 +829,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public (int Count, IReadOnlyList<string> Missing) SetSelection(IReadOnlyList<string> rowIds)
     {
+        if (_hosted is { } hosted) return hosted.SetSelection(rowIds);
         var (found, missing) = _host.ResultObjects.Resolve(rowIds);
         var value = found.ToArray();
         lock (_selectionLock) _pendingSelection = value;
@@ -745,6 +858,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>The editable cells of each retained row in <paramref name="rowIds"/> (rows not retained are left out).</summary>
     public Dictionary<string, IReadOnlyList<EditableProperty>> GetEditableCells(IReadOnlyList<string> rowIds)
     {
+        if (_hosted is { } hosted) return hosted.GetEditableCells(rowIds);
         var result = new Dictionary<string, IReadOnlyList<EditableProperty>>(StringComparer.Ordinal);
         foreach (var id in rowIds)
         {
@@ -761,6 +875,20 @@ internal sealed class SessionManagerInstance : IDisposable
     /// pipeline on this runspace, so it runs under the gate (busy after <see cref="ReadWait"/>) with the runspace as
     /// the thread's default. Rows no longer retained are left out and named in <c>Missing</c>.
     /// </summary>
+    public (BeagleTerm.PowerShell.Styling.StyledRender Render, IReadOnlyList<string> Missing) RenderStyled(
+        IReadOnlyList<string> rowIds, IReadOnlyList<string> columns, string? css,
+        BeagleTerm.PowerShell.Styling.ObjectStylesheet sheet, Func<string, string> redactHtml, Func<string, string> redact)
+    {
+        if (_hosted is { } hosted)
+        {
+            // Rendered in the host, which holds the objects; redacted here, which holds the secrets.
+            var (render, missing) = hosted.RenderStyled(rowIds, columns, css);
+            return (render with { Html = redactHtml(render.Html) }, missing);
+        }
+        return RenderStyled(rowIds, columns, sheet, redact);
+    }
+
+    /// <summary>The in-process render: <paramref name="redact"/> is applied to each text before it is encoded.</summary>
     public (BeagleTerm.PowerShell.Styling.StyledRender Render, IReadOnlyList<string> Missing) RenderStyled(
         IReadOnlyList<string> rowIds, IReadOnlyList<string> columns, BeagleTerm.PowerShell.Styling.ObjectStylesheet sheet,
         Func<string, string> redact)
@@ -779,6 +907,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>The command that would set one cell of a retained row (<see cref="ObjectEditMap"/>).</summary>
     public EditPlan PlanCellEdit(string rowId, string property, string? value)
     {
+        if (_hosted is { } hosted) return hosted.PlanCellEdit(rowId, property, value);
         if (!_host.ResultObjects.TryGet(rowId, out var obj))
             return EditPlan.No("That row is no longer retained; run the command again to edit it");
         try { return ObjectEditMap.Plan(obj, property, value); }
@@ -800,7 +929,7 @@ internal sealed class SessionManagerInstance : IDisposable
         if (ConnectionKind != ConnectionKind.Local)
             return null;
 
-        return _host.TryTranspileBash(command);
+        return _hosted is { } hosted ? hosted.TranspileBash(command) : _host.TryTranspileBash(command);
     }
 
     /// <summary>
@@ -832,10 +961,22 @@ internal sealed class SessionManagerInstance : IDisposable
         finally { _execGate.Release(); }
     }
 
-    public object? GetCompletions(string input, int cursorPosition, CancellationToken cancellationToken)
-        => WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
+    /// <summary>
+    /// Warms the completion engine on this session's own runspace (a runspace host's, which has no
+    /// throwaway host to warm on): only when nothing holds the runspace right now, and under its gate.
+    /// Null when it was busy; else what <see cref="PowerShellHost.WarmCompletions"/> reported.
+    /// </summary>
+    internal object? WarmCompletionsIfIdle(TimeSpan budget)
+    {
+        if (_hosted is not null || _remote is not null || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return null;
+        try { return _host.WarmCompletions(budget); }
+        finally { _execGate.Release(); }
+    }
 
-    public object GetChildren(string path) => WithRunspace(() => _host.GetChildren(path), ReadWait);
+    public object? GetCompletions(string input, int cursorPosition, CancellationToken cancellationToken)
+        => _hosted is { } hosted ? hosted.GetCompletions(input, cursorPosition, cancellationToken) : WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
+
+    public object GetChildren(string path) => _hosted is { } hosted ? hosted.GetChildren(path) : WithRunspace(() => _host.GetChildren(path), ReadWait);
 
     // Created on first use and kept: it caches help per command definition, and every call runs
     // under the exec gate, so it is never used by two threads at once.
@@ -846,7 +987,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// completions: under the gate, busy after <see cref="ReadWait"/>, each pipeline bounded.
     /// </summary>
     public CommandHelpAtCursor GetCommandHelp(string input, int cursorPosition, CancellationToken cancellationToken)
-        => WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
+        => _hosted is { } hosted ? hosted.GetCommandHelp(input, cursorPosition, cancellationToken) : WithRunspace(() => (_helpReader ??= new CommandHelpReader(_host.GetRunspace()))
             .Read(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
     /// <summary>
@@ -854,7 +995,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// and bound, never run. A read like help: under the gate with the runspace as the thread's default.
     /// </summary>
     public BeagleTerm.PowerShell.Assist.CommandExplanation ExplainLine(string line, CancellationToken cancellationToken)
-        => WithRunspace(() =>
+        => _hosted is { } hosted ? hosted.ExplainLine(line, cancellationToken) : WithRunspace(() =>
         {
             var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
             System.Management.Automation.Runspaces.Runspace.DefaultRunspace = _host.GetRunspace();
@@ -882,6 +1023,8 @@ internal sealed class SessionManagerInstance : IDisposable
     public BeagleTerm.PowerShell.Forms.CommandFormSchema? ReadCommandForm(string name, IReadOnlyList<string>? positional,
         CancellationToken cancellationToken)
     {
+        // A hosted session's forms are read and kept in the host, which also builds their lines.
+        if (_hosted is { } hosted) return hosted.ReadCommandForm(name, positional, cancellationToken);
         var schema = WithRunspace(() => (_formReader ??= new BeagleTerm.PowerShell.Forms.CommandFormReader(_host.GetRunspace()))
             .Read(name, positional, cancellationToken), ReadWait, cancellationToken);
         if (schema is null) return null;
@@ -901,6 +1044,7 @@ internal sealed class SessionManagerInstance : IDisposable
     public (BeagleTerm.PowerShell.Forms.CommandFormSchema? Form, Dictionary<string, object?> Values, bool FromSelection) ReadCommandFormForLine(
         string line, CancellationToken cancellationToken)
     {
+        if (_hosted is { } hosted) return hosted.ReadCommandFormForLine(line, cancellationToken);
         var parsed = WithRunspace(() =>
         {
             var previous = System.Management.Automation.Runspaces.Runspace.DefaultRunspace;
@@ -917,6 +1061,7 @@ internal sealed class SessionManagerInstance : IDisposable
     public BeagleTerm.PowerShell.Forms.FormBuild? BuildCommandLine(string name, string? setName,
         IReadOnlyDictionary<string, System.Text.Json.JsonElement> values)
     {
+        if (_hosted is { } hosted) return hosted.BuildCommandLine(name, setName, values);
         BeagleTerm.PowerShell.Forms.CommandFormSchema? schema;
         lock (_formsLock) _forms.TryGetValue(name, out schema);
         return schema is null ? null : BeagleTerm.PowerShell.Forms.CommandLineBuilder.Build(schema, setName, values);
@@ -927,10 +1072,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// The CLI's <c>bt var</c> used to read the GUI's own companion runspace, which never saw what
     /// <c>bt exec</c> had just set here.
     /// </summary>
-    public object? GetVariableValue(string name) => WithRunspace(() => _host.GetVariable(name), ReadWait);
+    public object? GetVariableValue(string name) =>
+        _hosted is { } hosted ? hosted.GetVariableValue(name) : WithRunspace(() => _host.GetVariable(name), ReadWait);
 
     /// <summary>The widget/object registry of this session (a snapshot; needs no gate).</summary>
-    public IReadOnlyDictionary<string, ObjectData> GetScreenObjects() => _host.GetScreenObjects();
+    public IReadOnlyDictionary<string, ObjectData> GetScreenObjects() =>
+        _hosted is { } hosted ? hosted.GetScreenObjects() : _host.GetScreenObjects();
 
     /// <summary>
     /// Runs an internal management script (module list/import/remove) on this session's runspace.
@@ -958,8 +1105,12 @@ internal sealed class SessionManagerInstance : IDisposable
         try
         {
             if (IsStopping) throw new InvalidOperationException(StoppingMessage);
-            await _host.ExecuteAsync(script, onOutput, _ => { }, onError, cancellationToken)
-                .ConfigureAwait(false);
+            if (_hosted is { } hosted)
+                // The daemon's gate is held, so the host's is free: its own wait never says busy.
+                await hosted.RunInternalAsync(script, onOutput, onError, TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+            else
+                await _host.ExecuteAsync(script, onOutput, _ => { }, onError, cancellationToken)
+                    .ConfigureAwait(false);
         }
         finally
         {
@@ -975,7 +1126,9 @@ internal sealed class SessionManagerInstance : IDisposable
     public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
         // A remote session has no terminal: every command runs in its runspace, and one that needs
         // a terminal is refused there (ExecuteAsync) rather than started on THIS machine's PTY.
-        => _remote is not null ? new CommandAliasResolver.PtyRoutingDecision(false, null) : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
+        => _remote is not null ? new CommandAliasResolver.PtyRoutingDecision(false, null)
+            : _hosted is { } hosted ? hosted.ResolveCommandForPty(command, ct)
+            : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
 
     /// <summary>
@@ -986,6 +1139,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwdOverride, CancellationToken ct = default)
     {
+        if (_hosted is { } hosted)
+        {
+            // The host falls back to word expansion alone when its runspace is busy, as below.
+            try { return hosted.ResolveLaunch(command, cwdOverride, ct); }
+            catch (RunspaceBusyException) { return CommandAliasResolver.ResolveLaunch(command, null, LaunchContextFor(cwdOverride)); }
+        }
         var ctx = LaunchContextFor(cwdOverride);
         try
         {
@@ -1000,17 +1159,19 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>What a command line's words expand against: this session's variables, home and directory.</summary>
     internal LaunchContext LaunchContextFor(string? cwdOverride)
     {
-        var home = _env.Get("HOME")
-            ?? (OperatingSystem.IsWindows() ? _env.Get("USERPROFILE") : null)
+        Func<string, string?> get = _env is not null ? _env.Get : GetEnvironmentVariables().GetValueOrDefault;
+        var home = get("HOME")
+            ?? (OperatingSystem.IsWindows() ? get("USERPROFILE") : null)
             ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return new LaunchContext(_env.Get, cwdOverride ?? Cwd, string.IsNullOrEmpty(home) ? null : home);
+        return new LaunchContext(get, cwdOverride ?? Cwd, string.IsNullOrEmpty(home) ? null : home);
     }
 
     /// <summary>
     /// The raw runspace. Callers must hold no expectation that it is idle; prefer a method on
     /// this class that takes the gate.
     /// </summary>
-    public System.Management.Automation.Runspaces.Runspace GetRunspace() => _host.GetRunspace();
+    public System.Management.Automation.Runspaces.Runspace GetRunspace() =>
+        _hosted is null ? _host.GetRunspace() : throw new InvalidOperationException("This session's runspace runs in a runspace host");
 
     /// <summary>
     /// This session's environment: the one store its Env: drive, the environment panel, the
@@ -1038,14 +1199,17 @@ internal sealed class SessionManagerInstance : IDisposable
     /// runspace — so the panel answers while a command is running, and answers what that command's
     /// <c>$env:</c> sees.
     /// </summary>
-    public Dictionary<string, string> GetEnvironmentVariables() => _env.Snapshot();
+    public Dictionary<string, string> GetEnvironmentVariables() => _hosted is { } hosted ? hosted.GetEnvironmentVariables() : _env.Snapshot();
+
+    /// <summary>One variable as this session sees it (its store over the process environment), or null.</summary>
+    public string? GetEnvironmentValue(string name) => _hosted is { } hosted ? hosted.GetEnvironmentValue(name) : _env.Get(name);
 
     /// <summary>
     /// The session's own variables (its values over the process environment, without removals).
     /// For callers that already hold the process environment and only need what this session set
     /// on top of it.
     /// </summary>
-    public Dictionary<string, string> GetEnvironmentOverlay() => _env.GetOverrides();
+    public Dictionary<string, string> GetEnvironmentOverlay() => _hosted is { } hosted ? hosted.GetEnvironmentOverlay() : _env.GetOverrides();
 
     /// <summary>
     /// Sets an environment variable in this session — the same store <c>$env:</c> writes, so the
@@ -1058,6 +1222,7 @@ internal sealed class SessionManagerInstance : IDisposable
         if (!SessionEnvironment.IsValidName(name))
             return false;
 
+        if (_hosted is { } hosted) return hosted.SetEnvironmentVariable(name, value);
         _env.Set(name, value);
         return true;
     }
@@ -1071,6 +1236,7 @@ internal sealed class SessionManagerInstance : IDisposable
         if (!SessionEnvironment.IsValidName(name))
             return false;
 
+        if (_hosted is { } hosted) return hosted.DeleteEnvironmentVariable(name);
         _env.Remove(name);
         return true;
     }
@@ -1136,6 +1302,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     private string? TryReadPsVersion()
     {
+        if (_hosted is { } hosted) return hosted.Info.PsVersion;
         try
         {
             return WithRunspace(() =>
@@ -1260,7 +1427,12 @@ internal sealed class SessionManagerInstance : IDisposable
     {
         get
         {
-            try { return _jobManager.GetJobs(BeagleJobState.Running).Count > 0; }
+            try
+            {
+                if (_hosted is { } hosted)
+                    return !hosted.IsLost && hosted.ListJobs().Any(j => j.State == nameof(BeagleJobState.Running));
+                return _jobManager.GetJobs(BeagleJobState.Running).Count > 0;
+            }
             catch { return false; }
         }
     }
@@ -1396,6 +1568,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     internal Func<string?> JobControlBash { get; set; } = () => JobControlParent.FindBash();
 
+    /// <summary>This host's Windows side (a seam for tests, like <see cref="JobControlBash"/>).</summary>
+    internal WindowsShellHost WindowsHost { get; set; } = WindowsShellHost.Current;
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -1468,6 +1643,9 @@ internal sealed class SessionManagerInstance : IDisposable
             // no env executable). Before the process id, which a user assignment must not shadow.
             var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, env);
             env[ProcessIdEnvVar] = processId;
+            // Where anything started from this terminal came from: BEAGLE_ORIGIN, and the same as a tman label
+            // (docs/features/provenance.md). Replaces an inherited TMAN_LABELS, which describes someone else.
+            Provenance.OriginStamp.Apply((k, v) => env[k] = v, processId);
             // The secret that proves it (CallerIdentity): the id alone is public.
             env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
             // The open Program Question / Edit protocol: endpoint, this terminal's own token, the helper.
@@ -1504,12 +1682,24 @@ internal sealed class SessionManagerInstance : IDisposable
                     claudeResume = ProgramResumeTracker.SynthesisOnly(Save, stopping);
                 }
             }
+            // A Windows shell on a WSL host (docs/features/windows-shells.md): found, checked and given its
+            // folder now, on every start, a restart's included. Nothing of this terminal's crosses into Windows.
+            WindowsShellLaunch? windows = null;
+            if (WindowsShellCommand.Is(program))
+            {
+                windows = await WindowsHost.ResolveAsync(program, programArgs, cwd, cancellationToken);
+                WindowsShellHost.ApplyEnvironment(env, windows.InteropSocket);
+                (program, programArgs, cwd) = (windows.Executable, windows.Args, windows.Cwd);
+            }
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
             // `env` carries this session's own PATH (SessionEnvironment overlay), which is
             // searched first, so a directory the user added with $env:PATH is honoured.
             var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
+            // E2E only: a shell starts without the box's profile or rc files (MinimalShells). After
+            // resolution, so a full path is recognised; the recorded command and args stay as asked.
+            (executable, resolvedArgs) = MinimalShellPolicy.Apply(executable, resolvedArgs);
 
             // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
             // suspends it instead of being discarded (JobControlParent). Decided after resolution,
@@ -1518,7 +1708,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // stop of the job is honoured and the parent then stops ITSELF until process.resume — which
             // nobody sends to an operation, so the whole tree sits in state T (a fleet build did, for
             // fifty minutes). Launched directly, the program's group is orphaned and the stop is discarded.
-            var jobParent = usePty && jobControl ? JobControlBash() : null;
+            // Nor for a Windows shell: Ctrl+Z is that shell's own key, and nothing on this side can be suspended.
+            var jobParent = usePty && jobControl && windows is null ? JobControlBash() : null;
 
             try
             {
@@ -1541,7 +1732,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 }
                 else
                 {
-                    ptyConnection = PipeProcessConnection.Spawn(executable, resolvedArgs, cwd, env);
+                    ptyConnection = await PipeProcessConnection.SpawnAsync(executable, resolvedArgs, cwd, env, cancellationToken);
                 }
             }
             catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is
@@ -1568,7 +1759,9 @@ internal sealed class SessionManagerInstance : IDisposable
             };
             managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty)
             {
-                UnderJobParent = jobParent is not null
+                UnderJobParent = jobParent is not null,
+                ShellTitle = windows?.Title,
+                OpeningQuery = windows is not null && usePty ? new OpeningCursorQuery() : null,
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
@@ -1732,7 +1925,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 if (_workStopped) return;
                 if (!_runspaceAbandoned)
                 {
-                    _host.Cancel();
+                    Cancel();
                     if (await _execGate.WaitAsync(StopExecGateTimeout, ct))
                     {
                         try
@@ -1742,9 +1935,13 @@ internal sealed class SessionManagerInstance : IDisposable
                             foreach (var connection in _unpublishedConnections)
                                 await ManagedProcess.StopConnectionAsync(connection, ct);
                             // The user's own stop ends a remote session on the server too.
-                            if (_remote is not null) _remote.Dispose();
-                            else _host.Dispose();
-                            _jobManager.Dispose();
+                            if (_hosted is { } hosted) await hosted.StopAsync().ConfigureAwait(false);
+                            else
+                            {
+                                if (_remote is not null) _remote.Dispose();
+                                else _host.Dispose();
+                                _jobManager.Dispose();
+                            }
                             _workStopped = true;
                         }
                         finally { _execGate.Release(); }
@@ -1834,6 +2031,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     private void DisposeAbandonedHostInBackground()
     {
+        if (_hosted is { } hosted)
+        {
+            // A host is a process: ending it takes the stuck pipeline with it, and leaks nothing.
+            DisposeStep("abandoned runspace host", hosted.Kill);
+            return;
+        }
         _ = Task.Factory.StartNew(() =>
         {
             DisposeStep("abandoned host", _host.Dispose);
@@ -1935,14 +2138,29 @@ internal sealed class SessionManagerInstance : IDisposable
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets);
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets,
+            claudeTui: ClaudeTuiSetting);
+
+    /// <summary>
+    /// The window's choice of Claude Code renderer for this session's terminals (Settings &gt; Shell,
+    /// <c>sm.connect {claudeTui}</c>): <c>fullscreen</c>, <c>classic</c> or <c>off</c>, or null when
+    /// the connecting client sent none. Updated on every connect that sends it, so a reload carries a
+    /// changed setting to the terminals opened after it (ClaudeRendererEnvironment).
+    /// </summary>
+    internal string? ClaudeTuiSetting
+    {
+        get => Volatile.Read(ref _claudeTuiSetting);
+        set => Volatile.Write(ref _claudeTuiSetting, value);
+    }
+    private string? _claudeTuiSetting;
 
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what
     /// <see cref="PtyEnvironment.Build"/> layers over the inherited environment for every PTY this
     /// session owns, in either id-space (<c>process.spawn</c> and <c>session.create</c>).
     /// </summary>
-    internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay() => _env.SnapshotOverlay();
+    internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay() =>
+        _hosted is { } hosted ? hosted.SnapshotEnvironmentOverlay() : _env.SnapshotOverlay();
 
     /// <summary>The terminal this session's programs run on while a command needs one (ps-bash's host terminal).</summary>
     internal SessionHostTerminal HostTerminal { get; } = new();
@@ -2015,6 +2233,11 @@ internal sealed class SessionManagerInstance : IDisposable
         return snapshot.Properties["Code"]?.Value is int code && code != 0 ? code : 1;
     }
 
+    private void SetCwd(string cwd)
+    {
+        lock (_cwdLock) _cwd = cwd;
+    }
+
     private void RefreshCwd()
     {
         var newCwd = _host.GetCurrentDirectory();
@@ -2079,9 +2302,14 @@ internal sealed class SessionManagerInstance : IDisposable
                 else
                 {
                     // A remote channel owns its host (and the runspace on the other machine).
-                    if (_remote is not null) DisposeStep("remote", _remote.Dispose);
-                    else DisposeStep("host", _host.Dispose);
-                    DisposeStep("jobs", _jobManager.Dispose);
+                    if (_hosted is { } hosted)
+                        DisposeStep("runspace host", () => hosted.StopAsync().GetAwaiter().GetResult());
+                    else
+                    {
+                        if (_remote is not null) DisposeStep("remote", _remote.Dispose);
+                        else DisposeStep("host", _host.Dispose);
+                        DisposeStep("jobs", _jobManager.Dispose);
+                    }
                 }
             }
             // _execGate is NOT disposed. A command still on the runspace holds it and releases it
@@ -2192,7 +2420,8 @@ internal sealed class ConsoleProcess
 
     /// <summary>The on-disk shape of one entry. <c>Data</c> stays a JsonElement on the way back.</summary>
     private sealed record PersistedEntry(
-        string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId);
+        string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId,
+        long? ConsoleSeq = null, string? AcceptId = null);
 
     internal const string TranscriptKind = "console";
 
@@ -2330,7 +2559,9 @@ internal sealed class ConsoleProcess
                     Timestamp = p.Timestamp,
                     Kind = kind,
                     Data = p.Data,
-                    ExecutionId = p.ExecutionId
+                    ExecutionId = p.ExecutionId,
+                    ConsoleSeq = p.ConsoleSeq,
+                    AcceptId = p.AcceptId,
                 }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId), line));
             }
             catch (JsonException) { unreadable.Add(line); /* one bad line does not cost the transcript */ }
@@ -2368,7 +2599,7 @@ internal sealed class ConsoleProcess
             _history.Enqueue((new HistoryEntryModel
             {
                 Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind,
-                Data = e.Data, ExecutionId = e.ExecutionId
+                Data = e.Data, ExecutionId = e.ExecutionId, ConsoleSeq = e.ConsoleSeq, AcceptId = e.AcceptId
             }, bytes));
             _bytes += bytes;
         }
@@ -2407,7 +2638,7 @@ internal sealed class ConsoleProcess
     {
         id = e.Id, seq = e.Seq, timestamp = e.Timestamp,
         kind = e.Kind.ToString().ToLowerInvariant(),
-        data = payload, executionId = e.ExecutionId
+        data = payload, executionId = e.ExecutionId, consoleSeq = e.ConsoleSeq, acceptId = e.AcceptId
     }, PersistJson);
 
     /// <param name="maxHistoryBytes">The timeline's byte budget; null takes <see cref="ConsoleHistoryBudget.MaxBytes"/>.</param>
@@ -2484,9 +2715,11 @@ internal sealed class ConsoleProcess
     }
 
     /// <summary>Marks the start of an execution: the command line as the user typed it.</summary>
-    public HistoryEntryModel AppendCommand(string command, string executionId)
+    /// <param name="consoleSeq">The CLI order it was accepted under (<see cref="HistoryEntryModel.ConsoleSeq"/>), if any.</param>
+    /// <param name="acceptId">The CLI accept id, if any.</param>
+    public HistoryEntryModel AppendCommand(string command, string executionId, long? consoleSeq = null, string? acceptId = null)
     {
-        return Append(HistoryEntryKind.Command, command, executionId);
+        return Append(HistoryEntryKind.Command, command, executionId, consoleSeq is > 0 ? (consoleSeq, acceptId) : null);
     }
 
     /// <summary>Marks the end of an execution with its exit code.</summary>
@@ -2629,7 +2862,8 @@ internal sealed class ConsoleProcess
         return (throughSeq, cleared);
     }
 
-    private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
+    private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null,
+        (long? Seq, string? AcceptId)? consoleOrder = null)
     {
         // The payload — the only part that can be expensive — is serialized BEFORE a seq is
         // taken, outside the lock. The seq, the envelope and the enqueue then happen in ONE
@@ -2661,7 +2895,7 @@ internal sealed class ConsoleProcess
 
         lock (_lock)
         {
-            var entry = AppendLocked(kind, data, executionId, bytes);
+            var entry = AppendLocked(kind, data, executionId, bytes, consoleOrder);
             // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
             // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never
             // blocks (the store's writer does the I/O).
@@ -2687,7 +2921,7 @@ internal sealed class ConsoleProcess
     /// (<see cref="Append"/>); null weighs it here, for the daemon's own small system entries.
     /// </param>
     private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null,
-        long? bytes = null)
+        long? bytes = null, (long? Seq, string? AcceptId)? consoleOrder = null)
     {
         var entry = new HistoryEntryModel
         {
@@ -2696,7 +2930,9 @@ internal sealed class ConsoleProcess
             Timestamp = DateTime.UtcNow,
             Kind = kind,
             Data = data,
-            ExecutionId = executionId
+            ExecutionId = executionId,
+            ConsoleSeq = consoleOrder?.Seq,
+            AcceptId = consoleOrder?.AcceptId,
         };
         var size = bytes ?? ConsoleHistoryBudget.EntryBytes(data);
         _history.Enqueue((entry, size));
@@ -2732,7 +2968,14 @@ internal sealed class RunspaceBusyException : InvalidOperationException
 internal sealed class CwdSyncException : InvalidOperationException
 {
     public CwdSyncException(string path, string reason)
-        : base($"Could not change to directory '{path}': {reason}. The command was not run.") { }
+        : base($"Could not change to directory '{path}': {reason}. The command was not run.")
+    {
+        Path = path;
+        Reason = reason;
+    }
+
+    public string Path { get; }
+    public string Reason { get; }
 }
 
 /// <summary>

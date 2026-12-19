@@ -73,7 +73,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { tick } from 'svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
@@ -377,6 +377,38 @@ describe('overlay lifetime across detach and shutdown', () => {
 
     manager.closeViewer(overlay);
     expect(overlay.viewerFilePath).toBeNull();
+  });
+
+  it('a file opened from a remote folder keeps the folder\'s host, and going back restores it', () => {
+    // An agent on another host opened the folder (the host its call came from is named); the owner
+    // is not a terminal this page can resolve. A file opened from the folder must read on THAT host.
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    const hub = { kind: 'workspace' as const, uri: 'workspace://me@hub' };
+    manager.openViewer(overlay, '/home/me/mockups', { ownerProcessId: 'agent-term', host: hub, focus: false });
+    expect(overlay.viewerHost).toEqual(hub);
+
+    manager.openViewer(overlay, '/home/me/mockups/after-states.png',
+      { ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost, fromViewer: true });
+    expect(overlay.viewerFilePath).toBe('/home/me/mockups/after-states.png');
+    expect(overlay.viewerOwnerProcessId).toBe('agent-term');
+    expect(overlay.viewerHost).toEqual(hub);
+
+    manager.closeViewer(overlay);
+    expect(overlay.viewerFilePath).toBe('/home/me/mockups');
+    expect(overlay.viewerHost).toEqual(hub);
+    manager.closeViewer(overlay);
+    expect(overlay.viewerHost).toBeNull();
+  });
+
+  it('a viewer opened with no host and an owner this page does not know records none (this machine)', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openViewer(overlay, '/tmp/x.md', { ownerProcessId: 'nobody' });
+    expect(overlay.viewerHost).toBeNull();
+    // A local "host" is no host.
+    manager.openViewer(overlay, '/tmp/y.md', { ownerProcessId: 'nobody', host: { kind: 'local', uri: '' } });
+    expect(overlay.viewerHost).toBeNull();
   });
 
   it('goes back one folder at a time, and a /view from outside starts a fresh viewer', () => {
@@ -742,7 +774,7 @@ describe('multiple agent chats of one kind per desktop', () => {
       expect([s1.ownerProcessId, s2.ownerProcessId, s3.ownerProcessId]).toEqual(['p1', 'p2', 'p1']);
     });
 
-    it('restores copilot and claude chats with their own attach fields', () => {
+    it('restores a legacy copilot chat read-only, and claude chats with their own attach fields', () => {
       const overlay = createDesktopOverlayState();
       const cp = applyAgentRestore(overlay, {
         sessionId: 'cp-1', kind: 'copilot', command: 'gpt-5', sessionManagerId: 'sm-1'
@@ -750,7 +782,7 @@ describe('multiple agent chats of one kind per desktop', () => {
       const c1 = applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-1' })!;
       const c2 = applyAgentRestore(overlay, { sessionId: 'proc-2', kind: 'claude', sessionManagerId: 'sm-1' })!;
 
-      expect(cp.session.init).toMatchObject({ model: 'gpt-5', attachSessionId: 'cp-1' });
+      expect(cp.session.init).toMatchObject({ attachSessionId: 'cp-1', sessionManagerId: 'sm-1', recovered: true });
       expect(c1.session.init).toMatchObject({ attachProcessId: 'proc-1' });
       expect(c2.session.init).toMatchObject({ attachProcessId: 'proc-2' });
       expect(overlay.chatsOf('claude')).toHaveLength(2);
@@ -772,6 +804,34 @@ describe('multiple agent chats of one kind per desktop', () => {
 
       expect(overlay.chatsOf('acp')).toHaveLength(2);
       expect(overlay.chatsOf('claude')).toHaveLength(1);
+    });
+
+    it('asks an open ACP chat to recheck when a re-verify finds its agent only as a recovered transcript', () => {
+      // The hub, 2026-12-13: a live upgrade replaced the daemon under an open, working /acp chat. The reconnect's
+      // re-verify found the chat recovered, saw it already open, and did nothing — so the chat kept a dead agent's
+      // permission prompt up, and eight clicks answered nothing.
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('acp', {});
+      open.session.sessionId = 'acp-live';
+      const before = open.session.recheckRequest;
+
+      expect(applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1', recovered: true })).toBeNull();
+
+      expect(open.session.recheckRequest).toBe(before + 1);
+      expect(open.session.takeRecheck()).toBe(true);
+      // Consumed once: a remount does not re-run it.
+      expect(open.session.takeRecheck()).toBe(false);
+      expect(overlay.chatsOf('acp')).toHaveLength(1);
+    });
+
+    it('leaves an open chat alone when the re-verify finds its agent alive', () => {
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('acp', {});
+      open.session.sessionId = 'acp-live';
+
+      applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
+
+      expect(open.session.takeRecheck()).toBe(false);
     });
 
     it('adds behind a chat the user opened during restore instead of clobbering it', () => {
@@ -816,6 +876,31 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(mockSend).toHaveBeenCalledWith('desktop:addProcess', expect.objectContaining({
       desktopId: 'd1', process: expect.objectContaining({ type: 'agent', command: 'acp' })
     }));
+  });
+
+  // What `chat open {kind: acp, agent}` hands on: the named agent is the chat's command, which
+  // AcpChat sends as `acp:create {command}`. An absent one would start the default agent.
+  it.each(['copilot', 'agy', 'opencode', 'codex', 'cursor', 'agy acp'])('an acp request for %s opens a chat that runs it', (agent) => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.handlePtyRequest(overlay, { type: 'acp', command: agent, args: [] }, { focus: false });
+    expect(overlay.chatsOf('acp').map((s) => s.session.init?.command)).toEqual([agent]);
+  });
+
+  // A recovered chat that ran Claude through an ACP adapter continues in a /claude chat beside it, under the same
+  // owner, resuming the conversation with the command line the daemon built. The read-only ACP chat stays.
+  it('Continue in /claude opens a /claude chat that resumes the recorded conversation', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.handlePtyRequest(overlay, { type: 'acp', command: 'claude-agent-acp', args: [] }, { focus: false });
+    const argv = ['claude', '--input-format', 'stream-json', '--resume', '3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b'];
+    manager.handlePtyRequest(overlay, {
+      type: 'claude', args: [], cwd: '/w', resumeArgv: argv, sessionManagerId: 'sm-1', ownerProcessId: 'p-owner'
+    }, { focus: false });
+    const [claude] = overlay.chatsOf('claude');
+    expect(claude.session.init).toMatchObject({ resumeArgv: argv, cwd: '/w', sessionManagerId: 'sm-1' });
+    expect(claude.ownerProcessId).toBe('p-owner');
+    expect(overlay.chatsOf('acp')).toHaveLength(1);
   });
 });
 
@@ -915,5 +1000,23 @@ describe('reaching and reading every chat of a desktop', () => {
     expect(agentChatLabel(a, 0)).toBe('1 · opencode');
     expect(agentChatLabel(b, 1)).toBe('2 · refactor the parser modu…');
     expect(agentChatLabel(c, 0)).toBe('1 · Claude');
+  });
+});
+
+describe('the chats a replaced daemon is asked about', () => {
+  it('is every open ACP chat on that host that shows a live agent', () => {
+    const overlay = createDesktopOverlayState();
+    const here = overlay.openChat('acp', { sessionManagerId: 'sm-local' });
+    const retired = overlay.openChat('acp', { sessionManagerId: 'sm-the-page-forgot' });
+    const there = overlay.openChat('acp', { sessionManagerId: 'sm-remote' });
+    const over = overlay.openChat('acp', { sessionManagerId: 'sm-local' });
+    const claude = overlay.openChat('claude', { sessionManagerId: 'sm-local' });
+    for (const slot of [here, retired, there, claude]) slot.session.isConnected = true;
+    over.session.isConnected = false;
+
+    const hostOf = (sm: string | undefined) => ({ 'sm-local': 'local', 'sm-remote': 'me@host:22' })[sm ?? ''];
+    const open = [here, retired, there, over, claude];
+    expect(chatsToRecheck(open, 'local', hostOf)).toEqual([here, retired]);
+    expect(chatsToRecheck(open, 'me@host:22', hostOf)).toEqual([there]);
   });
 });

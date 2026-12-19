@@ -284,9 +284,89 @@ export function allocationAgent(a: FleetAllocation): string {
   return a.agentLabel || a.labels?.agent || a.owner?.name || '';
 }
 
+const OVERUSE_STAGE: Record<string, string> = {
+  started: 'over booking',
+  told: 'agent notified',
+  replied: 'agent replied',
+  asked: 'asked you',
+  left: 'left to finish',
+  raised: 'booking raised',
+  watching: 'left running, no agent to tell',
+  cancelling: 'cancelling',
+};
+
+const OVERUSE_ESCALATED: Record<string, string> = {
+  'no-agent': 'no agent could be told',
+  'needs-user': 'its agent asked for you',
+  'no-reply': 'its agent did not answer',
+  'not-killed': 'its agent said it killed it, but it still runs',
+  starving: 'it is starving the machine',
+  'oom-risk': 'its memory risks an OOM',
+};
+
+/**
+ * The over-use marker's text: what it uses against what it booked, then where the incident is —
+ * "7/2c · agent notified", "7/2c 5.4 GB/1.0 GB · agent replied: finishing", "… · asked you". '' when not over.
+ */
+export function overuseText(a: FleetAllocation): string {
+  const o = a.overuse;
+  if (!o) return '';
+  const parts = [`${coresText(o.measured)}/${coresText(o.booked)}c`];
+  if (o.reasons?.includes('memory') && o.memMb !== undefined) parts.push(`${memText(o.memMb)}/${memText(o.bookedMemMb)}`);
+  // `auto`: BeagleTerm handled it without asking anyone (the daemon's AutoHandlingOf); the marker says so.
+  const stage = (OVERUSE_STAGE[o.stage] ?? o.stage) + (o.auto && o.stage === 'raised' ? ' automatically' : '');
+  return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
+}
+
+/** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
+export function overuseTitle(a: FleetAllocation): string {
+  const o = a.overuse;
+  if (!o) return '';
+  const lines = [`Using ${coresText(o.measured)} cores against ${coresText(o.booked)} booked`];
+  if (o.memMb !== undefined) lines[0] += `, ${memText(o.memMb)} against ${memText(o.bookedMemMb) || 'none'} booked`;
+  if (o.incident) lines.push(`incident ${o.incident}`);
+  if (o.severe) lines.push('severe');
+  if (o.ownerAddress ?? o.owner) lines.push(`agent ${o.ownerAddress ?? o.owner}${o.reply ? ` answered ${o.reply}` : ''}`);
+  if (o.replyNote) lines.push(`"${o.replyNote}"`);
+  if (o.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[o.escalated] ?? o.escalated}`);
+  if (o.auto) lines.push('handled without asking: nobody could be told and it is not severe');
+  return lines.join('\n');
+}
+
+/**
+ * "started by <project> · <agent> %N" for a run the daemon traced; "started by <terminal> on <host>" when it knows
+ * only the terminal; "origin unknown" when it looked and found nothing; '' before it has looked.
+ */
+export function allocationOrigin(a: FleetAllocation): string {
+  const o = a.origin;
+  if (!o) return '';
+  if (o.method === 'unknown' && !o.processId) return 'origin unknown';
+  const who = [o.project, o.agent].filter(Boolean).join(' · ');
+  const pane = o.pane ? ` ${o.pane}` : '';
+  if (who) return `started by ${who}${pane}`;
+  const name = o.name || o.processId?.slice(0, 8) || '';
+  if (!name) return 'origin unknown';
+  return `started by ${name}${pane}${o.host ? ` on ${o.host}` : ''}`;
+}
+
+/** How an origin was found, for its tooltip. */
+export function allocationOriginTitle(a: FleetAllocation): string {
+  const o = a.origin;
+  if (!o) return '';
+  const how: Record<string, string> = {
+    label: 'its labels',
+    ancestry: 'its environment on its host',
+    'ssh-socket': 'the ssh connection it arrived on',
+    unknown: 'nothing it carries'
+  };
+  const where = o.host ? ` · host ${o.host}` : '';
+  const term = o.processId ? ` · terminal ${o.processId}` : '';
+  return `Found by ${how[o.method] ?? o.method}${where}${term}`;
+}
+
 /** Labels to show as chips: the ones already in their own column are left out. */
 export function allocationChips(a: FleetAllocation): Array<[string, string]> {
-  const hidden = new Set(['kind', 'agent']);
+  const hidden = new Set(['kind', 'agent', 'origin']);
   return Object.entries(a.labels ?? {}).filter(([k]) => !hidden.has(k));
 }
 
@@ -481,6 +561,27 @@ export function waitText(seconds: number | undefined | null): string {
 /** 0.234 → "23%"; "–" when unknown. */
 export function shareText(v: number | undefined | null): string {
   return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 100)}%`;
+}
+
+/**
+ * A day's fleet faults as the daemon split them: "3", or "3+5?" when it also holds failures from before runs were
+ * classified (failing tests and fleet faults together, which nothing can split now). An older daemon that sends no
+ * `fleetFaults` has only those. This draws the daemon's numbers; it decides nothing.
+ */
+export function faultsText(d: { failures: number; fleetFaults?: number; unclassifiedFailures?: number }): string {
+  const faults = d.fleetFaults ?? 0;
+  const unsplit = d.fleetFaults === undefined ? d.failures : (d.unclassifiedFailures ?? 0);
+  return unsplit > 0 ? `${faults}+${unsplit}?` : String(faults);
+}
+
+/** The daemon's infra causes as "queue-timeout 3, lost 1", largest first. */
+export function causesText(causes: Record<string, number> | undefined): string {
+  return Object.entries(causes ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
+}
+
+/** 2.14 → "2.1x" (booked over used); "–" when unknown. */
+export function ratioText(v: number | undefined | null): string {
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
 }
 
 export interface StatsChartBar {

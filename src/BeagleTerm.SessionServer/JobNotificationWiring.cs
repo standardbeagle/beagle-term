@@ -86,4 +86,51 @@ internal static class JobNotificationWiring
         };
         subscriptions.Track(() => jobs.JobOutputAvailable += onOutputAvailable, () => jobs.JobOutputAvailable -= onOutputAvailable);
     }
+
+    /// <summary>
+    /// The same four notifications for a session whose jobs run in its runspace host
+    /// (docs/design/live-upgrade.md §11.3 <c>job</c> events), with the same payloads — the command
+    /// redacted here, where the secrets are.
+    /// </summary>
+    public static void WireHosted(SessionManagerInstance sm, RunspaceHost.HostedRunspace hosted, EventSubscriptionTracker subscriptions)
+    {
+        var sessionId = sm.Id;
+        Action<string, RunspaceHost.JobSnapshot> onJob = (what, job) =>
+        {
+            var instanceId = job.InstanceId.ToString();
+            string? notification = what switch
+            {
+                "created" => JsonRpcProtocol.SerializeNotification("job.discovered", new
+                {
+                    sessionId,
+                    id = job.Id,
+                    instanceId,
+                    name = job.Name,
+                    state = job.State,
+                    hasMoreData = job.HasMoreData,
+                    command = Secrets.SecretText.RedactOrNull(job.Command),
+                    startTime = job.StartTime,
+                    endTime = job.EndTime
+                }),
+                "stateChanged" => JsonRpcProtocol.SerializeNotification("job.stateChanged", new
+                {
+                    sessionId,
+                    instanceId,
+                    state = job.State,
+                    hasMoreData = job.HasMoreData,
+                    endTime = job.EndTime
+                }),
+                "removed" => JsonRpcProtocol.SerializeNotification("job.removed", new { sessionId, instanceId }),
+                "outputAvailable" => JsonRpcProtocol.SerializeNotification("job.outputAvailable", new
+                {
+                    sessionId,
+                    id = job.Id,
+                    instanceId
+                }),
+                _ => null,
+            };
+            if (notification is not null) _ = sm.SendNotificationAsync(notification);
+        };
+        subscriptions.Track(() => hosted.JobEvent += onJob, () => hosted.JobEvent -= onJob);
+    }
 }

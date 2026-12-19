@@ -19,7 +19,7 @@ vi.mock('svelte', async (original) => ({
 }));
 
 const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
-vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast } }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { record: () => ({}), showToast } }));
 
 const { portForwardStore } = await import('./port-forward.svelte');
 

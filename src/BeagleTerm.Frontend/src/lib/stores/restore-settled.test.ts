@@ -151,9 +151,7 @@ describe('window.__beagleRestoreSettled', () => {
     answerAll('sm:list-processes', 'sm:processes', { sessionManagerId: 'sm-1', processes: [], verdicts: {} });
     // Whatever else the connect started (history, agent lists) is answered in kind.
     answerAll('sm:get-history', 'sm:history', { sessionManagerId: 'sm-1', entries: [] });
-    for (const type of ['acp:list', 'copilot:list']) {
-      answerAll(type, type === 'acp:list' ? 'acp:sessions' : 'copilot:sessions', { sessions: [] });
-    }
+    answerAll('acp:list', 'acp:sessions', { sessions: [] });
     await drain();
     expect(flag()).toBe(true);
   });

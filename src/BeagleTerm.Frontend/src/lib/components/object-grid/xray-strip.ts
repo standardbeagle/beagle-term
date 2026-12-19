@@ -18,6 +18,13 @@ export function edgeLabel(stage: XrayStage): { text: string; title: string } | n
         text: `−${formatCount(stage.dropped ?? 0)}`,
         title: `The next stage dropped ${formatCount(stage.dropped ?? 0)} of these ${formatCount(stage.count)} objects`
       };
+    case 'stopped':
+      return {
+        text: '⇥',
+        title: stage.dropped == null
+          ? 'The pipeline was stopped early, before the next stage had passed all of these on: the rest were cut off, not dropped'
+          : 'The pipeline was stopped early: the next stage dropped none of these, and this stage emitted no more'
+      };
     case 'transformed':
       return { text: '⇢', title: 'The next stage emitted objects of its own' };
     default:
@@ -45,4 +52,14 @@ export function samplesNote(stage: XrayStage): string | null {
   if (!stage.captured || stage.samples.length === 0) return null;
   if (stage.samples.length >= stage.count) return null;
   return `First ${formatCount(stage.samples.length)} of ${formatCount(stage.count)}`;
+}
+
+/**
+ * "Stopped early by Select-Object -First 3" on a stage the pipeline was stopped in the middle of: its count is what
+ * it emitted before the stop, not all it would have.
+ */
+export function stoppedNote(stage: XrayStage, stages: readonly XrayStage[]): string | null {
+  if (stage.stoppedBy == null) return null;
+  const by = stages.find(s => s.index === stage.stoppedBy);
+  return by ? `Stopped early by ${by.text}` : 'Stopped early by a later stage';
 }

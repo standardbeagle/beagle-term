@@ -58,6 +58,30 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
+describe('process:recovered', () => {
+  beforeEach(() => {
+    mockAttachProcess.mockClear();
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  it('does what Retry now does, by itself, and touches neither a loss nor another window\'s terminal', () => {
+    const retry = vi.fn();
+    interruptions.report({ sessionManagerId: 'sm', sessionIds: ['p-late'], reason: 'unverified', detail: 'Still running.', retry });
+    interruptions.report({ sessionManagerId: 'sm', sessionIds: ['p-held'], reason: 'held-elsewhere', holderClientId: 'w2' });
+    interruptions.report({ sessionManagerId: 'sm', sessionIds: ['p-lost'], reason: 'daemon-restarted' });
+
+    emit('process:recovered', { processIds: ['p-late', 'p-held', 'p-lost', 'p-unknown'] });
+    emit('process:recovered', {});
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(mockAttachProcess).not.toHaveBeenCalled();
+    expect(interruptions.entryFor('p-held')?.reason).toBe('held-elsewhere');
+    expect(interruptions.entryFor('p-lost')?.reason).toBe('daemon-restarted');
+  });
+});
+
 describe('connection:holderReleased', () => {
   beforeEach(() => {
     mockSend.mockClear();

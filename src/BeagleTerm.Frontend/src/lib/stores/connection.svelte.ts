@@ -46,7 +46,40 @@ export type ConnectionFailureReason =
   | 'bridgefailed'
   | 'disconnected'
   /** The local SSH config uses something this client cannot apply — retrying will not help. */
-  | 'configinvalid';
+  | 'configinvalid'
+  /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
+  | 'serverdatanewer'
+  /** The user disconnected the host; connects are refused until they press Reconnect. */
+  | 'detachedbyuser'
+  /** WSL on this computer: not installed, hung, a service error code, or no such distro (WslHealth). */
+  | 'wslnotinstalled'
+  | 'wslnotresponding'
+  | 'wslserviceerror'
+  | 'wsldistromissing'
+  /** SSH: the port refused, the name did not resolve, the host key is not trusted. */
+  | 'connectionrefused'
+  | 'hostnotfound'
+  | 'hostkeynottrusted'
+  /** The host answers and lacks something the session server needs; `setup` says what. */
+  | 'hostsetupneeded';
+
+/** What a host lacks and the way out (HostSetupProblem, composed by the backend; never host output). */
+export interface HostSetup {
+  kind: string;
+  /** A phrase with no host in it: "libstdc++ is not installed". */
+  reason: string;
+  /** The exact command for that distribution, when a package fixes it. */
+  command?: string | null;
+  advice?: string | null;
+  /** The argv of a terminal on this computer that runs `command` on the host (`ssh -t …`, `wsl.exe …`). */
+  terminal?: string[] | null;
+  /** Where `command` runs, when not on the host itself (PowerShell remoting: "this computer, …"). */
+  runOn?: string | null;
+  /** What `command` opens up, when it widens who may connect or what is trusted. */
+  opens?: string | null;
+  /** With kind `windowshost`: the same computer over PowerShell remoting; `terminal` is then plain `ssh` to it. */
+  psRemoteUri?: string | null;
+}
 
 export interface ConnectionState {
   state: ConnectionStateName;
@@ -54,6 +87,8 @@ export interface ConnectionState {
   maxAttempts?: number | null;
   error?: string;
   failureReason?: ConnectionFailureReason;
+  /** With `hostsetupneeded`: what the host lacks. */
+  setup?: HostSetup | null;
   /** Wall-clock ms when the state entered its current value; set for Connecting. */
   since?: number;
   /** Current bootstrap stage identifier (e.g. "bootstrap:upload"). */
@@ -96,7 +131,15 @@ interface OlderServerAttachedPayload extends Partial<OlderServerNotice> {
   connectionKey?: string;
 }
 
-/** One line for the banner: what is running, what this app ships, and why it was kept. */
+/**
+ * One line for the banner: what is running, what this app ships, and why it was kept.
+ *
+ * The two versions are payload hashes, which say only that the builds DIFFER — not which is
+ * newer. The banner used to call the running server "older", and a host running a newer build
+ * (one that had already moved the session database past what this app reads) got told to
+ * replace it: the replace then failed, having ended that server's terminals. So it names the
+ * difference, and warns about the newer case, rather than claim an age it cannot know.
+ */
 export function describeOlderServer(connectionKey: string, notice: OlderServerNotice): string {
   const short = (v?: string | null) => (v ? v.slice(0, 8) : 'unknown');
   if (notice.reason === 'upgrade-failed') {
@@ -111,8 +154,9 @@ export function describeOlderServer(connectionKey: string, notice: OlderServerNo
       ? 'nobody answered whether to replace it'
       : 'you chose to keep it';
   return (
-    `${connectionKey} is running an older session server (${short(notice.remoteVersion)}; ` +
-    `this app is ${short(notice.localVersion)}) — ${why}. Replacing it ends the terminals and agent chats it holds.`
+    `${connectionKey} is running a different session server build (${short(notice.remoteVersion)}; ` +
+    `this app is ${short(notice.localVersion)}) — ${why}. Replacing it ends the terminals and agent chats it holds, ` +
+    `and fails if that build is newer than this app — update BeagleTerm instead.`
   );
 }
 
@@ -123,6 +167,7 @@ interface ConnectionStateChangedPayload {
   maxAttempts?: number | null;
   error?: string;
   failureReason?: ConnectionFailureReason;
+  setup?: HostSetup | null;
   stage?: string;
   stageMessage?: string;
 }
@@ -541,6 +586,7 @@ function createConnectionStore() {
             maxAttempts: payload.maxAttempts,
             error: payload.error,
             failureReason: payload.failureReason,
+            ...(payload.setup ? { setup: payload.setup } : {}),
             since,
             stage: payload.stage,
             stageMessage: payload.stageMessage,
@@ -743,6 +789,26 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'Disconnected';
     case 'configinvalid':
       return err || 'The SSH config for this host could not be applied';
+    case 'serverdatanewer':
+      return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
+    case 'detachedbyuser':
+      return err || 'You disconnected this host — reconnect it to use it again';
+    case 'wslnotinstalled':
+      return err || "WSL is not installed — install it with 'wsl --install', then restart Windows";
+    case 'wslnotresponding':
+      return err || "WSL isn't responding — restart the WSL service (Restart-Service LxssManager) or reboot";
+    case 'wslserviceerror':
+      return err || "WSL reported a service error — run 'wsl --status' to see it";
+    case 'wsldistromissing':
+      return err || 'That WSL distro is not installed';
+    case 'connectionrefused':
+      return err || 'The host refused the connection — check the port, or that sshd is running';
+    case 'hostnotfound':
+      return err || 'The host name could not be resolved — check the name, DNS or VPN';
+    case 'hostkeynottrusted':
+      return err || "The host's key is not trusted — verify it, then update known_hosts";
+    case 'hostsetupneeded':
+      return err || 'The host needs setup before the session server can run there';
     case 'unknown':
     default:
       return err || 'Connection failed';

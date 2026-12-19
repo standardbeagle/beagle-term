@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { gotoApp, textarea, tabs, newTabButton, clickNewDesktop, runCommand } from '../fixtures';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -328,6 +329,30 @@ test.describe('relative paths, Markdown and text encoding', () => {
  * blank. A tiny image sat at its natural 4x4 pixels in a corner, and a binary closed itself. The
  * app now draws text and media itself; only HTML and PDF use the frame.
  */
+/** A w × h opaque grey PNG (stored, unfiltered rows), for an image larger than the scaled-up icon size. */
+function solidPng(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 0; // 8-bit greyscale
+  const raw = Buffer.alloc((w + 1) * h, 0x80);
+  for (let y = 0; y < h; y++) raw[y * (w + 1)] = 0; // filter: none
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 test.describe('every file type shows something', () => {
   // 4x4 opaque red PNG.
   const PNG_4X4 = Buffer.from(
@@ -359,6 +384,21 @@ test.describe('every file type shows something', () => {
     await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 15_000 }).toBe(4);
     const box = await img.boundingBox();
     expect(box!.width).toBeGreaterThan(32);
+    // Drawn larger than its pixels, so zoom has something to do.
+    await expect(viewerLayer(page).getByTestId('image-zoom-toggle')).toBeVisible();
+    await closeViewer(page);
+  });
+
+  test('an image that already shows at its own size and fits offers no zoom', async ({ page }) => {
+    const path = fixturePath('plain.png');
+    writeFileSync(path, solidPng(200, 150));
+    await openViewer(page, path);
+    const img = viewerLayer(page).locator('[data-testid="media-viewer"][data-kind="image"] img');
+    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth), { timeout: 15_000 }).toBe(200);
+    await expect.poll(async () => Math.round((await img.boundingBox())!.width)).toBe(200);
+    await expect(viewerLayer(page).getByTestId('image-zoom-toggle')).toHaveCount(0);
+    await expect(viewerLayer(page).getByTestId('image-zoom-in')).toHaveCount(0);
+    expect(await img.evaluate((el) => getComputedStyle(el).cursor)).not.toMatch(/zoom/);
     await closeViewer(page);
   });
 

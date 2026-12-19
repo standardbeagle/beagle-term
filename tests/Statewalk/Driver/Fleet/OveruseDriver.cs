@@ -1,0 +1,248 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Fleet;
+using Microsoft.Extensions.Time.Testing;
+
+namespace BeagleTerm.Statewalk;
+
+/// <summary>
+/// models/overuse.kdl against the daemon's over-use check (FleetOveruse) on a test clock, its machine a fake
+/// tman: runner-a (12 cores, 32 GB) with one run r1 in its default queue, booked 2 cores and 2 GB, whose
+/// process tree burns the cores and holds the memory the driver sets. Polls are every 15 s of test time and
+/// the check ticks after each, as the daemon does after every poll. The agent is an idle terminal of this
+/// daemon named by r1's btproc label (fleet-run stamps it), so a note lands typed.
+///
+/// Bindings (docs/features/fleet-allocation.md, "Over-use"):
+///   detect*            (environment) r1 runs at 7 cores (threshold 4) — Severe: and 9 GB (oom-risk:
+///                      at least 2x its booking and a quarter of the machine); Orphan: no btproc label and
+///                      no provenance — polled until the incident starts (60 s across 2+ polls)
+///   reply*             fleet.overuseReply {incident, action} from the agent's terminal (its token), through
+///                      FleetRpcHandler, then one poll; with no incident yet, an id nothing issued
+///   userLetsFinish     the window's answer "leave" to the posted question (the surfaces' daemon-question
+///   userKills          callback, FleetOveruse.TryAnswer); "cancel" — the fake tman takes the kill and drops
+///                      r1 from its next listing (no reply polls after it). With no open question, the last one asked (or none)
+///   fiveMinutes (clock) 20 polls 15 s apart, r1 still over
+///   turnsSevere        r1's memory grows to 9 GB; polled twice
+///   excessEnds         r1 drops to 1 core and 1 GB; polled until the incident ends (2 readings under)
+/// Observed: the run's overuse mark in the snapshot (FleetOveruse.Annotate, which is what marks the runs of
+/// fleet.allocation), and the fleet.overuse event "ended" once the mark is gone.
+/// </summary>
+sealed class OveruseDriver : IScenarioDriver
+{
+    public const string Fixture = "runner-a-one-run";
+    private const string Machine = "runner-a";
+    private const string RunId = "r1";
+    private static readonly TimeSpan Poll = TimeSpan.FromSeconds(15);
+    private static readonly DateTimeOffset T0 = DateTimeOffset.Parse("2026-12-16T10:00:00Z", CultureInfo.InvariantCulture);
+
+    private readonly FakeTimeProvider _time = new(T0);
+    private readonly FleetOveruse _check;
+    private readonly FleetAllocations _alloc;
+    private readonly FleetRpcHandler _handler;
+    private readonly Peer _agentPeer = new();
+    private readonly string _agentPid = "sw-agent-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly string _agentToken;
+    private DateTimeOffset _polled = T0;
+
+    // The fake tman's one run, as its last poll listed it (the snapshot changes only when tman is polled).
+    private bool _listed = true;
+    private bool _killTaken;
+    private bool _withAgent = true;
+    private double _coresNow = 1;
+    private double _cpu;
+    private long _memNow = 1024;
+
+    // What the check did through its host.
+    private readonly List<OveruseQuestion> _asked = [];
+    private readonly HashSet<string> _withdrawn = [];
+    private readonly List<string> _events = [];
+
+    public OveruseDriver()
+    {
+        _agentToken = ProcessTokens.Issue(_agentPid);
+        _check = new FleetOveruse(new Host(this), _time, startTimer: false);
+        _alloc = new FleetAllocations(aggregates: true, inventoryPath: null, transportOf: s => new NoTransport(s.Name), time: _time,
+            startPolling: false, localName: "statewalk-hub");
+        _alloc.UseOveruse(_check);
+        _handler = new FleetRpcHandler(null, null, new DesktopChangeFeed(), pid => pid == _agentPid, pid => "agent terminal", _time, _alloc);
+    }
+
+    public void Dispose()
+    {
+        _handler.Dispose();
+        _check.Dispose();
+        ProcessTokens.Revoke(_agentPid);
+    }
+
+    // ---- the fake tman and the poll ---------------------------------------------------------------
+
+    private FleetSnapshotWire Snapshot()
+    {
+        var at = _polled.ToUnixTimeMilliseconds();
+        var machine = new FleetMachineWire(Machine, "runner", "ssh", "ok", null, at, Machine, "linux", "native", null, null,
+            new FleetCostWire(12, 32768), null,
+            [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 2048), new FleetCostWire(10, 30720),
+                new FleetCostWire(0, 0), false, _listed ? 1 : 0, 0)], null);
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "build" };
+        if (_withAgent) labels["btproc"] = _agentPid;
+        var runs = _listed
+            ? new List<FleetAllocationWire>
+            {
+                new(RunId, Machine, "default", "build", "running", "dotnet-test", "dotnet", labels, null, null, null, null,
+                    2, 2048, null, null, null, null, null, null, false, false, false, "tman", TmanId: RunId,
+                    CurrentCores: _coresNow, CpuSeconds: _cpu, Pid: 4242, CurrentMemMb: _memNow),
+            }
+            : [];
+        var agents = new List<FleetAgentWire>();
+        return new FleetSnapshotWire(1, at, "statewalk", [], [machine], runs, agents);
+    }
+
+    /// <summary>tman is polled 15 s later (the run burns its cores meanwhile), then the check ticks.</summary>
+    private async Task PollAsync()
+    {
+        _time.Advance(Poll);
+        _polled = _time.GetUtcNow();
+        if (_killTaken) _listed = false;
+        _cpu += _coresNow * Poll.TotalSeconds;
+        await _check.TickAsync(CancellationToken.None);
+    }
+
+    private FleetOveruse.Episode? Open => _check.Episodes.FirstOrDefault(e => e.RunId == RunId);
+
+    private async Task<bool> PollUntilAsync(Func<bool> done, int most)
+    {
+        for (var i = 0; i < most && !done(); i++) await PollAsync();
+        return done();
+    }
+
+    // ---- perform ------------------------------------------------------------------------------------
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        switch (r.Action)
+        {
+            case "detect" or "detectSevere" or "detectOrphan" or "detectOrphanSevere":
+            {
+                _withAgent = !r.Action.StartsWith("detectOrphan", StringComparison.Ordinal);
+                _coresNow = 7;
+                _memNow = r.Action.EndsWith("Severe", StringComparison.Ordinal) ? 9216 : 1024;
+                return await PollUntilAsync(() => Open is not null, 20)
+                    ? Reply.Done() : Reply.Fault("no incident started within 20 polls of r1 at 7 cores");
+            }
+            case var a when a!.StartsWith("reply", StringComparison.Ordinal):
+            {
+                var action = a switch
+                {
+                    "replyFinishing" => "finishing",
+                    "replyFixedFuture" => "fixed-future",
+                    "replyRestarting" => "restarting",
+                    "replyKilled" => "killed",
+                    "replyNeedsUser" => "needs-user",
+                    _ => throw new InvalidOperationException(a),
+                };
+                var incident = Open?.Incident ?? _lastIncident ?? "ov-000000000000";
+                var frame = await Rpc.CallAsync(_handler, _agentPeer, "fleet.overuseReply",
+                    new JsonObject { ["incident"] = incident, ["action"] = action, ["callerToken"] = _agentToken });
+                if (Rpc.Refusal(frame) is { } refused) return refused;
+                // The next poll, so needs-user is acted on; a run tman is killing would be gone from it.
+                if (!_killTaken) await PollAsync();
+                return Reply.Done();
+            }
+            case "userLetsFinish" or "userKills":
+            {
+                var q = _asked.LastOrDefault();
+                var answered = q is not null && _check.TryAnswer(q.OwnerProcessId, q.Id, r.Action == "userKills" ? FleetOveruse.CancelChoice : FleetOveruse.LeaveChoice);
+                return answered ? Reply.Done() : Reply.Refused("no-question", q is null ? "nothing was asked" : "the question is not open");
+            }
+            case "fiveMinutes":
+                for (var i = 0; i < 20; i++) await PollAsync();
+                return Reply.Done();
+            case "turnsSevere":
+                _memNow = 9216;
+                await PollAsync();
+                await PollAsync();
+                return Reply.Done();
+            case "excessEnds":
+                _coresNow = 1;
+                _memNow = 1024;
+                return await PollUntilAsync(() => Open is null, 10)
+                    ? Reply.Done() : Reply.Fault("the incident did not end within 10 polls of r1 at 1 core");
+        }
+        return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    private string? _lastIncident;
+
+    // ---- observe ------------------------------------------------------------------------------------
+
+    public Task<Reply> ObserveAsync(string machine, string instance)
+    {
+        var mark = _check.Annotate(Snapshot()).Allocations.FirstOrDefault(a => a.Id == RunId)?.Overuse;
+        if (mark is null)
+        {
+            if (_lastIncident is { } done && _events.Contains("ended:" + done)) return Task.FromResult(Reply.Ok("Ended"));
+            return Task.FromResult(Reply.Ok(_lastIncident is null ? "None" : "Gone(no ended event)"));
+        }
+        _lastIncident = mark.Incident;
+        var state = mark.Stage switch
+        {
+            "told" => "Told",
+            "replied" => mark.Reply == "killed" ? "RepliedKilled" : "Replied",
+            "watching" => "Watching",
+            "asked" => "Asked",
+            "left" => "Left",
+            "cancelling" => "Cancelling",
+            var s => $"Other({s})",
+        };
+        return Task.FromResult(Reply.Ok(state, new()
+        {
+            ["escalated"] = mark.Escalated ?? "",
+            ["reply"] = mark.Reply ?? "",
+        }));
+    }
+
+    // ---- the daemon's side, faked -------------------------------------------------------------------
+
+    private sealed class NoTransport(string machine) : ITmanTransport
+    {
+        public string Machine { get; } = machine;
+        public bool ViaSsh => false;
+        public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("false", tmanArgs);
+    }
+
+    private sealed class Host(OveruseDriver d) : IFleetOveruseHost
+    {
+        public FleetSnapshotWire Snapshot() => d.Snapshot();
+        public string? ActivityOf(string processId) => processId == d._agentPid ? ActivityClassifier.Idle : null;
+        public Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct) => Task.FromResult(processId == d._agentPid);
+        public bool Ask(OveruseQuestion question) { d._asked.Add(question); return true; }
+        public void Withdraw(string ownerProcessId, string questionId) => d._withdrawn.Add(questionId);
+        public Task<bool> CancelRunAsync(string machine, string runId, CancellationToken ct)
+        {
+            d._killTaken = true; // tman took the kill: the run is gone from its next listing
+            return Task.FromResult(true);
+        }
+        public void Wake(string machine) { }
+        public string Owner => "statewalk";
+        public void Emit(string type, string? processId, object data)
+        {
+            var p = data.GetType().GetProperty("state")?.GetValue(data) as string;
+            var inc = data.GetType().GetProperty("incident")?.GetValue(data) as string;
+            if (p is not null && inc is not null)
+            {
+                d._events.Add(p + ":" + inc);
+                d._lastIncident ??= inc;
+            }
+        }
+        public Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<OveruseTrace?>(null);
+        public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) => Task.FromResult(false);
+        public Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct) =>
+            Task.FromResult<string?>(null);
+        public Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct) => Task.FromResult(true);
+        public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct) =>
+            Task.FromResult<(string Root, IReadOnlyList<string> Findings)?>(null);
+        public Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyDictionary<int, IReadOnlyList<int>>?>(new Dictionary<int, IReadOnlyList<int>>());
+    }
+}

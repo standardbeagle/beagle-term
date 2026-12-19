@@ -161,6 +161,31 @@ internal sealed class ClaudeInitScanner(Action<string> onSessionId)
         catch (JsonException) { }
     }
 
+    /// <summary>The scanner's state for a live upgrade: the partial line, how much it has read, and the id it last saw.</summary>
+    internal HandedClaudeInit ExportForHandover() =>
+        new(_overlong ? null : Convert.ToBase64String(_line.ToArray()), _seen, _overlong, _last);
+
+    /// <summary>Carries on from <see cref="ExportForHandover"/>; announces nothing (the record is already on disk).</summary>
+    internal void RestoreFromHandover(HandedClaudeInit state)
+    {
+        _line.Clear();
+        _overlong = state.Overlong;
+        if (!_overlong && state.Line is { } b64)
+        {
+            var bytes = Convert.FromBase64String(b64);
+            if (bytes.Length >= MaxLineBytes) _overlong = true;
+            else _line.AddRange(bytes);
+        }
+        _seen = Math.Max(0, state.Seen);
+        _last = ClaudeTurnTail.IsUuid(state.SessionId) ? state.SessionId : null;
+    }
+
+    /// <summary>The conversation id the CLI named, or null before its init line.</summary>
+    internal string? SessionId => _last;
+
     /// <summary>For tests: the bytes of one stream-json line.</summary>
     internal static byte[] Line(string json) => Encoding.UTF8.GetBytes(json + "\n");
 }
+
+/// <summary>A <see cref="ClaudeInitScanner"/> as a live upgrade carries it (base64 partial line).</summary>
+internal sealed record HandedClaudeInit(string? Line, long Seen, bool Overlong, string? SessionId);

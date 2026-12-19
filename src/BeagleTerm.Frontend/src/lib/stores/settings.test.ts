@@ -18,7 +18,7 @@ vi.mock('$lib/stores/messages', () => ({
   onConnectionChange: vi.fn(() => () => {})
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
-  notificationStore: { showToast: (...a: unknown[]) => mockToast(...a) }
+  notificationStore: { record: () => ({}), showToast: (...a: unknown[]) => mockToast(...a) }
 }));
 vi.mock('$lib/theme/theme.svelte', () => ({ themeStore: { setMode: vi.fn() } }));
 vi.mock('$lib/theme/typography.svelte', () => ({
@@ -108,6 +108,75 @@ describe('settingsStore initial load', () => {
 
     settingsStore.setClipboardRead('allow');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.clipboard.read', value: 'allow' });
+  });
+
+  it("defaults Claude Code to fullscreen, loads a stored renderer, ignores junk, and persists a change", async () => {
+    settingsStore.initialize();
+    expect(settingsStore.claudeTui).toBe('fullscreen');
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.claude.tui' ? 'classic' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.claudeTui).toBe('classic');
+
+    settingsStore.setClaudeTui('off');
+    expect(settingsStore.claudeTui).toBe('off');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
+  });
+
+  it('tile title templates: the defaults, stored ones loaded, a change persisted, empty back to the default', async () => {
+    settingsStore.setTileTitle('terminal', '');
+    settingsStore.setTileTitle('shell', '');
+    settingsStore.initialize();
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
+    expect(settingsStore.tileTitleShell).toBe('{name} {host}');
+    const stored: Record<string, string> = {
+      'settings.tileTitle.terminal': '{*branch} · {project}',
+      'settings.tileTitle.shell': '   ' // blank is not a template: the default
+    };
+    for (const [key, id] of gets()) emit('ui:pref:value', { key, value: stored[key] ?? null, correlationId: id });
+    await flush();
+    expect(settingsStore.tileTitleTerminal).toBe('{*branch} · {project}');
+    expect(settingsStore.tileTitleShell).toBe('{name} {host}');
+
+    settingsStore.setTileTitle('shell', '{name} {cwd} {host}');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.shell', value: '{name} {cwd} {host}' });
+    settingsStore.setTileTitle('terminal', '');
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.terminal', value: '{project} {branch} {host}' });
+    settingsStore.setTileTitle('shell', '');
+  });
+
+  it('loads the default /acp permission level, ignores junk, and persists a change', async () => {
+    settingsStore.setAcpPermissionDefault('ask');
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.agents.acpPermission' ? 'accept-edits' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.acpPermissionDefault).toBe('accept-edits');
+
+    settingsStore.setAcpPermissionDefault('allow-all');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.agents.acpPermission', value: 'allow-all' });
+
+    settingsStore.cleanup();
+    mockSend.mockClear();
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.agents.acpPermission' ? 'yolo' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.acpPermissionDefault).toBe('ask');
+  });
+
+  it('keeps the renderer default when the stored value is not one', async () => {
+    settingsStore.setClaudeTui('fullscreen');
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: key === 'settings.claude.tui' ? 'Fullscreen!' : null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.claudeTui).toBe('fullscreen');
   });
 
   it('ignores a reply that carries another request\'s id', async () => {

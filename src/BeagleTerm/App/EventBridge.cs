@@ -52,7 +52,6 @@ internal sealed class EventBridge : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_start");
 
         WirePtySessionEvents();
-        WireCopilotEvents();
         // ACP events are NOT wired here. LocalAcpChannel owns that forwarding, so that one
         // implementation serves both a local agent and one running inside the session server
         // (see IAcpChannel). Wiring it here as well delivered every acp:delta twice, which
@@ -153,95 +152,6 @@ internal sealed class EventBridge : IDisposable
         _tracker.Track(() => mgr.BackgroundStartRequested += onBgStart, () => mgr.BackgroundStartRequested -= onBgStart);
     }
 
-    private void WireCopilotEvents()
-    {
-        var cs = _services.CopilotService;
-
-        Action<string, string> onDelta = (sessionId, content) =>
-        {
-            try { _sender.Send("copilot:delta", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:delta: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.DeltaReceived += onDelta, () => cs.DeltaReceived -= onDelta);
-
-        Action<string> onIdle = sessionId =>
-        {
-            try { _sender.Send("copilot:idle", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:idle: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.SessionIdle += onIdle, () => cs.SessionIdle -= onIdle);
-
-        Action<string> onExited = sessionId =>
-        {
-            try { _sender.Send("copilot:exited", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:exited: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.SessionExited += onExited, () => cs.SessionExited -= onExited);
-
-        Action<string, string> onError = (sessionId, error) =>
-        {
-            try { _sender.Send("copilot:error", new { sessionId, error }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:error: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ErrorOccurred += onError, () => cs.ErrorOccurred -= onError);
-
-        Action<string, string, string, string> onToolStart = (sessionId, toolCallId, toolName, args) =>
-        {
-            try { _sender.Send("copilot:toolStart", new { sessionId, toolCallId, toolName, args }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:toolStart: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ToolExecutionStarted += onToolStart, () => cs.ToolExecutionStarted -= onToolStart);
-
-        Action<string, string, string, string> onToolComplete = (sessionId, toolCallId, toolName, result) =>
-        {
-            try { _sender.Send("copilot:toolComplete", new { sessionId, toolCallId, toolName, result }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:toolComplete: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ToolExecutionCompleted += onToolComplete, () => cs.ToolExecutionCompleted -= onToolComplete);
-
-        Action<string, string> onReasoning = (sessionId, content) =>
-        {
-            try { _sender.Send("copilot:reasoning", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:reasoning: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.ReasoningDeltaReceived += onReasoning, () => cs.ReasoningDeltaReceived -= onReasoning);
-
-        Action<string> onCompactStart = sessionId =>
-        {
-            try { _sender.Send("copilot:compactionStart", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:compactionStart: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.CompactionStarted += onCompactStart, () => cs.CompactionStarted -= onCompactStart);
-
-        Action<string> onCompactComplete = sessionId =>
-        {
-            try { _sender.Send("copilot:compactionComplete", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:compactionComplete: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.CompactionCompleted += onCompactComplete, () => cs.CompactionCompleted -= onCompactComplete);
-
-        Action<string, string> onInputReq = (sessionId, question) =>
-        {
-            try { _sender.Send("copilot:inputRequest", new { sessionId, question }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:inputRequest: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.UserInputRequested += onInputReq, () => cs.UserInputRequested -= onInputReq);
-
-        Action<string, BeagleTerm.Acp.AgentPermissionPrompt> onPermissionReq = (sessionId, prompt) =>
-        {
-            try { _sender.Send("copilot:permissionRequest", BeagleTerm.Acp.AgentPermissionPrompts.ToPayload(sessionId, prompt)); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionRequest: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.PermissionRequested += onPermissionReq, () => cs.PermissionRequested -= onPermissionReq);
-
-        Action<string, string, string> onPermissionResolved = (sessionId, requestId, decision) =>
-        {
-            try { _sender.Send("copilot:permissionResolved", new { sessionId, requestId, decision }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:permissionResolved: {ex.Message}"); }
-        };
-        _tracker.Track(() => cs.PermissionResolved += onPermissionResolved, () => cs.PermissionResolved -= onPermissionResolved);
-    }
-
     private void WireBackgroundManagerEvents()
     {
         var bm = _services.BackgroundManager;
@@ -250,7 +160,7 @@ internal sealed class EventBridge : IDisposable
         {
             try
             {
-                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled });
+                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled, outcome = proc.Outcome?.Wire() });
             }
             catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
         };
@@ -305,7 +215,9 @@ internal sealed class EventBridge : IDisposable
                         // tailored Failed state (timeout, auth failed, host unreachable...).
                         failureReason = e.FailureReason?.ToString().ToLowerInvariant(),
                         stage = e.Stage,
-                        stageMessage = e.StageMessage
+                        stageMessage = e.StageMessage,
+                        // What the host lacks and the command that fixes it (failureReason hostsetupneeded).
+                        setup = e.Setup?.ForClient()
                     });
                     EmitSmStateChanged(e);
                 }
@@ -317,6 +229,16 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.ConnectionStateChanged += onState,
                 () => manager.ConnectionStateChanged -= onState);
+
+            // What the host lacked is there: the window connects again, as Try again would.
+            EventHandler<string> onSetup = (_, key) =>
+            {
+                try { _sender.Send("connection:setupResolved", new { connectionKey = key }); }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:setupResolved for {key}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.HostSetupResolved += onSetup,
+                () => manager.HostSetupResolved -= onSetup);
 
             // A connection that kept an older session server (nobody approved replacing it). The
             // tab shows it until the key's next state change, with a "replace now" that sends
@@ -354,6 +276,27 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.OlderServerReplacing += onReplacing,
                 () => manager.OlderServerReplacing -= onReplacing);
+
+            // An automatic live upgrade (nothing cut off): a STATUS for the host's badge — upgrading, upgraded, or did
+            // not happen — never a toast, a notice or an inbox entry. A failure's words travel its own error path.
+            EventHandler<LiveUpgradeStatusEventArgs> onLiveUpgrade = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:liveUpgrade", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        phase = e.PhaseWord,
+                        fromVersion = e.FromVersion,
+                        toVersion = e.ToVersion,
+                        detail = e.Detail,
+                    });
+                }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:liveUpgrade for {e.ConnectionKey}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.LiveUpgradeStatusChanged += onLiveUpgrade,
+                () => manager.LiveUpgradeStatusChanged -= onLiveUpgrade);
 
             // Which daemon answers on the bridge that came back. A different one than before
             // means every session on the host died with the old daemon — a fact about the HOST,
@@ -536,6 +479,18 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localHolder: {ex.Message}"); }
         };
         _tracker.Track(() => local.RefusedHolderChanged += onHolder, () => local.RefusedHolderChanged -= onHolder);
+
+        // This computer's server is being started, stopped answering, or is well again: LocalServerBar.svelte.
+        var start = local.ServerStart;
+        void SendServer()
+        {
+            try { _sender.Send("connection:localServer", Handlers.LocalHolderHandler.ServerPayload(local)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localServer: {ex.Message}"); }
+        }
+        EventHandler onStart = (_, _) => SendServer();
+        EventHandler<Pty.Transport.LocalSessionBridgeManager.Silent?> onAnswering = (_, _) => SendServer();
+        _tracker.Track(() => start.Changed += onStart, () => start.Changed -= onStart);
+        _tracker.Track(() => local.NotAnsweringChanged += onAnswering, () => local.NotAnsweringChanged -= onAnswering);
     }
 
     private void WireReplaceFlowEvents()

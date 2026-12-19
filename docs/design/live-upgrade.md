@@ -111,11 +111,17 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Identity | process id, session-manager id, command, args, name, start time, launch cwd |
 | `BEAGLE_PROCESS_TOKEN`, `PROGRAM_QUESTION_TOKEN` | the token strings, re-registered under the same process id (`ProcessTokens.Restore`), so a `beaglectl` already running in the terminal still proves who it is |
 | tmux pane | number, window, title, cwd (`PaneRegistry.Restore`, which also moves the allocator past them) |
+| Where the terminal is | what its shell last reported (`OSC 7` / `OSC 9;9`: `reportedCwd`, `reportedCwdHost`) — the only fact that follows a PowerShell's `Set-Location`; the adopter asks the foreground of an adopted master exactly as before (`PtyScreenOwners.For`), so the Claude a shell started elsewhere is still placed where it runs. Without them an adopted terminal fell back to its shell's own directory: the wrong project on the terminal list, the wrong start for a split beside it (`process.spawn {cwdOf}`), and the wrong directory for a restart to resume a conversation in |
+| What the program said about itself | status line, progress, OSC 1337 user variables, badges, OSC 7501 status records (oldest first) and whether a real report muted the aliases (`HandedProgramState`; restored after the screen, since a reset in the snapshot clears records). The window title rides the screen snapshot (OSC 0) |
 | Tags, report-to link, end-with-parent | as recorded (`ProcessRpcHandler` maps) |
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
 | Job-control parent | `underJobParent` |
 | An exit the old daemon already collected | its code |
+| An agent terminal's fleet slot | the hold itself where tman has `tman hold transfer` and the adopter's `hello` says `slots: "transfer"`: the manifest's `agentSlot` names the booking (`tmanId`, `holdLabel`), the donor moves it to the successor's pid once it serves (`--from <donor> --to <successor>`), and the adopter claims it (`--to <self>`, a success if it is already there) once the donor has exited (or after 30 s) — the booking never leaves the queue, so no waiter takes the slot in between. Otherwise (an older tman or peer, a failed move) the donor releases it once the successor serves and the adopter books it again with `tman hold --running`; that rebook left a gap a waiter could take. Either way exactly one daemon books each terminal. A second upgrade before the claim hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
+| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below) |
+| Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `beaglectl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
+| Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
 
@@ -125,17 +131,40 @@ What does **not** move, and why — each of these takes the existing fallback pa
   terminals those commands open). A runspace is managed objects inside the old process; there is no
   handle to pass. The manager is rebuilt fresh and its console timeline is seeded from the
   transcript exactly as after a restart; a command that was running is an `Exec` ledger record.
-- **Pipes processes** (`process.spawn {usePty: false}` — `/claude`). Their stdin/stdout are pipes
-  and could be passed the same way; phase 1 does not, because their line-protocol state (turn
-  tracking, the claude init reader, the retained transcript ring) needs its own snapshot. They are
-  recorded in the ledger and restart with `--resume`.
-- **ACP and Copilot agents.** The Copilot SDK client is in-process; an ACP agent's JSON-RPC
-  session state lives in the handler. Both are ledger records and resume as today.
+- **A pipes process the daemon spawned itself** (`process.spawn {usePty: false}` — `/claude` —
+  with no PTY host, or a host without the `stdio` feature). It is recorded in the ledger and
+  restarts with `--resume`, as before. One the **PTY host** runs moves (below).
+- **ACP agents.** An ACP agent's JSON-RPC session state lives in the handler. It is a ledger
+  record and resumes as today. (The Copilot SDK chat is removed; the Copilot CLI is an ACP agent.) An ACP agent
+  could ride the host's stdio sessions like a pipes process (§10.2); what it would take is in §8.
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
   requests, subscriptions) is cheaper to rebuild than to serialize.
-- **In-flight activity heuristics** (prompt classification caches, draft tracking, badges, program
-  status records). They are re-derived from the screen and from new output within a tick.
+- **In-flight activity heuristics** (prompt classification caches, draft tracking). They are
+  re-derived from the screen and from new output within a tick. What no output re-derives — the
+  agent's own reports and the questions it waits on — moves (above). Badges and program status records
+  used to be listed here; nothing re-derives them — a program says each once — so an agent's dock
+  task lines vanished on every deploy until it happened to repeat them. They move now (above).
+
+### Pipes processes in the PTY host
+
+A pipes process whose child the PTY host runs (§10.2, `spawn {stdio: true}`) moves like a host
+terminal, in a list of its own (`HandoverManifest.Pipes`) so an older adopter never mistakes one
+for a terminal with a screen. The donor sends it only to an adopter whose `hello` lists the
+`pipes` feature; otherwise it stays a ledger record. Each entry names its host session and
+`Offset` (`HostPtyConnection.Consumed`, final once frozen), and carries what the daemon had made
+of the bytes before that offset (`HandedPipeState`):
+
+| State | How it moves |
+|---|---|
+| The retained transcript ring | every chunk under its sequence number, with the counters behind it (dropped/announced bytes, a torn head). `process:attach` still replays it from the top, so a reattaching chat sees one conversation; the delivery watermark is per claim and starts again with the next claim, as after a reload |
+| Its transcript file | not copied: the adopter binds the same file (kind `pipes`, keyed by process id) and appends, never `Begin` (which rewrites it) |
+| Turn tracking (B11) | the turn count and its bookkeeping (`AgentTurnHandover`), whether a `turnStart` asked for tracking, whether the stream was at a line start, and the partial line the result reader holds — a result line split across the handover still ends its turn |
+| The claude init reader | the line it was reading and the `session_id` it found, and the argv/cwd the resume record is built from: the adopter keeps the chat's `--resume` record as the spawn did |
+
+The adopter attaches from `Offset`, so its first read is the next byte of the same stream: no line
+lost or read twice. A `turnStart` written to the donor in the instant between the snapshot and the
+release reaches the agent but is not in the carried count.
 
 ## 5. The handover protocol
 
@@ -195,7 +224,7 @@ over (`LiveUpgradeReadiness`: available, the reason when not, the moving process
 
 - the preview's `total` / `working` / `needsInput` / `terminals` are what is CUT OFF (pipes
   processes such as `/claude`, a command's terminal), with `moving` keeping running and `commands`
-  (running PowerShell commands), `chats` (ACP, Copilot) and `shells` (runspaces rebuilt) beside them;
+  (running PowerShell commands), `chats` (ACP) and `shells` (runspaces rebuilt) beside them;
 - the plan (`ShutdownPlanView.Live`) waits only for what is cut off, does not drain — a new
   terminal moves with the others, so nothing is held — and proceeds at once when nothing is cut;
 - each terminal that moves is mailed `LiveNoteText` ("keeps running ... carry on"), never the
@@ -208,6 +237,64 @@ a Windows terminal outside the PTY host, a remote PowerShell session's terminal 
 is the full stop's, and the preview carries `liveUpgradeUnavailable` saying why. A live plan whose
 daemon can no longer move (something it cannot hand over started since) waits for every terminal
 again, because the deploy will fall back to a stop.
+
+### 5.1b An upgrade nobody would notice just happens
+
+The product rule: an upgrade that impacts no agent and no task runs without asking, with a status on
+the host's tag and no message; one that would cut something off is a question. "Impacts nothing" has
+ONE owner, `LiveUpgradePolicy` (`BeagleTerm.Core`): a live preview (`liveUpgrade: true`) with no cut
+terminal, no running PowerShell command, no agent chat, and nothing working or waiting for the user.
+A runspace rebuilt for an idle PowerShell tab is not impact, and neither is a `/claude` chat the PTY
+host runs: it is in the readiness's `Moving` with the terminals, so the preview counts it as moving. The daemon stamps the verdict on its
+preview (`noImpact`, with `cuts` — what is cut off grouped by kind/agent, and `recommendLater`); the GUI
+reads the stamp (`UpgradeImpact.FromPreview`) and applies the same rule to the counts only for a daemon
+too old to stamp it.
+
+The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transport:
+
+- **Remote.** A connect that finds a serving daemon on another build no longer asks in the connect when
+  the confirmer can ask the impact question (`IServerReplacementConfirmer.AutoUpgradesLive` — the GUI's
+  `CredentialPromptService`); it attaches (`ServerReplacementAnswer.UpgradeLiveIfNoImpact`) and its
+  manager (`RemoteConnectionManagerBase.StartAutoUpgrade`) asks the daemon for the live preview over the
+  new bridge. No impact → a replace with `LiveUpgradeOnly`: the swap script's live-only mode
+  (`StagedDeploy.SwapScript(liveOnly)`) puts the previous install back under a daemon that refuses the
+  handover and leaves it serving (`BEAGLE_DEPLOY_FAILED=upgrade`, rollback `kept`) instead of falling
+  back to stop-and-restart. A refusal then asks, naming what a restart would stop.
+- **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
+  server binary the app would start; a different build runs the same sequence, upgrading with
+  `server.upgrade {program}` (no stop fallback exists there).
+- **The question** is `ServerReplacementQuestion.UpgradeImpact` on the existing replace dialog: one line
+  per kind cut off ("2 /claude chats would restart with --resume (1 working)"), Upgrade now / Later,
+  Later recommended when something cut off is busy. Upgrade now is the warned replace of §5.1a, live-only
+  when the preview was live. Only a "Later" is remembered (10 min); an approval is never reused.
+- **The UI.** `connection:liveUpgrade {connectionKey, phase, fromVersion, toVersion}` drives the host
+  tag (`HostTag`, a chip on a local desktop): "upgrading", then "upgraded" for a few seconds, tooltip
+  with the version change. No "Reconnected" toast is posted for a host the tag shows upgrading. The daemon
+  posts nothing for an upgrade that cut nothing off: the DONOR reads its own live preview before it hands
+  over (`SessionServer.UpgradeCutLines`) and, only when something was cut, posts the host notice
+  `beagleterm.server.upgraded` (`HostNotices.UpgradedWithCuts`, an outcome naming each kind — no decision
+  is left at the host: each pane that held one offers Restart). The successor posts nothing. A failure
+  keeps its own error path (the older-server notice, the question).
+- **Chats are sorted, not counted** (docs/design/agent-chat-improvements.md §6.2, D3). In a live preview the
+  daemon classes every chat it would cut — ACP chats and `/claude` pipes processes that do not move — with
+  one rule, `LiveUpgradePolicy.ClassifyChat`: *moves* (not cut), *defers* (working or waiting on the user),
+  *resumes* (idle, with a resume identity: a `/claude` whose `session_id` is recorded, an ACP agent that
+  advertised `loadSession`), *asks* (idle, would start a fresh conversation). It stamps `chatClasses`, and a
+  `/claude` chat leaves `total` (a terminal that restarts) for `chats`. *Resumes* is no impact. When working
+  chats are ALL that stands in the way the preview also stamps `defer`, and the upgrade waits instead of
+  asking: `AutoLiveUpgrade` starts the daemon's until-idle live plan with `askAfterSeconds`
+  (`LiveUpgradePolicy.DeferAskAfter`, 30 min), the tag reads "upgrade pending" with "Upgrade now"
+  (`connection:replaceServer {when: now}`, which tells the waiting plan to proceed), and when it may go the
+  preview is read again — something new that would be a question (a chat that would start over, a terminal
+  that cannot move) makes it one. An until-idle plan waits out working ACP chats as well as terminals (a
+  replace "when idle" used to cut them mid-turn), and says `overdue` once it has waited as long as its
+  requester asked; the deferred upgrade then takes the plan back and asks. At the cut the ledger restates
+  each chat as it is then (`ShutdownLedger.Restate`) — chats are never told to park, so a turn that ended
+  during the wait is not "continued" — and an idle resumable chat's decision says `ready`: the window
+  resumes it by itself with no continuation prompt (`shouldAutoResume`).
+- **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
+  connect-time question as before; local: the impact question even when nothing is cut). A headless
+  auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.
 
 ### 5.2 The exchange
 
@@ -237,7 +324,11 @@ donor            forgets the terminals WITHOUT killing them, replies to server.u
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
-`{upgraded: false, reason, stage}`.
+`{upgraded: false, reason, stage}`. After a handover the donor stops whether or not the answer could be
+written (a requester whose SSH session dropped is not there to read it), and its teardown is bounded
+(`HandedOverDisposeBound`, 15 s) before the process ends regardless: the successor holds its own copy of
+every master, so the donor's exit hangs nothing up, and a donor that stays is a second daemon still parent
+of every shell and still holding its fleet holds.
 
 ### 5.3 Freezing a terminal
 
@@ -304,8 +395,8 @@ lineage, newest first (the donor, then the donor's own lineage, carried in the m
 The GUI backend keeps them in `DaemonLineage` and every place that compared two instance ids asks
 `SessionReconciler.ChangeSince` instead, which answers `Same` / `Upgraded` / `Restarted` / `Unknown`:
 
-- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor — a quiet
-  "Session server upgraded" note — and `connection:daemonRestarted` (the warning) only for a daemon
+- the reconnect's `health` (`EventBridge`) sends `connection:daemonUpgraded` for a successor (streams
+  reattach; no note — §5.1b) and `connection:daemonRestarted` (the warning) only for a daemon
   that is not one;
 - `SessionTransportRegistry.Supersession` no longer RETIRES a manager recorded under a predecessor (it
   did, for every manager but the first to reconnect: `sm:retired` tombstoned their panes and refused
@@ -313,7 +404,7 @@ The GUI backend keeps them in `DaemonLineage` and every place that compared two 
   (`sm.reconcile`) instead: a manager it holds is kept and re-stamped with the successor's id, one it
   does not hold (a runspace-only tab, which did not move) is retired;
 - `ForRecords` is unchanged on purpose: the successor lists every terminal it was handed (alive), and a
-  record it does NOT list was not handed (a pipes process, an agent) — cut off as by a restart, so it
+  record it does NOT list was not handed (a pipes process spawned outside the PTY host, an agent chat) — cut off as by a restart, so it
   stays `daemon-restarted` for the ledger to restart. Reading the lineage as "the same daemon" there
   would answer `exited` and forget the record.
 
@@ -321,6 +412,11 @@ The adopter holds every `sm.*` request until the managers it was handed are rebu
 (`WaitForHandoverRebuildAsync`; the rebuild starts when the donor exits, which is also when the GUI's
 link drops and reconnects): an `sm.connect` under a handed manager's key could otherwise build a
 second manager beside it, and an `sm.reconcile` for the handed id answer `known: false`.
+A manager stays pending until it is rebuilt, and a pending one is handed on as it was received: a second
+upgrade inside the donor-exit wait used to find none of them built, hand on a manifest with no managers, and
+drop the rebuild for good. A daemon that has handed its terminals on rebuilds nothing more. And a manager id
+an adopted terminal names that the manifest did not carry (an older donor) is rebuilt without a session key
+under that id, so `sm.reconcile` knows it and `sm.attach` can name it.
 `InstanceId` itself is new: it names the daemon process whose in-memory state is
 current, and the runspaces really were rebuilt; the transcript seeding rule ("seed when the file is
 another daemon's") is exactly right for them.
@@ -335,12 +431,26 @@ adopter resolves to the same process.
   with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
   reaper for its children (it is still their parent) and relays their statuses, or moves to
   exec-in-place with a lifeboat (§3).
-- **Pipes processes, agents and runspaces restart** (§4), through the ledger, as before.
+- **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
+  through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
+  it on), so there a `/claude` chat moves only with the host on.
+- **An ACP agent over the host's stdio session** is tractable but not done. The child and its bytes
+  would move as a pipes process does; what does not move is `AcpRpcHandler`'s in-process state: the
+  JSON-RPC client's request ids and their pending completions (a `session/prompt` in flight, a
+  permission request awaiting the user), the `session/new` id, the capabilities from `initialize`
+  and the journal entry's subscribers. Carrying it means a serializable ACP client state (pending
+  ids, which method each was, the agent session id, capabilities), an adopter that rebuilds the
+  client around an attached connection and re-registers each pending request so the agent's late
+  answer completes on the successor, and a permission request re-posted to the window.
+- **A daemon crash still ends host-held pipes processes**, as it ends host terminals (§10.4): an
+  adopter needs the crashed daemon's records (process id, manager, tokens) and its line-protocol
+  state, which only a handover writes.
 - **A kernel older than 5.3** (no pidfd) refuses the handover.
-- **An agent's lifecycle report is not carried** (`ManagedProcess.ReportLifecycle`, the hook-held
-  activity state). An adopted terminal's activity is read from its screen until the agent's next
-  hook reports again (every turn boundary does). Carrying it needs the input marks the report is
-  compared against, which are per-process counters; manifest format 2 can add both.
+- **A handed question is held 3 minutes** for its caller to poll again (§4). A caller that does
+  not follow the daemon (a `beaglectl` older than this, or a script's own client) finds the
+  question still asked when it next polls, but the terminal stops reading `needs-input` once the
+  hold runs out. `beaglectl`'s `surface wait`, `surface_ask`, `surface_wait_event` and interviews
+  follow a replace (`followingCaller`), as `op wait` does.
 
 ## 9. Status
 
@@ -358,8 +468,11 @@ adopter resolves to the same process.
 | `--stop-local --live-first`; every graceful `server.shutdown` records the ledger | phase 1 |
 | Windows: PTY host (§10), versioned host protocol, host-mode handover over a named pipe (manifest format 2), `server.upgrade` enabled off Linux | phase 3 (stacked PR) |
 | Installer swaps first, then runs the NEW build's `--stop-local --live-first` (§10.5) | phase 3 |
-| PowerShell runspaces surviving an upgrade (§10.6) | designed, not built |
-| Adopting a crashed daemon's host sessions (today a fresh daemon ends them) | later |
+| PowerShell runspaces surviving an upgrade: one runspace host per session (§11) | phases A-B (stacked PRs) |
+| The agent's activity (lifecycle report, input marks, background hold), questions waiting on the user and the surfaces behind them carried; `beaglectl` surface waits follow a replace | done |
+| Pipes processes in the PTY host (`spawn {stdio: true}`, feature `stdio`) and handed over with their line-protocol state (manifest `pipes`, adopter feature `pipes`) | done |
+| ACP agents over the host's stdio session (§8) | later |
+| Adopting a crashed daemon's host sessions (today a fresh daemon ends them), pipes processes included | later |
 | Windows `DuplicateHandle` handover | dropped (§3, revised) |
 
 ## 10. Windows: the PTY host
@@ -372,7 +485,7 @@ named pipe (`PipeOptions.CurrentUserOnly`), named per user, per instance and per
 `beagle-ptyhost-<user>-<instance>-v<N>`. The daemon's `HostPtyConnection` implements the same
 `IPtyConnection` everything downstream already speaks, so `ManagedProcess`, `ManagedSession`, the
 screen emulator, the ring and flow control are unchanged; `PortaPtySpawn.SpawnAsync` is the one
-place that decides (`PtyHostRouting`).
+place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a pipes process (`PtyHostRouting`).
 
 - **On by default** for the real daemon on Windows; off elsewhere (descriptor passing does the job)
   unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
@@ -392,14 +505,19 @@ place that decides (`PtyHostRouting`).
 Frames are `u32 length | u8 kind | payload`: kind 1 is a JSON control message, kind 2 output
 (`u32 session | u64 absolute offset | bytes`), kind 3 input. Control ops: `hello`/`welcome`,
 `spawn`, `attach {session, from}`, `detach`, `resize`, `kill {tree, graceMs}`, `close`, `list`;
-unsolicited `exited`, `taken`, `gap`. Each session keeps a 1 MB output ring with absolute offsets,
+unsolicited `exited`, `taken`, `gap`. With the `stdio` feature, `spawn {stdio: true}` starts a
+child over plain pipes instead of a pseudoconsole (a pipes process, `/claude`): its stdout is the
+session's output with the same ring and offsets, input frames go to its stdin, `resize` does
+nothing, and each stderr line goes to the holder as `{op: "stderr", line}` (the daemon logs it).
+A daemon sends it only to a host that lists `stdio` — an older host would start a pseudoconsole
+for the same request — and spawns the pipes child itself otherwise. Each session keeps a 1 MB output ring with absolute offsets,
 so a client attaches FROM an offset and the host replays from there (or says how much it no longer
 has). A client disconnect only detaches; only `close` or `kill` ends a session. One client holds a
 session at a time: a new `attach` sends `taken` to the previous holder.
 
 - **An older host keeps serving a newer daemon.** The daemon accepts any host protocol in
   `[MinVersion, Version]` and reads the host's optional features from `welcome` (`list`,
-  `kill-tree`, `detach`), degrading when one is missing. Unknown JSON fields are ignored both ways.
+  `kill-tree`, `detach`, `stdio`), degrading when one is missing. Unknown JSON fields are ignored both ways.
   Adding an op or a field is a feature, not a version.
 - **A host that must change incompatibly is a new major**, which is a new pipe name: the new daemon
   starts a fresh host beside the old one; the old host keeps the terminals it has until they end.
@@ -429,10 +547,8 @@ had consumed.
 ### 10.4 What a daemon stop does now
 
 A stop without a handover disposes its connections, which `close`s their host sessions: the
-terminals end as they did. A crashed daemon leaves its sessions unheld in the host; the next fresh
-daemon (not an adopter) ends them at start (`SweepOrphansAsync`), because nothing could show or
-stop them. Adopting them after a crash instead is possible (the host has the bytes) but needs the
-crashed daemon's records, which only a ledger would have: later.
+terminals end as they did. A crashed daemon leaves its sessions unheld in the host, and the next
+fresh daemon takes them over (§10.7).
 
 ### 10.5 The installer
 
@@ -441,9 +557,24 @@ swap. It now leaves the daemons running, swaps the directory (the GUI and the ad
 stopped first), and then runs the NEW build's `--stop-local --all-instances --live-first
 --only-pids <the daemons it left>`. Each old daemon is asked to hand its terminals to the new
 build. A daemon that cannot (an older build, terminals outside the host) is stopped gracefully by
-the same command, with its cut-off work in the ledger; whichever of them still runs afterwards is
-killed. `-NoLiveUpgrade` restores the old order outright. The PTY host is outside the install
+the same command, with its cut-off work in the ledger. One from a server image that still runs
+afterwards is **left running** and reported: it holds nothing the install replaces, and it holds the
+user's terminals (the window attaches to it and offers "Replace now"). Only a daemon running out of
+the retired directory is still killed, since it would pin it against every later install. A swap
+refused because a daemon under the directory holds it stops those daemons, never the image ones.
+`-NoLiveUpgrade` restores the old order outright. The PTY host is outside the install
 directory, so the installer neither sees nor stops it.
+
+**The socket, not the discovery file, says who serves it.** `--stop-local` (and the window) find a
+daemon through `local-server.info`, which the daemon writes once at start. On the tablet
+(2026-12-09) a live upgrade's successor ended up with no entry naming it, so the window took the
+live daemon for "none" and started five daemons, one every ~13s, each refused the bind; the next
+install's `--live-first` printed "No running local session daemon" and then, after 15s, killed the
+daemon it had kept for the upgrade. Now: the daemon retries the write (on Windows a rename over a
+file someone is reading fails) and logs a failure to `server.log`, and while it serves the socket it
+checks the entry every 5s and rewrites one that names anyone else; every reader that finds no live
+entry asks the socket itself (`health` carries the pid — `LocalServerDiscovery.AskSocket`); and the
+window never starts a daemon into a socket something serves.
 
 **The daemon runs from a server image, not from the install** (`ServerImage`). Windows refuses to
 rename a directory while a process has a file in it mapped, and a daemon maps every assembly it has
@@ -470,42 +601,360 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - `BEAGLE_SERVER_IMAGE=off` runs the daemon from the install as before. A dev tree or a test output
   (no `BeagleTerm.exe` beside the daemon) always runs in place.
 
-### 10.6 PowerShell sessions: design and size, not built
+### 10.6 PowerShell sessions
 
-A PowerShell tab's runspace lives in the daemon (`SessionManagerInstance` over `PowerShellHost`), so
-an upgrade rebuilds it: the transcript and history come back (§4), variables, loaded modules, jobs
-and a running pipeline do not. For a runspace to survive, it must live in a process the upgrade
-does not replace. The options:
+Designed and built in §11: each PowerShell session's runspace lives in a runspace host process of
+its own, which an upgrade does not replace. The options that were rejected, and why, are in §11.1.
 
-1. **In the PTY host.** Rejected: the runspace carries the PowerShell SDK, PsBash and our object
-   shaping, which change every build. The host would stop being the rarely upgraded thing.
+### 10.7 A daemon that crashed
+
+A crash is the live upgrade nobody could run: the terminals are in the host, unheld, and what the
+next daemon needs to serve them went with the one that crashed. So a daemon writes it down while
+nothing is wrong (`SessionServer.CrashRecovery.cs`).
+
+- **The note.** Beside each of its `process.*` terminals a daemon leaves a `CrashNote` in the PTY
+  host (`note {session, note}`, host feature `note`): the handover's own `HandedProcess` and
+  `HandedManager`, the screen, and the host offset that screen is exact for. The host keeps it in
+  memory and never reads it, so it lives exactly as long as the terminal and reaches no disk (it
+  carries the terminal's tokens). Only the holder can write it.
+- **When it is written.** Once a second, for a terminal whose description changed. The screen is
+  serialized again only after 256 KB of output: the host keeps 1 MB, so screen plus replay is
+  the terminal. While the daemon holds secrets, any new output makes it due, because the replay is
+  the raw output and the next daemon may not hold those values yet.
+- **Taking over.** A fresh daemon binds the socket, then asks the host for unheld sessions, before
+  it accepts a client (the socket first, so of two daemons started at once only the one that serves
+  takes them). It attaches each noted session from its offset, replays onto the screen what the
+  crashed daemon had already been sent (nobody is notified of it again), and adopts them through
+  `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
+  The daemon waits for the host before it serves: up to 3 min while the host gives nothing up (the window says it is starting), and one more
+  try when only some terminals did not answer. Serving without them showed empty terminals for programs that ran.
+- **A host that has not noticed the crash yet** still says the dead daemon holds the terminal: it lets go when
+  it reads the end of that daemon's pipe, which can be after it has answered the next one. So a fresh daemon
+  asks again for up to 5 s while another client holds anything. What is still held then belongs to a daemon
+  that lives, and is left to it.
+- **What is still ended:** a session with no note this build can read (a host from before notes, a
+  later note format).
+- **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
+  went down inside a minute of taking it over (`CrashNote.Attempts`) it is taken over without its saved
+  screen, which may be the cause. It is never ended for the count, which cannot tell it from a terminal
+  whose daemons were killed for starting slowly.
+- **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
+  `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
+  (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
+  (`process.recovered`), and the window attaches them by itself.
+- **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
+  in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
+  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+- **The host answers however many terminals it has.** Each quiet one keeps a pool thread on Windows, and the
+  pool starts with one per core: with more terminals than cores, requests went unanswered for 10 to 30 s.
+  A host that was already running keeps its old limit until it ends.
+- **Two daemons never share the terminals.** One that was stuck and wakes up finds the socket served and
+  exits without touching the host. Finding the socket dead, removing it and binding are one step under
+  `<socket>.bind`, and a probe nobody refuses counts as alive (`LocalSocketGuard`).
+- **A socket file removed under a running daemon is bound again** (`SessionServer.CheckEndpointAsync`, every
+  5 s). On a tablet the whole `%TEMP%\beagle-term-<user>` directory went under a running daemon: its
+  listener stayed open on a path that no longer existed, the next window found "no socket" and started a
+  second daemon, which bound the path. The first kept a Claude terminal nobody could reach; the two
+  rewrote the discovery entry over each other every few seconds; and the next install's `--live-first`
+  named the first (the entry) but reached the second (the socket), upgraded that one with `moved=0`, and
+  reported the first as left running. Now: the daemon re-binds a missing socket; a window, and a starting
+  daemon, wait for a recorded live daemon to do so before starting another; `FindAll` takes the socket's
+  answer over the entry and reports the daemon the entry named as `Unreachable` (`--stop-local` prints
+  `BEAGLE_UNREACHABLE pid=… servedBy=…` and exits 5 — it is never upgraded, stopped or killed in the
+  serving daemon's name); a daemon that finds another answering on its path is **displaced**: it stops
+  claiming the entry, deletes none of the other's files on exit, ends at once if it runs no terminal, and
+  otherwise keeps them and says so. Stopped, it leaves them in the host with their notes, and the serving
+  daemon takes them over: one that saw them held elsewhere watches for their release, and a live upgrade's
+  successor (which never looked at the host at start) looks once 30 s after it serves.
+  Note that .NET's `Socket.Dispose` deletes the file its Unix endpoint was bound to, whoever's it is by then:
+  a listener abandoned on a path someone else now holds is closed through its handle and never disposed
+  (`AbandonListener`), and a displaced daemon of an older build that is stopped gracefully deletes the
+  serving daemon's socket on its way out (the serving daemon binds it again within 5 s).
+- **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
+  it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
+  and after a minute offers the user another.
+- **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
+  upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
+- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+  Their transcripts come back as before (§4), read-only, with Resume.
+- `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
+
+## 11. PowerShell sessions: the runspace host
+
+Status: phase A is built and off by default (`BEAGLE_PS_HOST=on` turns it on): the host, the
+protocol, exec and streaming, every read, grids, forms, jobs, the bounds, and host death failing
+executions with `sm.runspaceLost`. Phase B builds the warm pool (§11.5), the upgrade handover
+(§11.6), the Restart interruption (§11.7) and turns it on by default; until then a daemon with
+hosts on prewarms only the copy, so every `sm.connect` starts a host cold. `BEAGLE_PS_HOST=off` keeps
+runspaces in the daemon.
+
+### 11.1 The problem, and the options
+
+A PowerShell tab's runspace is managed objects inside the daemon (`SessionManagerInstance` over
+`PowerShellHost`). Before this section, an upgrade rebuilt it: the transcript and history came back
+(§4), but variables, loaded modules, jobs and a running pipeline did not. For a runspace to survive,
+it has to live in a process the upgrade does not replace.
+
+1. **In the PTY host.** Rejected. The runspace carries the PowerShell SDK, PsBash and our object
+   shaping, which change in every build. The PTY host would stop being the thing that is rarely
+   upgraded.
 2. **PowerShell's own remoting** (`RunspaceFactory.CreateOutOfProcessRunspace`, or
-   `NamedPipeConnectionInfo` to a pwsh process). Rejected: the stdio transport dies with its parent,
-   and a named-pipe connection makes a NEW runspace in the target process on each connect (only
-   WSMan supports disconnect/reconnect of the same runspace).
-3. **A per-session runspace host (chosen design).** A small `BeagleTerm.RunspaceHost` process per
-   PowerShell session owns the runspace and keeps `PowerShellHost`; the daemon's
-   `SessionManagerInstance` becomes a client of it over a named pipe, using the same frame format
-   and versioning rules as the PTY host. On upgrade the successor attaches to each runspace host
-   like it attaches to PTY sessions (manifest entry: pipe + session generation + last delivered
-   execution seq). A runspace host is upgraded only when its session is restarted, as a pwsh window
-   is; the daemon must keep speaking every protocol version a live runspace host may speak.
+   `NamedPipeConnectionInfo` to a pwsh process). Rejected. The stdio transport dies with its parent,
+   and a named-pipe connection makes a NEW runspace in the target process on each connect. Only
+   WSMan can disconnect from a runspace and reconnect to the same one.
+3. **One runspace host process per session (chosen).**
 
-What moving the runspace out of process touches, which is why it is not in this PR:
+### 11.2 Shape
 
-- `sm.exec` and its streams (output, object, error, progress, complete): object shaping must move
-  into the runspace host and stream the same DTOs.
-- Every `WithRunspace` read (completions, cwd, `Env:`, `Get-ChildItem` for the file tree,
-  `ResolveCommandForPty`, `powershell_var`), and cancellation (`sm.completions` cancel, `sm.stop`).
-- The host UI: `Read-Host`, credential prompts and confirmation become round trips to the daemon,
-  which owns the clients.
-- Command terminals (a PTY a running command opens) and PsBash transpilation.
-- Start-up cost: today one process pays the ~6.5 s cold PowerShell start once and later hosts take
-  ~1.7 s, or a few ms from the spare-host pool. Per-session processes pay a process start each, so
-  the spare pool must become a pool of warm runspace-host processes. Memory goes from ~20-40 MB per
-  runspace to ~80-150 MB per session process.
+- **The binary is the session server itself**, in a mode of its own:
+  `BeagleTerm.SessionServer --ps-host --pipe <name> …`. A separate project would have to carry
+  everything the runspace needs: the SDK, PsBash, the converters and services, and the runspace
+  logic in `SessionManagerInstance` (the exec gate, the exit-code capture, `syncCwd`, the forms
+  cache, the X-ray, grid selection). Moving that out would mean two copies or a large move, and
+  it all changes together anyway.
+- **The host holds one in-process `SessionManagerInstance`.** It is the exact code that runs
+  in-process today, so every runspace rule (`RunspaceBusyException` after 2 s, the 30 s wait of
+  `ResolveCommandForPty`, `syncCwd` applied inside the command's turn, `$sel` applied at the next
+  turn) is unchanged, because it is the same code.
+- **The daemon's manager becomes a client.** It keeps everything that is the daemon's: identity,
+  index key, the console timeline and transcript, `ExecQueue`, `SmExecutionRecord`, PTY children,
+  notifications and redaction. Each runspace method forwards to the host
+  (`SessionManagerInstance` with `HostedRunspace` set). The daemon still serializes its own
+  `ExecuteAsync` calls with its exec gate, so `IsExecuting`, `HasLiveWork` and the abandonment
+  sweep read the same facts as before.
+- **It never runs from the install directory.** As with the PTY host (§10.1), the session server's
+  files are copied to `<data dir>/pshost/<content hash>/` and the host starts from there. An
+  installer renaming the app directory, or a WSL/SSH redeploy swapping it, never touches a running
+  host. That matters more here than for the PTY host: a runspace loads assemblies lazily (a
+  module's DLL on first use, days later), and loading them from a directory that now holds the
+  next build is a version mismatch. The copy excludes what the daemon carries for other machines
+  (`session-server/`, `linux-x64*/`), `ptyhost/`, `wwwroot/`, `agent-plugin/`, and `*.pdb`. The
+  hash covers each file's relative path and size plus the full bytes of every `BeagleTerm*.dll`,
+  `*.deps.json` and `*.runtimeconfig.json`, so a new build gets a new copy. A copy is removed at
+  daemon start once no running host is using it: each host writes `<copy>/.inuse-<pid>` and
+  removes it on exit, and a marker counts only while its pid is alive and started before the
+  marker was written (a reused pid does not keep a copy).
+- **Endpoint:** a named pipe, `PipeOptions.CurrentUserOnly` (a Unix domain socket under
+  `$TMPDIR` on Linux), named `bpsh-v<major>-<10 hex of user+instance>-<12 hex host id>`. That is
+  short enough for `sun_path`, unique per user, instance and host, and versioned like the PTY
+  host's.
+- **Opt-out:** `BEAGLE_PS_HOST=off` (or `0`/`false`) builds runspaces in the daemon, as before.
+  `psremote://` sessions always stay in the daemon: their runspace is on another machine already,
+  and WSMan reconnects it (§11.8). The per-client default manager that `ps.*` uses with no session
+  also stays in the daemon.
 
-Estimate: 3-5 kLoC across the daemon, a new host project and tests, plus a protocol test matrix
-like the PTY host's. Several weeks of work, best as its own PR on top of this one. Until then a
-PowerShell tab survives an upgrade the way it survives a restart: its timeline and history come back,
-its live state does not.
+### 11.3 Protocol
+
+The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only kind 1 (a JSON
+control object with an `op`) is used. Field names are camelCase.
+
+```
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
+                         running?: {executionId, command}, info: {psVersion, cwd, hostName,
+                         psBashLoaded, psBashError, psBashRcSource}}
+daemon → host  call     {id, method, args}                 any read or write (table below)
+host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+daemon → host  cancel   {id}                               cancel the call's token (completions)
+host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
+host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
+host → daemon  taken    {}                                 another client said hello; this one is closed
+```
+
+**One client at a time.** A `hello` from a second connection takes the session: the first gets
+`taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor
+whose handover failed takes back (§11.6). A client that goes away only detaches. A host with no
+client for `--orphan-seconds` (600 by default) ends its session and exits. That is the case of a
+crashed daemon, whose hosts nothing can reach.
+
+**The execution stream is sequenced.** Every event has a `seq` that only goes up. The host keeps the
+recent events in a ring of at most 8 MB of serialized JSON (`RunspaceEventRing`). `hello {from}`
+replays everything from `from` on, so a client that resumes from the last `seq` it applied loses
+nothing and sees nothing twice. That is the PTY host's offset rule applied to events. Events older
+than the ring are reported as one `gap`, which the daemon writes into the timeline as a System
+entry. A client's writer sends from the ring by cursor, so a slow client costs the ring and never
+an unbounded queue.
+
+| `kind` | `data` |
+|---|---|
+| `output` | `OutputBlock` |
+| `object` | `ObjectData` |
+| `error` | the error text |
+| `xray` | `XrayReport` (only for an `exec` with `xray: true`) |
+| `complete` | `{exitCode, cwd, fault?: {kind, message, path?, reason?}}`: `kind` is `cwd-sync`, `cancelled`, `stopping`, `abandoned`, `user` (a PowerShell error, whose text is the user's own) or `internal` (logged in the host; the daemon answers its allowlisted text) |
+| `job` | `{event: created\|stateChanged\|removed\|outputAvailable, job: JobSnapshot}` |
+
+**Calls** are `SessionManagerInstance`'s runspace methods, one each. `exec` answers at once with
+`{accepted: true}`; its results arrive as events. The others answer with their result:
+
+| method | what it is |
+|---|---|
+| `exec {executionId, command, syncCwd?, xray?}` / `exec.cancel {executionId}` / `cancel` | `ExecuteAsync`; stop one execution; `Cancel()` |
+| `internal {script, waitMs}` | `RunInternalAsync`: outputs and errors collected into the reply |
+| `completions`, `children`, `help`, `explain` | the command bar's reads |
+| `form.read`, `form.forLine`, `form.build` | parameter forms; the schema cache stays in the host, beside the runspace that read it |
+| `var.get`, `screen.objects` | `bt var` and widgets |
+| `pty.resolve`, `launch.resolve`, `transpile`, `cwd.sync` | routing, transpile, cwd |
+| `env.snapshot`, `env.overlay`, `env.set`, `env.delete`, `env.get` | the session environment. It lives in the host, beside the `Env:` drive that writes it, and the daemon asks for the overlay when it spawns one of the session's PTYs |
+| `grid.select`, `grid.editable`, `grid.render`, `grid.plan` | X-ray grids and Strata. The live objects never leave the host |
+| `jobs.list`, `jobs.output`, `jobs.stop`, `jobs.remove` | background jobs (`BeagleJobManager` lives in the host) |
+| `stop` | end the session: the reply comes before the host exits |
+
+**Versioning: the PTY host's rules (§10.2).** A host speaks `protocol`. A daemon accepts any host in
+`[MinVersion, Version]` and uses an optional method or field only when the host lists the feature in
+`welcome`. A call the host does not know is answered `{error: {code: "unknown-method"}}`, and the
+daemon degrades: a read answers "busy", which every caller already handles, and anything else fails
+that one request. Both sides ignore fields they do not know. An incompatible change is a new major,
+which is a new pipe-name prefix. A daemon that finds a handed-over host whose protocol it cannot
+speak does not adopt it: it asks it to `stop` and rebuilds that session as before (§4). A runspace
+host is upgraded only when its session restarts, the way a pwsh window is. So a daemon must keep
+speaking every protocol a live host may speak, and `MinVersion` only rises after a release in which
+no host could still be on it.
+
+### 11.4 Object fidelity: shaped DTOs, never PSObjects
+
+The shaping already happens in the runspace's process: `PowerShellExecutionEngine` turns each
+pipeline object into `ObjectData` through the converters, and the X-ray turns samples into
+`ObjectData` too. The host sends those DTOs, serialized with the daemon's client options
+(`JsonRpcProtocol`: camelCase, nulls omitted, enums by name). That is byte for byte what a client
+receives today, so nothing a client sees changes.
+
+**CliXml was rejected.** It is PowerShell's own serialization, but what it reproduces is a
+*deserialized* property bag (`Deserialized.System.IO.FileInfo`) without methods or live references.
+The converters do not recognize those type names, so the daemon would have to shape a lesser copy
+of every object. The features that need the live object (grid selection into `$sel`, cell edits,
+Strata selectors over script properties) would stop working. So the live objects stay in the host,
+in its `ResultObjectIndex`, and every operation on them is a call that runs there by row id.
+
+`ObjectData.Properties` is `Dictionary<string, object?>`. The daemon reads each value back as plain
+.NET values (string, long, double, bool, null, `Dictionary<string, object?>`, `List<object?>`), not
+as `JsonElement`. That re-serializes identically, and `SecretText.Redact` walks dictionaries and
+lists, so redaction reaches nested values exactly as it does in-process.
+
+**Redaction stays in the daemon.** It holds the secret leases and the live process tokens, and every
+host event passes `SecretText` where it enters the timeline, exactly as today. Job events cross as
+structured `JobSnapshot`s, and the daemon builds the notifications (redacting the command). Strata
+HTML, the one result already rendered to text, is redacted with `SecretText.RedactHtml`, which also
+matches each held value in its HTML-encoded form. No secret crosses to the host. One difference
+from the in-process render, stated: there, a stylesheet's selectors were matched against redacted
+cell text; in a host they see the text unredacted, so a user's own selector could style a cell by
+part of a secret's value. The value itself never reaches the HTML.
+
+### 11.5 Warm-up: a pool of host processes
+
+Session construction is the daemon's slowest operation. Most of its cost is per process, not per
+runspace (AGENTS.md: ~6.5 s for the first `PowerShellHost` in a process, then ~1.7 s, and a few ms
+from the in-process spare). One process per session therefore pays the per-process cost every time,
+and the warm-up has to move with it:
+
+- **The spare is a process.** `SpareHostPool<SpareRunspaceHost>` (the same generic pool and the
+  same rules: built only when no connect is getting a host, at most one, handed only to an equal
+  `SpareHostSpec` with an unchanged `~/.psbashrc` fingerprint, claimed and waited for when it is
+  still building) holds a started host that has already built its runspace and warmed completions.
+  Adopting it is one `hello` on a pipe.
+- **The daemon's boot prewarm** (`Program.WarmPowerShellInBackground`) installs the content-hash copy
+  and starts the first spare, instead of building a throwaway in-process host. The first `sm.connect`
+  after boot adopts it.
+- **Every connect after the first** adopts the spare that the previous connect's demand started.
+- **A restore burst** (several tabs reconnecting at once) builds hosts in parallel, one process
+  each, instead of one after another behind `PowerShellWarmup`'s gate. Within one process the gate
+  is still what it was. Across processes there is nothing to serialize: each pays its own per-process
+  cost, and the cores pay it together.
+- **Inputs a spare must match:** `SpareHostSpec` as before, plus the user-shell snapshot. The daemon
+  waits for its shell probe (`UserShellEnvironment.WaitFor`, the same 10 s bound a session uses)
+  before it starts a host, and passes the result in the host's environment. So a host never runs the
+  probe itself, and every host sees the PATH and `~/.bashrc` aliases its daemon has.
+
+Measured numbers for cold and warm `sm.connect` are in §11.10.
+
+### 11.6 The upgrade
+
+The manifest gains one entry per hosted manager (format 2's `managers`, field `runspace`, added
+within the format. An adopter that does not know it rebuilds the manager as before, and the old host
+ends at its orphan timeout):
+
+```
+runspace: {pipe, hostPid, sessionId, nextSeq, running?: {executionId, command, cwd?, bashMode}}
+```
+
+- **Every hosted manager moves**, not only those that own a terminal. A manager with nothing else
+  but a runspace is now worth moving.
+- **Freeze** (donor): stop applying host events and record `nextSeq`, the first event the timeline
+  does not yet hold. The running pipeline keeps running. Its output waits in the host's ring.
+- **Adopt** (successor): once the donor has exited (its transcripts flushed), the successor says
+  `hello {from: nextSeq}` to each host and rebuilds the manager around it, under the same id and
+  index key, without building a runspace. The console is seeded from the donor's transcript, but
+  an execution that the host reports as still running is NOT closed as interrupted (the cut a
+  restart writes). It gets a fresh `SmExecutionRecord` under its old `executionId`, so `sm.cancel`
+  finds it. Its remaining events, replayed from `nextSeq`, go to the timeline and to whichever client
+  binds, as `sm.output` / `sm.object` / `sm.error` / `sm.xray` / `sm.complete` under the same id.
+  No event is lost or doubled, because the donor's timeline ends exactly at `nextSeq`.
+- **Rollback.** The donor never stopped a host. When the handover fails, its client finds itself
+  `taken` (or not) and says `hello {from: nextSeq}` again. Events the adopter may have applied in
+  between go nowhere: the adopter's timeline dies with it, and the donor's resumes from where it
+  froze.
+- **What still does not move:** a command that has a program on a *command terminal* at that moment
+  (`SessionHostTerminal`, Linux), whose terminal is the daemon's, refuses the preflight like a
+  terminal without cancellable reads. Commands still *queued* behind the running one are carried in
+  the manifest (`queued`) and enqueued again by the successor under their ids.
+
+### 11.7 Bounds, and host death
+
+- **How many:** at most `BEAGLE_PS_HOST_MAX` hosts per daemon (default 32). Past that, a connect
+  builds its runspace in the daemon, logs why, and says so in the reply
+  (`runspaceHost: "in-daemon"`, `runspaceHostReason`).
+- **How much memory:** each host starts with `DOTNET_GCHeapHardLimit` set from
+  `BEAGLE_PS_HOST_MEMORY_MB` (default 2048). A session that exceeds it fails with
+  `OutOfMemoryException` in its own process, and the daemon and the other sessions are untouched.
+  Measured footprints are in §11.10.
+- **Never hang.** Every call has a deadline: `ReadWait` plus 5 s for reads, 35 s for
+  `pty.resolve`, 30 s for `stop`. A host that misses one is treated as dead.
+  `exec` has no deadline (a command may run for days), but it ends when the pipe does.
+- **Host death** (the pipe closes and the process has exited, or a deadline passes):
+  - the running execution, if any, is settled with an error that names the host's end (its exit
+    code, or "stopped answering");
+  - queued commands fail the same way, and a System entry `runspace-lost` marks the cut in the
+    timeline;
+  - the client is told with `sm.runspaceLost {sessionId, reason}`. The tab draws it as an
+    interruption (`disconnected`) whose **Restart** starts a fresh host for the same manager (same
+    id, index key, timeline and cwd) through `sm.restartRunspace`. The next command does the same
+    on its own, so typing again also works.
+  - No state is deleted: the manager, its timeline and its PTY children stay.
+
+### 11.8 What stays in the daemon
+
+- `psremote://` sessions. The runspace is on the far machine, and `PsRemoteChannel` already
+  reconnects it across link drops. Across an upgrade they take the ledger path as before.
+- The per-client default manager (`ps.*` with no session id).
+- With `BEAGLE_PS_HOST=off`, everything, as before this section.
+- Read-Host and credential prompts. The daemon's runspace has no host UI today, and neither does a
+  host's. When one is added, it will be a host→daemon request on the same pipe.
+
+### 11.9 Linux, WSL and SSH
+
+The same code on every OS. A WSL or SSH host's daemon starts its runspace hosts on that machine,
+from `<data dir>/pshost/` in the instance's own data directory, so a redeploy's live upgrade
+(§5.1) moves them the same way. `setsid` puts each host in its own session (as for the PTY host),
+so a signal to the daemon's process group does not reach it.
+
+### 11.10 Measured
+
+Phase A, Linux (buildhost3, 8 cores, Debug), `tests/BeagleTerm.Tests/Perf/RunspaceHostProbe.cs`, each
+fact in a process of its own:
+
+| | |
+|---|---|
+| in-daemon `sm.connect`, first in the process / later (no spare) | 944 ms / 105-145 ms |
+| hosted `sm.connect`, a cold host each time (no pool yet) | 800-1090 ms |
+| hosted, first command after connect (`Get-Location`, `sm.exec` to `sm.complete`) | 180-260 ms |
+| installing the copy (118 MB, page cache warm) / finding it installed | 49 ms / 11 ms |
+| host completion warm-up, before the host is ready (part of the cold connect) | 146-401 ms |
+| idle host: RSS / anonymous | 151 MB / 40 MB |
+| host after `Get-ChildItem -Recurse` of `src/` (7760 rows): RSS / anonymous | 201 MB / 84 MB |
+
+So a cold host is inside the ~2 s budget on Linux, and costs about 0.8 s more than a warm in-daemon
+connect; the spare pool of phase B is what takes that back. The host warms completions before it says
+`welcome`, as the daemon warms a host before any session is given it: on the Windows CI box the warm-up
+took 4.2-5.6 s, and when it ran after `welcome`, on the session's runspace, a Tab in that window was
+answered "busy" (`Stop` cannot interrupt the module analysis it is doing). Windows numbers (where the in-daemon first
+host is ~6.5 s) come with phase B.

@@ -276,6 +276,64 @@ describe('Settings → Secrets on the collection editor', () => {
     expect(h.calls.some((c) => c.method === 'secret:put')).toBe(false);
   });
 
+  it('an edit saved without a new value says "Saved — value unchanged" where it can be seen', async () => {
+    h.vault = [{ name: 'RELEASES_REPO_TOKEN', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    type(field('Description'), 'release uploads');
+    await settle();
+    button('Save changes').click();
+    await settle();
+    expect(q('[data-testid="collection-saved"]')?.textContent).toBe('RELEASES_REPO_TOKEN: Saved — value unchanged');
+    expect(h.calls.find((c) => c.method === 'secret:update')?.payload).not.toHaveProperty('value');
+
+    // Replacing it says so instead.
+    button('Edit').click();
+    await settle();
+    expect(q('[data-testid="collection-saved"]')).toBeNull(); // the old result goes when a new edit opens
+    button('Replace value').click();
+    await settle();
+    type(field('New value'), 'ghp_rotated-1234567890');
+    await settle();
+    button('Save changes').click();
+    await settle();
+    expect(q('[data-testid="collection-saved"]')?.textContent).toBe('RELEASES_REPO_TOKEN: Saved — value replaced');
+  });
+
+  it('a paste in the edit panel while the value is hidden opens the field with the paste in it', async () => {
+    h.vault = [{ name: 'RELEASES_REPO_TOKEN', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    const replace = button('Replace value');
+    replace.focus();
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: (t: string) => (t === 'text/plain' ? 'ghp_pasted-0987654321\n' : '') } });
+    replace.dispatchEvent(paste);
+    await settle();
+    expect(paste.defaultPrevented).toBe(true);
+    expect(field('New value').value).toBe('ghp_pasted-0987654321');
+    expect(document.activeElement).toBe(field('New value'));
+    button('Save changes').click();
+    await settle();
+    expect(h.calls.find((c) => c.method === 'secret:put')?.payload).toMatchObject({ name: 'RELEASES_REPO_TOKEN', value: 'ghp_pasted-0987654321' });
+    expect(q('[data-testid="collection-saved"]')?.textContent).toBe('RELEASES_REPO_TOKEN: Saved — value replaced');
+  });
+
+  it('a paste into another field of the edit panel stays in that field', async () => {
+    h.vault = [{ name: 'RELEASES_REPO_TOKEN', aliases: [], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
+    await openSecrets();
+    button('Edit').click();
+    await settle();
+    const paste = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'for the description' } });
+    field('Description').dispatchEvent(paste);
+    await settle();
+    expect(paste.defaultPrevented).toBe(false);
+    expect(byText('label', /^New value/)).toBeUndefined();
+  });
+
   it('edits aliases as chips: Enter adds, × removes, typed text is kept on save, and they go out as a list', async () => {
     h.vault = [{ name: 'ANTHROPIC_API_KEY', aliases: ['OLD_NAME'], delivery: 'auto', scopes: ['local'], lastUsed: {}, redacted: true }];
     await openSecrets();

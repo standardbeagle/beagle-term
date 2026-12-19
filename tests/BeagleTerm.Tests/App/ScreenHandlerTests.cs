@@ -75,6 +75,19 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
+    public async Task Resume_ContinuesAStoppedProgram_AsTheUsersWindow()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("process.resume", """{"processId":"p1","resumed":true,"suspended":false}""");
+        var (type, payload) = await rig.SendAsync("screen:resume", """{"correlationId":"c1","processId":"p1"}""");
+        Assert.Equal("screen:resume:result", type);
+        Assert.False(payload.GetProperty("suspended").GetBoolean());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("process.resume", method);
+        Assert.Contains("\"window\":true", sent);
+    }
+
+    [Fact]
     public async Task ARefusal_ReachesThePhone_WithItsReason_AndTheHolderToName()
     {
         var rig = new Rig();
@@ -88,16 +101,18 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
-    public async Task Send_IsTypedWhenReady_AsADevice_AndSaysWhatBecameOfIt()
+    public async Task Send_IsTypedNow_AsADevice_NeverHeldUntilReady_AndSaysWhatBecameOfIt()
     {
+        // A terminal is never queued by BeagleTerm: a busy TUI (Claude Code mid-turn) queues a typed line itself.
         var rig = new Rig();
-        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":false,"mode":"typed","reason":"queued","queued":true,"status":"queued"}]}""");
+        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":true,"mode":"typed","status":"delivered","submitted":true}]}""");
         var (type, payload) = await rig.SendAsync("msg:send", """{"correlationId":"c1","processId":"p1","text":"run the tests"}""");
         Assert.Equal("msg:send:result", type);
-        Assert.Equal("queued", payload.GetProperty("status").GetString());
+        Assert.Equal("delivered", payload.GetProperty("status").GetString());
         var sent = Assert.Single(rig.Bridge.Requests, r => r.Method != "server.capabilities").Params;
         Assert.Contains("\"mode\":\"typed\"", sent);
-        Assert.Contains("\"whenReady\":true", sent);
+        Assert.Contains("\"interrupt\":true", sent);
+        Assert.DoesNotContain("whenReady", sent);
         Assert.Contains("\"device\":true", sent);
     }
 
@@ -130,6 +145,7 @@ public sealed class ScreenHandlerTests
 
     [Theory]
     [InlineData("screen:watch", """{"correlationId":"c1"}""")]
+    [InlineData("screen:resume", """{"correlationId":"c1"}""")]
     [InlineData("screen:input", """{"correlationId":"c1","processId":"p1"}""")]
     [InlineData("msg:send", """{"correlationId":"c1","processId":"p1","text":"   "}""")]
     public async Task AMalformedRequest_IsRefusedWithoutAskingTheDaemon(string type, string json)
@@ -139,6 +155,70 @@ public sealed class ScreenHandlerTests
         Assert.Equal(type + ":error", reply);
         Assert.Equal("bad-request", payload.GetProperty("code").GetString());
         Assert.Empty(rig.Bridge.Requests);
+    }
+
+    // -- "Type anyway", remembered (the web host's typeWhileHeld) -----------------------------------------------
+
+    private const string HeldData = """{"processId":"p1","reason":"held","holderClientId":"win-1"}""";
+
+    /// <summary>A daemon that holds the terminal for win-1: refuses until the request names it.</summary>
+    private static Func<string, JsonRpcResponse> HeldUnlessNamed(string okJson) => json =>
+        json.Contains("\"force\":\"win-1\"") ? ScriptBridge.Ok(okJson) : ScriptBridge.Error(-32602, "Held by another client", HeldData);
+
+    [Fact]
+    public async Task AGrantedSession_IsNotAskedAgain_TheHeldKeysAreResentNamingTheHolder()
+    {
+        var rig = new Rig();
+        rig.Bridge.When("process.input", HeldUnlessNamed("""{"written":true}"""));
+        var (type, payload) = await rig.SendAsync("screen:input",
+            """{"correlationId":"c1","processId":"p1","data":"DQ==","typeWhileHeld":true}""");
+        Assert.Equal("screen:input:result", type);
+        Assert.True(payload.GetProperty("typedWhileHeld").GetBoolean());
+        var inputs = rig.Bridge.Requests.Where(r => r.Method == "process.input").Select(r => r.Params).ToList();
+        Assert.Equal(2, inputs.Count);
+        Assert.DoesNotContain("force", inputs[0]);
+        Assert.Contains("\"force\":\"win-1\"", inputs[1]);
+        // Still a device's keys: the resend lifts only the holder, every other device rule is the daemon's again.
+        Assert.Contains("\"device\":true", inputs[1]);
+        Assert.DoesNotContain("typeWhileHeld", inputs[1]);
+    }
+
+    [Fact]
+    public async Task WithoutAGrant_AHeldTerminal_IsStillAsked()
+    {
+        var rig = new Rig();
+        rig.Bridge.When("process.input", HeldUnlessNamed("""{"written":true}"""));
+        var (type, payload) = await rig.SendAsync("screen:input", """{"correlationId":"c1","processId":"p1","data":"DQ=="}""");
+        Assert.Equal("screen:input:error", type);
+        Assert.Equal("held", payload.GetProperty("code").GetString());
+        Assert.Single(rig.Bridge.Requests, r => r.Method == "process.input");
+    }
+
+    [Fact]
+    public async Task AGrant_LiftsOnlyTheHolder_ASecretPromptIsStillRefused()
+    {
+        var rig = new Rig();
+        rig.Bridge.Refuse("process.input", -32602, "It asks for a secret", """{"processId":"p1","reason":"secret-prompt"}""");
+        var (type, payload) = await rig.SendAsync("screen:input",
+            """{"correlationId":"c1","processId":"p1","data":"DQ==","typeWhileHeld":true}""");
+        Assert.Equal("screen:input:error", type);
+        Assert.Equal("secret-prompt", payload.GetProperty("code").GetString());
+        Assert.Single(rig.Bridge.Requests, r => r.Method == "process.input");
+    }
+
+    [Fact]
+    public async Task AGrantedSession_SendsALine_IntoAHeldAgent_WithoutBeingAskedAgain()
+    {
+        var rig = new Rig();
+        rig.Bridge.When("msg.send", json => json.Contains("\"force\":\"win-1\"")
+            ? ScriptBridge.Ok("""{"messageId":"m2","results":[{"processId":"p1","status":"delivered","submitted":true}]}""")
+            : ScriptBridge.Ok("""{"messageId":"m1","results":[{"processId":"p1","status":"refused","reason":"held","holderClientId":"win-1"}]}"""));
+        var (type, payload) = await rig.SendAsync("msg:send",
+            """{"correlationId":"c1","processId":"p1","text":"go on","typeWhileHeld":true}""");
+        Assert.Equal("msg:send:result", type);
+        Assert.Equal("delivered", payload.GetProperty("status").GetString());
+        Assert.True(payload.GetProperty("typedWhileHeld").GetBoolean());
+        Assert.Equal(2, rig.Bridge.Requests.Count(r => r.Method == "msg.send"));
     }
 
     // -- Stubs ----------------------------------------------------------------
@@ -152,6 +232,16 @@ public sealed class ScreenHandlerTests
         public void On(string method, string resultJson)
             => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
 
+        private readonly ConcurrentDictionary<string, Func<string, JsonRpcResponse>> _dynamic = new();
+
+        /// <summary>Answers <paramref name="method"/> by what its params say (each request's serialized params).</summary>
+        public void When(string method, Func<string, JsonRpcResponse> answer) => _dynamic[method] = answer;
+
+        public static JsonRpcResponse Ok(string resultJson) => new(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
+
+        public static JsonRpcResponse Error(int code, string message, string dataJson) =>
+            new(1L, null, new JsonRpcError(code, message, JsonDocument.Parse(dataJson).RootElement.Clone()));
+
         public void Refuse(string method, int code, string message, string dataJson)
             => _answers[method] = new JsonRpcResponse(1L, null,
                 new JsonRpcError(code, message, JsonDocument.Parse(dataJson).RootElement.Clone()));
@@ -162,7 +252,9 @@ public sealed class ScreenHandlerTests
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
-            _log.Enqueue((method, JsonSerializer.Serialize(@params)));
+            var json = JsonSerializer.Serialize(@params);
+            _log.Enqueue((method, json));
+            if (_dynamic.TryGetValue(method, out var answer)) return Task.FromResult(answer(json));
             return Task.FromResult(_answers.TryGetValue(method, out var r)
                 ? r
                 : new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found")));
@@ -194,5 +286,39 @@ public sealed class ScreenHandlerTests
         public string[] Snapshot() => _messages.ToArray();
         public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task APromptAnswer_IsRelayedAsADevices_AndALostRaceSaysWhereItWasAnswered()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("sm.promptAnswer", """{"answered":true}""");
+        var (type, _) = await rig.SendAsync("prompt:answer",
+            """{"correlationId":"c1","promptId":"0123456789abcdef0123456789abcdef","values":{"name":"ada"}}""");
+        Assert.Equal("prompt:answer:result", type);
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method == "sm.promptAnswer").Params;
+        Assert.Contains("\"device\":true", sent);
+        Assert.Contains("\"values\":{\"name\":\"ada\"}", sent);
+        // A device never names a verified device itself: only /api/prompt/answer adds approvedBy, after an assertion.
+        Assert.DoesNotContain("approvedBy", sent);
+
+        var late = new Rig();
+        late.Bridge.Refuse("sm.promptAnswer", -32602, "Already answered on the desktop", """{"reason":"answered","on":"desktop"}""");
+        var (lateType, payload) = await late.SendAsync("prompt:answer",
+            """{"correlationId":"c2","promptId":"0123456789abcdef0123456789abcdef","choices":[0],"approvedBy":{"deviceId":"d_x","method":"webauthn"}}""");
+        Assert.Equal("prompt:answer:error", lateType);
+        Assert.Equal("answered", payload.GetProperty("code").GetString());
+        Assert.Equal("desktop", payload.GetProperty("on").GetString());
+        Assert.DoesNotContain("approvedBy", Assert.Single(late.Bridge.Requests, r => r.Method == "sm.promptAnswer").Params);
+    }
+
+    [Fact]
+    public async Task APromptAnswer_ThatIsNeitherValuesNorChoices_IsRefusedBeforeTheDaemon()
+    {
+        var rig = new Rig();
+        var (type, payload) = await rig.SendAsync("prompt:answer", """{"correlationId":"c1","promptId":"p1","values":{"n":3}}""");
+        Assert.Equal("prompt:answer:error", type);
+        Assert.Equal("invalid", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain(rig.Bridge.Requests, r => r.Method == "sm.promptAnswer");
     }
 }

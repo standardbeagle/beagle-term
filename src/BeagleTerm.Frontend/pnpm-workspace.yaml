@@ -1,2 +1,14 @@
 allowBuilds:
   esbuild: true
+
+# Security floors for transitive dependencies (Dependabot). Each one only raises a version that is
+# already in its parent's range, so it changes nothing once the parents themselves require the fix:
+# delete an entry when `pnpm why <name>` shows no resolution below its floor without it.
+overrides:
+  devalue@<5.9.3: ^5.9.3
+  nanoid@<3.3.18: ^3.3.18
+  picomatch@>=4.0.0 <4.0.4: ^4.0.4
+  postcss@<8.5.23: ^8.5.23
+  rollup@>=4.0.0 <4.59.0: ^4.59.0
+  source-map-js@<1.2.2: ^1.2.2
+  ws@>=8.0.0 <8.23.0: ^8.23.0

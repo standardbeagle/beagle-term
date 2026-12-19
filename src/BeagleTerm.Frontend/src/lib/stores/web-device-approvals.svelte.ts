@@ -1,7 +1,9 @@
 /**
- * "Allow this phone?" (docs/design/web-client/W3-contract.md §2.2): the new-device questions the local session
- * server holds while a device pairs through the web host. Only this window — a LOCAL window — can answer them;
- * the daemon refuses the same request from the web host's router.
+ * "Allow this phone?" (docs/design/web-client/W3-contract.md §2.2): the new-device questions a session server holds
+ * while a device pairs through its web host — this computer's, or another computer's this window is attached to (a
+ * server with no desktop window, reached over SSH: DESIGN.md, "Pairing from another computer"). Only this window — a
+ * LOCAL window on every host it is attached to — can answer them; the daemon refuses the same request from the web
+ * host's router. Each request names its host, and its answer goes back to that host.
  *
  * `webdevice:pending` reads what is open (on mount, and after a reconnect); `webdevice:changed` pushes every
  * change; `webdevice:answer {id, allow, fullTerminal?}` answers. "Not now" only hides the card here: the question stays open
@@ -19,6 +21,10 @@ export interface WebDeviceRequest {
   fingerprint: string;
   /** When the daemon stops waiting (ms since epoch), or null when it did not say. */
   deadline: number | null;
+  /** The host whose web host the device is pairing with; null or `local` for this computer. */
+  connectionKey: string | null;
+  /** That host as a person names it; null for this computer. */
+  hostLabel: string | null;
 }
 
 export function normalizeRequests(payload: unknown): WebDeviceRequest[] {
@@ -34,7 +40,9 @@ export function normalizeRequests(payload: unknown): WebDeviceRequest[] {
       id: r.id,
       label: typeof r.label === 'string' && r.label.trim() !== '' ? r.label : 'A device',
       fingerprint: typeof r.fingerprint === 'string' ? r.fingerprint : '',
-      deadline: Number.isFinite(at) ? at : null
+      deadline: Number.isFinite(at) ? at : null,
+      connectionKey: typeof r.connectionKey === 'string' && r.connectionKey !== '' ? r.connectionKey : null,
+      hostLabel: typeof r.hostLabel === 'string' && r.hostLabel.trim() !== '' ? r.hostLabel : null
     });
   }
   return out;
@@ -94,9 +102,11 @@ function createWebDeviceApprovals() {
      * Settings › Remote access turns either off again.
      */
     async answer(id: string, allow: boolean, fullTerminal = false, approve = false): Promise<boolean> {
+      const connectionKey = requests.find((r) => r.id === id)?.connectionKey ?? null;
       apply(requests.filter((r) => r.id !== id));
       const outcome = await tryRequest('webdevice:answer', {
         id,
+        connectionKey,
         allow,
         fullTerminal: allow && fullTerminal,
         approve: allow && approve

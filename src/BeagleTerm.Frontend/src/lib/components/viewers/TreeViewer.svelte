@@ -13,6 +13,8 @@
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose?: () => void;
+    /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
+    onSave?: () => void;
     /**
      * Gate for the WINDOW-level key listener, supplied by ViewerOverlay: hidden desktops stay
      * mounted, so an unscoped listener acts on every desktop's viewer at once.
@@ -20,7 +22,7 @@
     ownsKey?: (event: KeyboardEvent) => boolean;
   }
 
-  let { filePath, sessionId, cache, onCacheChange, onClose, ownsKey }: Props = $props();
+  let { filePath, sessionId, cache, onCacheChange, onClose, ownsKey, onSave }: Props = $props();
 
   function hasCachedContent() {
     return cache?.content ? cache.content.length > 0 : false;
@@ -235,6 +237,7 @@
       >
         Search
       </button>
+      {#if onSave}<button type="button" class="viewer-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
       <button
         type="button"
         class="viewer-btn close-btn"

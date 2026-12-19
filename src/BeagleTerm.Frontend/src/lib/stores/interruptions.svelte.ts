@@ -20,7 +20,7 @@ import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager } from '$lib/stores/host-recovery.svelte';
 import {
-  summarizeDaemonRestarted, summarizeDaemonStopped, summarizeInterrupted, summarizeReplaceRestart
+  summarizeReplaceRestart
 } from '$lib/utils/restart-messages';
 
 /**
@@ -57,6 +57,8 @@ export type InterruptionReason =
  */
 const DAEMON_NOTICE_REASONS: ReadonlySet<InterruptionReason> = new Set(['daemon-stopped']);
 
+export type LostWith = 'terminal-host';
+
 export interface Interruption {
   /** Stable id so a banner can be dismissed and a pane marker can be matched to it. */
   id: string;
@@ -82,10 +84,15 @@ export interface Interruption {
    */
   detail?: string;
   /**
+   * What these sessions were lost WITH, when it was not the daemon: the process that runs terminals (the PTY host on
+   * Windows). Same loss, same offers; only the sentence differs, because the daemon never restarted.
+   */
+  lostWith?: LostWith;
+  /**
    * The daemon this is about, when the reporter knows it — `SessionServer.InstanceId`, a fresh
    * GUID per daemon process. It is what makes a second notice for the SAME daemon recognisable
    * as a repeat rather than a second death, and it is the same id `sm:processes` /
-   * `copilot:sessions` carry as `daemonInstanceId` for the restart-vs-exit question.
+   * `acp:sessions` carry as `daemonInstanceId` for the restart-vs-exit question.
    */
   daemonInstanceId?: string;
   /**
@@ -180,6 +187,10 @@ const EXPECTED_REPLACEMENT_MS = 10 * 60_000;
  */
 export const QUIET_RETRY_DELAYS_MS: readonly number[] = [750, 2_500, 6_000];
 
+const LOST_WITH_TEXT: Record<LostWith, string> = {
+  'terminal-host': 'the background process that runs terminals stopped'
+};
+
 const REASON_TEXT: Record<InterruptionReason, string> = {
   'daemon-restarted': 'the session daemon restarted',
   'daemon-stopped': 'the session daemon was stopped',
@@ -207,15 +218,28 @@ export function describeInterruption(i: Interruption): string {
   // reattached" would report a session that is probably still running on the daemon as dead,
   // which is the same mistake as routing it to pty:exited.
   if (i.reason === 'unverified') {
+    if (isStillRunning(i.detail)) {
+      return `${n} ${noun} ${n === 1 ? 'is' : 'are'} still running. BeagleTerm hasn't reconnected to ${n === 1 ? 'it' : 'them'} yet, and keeps trying.`;
+    }
     return `${n} ${noun} may still be running, but ${REASON_TEXT[i.reason]}.`;
   }
+  if (i.lostWith) return `${n} ${noun} ended because ${LOST_WITH_TEXT[i.lostWith]}.`;
   return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
 
+/**
+ * The host said the program runs (`SessionServer.StillRunningMessage`, `LeftRunning.Reason`): a crash left it in its
+ * terminal host, which has not answered the new session server yet. Said in those words and nothing else. "Lost" or
+ * "unverified" is how somebody starts a second copy of a build that is still going.
+ */
+const isStillRunning = (detail?: string): boolean => detail?.startsWith('Still running.') === true;
+
 /** The marker written into an affected pane. */
-export function describeLostSession(reason: InterruptionReason, detail?: string): string {
+export function describeLostSession(reason: InterruptionReason, detail?: string, lostWith?: LostWith): string {
   const suffix = detail ? ` (${detail})` : '';
+  if (lostWith) return `session lost: ${LOST_WITH_TEXT[lostWith]}${suffix}`;
   if (reason === 'held-elsewhere') return `session held elsewhere: ${REASON_TEXT[reason]}${suffix}`;
+  if (reason === 'unverified' && isStillRunning(detail)) return detail!;
   if (reason === 'unverified') return `session unverified: ${REASON_TEXT[reason]}${suffix}`;
   return `session lost: ${REASON_TEXT[reason]}${suffix}`;
 }
@@ -233,6 +257,7 @@ export interface ReportInput {
   what?: string;
   holderClientId?: string;
   detail?: string;
+  lostWith?: LostWith;
   retry?: () => void | Promise<unknown>;
   retire?: (sessionId: string) => void;
   ownerProcessId?: string;
@@ -331,8 +356,6 @@ function createInterruptionStore() {
    */
   const hostRestarts = new Map<string, number>();
   const hostRestartDaemons = new Map<string, string>();
-  /** Hosts whose daemon was seen upgraded live, with the successor's id: the note is said once per upgrade. */
-  const hostUpgradeDaemons = new Map<string, string>();
   const HOST_RESTART_WINDOW_MS = 120_000;
   const hostOf = (i: { connectionKey?: string; sessionManagerId: string }) =>
     i.connectionKey ?? hostKeyOfSessionManager(i.sessionManagerId) ?? i.sessionManagerId;
@@ -515,6 +538,7 @@ function createInterruptionStore() {
         what: input.what,
         holderClientId: input.holderClientId,
         detail: input.detail,
+        lostWith: input.lostWith,
         retry: input.retry,
         retire: input.retire,
         ownerProcessId: input.ownerProcessId,
@@ -578,29 +602,18 @@ function createInterruptionStore() {
       if (entry.reason === 'daemon-restarted' && restartedAt !== undefined
         && Date.now() - restartedAt < HOST_RESTART_WINDOW_MS) return;
 
-      // The banner rides the app's existing notification surface rather than a parallel one, so
-      // it lands where the user already looks for things that went wrong. `warning`, not `error`:
-      // nothing failed, state was interrupted, and the scrollback is still there.
-      notificationStore.showToast(
-        'Sessions interrupted',
-        describeInterruption(entry),
-        'warning',
-        // Decide: the panes are dead and only the user can say whether that work should be
-        // restarted. A five-second toast for it was how an interruption went unnoticed until
-        // someone typed into a terminal that no longer existed.
-        // Coalesced across hosts: an upgrade interrupts every host at once, and that is one event
-        // to the user. Each host (and reason) stays its own named line, so a second host's losses
-        // are listed beside the first's rather than folded into a count.
-        { demand: 'Decide', groupKey: 'sessions:interrupted', summarize: summarizeInterrupted,
-          member: {
-            id: `${hostOf(input)}|${entry.reason}`,
-            label: input.connectionKey ? hostLabelOf(input.connectionKey) : (hostLabelOfSessionManager(input.sessionManagerId) ?? hostOf(input)),
-            detail: describeInterruption(entry),
-            // The pane that holds the casualties, when the reporter named it: "Go to" lands on
-            // the tombstones, where Restart and Dismiss are.
-            ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {})
-          } }
-      );
+      // Pane marker + Inbox, never a toast. The pane that held the work shows a tombstone with Restart and
+      // Dismiss, its dock card says so, and the Inbox lists it under "To review" and pulses until it is dealt
+      // with. A toast repeated that, and the drawer added a row each time it fired. The history keeps one entry
+      // per host and reason, counted, so "what happened while I was away" still has an answer. `warning`, not
+      // `error`: nothing failed, state was interrupted, and the scrollback is still there.
+      const host = hostOf(input);
+      notificationStore.record('Sessions interrupted', describeInterruption(entry), {
+        severity: 'warning',
+        scope: 'host',
+        dedupeKey: `sessions-interrupted:${host}|${entry.reason}`,
+        ...(entry.ownerProcessId ? { origin: { processId: entry.ownerProcessId } } : {})
+      });
     },
 
     /**
@@ -656,17 +669,13 @@ function createInterruptionStore() {
       // Stopped because the user replaced it: they already know.
       if (expectingReplacement(host)) return;
 
-      // Its own groupKey: collapsing it into the casualty toast would replace "somebody stopped
-      // this daemon" with "N sessions could not be reattached", which is the symptom, not the
-      // cause — and the cause is the only half the user can act on.
-      notificationStore.showToast(
-        'Session daemon stopped',
-        describeInterruption(entry),
-        'warning',
-        { demand: 'Decide', groupKey: 'sessions:daemon-stopped', summarize: summarizeDaemonStopped,
-          member: { id: host, label: input.what ?? hostLabelOfSessionManager(input.sessionManagerId) ?? host,
-            detail: describeInterruption(entry) } }
-      );
+      // The Inbox lists the stopped daemon under its host (inbox.svelte.ts daemonStops); the history keeps one
+      // entry per host. No toast: see report() above.
+      notificationStore.record('Session daemon stopped', describeInterruption(entry), {
+        severity: 'warning',
+        scope: 'host',
+        dedupeKey: `daemon-stopped:${host}`
+      });
     },
 
     /**
@@ -683,33 +692,11 @@ function createInterruptionStore() {
       hostRestarts.set(input.connectionKey, Date.now());
       if (expectingReplacement(input.connectionKey)) return;
       const host = input.what ?? input.connectionKey;
-      notificationStore.showToast(
+      // Each pane that held a session marks it, with Restart, and the Inbox lists them: no toast (see report()).
+      notificationStore.record(
         'Session daemon restarted',
         `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`,
-        'warning',
-        { demand: 'Decide', groupKey: 'sessions:daemon-restarted', summarize: summarizeDaemonRestarted,
-          member: { id: input.connectionKey, label: host } }
-      );
-    },
-
-    /**
-     * The daemon on one host was replaced by LIVE UPGRADE (the backend saw the new daemon name the old
-     * one among its predecessors — EventBridge, `connection:daemonUpgraded`). Not a restart: every
-     * terminal it carried still runs, and the reconnect reattaches each pane to it. A quiet, passing
-     * note, never the "Session daemon restarted" warning — that one tells the user their work is gone,
-     * and here it is not. What did not move (an agent chat, a runspace's running command) is still
-     * reported by its own pane's verdict. Once per host and daemon.
-     */
-    noticeDaemonUpgraded(input: { connectionKey: string; daemonInstanceId?: string; what?: string }) {
-      if (!input.connectionKey) return;
-      const seen = hostUpgradeDaemons.get(input.connectionKey);
-      if (seen !== undefined && seen === (input.daemonInstanceId ?? '')) return;
-      hostUpgradeDaemons.set(input.connectionKey, input.daemonInstanceId ?? '');
-      const host = input.what ?? input.connectionKey;
-      notificationStore.showToast(
-        'Session server upgraded',
-        `The session server on ${host} was upgraded. Your terminals kept running.`,
-        'info'
+        { severity: 'warning', scope: 'host', dedupeKey: `daemon-restarted:${input.connectionKey}` }
       );
     },
 
@@ -739,6 +726,30 @@ function createInterruptionStore() {
     /** The interruption that claimed this session, for a pane marker's actions. */
     entryFor(sessionId: string): Interruption | undefined {
       return interruptions.find((i) => i.sessionIds.includes(sessionId));
+    },
+
+    /**
+     * The daemon says another client holds this session now (`process:activity`'s `holderClientId`): a
+     * takeover has to name the CURRENT holder, so the standing `held-elsewhere` entry follows it.
+     */
+    setHolder(sessionId: string, holderClientId: string) {
+      if (lostSessions.get(sessionId) !== 'held-elsewhere') return;
+      interruptions = interruptions.map((i) => (i.reason === 'held-elsewhere' && i.sessionIds.includes(sessionId)
+        && i.holderClientId !== holderClientId ? { ...i, holderClientId } : i));
+    },
+
+    /** The sessions standing as `held-elsewhere`, with what a re-check needs of each. */
+    heldElsewhere(): Array<{ sessionId: string; sessionManagerId: string; holderClientId?: string }> {
+      const out: Array<{ sessionId: string; sessionManagerId: string; holderClientId?: string }> = [];
+      for (const i of interruptions) {
+        if (i.reason !== 'held-elsewhere') continue;
+        for (const sessionId of i.sessionIds) {
+          if (lostSessions.get(sessionId) === 'held-elsewhere') {
+            out.push({ sessionId, sessionManagerId: i.sessionManagerId, holderClientId: i.holderClientId });
+          }
+        }
+      }
+      return out;
     },
 
     /** Dismisses one banner. The pane markers stay: the panes are still dead. */
@@ -808,7 +819,6 @@ function createInterruptionStore() {
       interruptions = [];
       lostSessions = new Map();
       hostRestarts.clear();
-      hostUpgradeDaemons.clear();
       hostRestartDaemons.clear();
       expectedReplacements.clear();
     }
@@ -884,41 +894,7 @@ try {
   console.warn('[interruptions] could not subscribe to connection:daemonRestarted', err);
 }
 
-/**
- * `connection:daemonUpgraded` — the reconnected host answers from the successor of the daemon that
- * answered before (a live upgrade): a quiet note, not a restart (see noticeDaemonUpgraded).
- */
-try {
-  on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonUpgraded', (payload) => {
-    if (!payload?.connectionKey) return;
-    interruptions.noticeDaemonUpgraded({
-      connectionKey: payload.connectionKey,
-      daemonInstanceId: payload.daemonInstanceId,
-      what: hostLabelOf(payload.connectionKey)
-    });
-    flushSync();
-  });
-} catch (err) {
-  // eslint-disable-next-line no-console
-  console.warn('[interruptions] could not subscribe to connection:daemonUpgraded', err);
-}
-
-/**
- * `sm:server-busy` — the daemon refused a NOTIFICATION for lack of room and had no id to answer,
- * so it sent this instead of nothing (SessionServer.ReplyBusyAsync → SmHandler's map). The
- * payload names the dropped method. Toast it: a dropped notification is lost live state — a
- * keystroke, a permission answer — and silence is how a refused one used to die.
- */
-try {
-  on<{ method?: string }>('sm:server-busy', (payload) => {
-    notificationStore.showToast(
-      'Server busy',
-      `The daemon dropped a ${payload?.method ?? 'notification'} for lack of room — repeat what it carried (e.g. answer the prompt again).`,
-      'warning'
-    );
-    flushSync();
-  });
-} catch (err) {
-  // eslint-disable-next-line no-console
-  console.warn('[interruptions] could not subscribe to sm:server-busy', err);
-}
+// A live upgrade and a notification the daemon had no room for are the DAEMON's notices: it posts them to the host's
+// queue (HostNotices: `beagleterm.server.upgraded`, `beagleterm.server.busy.<method>`), and the window shows them from
+// the post feed like any other post. The window used to toast its own sighting of each, so a window that was away
+// heard of neither.

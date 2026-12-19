@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { computerNameOf, hostIdentity, knownComputers, MAX_KNOWN_COMPUTERS } from './host-identity.svelte';
+import { computerNameOf, hostIdentity, knownComputers, MAX_KNOWN_COMPUTERS, rememberedLabelOf } from './host-identity.svelte';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -13,13 +13,13 @@ function wired(stored: string | null) {
 
 describe('hostIdentity — the backend\'s computer names, remembered per key', () => {
   it('remembers the name a connect reported, and ignores blanks and non-strings', () => {
-    hostIdentity.learn('beagle@100.69.135.95:22', 'beagle-inspiron');
+    hostIdentity.learn('beagle@100.64.0.12:22', 'basehub');
     hostIdentity.learn('x@y:22', '   ');
     hostIdentity.learn('x@y:22', 42);
     hostIdentity.learn('', 'nameless');
-    expect(computerNameOf('beagle@100.69.135.95:22')).toBe('beagle-inspiron');
+    expect(computerNameOf('beagle@100.64.0.12:22')).toBe('basehub');
     expect(computerNameOf('x@y:22')).toBeUndefined();
-    expect(knownComputers()).toEqual([['beagle@100.69.135.95:22', 'beagle-inspiron']]);
+    expect(knownComputers()).toEqual([['beagle@100.64.0.12:22', 'basehub']]);
   });
 
   it('saves a new name, but not the same name seen again within a day', () => {
@@ -61,3 +61,33 @@ describe('hostIdentity — the backend\'s computer names, remembered per key', (
     expect(computerNameOf(`k${MAX_KNOWN_COMPUTERS}`)).toBe(`box${MAX_KNOWN_COMPUTERS}`);
   });
 });
+
+describe("hostIdentity — the backend's label, remembered per key", () => {
+  it('keeps a label beside the name, saves both, and loads both back', () => {
+    const saved = wired(null);
+    hostIdentity.learn('k', 'box', 1_000);
+    hostIdentity.learnLabel('k', 'alias', 2_000);
+    hostIdentity.learnLabel('local', 'local', 2_000);
+    expect(rememberedLabelOf('k')).toBe('alias');
+    expect(computerNameOf('k')).toBe('box');
+    expect(rememberedLabelOf('local')).toBeUndefined();
+    hostIdentity.reset();
+    hostIdentity.load(saved.at(-1)!);
+    expect([computerNameOf('k'), rememberedLabelOf('k')]).toEqual(['box', 'alias']);
+  });
+
+  it('a key known only by its label is not a computer', () => {
+    hostIdentity.learnLabel('dev@192.0.2.7:22', 'buildbox');
+    expect(knownComputers()).toEqual([]);
+  });
+
+  it('a label learned before the stored names land keeps the stored name', () => {
+    const saved: string[] = [];
+    let apply: (v: string | null) => void = () => {};
+    hostIdentity.init({ load: (a) => { apply = a; }, save: (v) => saved.push(v) });
+    hostIdentity.learnLabel('k', 'alias');
+    apply(JSON.stringify({ k: { name: 'box', at: 1 } }));
+    expect([computerNameOf('k'), rememberedLabelOf('k')]).toEqual(['box', 'alias']);
+  });
+});
+

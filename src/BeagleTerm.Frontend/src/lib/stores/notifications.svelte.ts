@@ -2,7 +2,7 @@ import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import type {
   FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand,
-  NotificationOrigin
+  NotificationOrigin, NotificationScope, NotificationPayload
 } from '$lib/types';
 import type { NotificationTarget } from '$lib/stores/notification-target';
 import {
@@ -24,6 +24,14 @@ export interface RaiseOptions {
   severity?: FrontendNotification['severity'];
   demand?: NotificationDemand;
   groupKey?: string;
+  /**
+   * One fact, one entry: raised again under the same key, the earlier entry is replaced in place and
+   * counted (`FrontendNotification.dedupeKey`). Use it for a condition that can be reported repeatedly
+   * ("the replace question on host X expired"), where every raise is the same thing to the user.
+   */
+  dedupeKey?: string;
+  /** What it is about, at the widest (`NotificationScope`). */
+  scope?: NotificationScope;
   /** What this is about, when the raiser knows — gives the toast and drawer entry a "Go to". */
   origin?: NotificationOrigin;
   /**
@@ -34,6 +42,8 @@ export interface RaiseOptions {
   member?: CoalesceMember;
   /** Says the burst in one sentence from its members. Defaults to the title plus their names. */
   summarize?: CoalesceSummary;
+  /** Typed content the toast renders an action for (`serverReady` → Open), as a backend notification carries. */
+  payload?: NotificationPayload;
 }
 
 const MAX_NOTIFICATIONS = 200;
@@ -81,15 +91,7 @@ class NotificationStore {
 
     this._unsubs.push(
       on<NotificationNewPayload>('notification:new', (payload) => {
-        const notification: FrontendNotification = {
-          ...payload,
-          read: false
-        };
-
-        // Prepend to list, cap at MAX_NOTIFICATIONS
-        this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
-
-        // Add toast
+        const notification = this.insert({ ...payload, read: false });
         this.addToast(notification);
         // A WebSocket handler is outside every Svelte event: without this the toast and the
         // drawer waited for the next unrelated event to paint (flush-sync rule).
@@ -138,6 +140,22 @@ class NotificationStore {
     return true;
   }
 
+  /**
+   * Puts an entry at the top of the list, capped at MAX_NOTIFICATIONS. An entry with a `dedupeKey`
+   * that is already listed REPLACES that entry and keeps its id — so its toast, its "Go to" and a
+   * click already on its way still name it — counting the repeat. Returns what was stored.
+   */
+  private insert(notification: FrontendNotification): FrontendNotification {
+    const key = notification.dedupeKey;
+    const prior = key ? this.notifications.find((n) => n.dedupeKey === key) : undefined;
+    const stored: FrontendNotification = prior
+      ? { ...notification, id: prior.id, read: false, repeatCount: (prior.repeatCount ?? 1) + 1 }
+      : notification;
+    const rest = prior ? this.notifications.filter((n) => n !== prior) : this.notifications;
+    this.notifications = [stored, ...rest].slice(0, MAX_NOTIFICATIONS);
+    return stored;
+  }
+
   private addToast(notification: FrontendNotification) {
     const demand = notification.demand ?? 'Outcome';
 
@@ -151,6 +169,21 @@ class NotificationStore {
     // `process-attention.ts`), which also says when it stops; a notification only says it once,
     // and lighting a tab from one is how terminal output that merely contained "y/n" turned a
     // working desktop orange. One that arrives anyway keeps a toast that never fades (armDismiss).
+
+    // The same fact again: its toast, if one is up, shows the latest wording and starts its timer
+    // over, rather than a second toast for the same thing.
+    if (notification.dedupeKey) {
+      const shown = this.toasts.find((t) => t.notification.dedupeKey === notification.dedupeKey);
+      if (shown) {
+        clearTimeout(shown.timeoutId);
+        this.toasts = this.toasts.map((t) =>
+          t.id === shown.id
+            ? { ...t, notification, timeoutId: this.armDismiss(notification, shown.id) }
+            : t
+        );
+        return;
+      }
+    }
 
     // Collapse into an open group rather than adding a second toast. The count is what makes a
     // burst readable: "3 ports forwarded" instead of three toasts racing each other.
@@ -279,8 +312,7 @@ class NotificationStore {
       timestamp: new Date().toISOString(),
       read: false
     };
-    this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
-    this.addToast(notification);
+    this.addToast(this.insert(notification));
   }
 
   /**
@@ -420,10 +452,12 @@ class NotificationStore {
       read: false,
       demand: opts.demand ?? 'Outcome',
       groupKey: opts.groupKey,
-      ...(opts.origin ? { origin: opts.origin } : {})
+      ...(opts.dedupeKey ? { dedupeKey: opts.dedupeKey } : {}),
+      ...(opts.scope ? { scope: opts.scope } : {}),
+      ...(opts.origin ? { origin: opts.origin } : {}),
+      ...(opts.payload ? { payload: opts.payload } : {})
     };
-    this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
-    return notification;
+    return this.insert(notification);
   }
 
   destroy() {

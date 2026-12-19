@@ -228,3 +228,50 @@ func TestNoticePostTool_FallsBackWhenTheProtocolIsMissingOrTheCallNamesAHost(t *
 		t.Fatalf("notice.post calls = %d, want 3", n)
 	}
 }
+
+func TestNoticePostTool_OptionPreviewsAreSentAndKeepItAPost(t *testing.T) {
+	// A preview is drawn inside its option's card in the window; the protocol round has no previews, so a
+	// question that carries one is posted as a notice even where the protocol would take it.
+	sock, calls := noticeDaemon(t)
+	f := newFakePQ(t, func(m string, p map[string]any) (any, map[string]any) {
+		return map[string]any{"id": "q_abcdefghijklmnop", "state": "open"}, nil
+	})
+	r := runMCPEnv(t, sock, f.env("tok"), call(1, "notice_post",
+		`{"title":"Where should questions show?","question":{"options":[{"id":"bar","label":"Top bar","preview":"<b>? 3</b>"},{"id":"inbox","label":"Inbox","previewMarkdown":"`+"`Inbox (3)`"+`"}],"recommended":"bar"}}`))
+	if text, isErr := toolText(t, r["1"]); isErr {
+		t.Fatalf("%q", text)
+	}
+	f.mu.Lock()
+	for _, req := range f.requests {
+		if req["method"] == "question.ask" {
+			f.mu.Unlock()
+			t.Fatal("a question with previews must not be asked as a protocol round")
+		}
+	}
+	f.mu.Unlock()
+	q, _ := paramsOf(calls(), "notice.post")["question"].(map[string]any)
+	opts, _ := q["options"].([]any)
+	if len(opts) != 2 {
+		t.Fatalf("question %v", q)
+	}
+	first, _ := opts[0].(map[string]any)
+	second, _ := opts[1].(map[string]any)
+	if first["preview"] != "<b>? 3</b>" || second["previewMarkdown"] != "`Inbox (3)`" || second["preview"] != nil {
+		t.Fatalf("options %v", opts)
+	}
+}
+
+func TestNoticePostTool_RefusesAnOversizedPreviewUnsent(t *testing.T) {
+	sock, calls := noticeDaemon(t)
+	big := strings.Repeat("x", noticeMaxPreview+1)
+	r := runMCP(t, sock, call(1, "notice_post",
+		`{"title":"Pick","question":{"options":[{"id":"a","label":"A","preview":"`+big+`"},{"id":"b","label":"B"}]}}`))
+	if text, isErr := toolText(t, r["1"]); !isErr || !strings.Contains(text, "preview") {
+		t.Fatalf("%q", text)
+	}
+	for _, c := range calls() {
+		if c["method"] == "notice.post" {
+			t.Fatal("an invalid question must not be sent")
+		}
+	}
+}

@@ -11,11 +11,13 @@ vi.mock('./desktop.svelte', () => ({
   desktopStore: {
     locateDaemonProcess: (id: string) => located.get(id),
     locateDaemonProcessPane: () => undefined,
-    desktops: []
+    desktops: [],
+    activeDesktopId: 'desk-1'
   }
 }));
 
 import { notices, parsePost, MAX_GONE_NOTICES } from './posts.svelte';
+import { noticeColumn } from './notice-column.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
@@ -50,12 +52,47 @@ describe('notices', () => {
 
   it("qualifies a host's key the way the Projects lens keys a project, and merges an origin across hosts", async () => {
     await listed('sm-local', null, [wire('a')]);
-    await listed('sm-haam', 'u@haam:22', [wire('b', { updatedAt: '2026-12-01T10:00:00Z' }), wire('c', { projectKey: 'folder:/w/notes', projectName: 'notes' })]);
+    await listed('sm-widgetco', 'u@widgetco:22', [wire('b', { updatedAt: '2026-12-01T10:00:00Z' }), wire('c', { projectKey: 'folder:/w/notes', projectName: 'notes' })]);
 
     expect(notices.forProject('origin:github.com/acme/app').map((n) => n.id)).toEqual(['b', 'a']);
-    expect(notices.forProject('folder:u@haam:22|/w/notes').map((n) => n.id)).toEqual(['c']);
+    expect(notices.forProject('folder:u@widgetco:22|/w/notes').map((n) => n.id)).toEqual(['c']);
     expect(notices.unreadCount('origin:github.com/acme/app')).toBe(2);
-    expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-haam' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:list', { sessionManagerId: 'sm-widgetco' });
+  });
+
+  describe('the default list is what is unread or still needs the user', () => {
+    const key = 'origin:github.com/acme/app';
+    const read = { readAt: '2026-12-01T09:30:00Z' };
+    const ids = (l: ReadonlyArray<{ id: string }>) => l.map((n) => n.id).sort();
+
+    it('drops a read notice to Earlier and deletes nothing; a read question or call to act stays until it is settled', async () => {
+      noticeColumn.reset();
+      await listed('sm', null, [
+        wire('unread'), wire('read', read),
+        wire('asked', { ...read, question: { options: [], recommended: [], multiple: false, freeText: true }, answerable: true }),
+        wire('answered', { ...read, question: { options: [], recommended: [], multiple: false, freeText: true }, answerable: false, state: 'answered' }),
+        wire('act', { ...read, kind: 'action' }),
+        wire('acted', { ...read, kind: 'action', resolved: { reason: 'pressed', at: '2026-12-01T09:40:00Z' } })
+      ]);
+      expect(ids(notices.listsFor(key).current)).toEqual(['act', 'asked', 'unread']);
+      expect(ids(notices.listsFor(key).earlier)).toEqual(['acted', 'answered', 'read']);
+      expect(notices.forProject(key)).toHaveLength(6);
+    });
+
+    it('keeps the one being read in place until its column closes or moves on', async () => {
+      noticeColumn.reset();
+      await listed('sm', null, [wire('a'), wire('b')]);
+      const a = notices.find('local', 'a')!;
+      noticeColumn.open('desk-1', a);
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+      await notices.markRead([a]);
+      expect(ids(notices.listsFor(key).current)).toEqual(['a', 'b']);
+      noticeColumn.open('desk-1', notices.find('local', 'b')!);
+      expect(ids(notices.listsFor(key).current)).toEqual(['b']);
+      noticeColumn.open('desk-1', notices.find('local', 'a')!);
+      noticeColumn.close('desk-1');
+      expect(ids(notices.listsFor(key).earlier)).toEqual(['a']);
+    });
   });
 
   it('applies changes and removals heard from a host, and ignores frames from a manager it never listed', async () => {
@@ -112,9 +149,9 @@ describe('notices', () => {
     expect(notices.listed('local')).toBe(false);
     await listed('sm1', null, [wire('a')]);
     expect(notices.listed('local')).toBe(true);
-    expect(notices.listed('u@haam:22')).toBe(false);
+    expect(notices.listed('u@widgetco:22')).toBe(false);
     expect(notices.find('local', 'a')?.title).toBe('title a');
-    expect(notices.find('u@haam:22', 'a')).toBeUndefined();
+    expect(notices.find('u@widgetco:22', 'a')).toBeUndefined();
   });
 
   it('remembers the last copy of a notice that left, and why: withdrawn, dismissed, or gone from a re-list', async () => {
@@ -212,7 +249,7 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
 
     mockTryRequest.mockResolvedValueOnce({ ok: true, value: { post: wire('q', { kind: 'action', question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x' } }) } });
     expect(await notices.answer(notices.find('local', 'q')!, { choices: ['pg'], text: '  ' })).toBeNull();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'] });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'], seen: expect.any(String) });
     expect(notices.find('local', 'q')!.state).toBe('answered');
     const closedHere = () => notices.closed.map((p) => p.id).filter((id) => id === 'q' || id === 'r').sort();
     expect(closedHere()).toEqual(['q']);

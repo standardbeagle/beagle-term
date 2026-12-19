@@ -36,7 +36,7 @@ describe('dockHoverRows', () => {
   it('shows what it is waiting on, as attention, when it needs input', () => {
     const rows = dockHoverRows(input({ state: 'needs-input', stateSince: NOW - 2 * 60_000, waitingOn: 'Do you want to proceed?', lastLine: 'Do you want to proceed?' }));
     const k = byKey(rows);
-    expect(k.state.value).toBe('Waiting for you since 2m');
+    expect(k.state.value).toBe('Needs you since 2m');
     expect(k.state.attention).toBe(true);
     expect(k.waiting).toMatchObject({ value: 'Do you want to proceed?', attention: true });
     // The same line is not repeated as the last line.
@@ -91,8 +91,8 @@ describe('helpers', () => {
   });
 
   it('leaves out a duration it does not know', () => {
-    expect(stateLine('ready', undefined, NOW)).toBe('Ready');
-    expect(stateLine('ready', NOW + 1000, NOW)).toBe('Ready');
+    expect(stateLine('ready', undefined, NOW)).toBe('Idle');
+    expect(stateLine('ready', NOW + 1000, NOW)).toBe('Idle');
   });
 
   it('names hosts by kind', () => {
@@ -100,8 +100,8 @@ describe('helpers', () => {
     expect(hostLine('workspace', 'buildhost3')).toBe('SSH · buildhost3');
     expect(hostLine('wsl', 'WSL')).toBe('WSL');
     // A computer name that already says it is WSL is not prefixed again.
-    expect(hostLine('wsl', 'beagle-ab (WSL Ubuntu-24.04)')).toBe('beagle-ab (WSL Ubuntu-24.04)');
-    expect(hostLine('wsl', 'beagle-ab (WSL)')).toBe('beagle-ab (WSL)');
+    expect(hostLine('wsl', 'basebox (WSL Ubuntu-24.04)')).toBe('basebox (WSL Ubuntu-24.04)');
+    expect(hostLine('wsl', 'basebox (WSL)')).toBe('basebox (WSL)');
   });
 
   it('finds the last line that is not blank', () => {

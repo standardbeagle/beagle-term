@@ -224,6 +224,19 @@ func TestDesktopDockUndockPin_SetPlacement(t *testing.T) {
 	}
 }
 
+func TestDesktopDock_Column_IsSentForTheDaemonToResolve(t *testing.T) {
+	f := &fakeDesktopDaemon{}
+	if _, err := runDesktop(t, f, "dock", "shell", "--column", "compact"); err != nil {
+		t.Fatal(err)
+	}
+	if m, p := f.last(t); m != "desktop.setPlacement" || p["placement"] != "drawer" || p["column"] != "compact" {
+		t.Fatalf("%s %v", m, p)
+	}
+	if _, err := runDesktop(t, f, "undock", "shell", "--column", "2"); err == nil {
+		t.Fatal("--column on undock should be refused")
+	}
+}
+
 func TestDesktopDock_AnotherHostsProcess_IsForwardedByItsId(t *testing.T) {
 	f := &fakeDesktopDaemon{}
 	if _, err := runDesktop(t, f, "dock", "winterm"); err != nil {

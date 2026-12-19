@@ -11,10 +11,19 @@ export function devTransport(): MobileTransport {
       await load();
       return { kind: 'ready' };
     }),
-    // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal).
-    scopes: async () => [...DEV_SCOPES]
+    // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal), plus what the
+    // page's `?scopes=` names, so a test can show the controls a granted scope offers (there is no gate here to ask).
+    scopes: async () => [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)]
   };
 }
 
 /** A paired device's default scopes (W3: observe and respond; Full terminal is off until the user turns it on). */
 export const DEV_SCOPES = ['observe', 'respond'] as const;
+
+/** The scopes a dev page's `?scopes=terminal,agents` grants on top of {@link DEV_SCOPES}: only ones a user can grant. */
+export function devGrantedScopes(search: string): string[] {
+  const named = new URLSearchParams(search).get('scopes')?.split(',') ?? [];
+  return [...new Set(named.map((s) => s.trim()).filter((s) => GRANTABLE.includes(s)))];
+}
+
+const GRANTABLE = ['terminal', 'agents', 'files', 'chats', 'approve'];

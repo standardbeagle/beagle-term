@@ -3,6 +3,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Text;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -137,6 +138,50 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Contains("CoreCLR", report.FailedDetail);
         await AssertOldFdInstallIntactAsync();
         AssertNoLeftovers();
+    }
+
+    /// <summary>
+    /// A host whose ICU .NET will not load (the report that started this: a stock Ubuntu 26.04 has none): the
+    /// server is checked again in the fallback mode, installs, and the install remembers it. The fake server
+    /// behaves as the runtime does, whatever this machine has: it aborts unless it is started in that mode.
+    /// </summary>
+    [SkippableFact]
+    public async Task AServerThatFindsNoUsableIcu_InstallsInTheFallbackMode()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(HasTimeout(sh), "no `timeout` on this host, so the run check is skipped by design");
+        WritePayload(Upload, ("BeagleTerm.SessionServer", NeedsFallbackServer));
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + Swap(useFd: false, removeUpload: true) +
+            "; echo \"HAS_ICU=$(_icu && echo yes || echo no)\"; " +
+            HostIcu.LaunchWordsScript("$HOME/.beagle-term") + "echo \"GENV=$_GENV\"");
+
+        var report = StagedDeploy.Parse(output);
+        Assert.True(report.Installed, output);
+        Assert.Contains(report.Warnings, w => w.Contains("no usable ICU"));
+        // The daemon start that follows asks the same question and gets the same answer.
+        Assert.Contains("GENV=" + GlobalizationFallback.LaunchWords, output);
+        // Only a host that HAS an ICU the server refused needs the note in the install.
+        Assert.Equal(output.Contains("HAS_ICU=yes"), File.Exists(Path.Combine(Install, HostIcu.UnusableMarkerFile)));
+        AssertNoLeftovers();
+        await Task.CompletedTask;
+    }
+
+    private const string NeedsFallbackServer =
+        "#!/bin/sh\nif [ \"$DOTNET_SYSTEM_GLOBALIZATION_INVARIANT\" != 1 ]; then " +
+        "echo \"Process terminated. Couldn't find a valid ICU package installed on the system.\" >&2; exit 134; fi\n" +
+        "echo beagle-session-server 1.0\n";
+
+    /// <summary>The probe, by where the loader looks: LD_LIBRARY_PATH holds a library it must find.</summary>
+    [SkippableFact]
+    public void TheIcuProbe_FindsALibraryOnTheLoadersPath()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a deploy's host is Linux");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Path.Combine(_home, "lib"));
+        File.WriteAllText(Path.Combine(_home, "lib", "libicuuc.so.78"), "");
+        var output = Run(sh, "LD_LIBRARY_PATH=\"/nowhere:$HOME/lib\"; " + HostIcu.DefineProbe + "_icu && echo FOUND");
+        Assert.Contains("FOUND", output);
     }
 
     [SkippableFact]
@@ -334,6 +379,45 @@ public sealed class StagedDeployShellTests : IDisposable
         GC.KeepAlive(socket);
     }
 
+    /// <summary>
+    /// The new daemon of a live upgrade opens <c>server.log</c> in the install as it starts, and keeps
+    /// writing to it. The previous install's log used to be moved across AFTER that, renaming the old file
+    /// over the one the new daemon held: the old text survived and everything the running daemon wrote
+    /// from then on went into a deleted file (buildhost2, Dec 9). The log now moves across at the swap, so the
+    /// new daemon appends to it and every line lands in the one file.
+    /// </summary>
+    [SkippableFact]
+    public async Task LiveSwap_TheUpgradedDaemonKeepsWritingToTheLogThatSurvives()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        // The "new daemon": holds the install's server.log open and writes to it before and after the swap ends.
+        var upgrade = FakeUpgradeCommand(
+            "( exec 3>>\"$HOME/.beagle-term/server.log\"; echo 'new daemon started' >&3; " +
+            "while [ ! -e \"$HOME/swap-done\" ]; do sleep 0.05; done; echo 'new daemon later' >&3; " +
+            "echo done > \"$HOME/writer-done\" ) </dev/null >/dev/null 2>&1 &\n" +
+            "echo BEAGLE_UPGRADE=OK pid=1 moved=2", endsDaemon: true);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + LiveSwap(useFd: false, upgrade) + "; : > \"$HOME/swap-done\"");
+
+        Assert.True(StagedDeploy.Parse(output).Upgraded, output);
+        var writerDone = Path.Combine(_home, "writer-done");
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (!File.Exists(writerDone) && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.True(File.Exists(writerDone), "the new daemon's writer never finished");
+        var log = await File.ReadAllTextAsync(Path.Combine(Install, "server.log"));
+        Assert.StartsWith("keep me", log);
+        Assert.Contains("new daemon started", log);
+        Assert.Contains("new daemon later", log);
+        Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        AssertNoLeftovers();
+        GC.KeepAlive(socket);
+        GC.KeepAlive(daemon);
+    }
+
     /// <summary>A daemon that cannot be upgraded live (an older build, a refusal) is stopped as before.</summary>
     [SkippableFact]
     public async Task LiveSwap_FallsBackToStoppingTheDaemon_WhenTheUpgradeIsRefused()
@@ -353,6 +437,42 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Contains("restarting the server instead", output);
         Assert.True(daemon.WaitForExit(TestTimeouts.Hang), "the daemon is stopped when it was not upgraded");
         Assert.False(File.Exists(Path.Combine(_home, "run", "s.pid")));
+        GC.KeepAlive(socket);
+    }
+
+    /// <summary>
+    /// Live only (an automatic upgrade, or an Upgrade now the user was told keeps everything running): a refused upgrade
+    /// is NOT a restart. The previous install goes back under the daemon, which keeps serving, and the report says
+    /// <c>upgrade</c> failed with rollback <c>kept</c> — the window then asks.
+    /// </summary>
+    [SkippableFact]
+    public async Task LiveOnlySwap_KeepsTheDaemonServing_AndPutsTheInstallBack_WhenTheUpgradeIsRefused()
+    {
+        var sh = RequireShell();
+        Skip.IfNot(OperatingSystem.IsLinux(), "a live upgrade is Linux-only");
+        await WriteOldFdInstallAsync();
+        WritePayload(Upload, ("BeagleTerm.SessionServer", FakeServer));
+        var daemon = FakeDaemon(out var socket);
+        var upgrade = FakeUpgradeCommand("echo 'BEAGLE_UPGRADE_FAILED=preflight a terminal cannot move'", endsDaemon: false);
+
+        var output = Run(sh, Prepare(useFd: false, "sc-hash") + "; " + "SOCK=\"$HOME/run/s.sock\"; " +
+            StagedDeploy.SwapScript(Layout, Token, useFd: false, InHome(Upload), upgrade, liveOnly: true));
+
+        var report = StagedDeploy.Parse(output);
+        Assert.False(report.Upgraded, output);
+        Assert.False(report.Installed, output);
+        Assert.True(report.LiveUpgradeRefused, output);
+        Assert.Equal("kept", report.Rollback);
+        Assert.DoesNotContain("restarting the server instead", output);
+        Assert.False(daemon.HasExited, "a refused live-only upgrade never stops the daemon");
+        Assert.True(File.Exists(Path.Combine(_home, "run", "s.pid")));
+        // The previous (FD) install is back in place, and the staged one is gone.
+        Assert.Equal("fd-hash", (await File.ReadAllTextAsync(Path.Combine(Install, ".version-fd"))).Trim());
+        Assert.False(File.Exists(Path.Combine(Install, ".version")));
+        // Its logs, moved across at the swap, came back with it.
+        Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
+        Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        Assert.Equal("the session server could not be upgraded live, so it was kept running", report.UserPhrase());
         GC.KeepAlive(socket);
     }
 

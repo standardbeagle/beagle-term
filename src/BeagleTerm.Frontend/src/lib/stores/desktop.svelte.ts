@@ -8,7 +8,9 @@
  * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
+import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
+import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -37,6 +39,9 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { browserPanelStore, panelLabel } from './browser-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
+import { noteDesktopEdit } from './desktop-edits';
+import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
+import { sendToDock, type DockChordTarget } from './dock-chord';
 import { processStore, type SpawnPlacement } from './process.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
@@ -51,11 +56,15 @@ import { processSuspension } from './process-suspension.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
+import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
 import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
-import { recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { exitResumeHint } from './exit-resume-hints.svelte';
+import { tileArgv } from '$lib/utils/desktop-pty-tile';
+import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
+import { placeJson, samePlace, type ProcessPlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
@@ -66,8 +75,9 @@ import { appendCappedOutputs } from './execution-output-cap';
 import { produce } from '$lib/utils/copy-on-write';
 import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
-import { leaves } from '$lib/utils/pane-layout';
+import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -84,6 +94,8 @@ export interface InlineSpawnRequest {
   respawnOf?: string;
   /** A restart of a terminal a stop or replace cut off (see the pty output's `continueOf`). */
   continueOf?: string;
+  /** A terminal opened beside another (see the pty output's `cwdOf`). */
+  cwdOf?: string;
 }
 
 /** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
@@ -258,8 +270,9 @@ function createDesktopStore() {
    * END of the desktop's process list — the daemon's SetPlacement moves its row there too, so a
    * reload agrees — and adds no pane: whoever undocked it says where it shows (a dock card's click
    * brings it to the front; tileProcess and a tmux split lay it out). A placement applied from the
-   * daemon never touches the list or the panes: a restore row saying "pane" is every ordinary
-   * process, and the rows and the stored tree already say where each one is.
+   * daemon never touches the list or the panes here: a restore row saying "pane" is every ordinary
+   * process, and the rows and the stored tree already say where each one is. One another client just
+   * made does move in the list (`remote.settlePlacements`).
    */
   function onPlacement(desktopId: string, processId: string, kind: 'drawer' | 'pane', origin: 'local' | 'applied') {
     if (kind === 'drawer') {
@@ -267,20 +280,46 @@ function createDesktopStore() {
       // The stored tree, not the drawn one: the dock already prunes this process from what is drawn.
       const d = desktops.find((x) => x.id === desktopId);
       const shown = leaves(d?.paneLayout?.root).filter((id) => d?.processes.some((p) => p.id === id));
-      if (d?.foregroundProcessId === processId && shown.length >= 2) {
-        const at = shown.indexOf(processId);
+      const at = shown.indexOf(processId);
+      // A process shown alone, outside the tree, has no neighbour there: the ordinary rule picks.
+      if (d?.foregroundProcessId === processId && shown.length >= 2 && at >= 0) {
         const next = shown[at > 0 ? at - 1 : 1];
         if (next && next !== processId) setForeground(desktopId, next);
       }
       panes.forgetProcess(desktopId, processId);
+      // Whatever docked it here: the header, the rail's menu, a column move asked for by a window call.
+      if (origin === 'local') keepFrontOffDock(desktopId);
       return;
     }
-    if (origin !== 'local') return;
+    if (origin === 'local') moveToEnd(desktopId, processId);
+  }
+
+  /** Where a process that left the dock goes in its desktop's list; the daemon's SetPlacement does the same. */
+  function moveToEnd(desktopId: string, processId: string) {
     updateDesktop(desktopId, (d) => {
       const moving = d.processes.find((p) => p.id === processId);
       if (!moving || d.processes[d.processes.length - 1] === moving) return d;
       return { ...d, processes: [...d.processes.filter((p) => p !== moving), moving] };
     });
+  }
+
+  /**
+   * A docked process is not what its desktop shows while anything undocked is there to show: hands the
+   * front to the process that would take it if the docked one left (successorForegroundProcessId).
+   * With everything docked the front stays, so the desktop keeps something to type into.
+   *
+   * For a placement another client made, desktop-sync.ts asks once ALL the rows of a change are
+   * applied: asked row by row, the front would hop along a desktop whose processes are all docked.
+   */
+  function keepFrontOffDock(desktopId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    const front = d?.foregroundProcessId;
+    if (!d || !front || !dockStore.isDocked(desktopId, front)) return;
+    const next = successorForegroundProcessId(d.processes, front, dockedOn(desktopId));
+    if (next === front) return;
+    setForeground(desktopId, next);
+    const shown = d.processes.find((p) => p.id === next);
+    if (shown?.sessionId) environmentStore.refresh(shown.sessionId);
   }
   const { splitWith, closeSplit, toggleSplit, splitPairFor, splitRatio, setSplitRatio } = panes;
 
@@ -294,13 +333,34 @@ function createDesktopStore() {
     if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
     const now = desktops.find((x) => x.id === desktopId);
     const fg = now?.foregroundProcessId;
+    // A docked front (everything else is on the dock) is not on screen to be beside.
+    if (fg && fg !== processId && dockStore.isDocked(desktopId, fg)) {
+      setForeground(desktopId, processId);
+      return;
+    }
     if (fg === processId) {
       // Alone in front: the process that would take the front from it comes in beside it.
-      const partner = successorForegroundProcessId(now!.processes, processId);
+      const partner = successorForegroundProcessId(now!.processes, processId, dockedOn(desktopId));
       if (partner && partner !== processId) splitWith(desktopId, partner);
       return;
     }
     if (!fg || !panes.addPane(desktopId, processId, fg, { dir: 'h' })) setForeground(desktopId, processId);
+  }
+
+  /**
+   * A pane dropped on another (process-drag.svelte.ts): to the target's desktop first when it came
+   * from another (`moveProcessToDesktop`, join-pane across windows), off the dock if it was there,
+   * then split the target (`split`, desktop-panes `movePane` — tmux join-pane) or swap with it (null,
+   * tmux swap-pane). The dropped pane takes the focus. True when the layout changed.
+   */
+  function dropProcessOnPane(fromDesktopId: string, processId: string, toDesktopId: string, targetId: string,
+    split: SplitOptions | null): boolean {
+    if (processId === targetId) return false;
+    if (fromDesktopId !== toDesktopId && !moveProcessToDesktop(processId, toDesktopId)) return false;
+    if (dockStore.isDocked(toDesktopId, processId)) dockStore.undock(toDesktopId, processId);
+    const ok = split ? panes.movePane(toDesktopId, processId, targetId, split) : panes.swap(toDesktopId, processId, targetId);
+    if (ok) setForeground(toDesktopId, processId);
+    return ok;
   }
 
   /** Focus one pane of the layout: it becomes the foreground; the layout stays as it is. */
@@ -309,6 +369,9 @@ function createDesktopStore() {
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
     setForeground(desktopId, processId);
   }
+
+  /** Whether a process is on `desktopId`'s dock, for the rules that pick who is in front (desktop-shared). */
+  const dockedOn = (desktopId: string) => (processId: string) => dockStore.isDocked(desktopId, processId);
 
   // --- Immutable update helpers ---
 
@@ -324,16 +387,20 @@ function createDesktopStore() {
   }
 
   /**
-   * Removes a process. Removing the FOREGROUND one hands the foreground to the fallback restore
-   * uses (fallbackForegroundProcessId — a PowerShell process first): a desktop left with
-   * processes but no foreground silently drops every command typed into it.
+   * Removes a process. Removing the FOREGROUND one hands the foreground on: to the pane that takes
+   * its space when it was a pane on screen (desktop-panes `heirOfProcess`), so the layout stays as
+   * it was less that pane; else to the fallback restore uses (fallbackForegroundProcessId — a
+   * PowerShell process first): a desktop left with processes but no foreground silently drops every
+   * command typed into it. Closing a focused page pane used to hand the front to a shell outside
+   * the layout, which hid the whole layout and showed that shell alone.
    */
   function removeProcess(desktopId: string, processId: string) {
     let fallback: string | null = null;
+    const heir = panes.heirOfProcess(desktopId, processId);
     updateDesktop(desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
-      fallback = fallbackForegroundProcessId(processes);
+      fallback = heir && processes.some((p) => p.id === heir) ? heir : fallbackForegroundProcessId(processes, dockedOn(desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     panes.forgetProcess(desktopId, processId);
@@ -342,6 +409,27 @@ function createDesktopStore() {
     sendLayoutCommand('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
+  }
+
+  /**
+   * An extra shell folded into the desktop's CLI (docs/features/cli.md, Decision 7): its row is now the CLI's machine
+   * shell on its owner's daemon (desktop:foldIntoCli), so here it stops being a tab — locally, nothing is sent and
+   * nothing stops — and its executions join the CLI's list, marked with its machine and as `order approximate`.
+   * Its session manager keeps running; the console store holds it from now on.
+   */
+  function foldShellIntoCli(desktopId: string, shellId: string, cliId: string, hostKey: string) {
+    const moved = processStates.get(shellId)?.executions ?? [];
+    updateProcessStateFn(cliId, (s) => {
+      const have = new Set(s.executions.map((e) => e.id));
+      for (const e of moved) if (!have.has(e.id)) s.executions.push({ ...e, hostKey, orderApproximate: true });
+    });
+    // Output still arriving for its running commands now lands in the CLI's list.
+    for (const e of moved) runtime.bind(e.id, cliId);
+    updateDesktop(desktopId, (d) => {
+      const processes = d.processes.filter((p) => p.id !== shellId);
+      return { ...d, processes, foregroundProcessId: d.foregroundProcessId === shellId ? cliId : d.foregroundProcessId };
+    });
+    panes.forgetProcess(desktopId, shellId);
   }
 
   /**
@@ -366,8 +454,9 @@ function createDesktopStore() {
       // use for, so the layout needs no column that is null for every other process.
       command: p.type === 'agent' ? p.agentKind ?? p.command : p.command,
       connectionProfileId: p.connectionProfileId,
-      sourceKind: p.source?.kind,
-      sourceUri: p.source?.uri,
+      // A viewer's source columns name the host its file is on (`viewerHost`).
+      sourceKind: p.type === 'viewer' ? p.viewerHost?.kind : p.source?.kind,
+      sourceUri: p.type === 'viewer' ? p.viewerHost?.uri : p.source?.uri,
       // A desktop-level PTY's row `cwd` is where its program started (restore reads it back as
       // `startCwd`); any other process's is its session's source directory.
       cwd: p.type === 'pty' ? (p.startCwd ?? p.source?.cwd) : p.source?.cwd,
@@ -377,9 +466,14 @@ function createDesktopStore() {
       // never erase what the backend already holds — LayoutService.AddProcess keeps the prior.
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
-      sessionKey: p.type === 'agent' ? p.agentChatId : p.sessionKey,
+      // A viewer's row names the terminal whose host the file is on, in the same column.
+      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
-      args: p.args
+      args: p.args,
+      // Where the name came from; omitted (an older process) leaves what the row holds.
+      nameSource: p.nameSource,
+      // Where it was last seen working; omitted leaves what the row holds.
+      ...(p.lastPlace ? { place: placeJson(p.lastPlace) } : {})
     };
   }
 
@@ -422,11 +516,28 @@ function createDesktopStore() {
   }
 
   /**
+   * Records where a process was last seen working (`process-places.svelte.ts` decides when), in the
+   * page and on its layout row, so it keeps its project while its host cannot be reached. Nothing
+   * is sent when the place is the one already recorded.
+   */
+  function rememberPlace(processId: string, place: ProcessPlace) {
+    const owner = membership.ownerOf(processId);
+    if (!owner?.process || samePlace(owner.process.lastPlace, place)) return;
+    const set = (p: DesktopProcess) => ({ ...p, lastPlace: place });
+    if (owner.detached) membership.updateDetached(owner.desktopId, processId, set);
+    else updateProcess(owner.desktopId, processId, set);
+    send('desktop:updateProcess', { processId, place: placeJson(place) });
+  }
+
+  /**
    * Adds a process to a desktop: optimistic local insert (snappy render, preserves
    * creation-time runtime fields like sessionManagerId/source) + a backend command
    * so the authoritative LayoutService persists the membership for restore.
    */
   function addProcess(desktopId: string, process: DesktopProcess) {
+    // A new process whose creator said nothing about its name was named for it (its program, its
+    // host, its kind): automatic. One already on a desktop keeps what it has.
+    if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
     updateDesktop(desktopId, (d) => ({
       ...d,
       processes: [...d.processes, process],
@@ -451,7 +562,7 @@ function createDesktopStore() {
     updateDesktop(owner.desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
-      fallback = fallbackForegroundProcessId(processes);
+      fallback = fallbackForegroundProcessId(processes, dockedOn(owner.desktopId));
       return { ...d, processes, foregroundProcessId: fallback };
     });
     updateDesktop(toDesktopId, (d) => ({
@@ -459,6 +570,14 @@ function createDesktopStore() {
     }));
     sendLayoutCommand('desktop:addProcess', { desktopId: toDesktopId, process: backendProcessPayload(process) });
     if (fallback) send('desktop:setForeground', { desktopId: owner.desktopId, processId: fallback });
+    // A docked process stays docked where it goes, as its row does: shown as a pane here, it was docked
+    // again by the next reload, and an undock after the move had nothing to undo and told no one.
+    if (dockStore.isDocked(owner.desktopId, processId)) dockStore.applyPlacement(toDesktopId, processId, 'drawer');
+    // The add records what arrives as the target's front. What was in front there stays, unless it is on
+    // the dock and this is not.
+    const front = desktops.find((d) => d.id === toDesktopId)?.foregroundProcessId;
+    if (front && front !== processId) send('desktop:setForeground', { desktopId: toDesktopId, processId: front });
+    keepFrontOffDock(toDesktopId);
     return true;
   }
 
@@ -750,10 +869,14 @@ function createDesktopStore() {
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     splitWith,
-    addPane: (desktopId, processId, targetId) => panes.addPane(desktopId, processId, targetId, { dir: 'h' }),
+    addPane: (desktopId, processId, targetId, opts) => panes.addPane(desktopId, processId, targetId, opts ?? { dir: 'h' }),
+    isPane: (desktopId, processId) => {
+      const d = desktops.find((x) => x.id === desktopId);
+      return !!d && hasPane(panes.layoutOf(d), processId);
+    },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId)
   });
@@ -763,6 +886,7 @@ function createDesktopStore() {
     ctx,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
     dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     createPtyExecution: (ownerProcessId, command, opts) => exec.createPtyExecutionForProcess(ownerProcessId, command, opts),
     foreground: (desktopId, processId) => proc.foregroundProcess(desktopId, processId),
     resume: (daemonProcessId, sessionManagerId) => { void processSuspension.resume(daemonProcessId, sessionManagerId); },
@@ -782,7 +906,8 @@ function createDesktopStore() {
     moveProcess: moveProcessToDesktop,
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
-    dock: (desktopId, processId) => dockStore.dock(desktopId, processId),
+    // A tile swapped in for a docked one stays docked; nobody asked to see the drawer.
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId, { reveal: false }),
     windowFocused: () => typeof document === 'undefined' || document.hasFocus(),
     lightDesktop: (desktopId, reason) => attentionStore.request(desktopId, `tmux-window:${desktopId}`, reason, {
       durable: false, kind: 'finished', desktopName: desktops.find((d) => d.id === desktopId)?.name
@@ -877,21 +1002,19 @@ function createDesktopStore() {
    * The backend resolves persisted owners even after a reload. Keep both lists unchanged until
    * it confirms the stops and the layout deletion; a timeout is not proof that work has ended.
    *
-   * `force` is the user-confirmed escape from that safety: an unreachable host or a legacy
-   * record whose daemon is gone fails every retry after the full connect deadline, so the caller
-   * asks the user and then tells the backend to forget the rows it could not verify. Returns
-   * whether the desktop was actually removed.
+   * `forget` is the user-confirmed escape from that safety, for exactly the records it names: an
+   * unreachable host fails every retry after the full connect deadline. Asking, and saying why a
+   * desktop was kept, are the caller's (`desktop-shutdowns.svelte.ts`).
    */
-  async function shutdownDesktop(id: string, force = false): Promise<boolean> {
+  async function shutdownDesktop(id: string, options: ShutdownOptions = {}): Promise<ShutdownResult> {
     const desktop = desktops.find((d) => d.id === id);
     const bindings = desktop
       ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
       : restore.shutdownBindings(id);
-    const outcome = await tryRequest('desktop:shutdown', force ? { id, bindings, force: true } : { id, bindings });
+    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options });
     if (!outcome.ok) {
-      notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error',
-        { origin: { desktopId: id } });
-      return false;
+      const said = (outcome.error.payload ?? {}) as { code?: string; failures?: ShutdownFailure[] };
+      return { ok: false, code: said.code ?? 'failed', message: outcome.error.message, failures: said.failures ?? [] };
     }
     widgetPanelStore.closeDesktop(id);
     browserPanelStore.closeDesktop(
@@ -915,7 +1038,8 @@ function createDesktopStore() {
     taskStore.forgetDesktop(id);
     membership.forgetDetached(id);
     core.forgetDesktop(id);
-    return true;
+    noteDesktopEdit({ kind: 'gone', id });
+    return { ok: true };
   }
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */
@@ -1292,7 +1416,7 @@ function createDesktopStore() {
       });
       const correlationId = processStore.spawnProcess(
         sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf,
-        inlineSpawnPlacement(executionId), request.continueOf);
+        inlineSpawnPlacement(executionId), request.continueOf, undefined, request.cwdOf);
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
@@ -1370,7 +1494,6 @@ function createDesktopStore() {
     const id = exec.createPtyExecutionForProcess(owner, block.command, {
       command: pty?.command,
       args: pty?.args ?? [],
-      host: pty?.host,
       sessionManagerId,
       cwd: pty?.cwd,
       respawnOf: note.startAgain.respawnId
@@ -1394,6 +1517,8 @@ function createDesktopStore() {
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
       ...inlineAttachFailure.subscribe(),
+      // "Held in another window" ends when the daemon says it does (held-elsewhere-watch.ts).
+      ...heldElsewhereWatch.subscribe(),
       // Ctrl+Z stopped a terminal program (Linux/WSL/SSH: the daemon's job-control parent). It holds
       // its terminal and does nothing, so it goes to the dock — promoted to a tile if it was a block
       // in a prompt's transcript — and the prompt is the user's again. Bringing it back is `fg`.
@@ -1443,12 +1568,15 @@ function createDesktopStore() {
       // stayed live for good: the block never ended, its restore record was never forgotten, and
       // the remount sent `process:attach` to a dead process. The store outlives the component,
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
-      on<{ processId?: string; exitCode?: number | null }>('process:exited', (payload) => {
+      on<{ processId?: string; outcome?: unknown } & ExitReport>('process:exited', (payload) => {
         if (!payload.processId) return;
+        const exitCode = reportedExitCode(payload);
+        // How it ended, as the daemon classified it: failing tests are a verdict, never the terminal's failure.
+        const outcome = parseRunOutcome(payload.outcome);
         // The turn ends by its work key: an inline block's and an adopted tile's by one line.
         turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
-          { exit: payload.exitCode ?? undefined, reason: 'pty-exit' });
-        if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
+          { exit: exitCode ?? undefined, reason: 'pty-exit', outcome });
+        if (settleExitedInlinePty(payload.processId, exitCode, outcome)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
       // forgets the layout record). See inline-pty-interruption.ts.
@@ -1465,6 +1593,21 @@ function createDesktopStore() {
           // attach is refused again, the refusal reports afresh, naming whoever holds it now.
           interruptions.dismissSession(sessionId);
           reattachProcess(sessionId);
+        }
+        flushSync();
+      }),
+      // Terminals a crash left that the new server could not reach at first, and holds now: what Retry now does, done for
+      // the user. Nobody is displaced (an attach without a takeover is refused when another window has it), and one
+      // already reported as lost is left to its own card.
+      on<{ processIds?: string[] }>('process:recovered', (payload) => {
+        for (const sessionId of payload?.processIds ?? []) {
+          const entry = interruptions.entryFor(sessionId);
+          if (entry && entry.reason !== 'unverified') continue;
+          if (entry?.retry) void entry.retry();
+          else if (findDaemonProcessOwner(sessionId)) {
+            interruptions.clearSession(sessionId);
+            reattachProcess(sessionId);
+          }
         }
         flushSync();
       }),
@@ -1502,13 +1645,13 @@ function createDesktopStore() {
    * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
    * restore made it attach to — and forgets the session's restore record. True when it found one.
    */
-  function settleExitedInlinePty(sessionId: string, exitCode: number | null): boolean {
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome): boolean {
     const held = openBlocksHolding(sessionId);
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
     if (blocks.length === 0 && !live) return false;
-    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
+    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode, 'pty-exit', outcome);
     forgetInlinePtySession(sessionId);
     // The tile is done only when nothing runs in it any more. A restart puts a new terminal in the
     // same tile, and the replaced process's exit can land after it: a server replace at startup
@@ -1555,9 +1698,56 @@ function createDesktopStore() {
       if (!p || p.type !== 'pty') continue;
       updateProcess(d.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
       if (d.foregroundProcessId !== p.id) continue;
-      const next = successorForegroundProcessId(d.processes, p.id);
+      let next = successorForegroundProcessId(d.processes, p.id, dockedOn(d.id));
+      // Everything else is docked: an ended terminal takes no typing, so the shell is in front, docked or not.
+      if (next === p.id) next = d.processes.find((x) => x.type === 'powershell' && x.state !== 'exited')?.id ?? next;
       if (next !== p.id) setForeground(d.id, next);
     }
+  }
+
+  /**
+   * How an exited terminal tile would resume its conversation, when it can say exactly which one:
+   * the resume line its program printed as it quit (exit-resume-hints), newest block first, else
+   * its own argv when that already names the conversation (`claude --resume <id>`). Never a guess —
+   * `claude --continue` takes the directory's newest conversation, which may be another tile's.
+   * Null for a tile that is not exited, or a loss to a daemon restart (the pane marker's Restart).
+   */
+  function endedTileResume(desktopId: string, processId: string): { argv: string[]; cwd?: string } | null {
+    const p = desktops.find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!p || p.type !== 'pty' || p.state !== 'exited') return null;
+    if (p.daemonProcessId && interruptions.reasonFor(p.daemonProcessId) === 'daemon-restarted') return null;
+    const cwd = p.startCwd || undefined;
+    const blocks = processStates.get(processId)?.executions ?? [];
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const hint = exitResumeHint(blocks[i].id);
+      if (hint) return { argv: [...hint], ...(cwd ? { cwd } : {}) };
+    }
+    const own = tileArgv(p);
+    const argv = own.command ? [own.command, ...own.args] : [];
+    return argv.length > 0 && claudeSessionIdIn(argv) ? { argv, ...(cwd ? { cwd } : {}) } : null;
+  }
+
+  /**
+   * Resume an exited tile in place: its conversation's command, in its directory, on its session
+   * manager's host, as a new block in the same tile, brought to the front. False when it has no
+   * resume (endedTileResume) or nowhere to run.
+   */
+  function resumeEndedTile(desktopId: string, processId: string): boolean {
+    const plan = endedTileResume(desktopId, processId);
+    const p = desktops.find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!plan || !p?.sessionManagerId) return false;
+    updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'running' }));
+    const executionId = exec.createDesktopPtyTerminal(
+      processId,
+      { command: plan.argv[0], args: plan.argv.slice(1) },
+      { sessionManagerId: p.sessionManagerId, ...(plan.cwd ? { cwd: plan.cwd } : {}) });
+    if (!executionId) {
+      updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'exited' }));
+      return false;
+    }
+    setForeground(desktopId, processId);
+    flushSync();
+    return true;
   }
 
   const inlinePtyInterruption = createInlinePtyInterruption({
@@ -1625,6 +1815,34 @@ function createDesktopStore() {
     flushSync();
     return changed;
   }
+
+  /**
+   * The daemon's word on who holds each terminal a `held-elsewhere` card stands for (held-elsewhere-watch.ts):
+   * held here, released, another holder, or over. A release reattaches the pane that shows it, exactly as
+   * `connection:holderReleased` does; a terminal this page does not show as a pane (a `/claude` chat's pipe,
+   * whose attach replays from the top and belongs to its panel) only loses its card.
+   */
+  const heldElsewhereWatch = createHeldElsewhereWatch({
+    standing: () => interruptions.heldElsewhere(),
+    clear: (sessionId) => {
+      interruptions.dismissSession(sessionId);
+      flushSync();
+    },
+    released: (sessionId) => {
+      interruptions.dismissSession(sessionId);
+      if (findDaemonProcessOwner(sessionId)) reattachProcess(sessionId);
+      flushSync();
+    },
+    retarget: (sessionId, holderClientId) => {
+      interruptions.setHolder(sessionId, holderClientId);
+      flushSync();
+    },
+    listActivity: (sessionManagerId) =>
+      tryRequest<{ processes?: HolderFact[] }>('process:listActivity', sessionManagerId ? { sessionManagerId } : {}),
+    on: (type, fn) => on<HolderFact>(type, fn),
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>)
+  });
 
   /** The sessions standing as `held-elsewhere` whose holder is one of `clientIds`. */
   function heldByOwnPreviousConnection(clientIds: string[]): string[] {
@@ -1842,7 +2060,9 @@ function createDesktopStore() {
         // six machines at once, and that is ONE event to the user however many it is to us.
         // Ungrouped it buried what they had actually done under six announcements; grouped by a
         // bare count it named only the last host.
-        if (alive.length > 0) {
+        // Not for a host being upgraded live with nothing cut off: that reconnect is the upgrade, and its badge's
+        // status is all it says (live-upgrade store).
+        if (alive.length > 0 && !liveUpgradeStore.statusOf(connectionKey)) {
           notificationStore.showToast(
             'Reconnected',
             `Reconnected to ${hostname} \u2014 ${alive.length} ${alive.length === 1 ? 'session' : 'sessions'} restored`,
@@ -1993,7 +2213,7 @@ function createDesktopStore() {
               updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'backgrounded' }));
               // Never an empty front: null left the input on "Connecting..." for good.
               const next = desktop.foregroundProcessId === p.id
-                ? successorForegroundProcessId(desktop.processes, p.id)
+                ? successorForegroundProcessId(desktop.processes, p.id, dockedOn(desktop.id))
                 : null;
               if (next && next !== p.id) setForeground(desktop.id, next);
             });
@@ -2075,7 +2295,8 @@ function createDesktopStore() {
       },
       dock: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
-        if (d) proc.dockProcess(d.id, panelId);
+        // A script's dock (beaglectl browser): the panel goes to the drawer, which stays as the user left it.
+        if (d) proc.dockProcess(d.id, panelId, { reveal: false });
       }
     }));
     unsubscribes.push(dockStore.onPlacement(onPlacement));
@@ -2135,6 +2356,7 @@ function createDesktopStore() {
   return {
     rerunCheck,
     findProcessBySessionManagerId,
+    rememberPlace,
     get desktops() { return desktops; },
     get activeDesktopId() { return activeDesktopId; },
     get activeDesktop() { return activeDesktop; },
@@ -2152,6 +2374,9 @@ function createDesktopStore() {
     renderableExecutionsForDesktop,
     splitWith,
     tileProcess,
+    foldShellIntoCli,
+    /** Connects a process's session again (restore's own connect, once at a time): what `?auto-session` uses for the console. */
+    rebindProcess: (processId: string) => restore.rebindProcess(processId),
     focusSplitPane,
     closeSplit,
     splitPairFor,
@@ -2203,6 +2428,7 @@ function createDesktopStore() {
     unpinPaneSplit: panes.unpinSplitAt,
     selectPaneLayout: panes.selectLayout,
     togglePaneZoom: panes.zoom,
+    dropProcessOnPane,
     paneNeighbor: panes.neighborOf,
     splitRatio,
     setSplitRatio,
@@ -2246,6 +2472,10 @@ function createDesktopStore() {
       rename(id: string, name: string) {
         flushSync(() => updateDesktop(id, (d) => (d.name === name ? d : { ...d, name })));
       },
+      /** The desktop's home machine as its daemon stored it (set by its first terminal, or by the user). */
+      setHomeHost(id: string, homeHostKey: string) {
+        updateDesktop(id, (d) => (d.homeHostKey === homeHostKey ? d : { ...d, homeHostKey }));
+      },
       /** Opens a daemon's desktop as a tab, without activating it. */
       open(id: string, records: unknown[]) {
         ctx.renderReattachedDesktop(id, records as any[], { activate: false });
@@ -2278,7 +2508,7 @@ function createDesktopStore() {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
               const processes = d.processes.filter((p) => p.id !== processId);
-              const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes) : d.foregroundProcessId;
+              const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
               return { ...d, processes, foregroundProcessId: fg };
             }
             if (d.id === to.id) {
@@ -2288,6 +2518,16 @@ function createDesktopStore() {
           });
         });
         return true;
+      },
+      /**
+       * After all the placements of a change are applied: what came off the dock is last in the list,
+       * as in the daemon's, and the front is not a docked process (keepFrontOffDock).
+       */
+      settlePlacements(desktopId: string, undocked: readonly string[]) {
+        flushSync(() => {
+          for (const id of undocked) moveToEnd(desktopId, id);
+          keepFrontOffDock(desktopId);
+        });
       },
       /** Brings a desktop (and one of its processes) forward. The caller decides whether it may. */
       focus(desktopId: string, processId?: string) {
@@ -2307,6 +2547,7 @@ function createDesktopStore() {
     setActiveDesktopByIndex: core.setActiveDesktopByIndex,
     reorderDesktops: core.reorderDesktops,
     renameDesktop: core.renameDesktop,
+    setHomeHost: core.setHomeHost,
     createPowerShellProcess: proc.createPowerShellProcess,
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,
@@ -2314,16 +2555,31 @@ function createDesktopStore() {
     foregroundProcess: proc.foregroundProcess,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
+    /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */
+    addViewerProcess: proc.addViewerProcess,
+    updateViewerProcess: proc.updateViewerProcess,
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
+    processHoldsRunningWork: proc.processHoldsRunningWork,
+    /** The daemon ids of the live terminals inside a process's transcript. */
+    liveInlineDaemonIds: proc.liveInlineDaemonIds,
     dismissProcess: proc.dismissProcess,
+    endedTileResume,
+    resumeEndedTile,
     closePtySession: proc.closePtySession,
     detachPtySession: proc.detachPtySession,
     reattachPtySession: proc.reattachPtySession,
     renamePtySession: proc.renamePtySession,
     dockPtySession: proc.dockPtySession,
     foregroundPtySession: proc.foregroundPtySession,
-    dockForegroundProcess: proc.dockForegroundProcess,
+    /** The dock chords (dock-chord.ts): docks the terminal in use, or says why nothing was docked. */
+    sendToDock: (at: DockChordTarget) => dockStore.onlyDocking(() => sendToDock({
+      activeDesktop: () => desktops.find((d) => d.id === activeDesktopId),
+      isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
+      ownerOfExecution: (executionId) => ctx.getExecutionProcess(executionId),
+      dockTerminal: ptyDock.dockTerminal,
+      dockProcess: proc.dockProcess
+    }, at)),
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
     execute: exec.execute,
@@ -2334,6 +2590,17 @@ function createDesktopStore() {
     /** `execute` on a captured target instead of whatever is active when it is called. */
     executeOn: exec.executeOn,
     createPtyExecutionOn: exec.createPtyExecutionOn,
+    /**
+     * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in
+     * `ownerProcessId`'s transcript, attached by its process id — the same block restore makes for a recorded
+     * terminal, so it records itself on the desktop and comes back after a reload. Idempotent on the id.
+     * Adopted first, as restore does: this page never spawned it, and an unknown process's resize goes to the
+     * default session manager instead of the chat's host.
+     */
+    attachInlineTerminal: (ownerProcessId: string, label: string, info: { attachSessionId: string; sessionManagerId?: string; cwd?: string }) => {
+      if (info.sessionManagerId) processStore.adoptProcess(info.attachSessionId, info.sessionManagerId, 'claude');
+      return exec.createPtyExecutionForProcess(ownerProcessId, label, { args: [], ...info });
+    },
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
     /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
@@ -2351,8 +2618,6 @@ function createDesktopStore() {
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,
     addSystemError: exec.addSystemError,
-    createAiExecution: exec.createAiExecution,
-    updateAiExecution: exec.updateAiExecution,
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,
     createXtermSnapshot: exec.createXtermSnapshot,
@@ -2385,6 +2650,23 @@ function createDesktopStore() {
     onInlineSpawnResent,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */
     getLiveInlinePtySession: ctx.getLiveInlinePtySession,
+    /**
+     * The daemon process ids of every terminal this window's blocks show, live or still attaching —
+     * "placed", for the dock's Unplaced rule. A tile put back into the main panel (mergeTile) is
+     * removed from the layout at once, and its block records its own attachment only when the
+     * attach lands; without these ids the terminal read as "shown nowhere" for that gap.
+     */
+    inlineTerminalIds(): string[] {
+      const ids = new Set<string>();
+      for (const state of processStates.values()) {
+        for (const e of state.executions) {
+          const live = runtime.liveSession(e.id);
+          if (live) ids.add(live);
+          for (const o of e.outputs) if (o.type === 'pty' && o.attachSessionId) ids.add(o.attachSessionId);
+        }
+      }
+      return [...ids];
+    },
     forgetAgentSession,
     takePendingAgentRestores: ctx.takePendingAgentRestores,
     takePendingOverlayRestores: (desktopId: string): PendingOverlayRestore[] => {
@@ -2411,6 +2693,18 @@ function createDesktopStore() {
      */
     dockTerminal: ptyDock.dockTerminal,
     moveTerminal: ptyDock.moveTerminal,
+    liftTerminal: ptyDock.liftTerminal,
+    /**
+     * Ends a terminal block's process and takes the block out of its transcript — removeExecutions,
+     * the one way a block leaves, which ends a running inline terminal with it.
+     */
+    closeTerminalBlock: (executionId: string) => {
+      const owner = ctx.getExecutionProcess(executionId);
+      if (!owner) return false;
+      exec.removeExecutions(owner, (e) => e.id !== executionId);
+      flushSync();
+      return true;
+    },
     mergeTerminal: ptyDock.mergeTile,
     canMergeTerminal: ptyDock.canMerge,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */

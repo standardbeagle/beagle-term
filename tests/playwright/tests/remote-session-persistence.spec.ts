@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import {
   closeAllSessions, waitForSession, runCommand, textarea,
   checkWslFixture, checkWslSessionServer, getDefaultWslDistro,
+  foregroundHostLabel,
 } from '../fixtures';
 
 /**
@@ -45,7 +46,8 @@ test.describe('Remote session persistence across restart', () => {
       // Open a WSL workspace connection (remote daemon runs inside WSL).
       await waitForSession(page, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
 
-      const connLabel = page.locator('.status-bar .connection-label');
+      // The foreground's machine, as its pane header names it (the status bar no longer does, b27f1beb).
+      const connLabel = foregroundHostLabel(page);
 
       // Confirm we are actually on the remote host before reloading.
       await expect(connLabel).toContainText(distro!, { timeout: 10_000 });

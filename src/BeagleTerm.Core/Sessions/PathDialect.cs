@@ -169,8 +169,8 @@ public sealed class PathDialect
         var normalized = TrimTrailingSeparators(path!, Separator, AltSeparator);
         if (normalized.Equals(Home, Comparison)) return "~";
 
-        // Case-correct prefix test, and only on a segment boundary: /home/andy2 must not
-        // collapse against /home/andy.
+        // Case-correct prefix test, and only on a segment boundary: /home/jdoe2 must not
+        // collapse against /home/jdoe.
         if (normalized.Length > Home.Length
             && normalized.StartsWith(Home, Comparison)
             && IsSeparator(normalized[Home.Length]))

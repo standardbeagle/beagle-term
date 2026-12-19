@@ -8,6 +8,7 @@
  * queues, a host with no tman has no holds, an older daemon sends no `hosts`.
  */
 import type { ActivityState } from '$lib/utils/activity-state';
+import type { HostAlert, HostVolume } from '$lib/types/host-resources';
 
 export type FleetKind = 'agent' | 'subagent' | 'build' | 'test' | 'review' | 'lint' | 'e2e' | 'other';
 export const FLEET_KINDS: readonly FleetKind[] = ['agent', 'subagent', 'build', 'test', 'review', 'lint', 'e2e', 'other'];
@@ -87,6 +88,15 @@ export interface FleetMachine {
   queues?: FleetQueue[];
   leases?: FleetMachineLease[];
   worktrees?: FleetWorktree[];
+  /** The inventory's ssh destination for it, when it names one: what the rail connects to. */
+  ssh?: string | null;
+  /**
+   * The filesystem holding its home (where builds and worktrees live) with the daemon's level for it (FleetDisk.cs);
+   * absent when the daemon could not read it — unknown, which is neither fine nor an alarm.
+   */
+  volumes?: HostVolume[] | null;
+  /** The daemon's verdict on it: a `disk` alert when that volume is under the floor; absent when none. */
+  alerts?: HostAlert[] | null;
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */
@@ -220,16 +230,56 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
+  origin?: FleetOrigin;
 }
 
-/** A run using well over what it booked (the daemon's `FleetOveruse`). */
+/** Where a run or hold came from: the terminal that started it and how that was found. */
+export interface FleetOrigin {
+  /** label | ancestry | ssh-socket | unknown */
+  method: string;
+  host?: string;
+  processId?: string;
+  /** Its tmux-style pane address (`%6`). */
+  pane?: string;
+  /** The agent running in it (claude, codex, …). */
+  agent?: string;
+  project?: string;
+  /** The terminal's name. */
+  name?: string;
+  /** How the window reaches its host: `<hostKey>/<processId>` is a message address. */
+  hostKey?: string;
+}
+
+/** A run using well over what it booked (the daemon's `FleetOveruse`): one incident. */
 export interface FleetOveruse {
   since: FleetTime;
   booked: number;
   measured: number;
-  /** started | told (its agent was messaged) | asked (the user) | left | cancelling */
+  /**
+   * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
+   * `escalated` says why) | left | raised (its booking was raised) | watching (nobody to tell, not severe: left
+   * running) | cancelling
+   */
   stage: string;
   owner?: string;
+  /** The incident id the agent's reply names. */
+  incident?: string;
+  /** What it is over on: `cores`, `memory`. */
+  reasons?: string[];
+  bookedMemMb?: number;
+  memMb?: number;
+  /** Starving the machine or risking an OOM: the user is asked without waiting for the agent. */
+  severe?: boolean;
+  /** The agent's answer: killed | finishing | fixed-future | restarting | needs-user. */
+  reply?: string;
+  replyNote?: string;
+  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | starving | oom-risk. */
+  escalated?: string;
+  /** The told agent's message address on another host (`<hostKey>/<processId>`). */
+  ownerAddress?: string;
+  /** BeagleTerm handled it without asking (nobody to tell, not severe): `raised` its booking, or `watching` it. */
+  auto?: boolean;
 }
 
 /** The owner of the over-use questions no terminal carries; the Fleet panel shows them. */
@@ -291,6 +341,8 @@ export interface FleetRunDay {
   runs: number;
   kinds: Record<string, number>;
   failures: number;
+  /** Runs that ended while still queued (moved, withdrawn, caller gone): not in `runs` nor `failures`. Absent from an older daemon. */
+  cancelled?: number;
   cpuHours: number;
   wallHours: number;
   bookedCoreHours: number;
@@ -301,6 +353,27 @@ export interface FleetRunDay {
   capacityCores?: number;
   usedCores?: number;
   utilisation?: number;
+  /**
+   * Outcomes, classified by the daemon (FleetRunOutcome.cs) — absent from an older daemon. `verdicts` are failing
+   * tests, lint or builds: the work's result, a success for the fleet. `fleetFaults` = `infraFailures` (by
+   * `infraCauses`) + `cancelledBySystem`: the fleet's own failures. `unclassifiedFailures` are from hours recorded
+   * before outcomes, which cannot be split; `failures` is the two together.
+   */
+  passed?: number;
+  verdicts?: number;
+  infraFailures?: number;
+  infraCauses?: Record<string, number>;
+  cancelledByOwner?: number;
+  cancelledBySystem?: number;
+  relocated?: number;
+  unknown?: number;
+  fleetFaults?: number;
+  infraFailureRate?: number;
+  unclassifiedRuns?: number;
+  unclassifiedFailures?: number;
+  /** Booked core-hours over cpu-hours, and booked over peak memory: how far bookings overstate use (1 = exact). */
+  bookedOverUsedCores?: number;
+  bookedOverPeakMem?: number;
 }
 
 export interface FleetRunHostStats {

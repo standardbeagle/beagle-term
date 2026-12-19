@@ -6,6 +6,7 @@ using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -48,12 +49,15 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// Finished once the managers of a handover are rebuilt (<see cref="RebuildManagersAsync"/>); already
-    /// finished for a daemon that adopted nothing. <c>sm.*</c> waits for it (<see cref="WaitForHandoverRebuildAsync"/>).
+    /// finished for a daemon that adopted nothing. <c>sm.*</c>, and any request naming a handed manager, waits for it
+    /// (<see cref="WaitForHandoverRebuildAsync"/>).
     /// </summary>
     private volatile Task _handoverRebuild = Task.CompletedTask;
 
     /// <summary>How long an <c>sm.*</c> request waits for the rebuild: the donor-exit wait (30s) plus building the runspaces.</summary>
-    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromSeconds(60);
+    // Giving up here builds a second manager beside the one being rebuilt, and the window retires the first with its
+    // terminals. So it is long: the client hears $/progress meanwhile, and a busy machine took over a minute.
+    internal static readonly TimeSpan HandoverRebuildWait = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Holds an <c>sm.*</c> request until the managers a handover carried are rebuilt. The GUI's reconnect lands
@@ -62,13 +66,40 @@ public sealed partial class SessionServer
     /// retired the old one and tombstoned its terminals), and an <c>sm.reconcile</c> / <c>sm.listProcesses</c>
     /// for the handed id answered "unknown manager" — which a client must read as a restart.
     /// </summary>
-    private async Task WaitForHandoverRebuildAsync(string method)
+    private async Task WaitForHandoverRebuildAsync(JsonRpcRequest request)
     {
         var rebuild = _handoverRebuild;
-        if (rebuild.IsCompleted || !method.StartsWith("sm.", StringComparison.Ordinal)) return;
+        if (rebuild.IsCompleted || !HeldForHandoverRebuild(request, _handedManagerIds)) return;
+        var method = request.Method;
         try { await rebuild.WaitAsync(HandoverRebuildWait).ConfigureAwait(false); }
         catch (TimeoutException) { ServerLog.Log($"live-upgrade: {method} stopped waiting for the session-manager rebuild"); }
         catch (Exception) { /* the rebuild logs its own failures */ }
+    }
+
+    /// <summary>Test seam: as if a handover carrying <paramref name="managerIds"/> were still being rebuilt until <paramref name="rebuild"/> ends.</summary>
+    internal void HoldForHandoverRebuildForTests(Task rebuild, params string[] managerIds)
+    {
+        _handedManagerIds = new HashSet<string>(managerIds, StringComparer.Ordinal);
+        _handoverRebuild = rebuild;
+    }
+
+    /// <summary>The ids of the session managers a handover carried, which the rebuild brings back under the same ids.</summary>
+    private volatile IReadOnlySet<string> _handedManagerIds = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether a request waits for the rebuild: every <c>sm.*</c>, and any other request that names a handed
+    /// manager. Those are <c>process.spawn</c>, a pane spawn and <c>process.list</c>, which look the manager up
+    /// and would answer "Session manager not found" for an id that is only being rebuilt. A client reads that
+    /// answer as a restart. <c>beaglectl op start</c> sends <c>process.spawn</c> with no <c>sm.*</c> before it,
+    /// and so does a window that spawns before its reconnect's <c>sm.connect</c>. Requests keyed by process id
+    /// (<c>process.attach</c> and the rest) are not held: the handed terminals are registered at adoption, and a
+    /// window reattaches them at once, ahead of the rebuild, on purpose.
+    /// </summary>
+    internal static bool HeldForHandoverRebuild(JsonRpcRequest request, IReadOnlySet<string> handedManagerIds)
+    {
+        if (request.Method.StartsWith("sm.", StringComparison.Ordinal)) return true;
+        if (handedManagerIds.Count == 0) return false;
+        return request.GetStringParam("sessionManagerId") is { } smId && handedManagerIds.Contains(smId);
     }
 
     /// <summary>The arguments the daemon was started with (its mode), so an upgrade starts its successor the same way.</summary>
@@ -129,13 +160,69 @@ public sealed partial class SessionServer
         }
         command ??= DefaultSuccessorCommand();
 
-        var outcome = await UpgradeAsync(path => StartAdopterProcess(command, path), CancellationToken.None);
+        var start = StartAdopterForTests ?? StartAdopterProcess;
+        // What this upgrade will cut off, read before the handover (the successor sees only what moved). Posted after a
+        // handover only when something was cut: an upgrade that impacts nothing says nothing (LiveUpgradePolicy).
+        var cut = UpgradeCutLinesNow();
+        var outcome = await UpgradeAsync(path => start(command, path), CancellationToken.None);
+        if (outcome.Upgraded && cut.Count > 0) _hostNotices?.UpgradedWithCuts(cut);
 
-        if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), ct);
-        if (outcome.Upgraded)
+        try
         {
-            // After the reply: ending the run loop disposes this daemon, whose terminals are no longer its own.
-            _onShutdownRequested?.Invoke("live upgrade");
+            // Not on the request's token: the answer is what the requester (a deploy, an installer) decides by, and
+            // a requester that has gone makes the write return at once (the client is faulted), never throw.
+            if (!request.IsNotification) await client.ReplyAsync(request, outcome.Wire(InstanceId), CancellationToken.None);
+        }
+        finally
+        {
+            // After the reply, and whether or not it could be written: a daemon that handed its terminals on owns
+            // nothing any more, and one that stays is a second daemon still parent of every shell, holding every
+            // master and its fleet holds. Ending the run loop disposes this daemon, whose terminals are no longer its own.
+            if (outcome.Upgraded) EndAfterHandover();
+        }
+    }
+
+    /// <summary>
+    /// The lines a host notice names for what a live upgrade, starting now, cuts off: empty when it impacts nothing
+    /// (the daemon's own live preview, <see cref="Shutdown.ShutdownPreview.NoImpact"/>). Never throws: a preview that
+    /// cannot be read posts nothing rather than failing the upgrade.
+    /// </summary>
+    internal IReadOnlyList<string> UpgradeCutLinesNow() => UpgradeCutLines(_shutdown);
+
+    /// <inheritdoc cref="UpgradeCutLinesNow"/>
+    internal static IReadOnlyList<string> UpgradeCutLines(Shutdown.ShutdownPlanner? planner)
+    {
+        try
+        {
+            if (planner is null) return [];
+            var p = planner.Preview(liveUpgrade: true);
+            if (p.NoImpact) return [];
+            return new BeagleTerm.Utilities.UpgradeImpact(p.Live, p.LiveUnavailable, p.Moving, p.Total, p.Working, p.NeedsInput,
+                p.Commands, p.Chats, p.Shells, p.Cuts, StampedNoImpact: false).Phrases(past: true);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"live-upgrade: what the upgrade cuts off could not be read: {ex.GetType().Name}");
+            return [];
+        }
+    }
+
+    /// <summary>Test seam: starts the successor instead of a real process (returns its pid, 0 for none).</summary>
+    internal Func<string[], string, int>? StartAdopterForTests { get; set; }
+
+    /// <summary>
+    /// How long a daemon that handed over gives its own teardown before it exits regardless (<c>Program</c>): it holds
+    /// nothing a successor needs, and every master it still has open is held by the successor too, so exiting can
+    /// hang nothing up.
+    /// </summary>
+    public static readonly TimeSpan HandedOverDisposeBound = TimeSpan.FromSeconds(15);
+
+    private void EndAfterHandover()
+    {
+        if (_onShutdownRequested is { } stop)
+        {
+            ServerLog.Log("live-upgrade: handed over; this session server stops now");
+            stop("live upgrade");
         }
     }
 
@@ -177,6 +264,8 @@ public sealed partial class SessionServer
             psi.FileName = argv[0];
             foreach (var a in argv.Skip(1)) psi.ArgumentList.Add(a);
         }
+        // This server started again: on a host without ICU it needs the same fallback to start at all.
+        GlobalizationFallback.ApplyTo(psi.Environment);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
         return process.Id;
     }
@@ -189,6 +278,10 @@ public sealed partial class SessionServer
     /// </summary>
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
+        // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
+        await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        await RetryLeftAsync(ct).ConfigureAwait(false);
+        if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
         try
         {
@@ -203,7 +296,8 @@ public sealed partial class SessionServer
     /// <summary>
     /// Whether a replace of this daemon can be a live upgrade now, and which terminals would move
     /// (<see cref="Shutdown.LiveUpgradeReadiness"/>): the handover preflight over the terminals it would hand over.
-    /// What it does not list keeps the full stop: pipes processes, a command's terminal, agent chats, runspaces.
+    /// A pipes process (<c>/claude</c>) the PTY host runs is listed: it moves. What it does not list keeps the full stop:
+    /// a pipes process spawned directly (no host, or one without <c>stdio</c>), a command's terminal, agent chats, runspaces.
     /// </summary>
     internal Shutdown.LiveUpgradeReadiness ReadinessForLiveUpgrade()
     {
@@ -212,6 +306,8 @@ public sealed partial class SessionServer
         var sessions = _sessionHandler.HandoverCandidates();
         if (HandoverPreflight(processes, sessions) is { } why) return Shutdown.LiveUpgradeReadiness.Unavailable(why);
         var moving = new HashSet<string>(processes.Select(p => p.Id), StringComparer.Ordinal);
+        // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
+        foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
         var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
         return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells);
     }
@@ -331,15 +427,23 @@ public sealed partial class SessionServer
             step.CancelAfter(AdopterReadyTimeout);
             var hello = await channel!.ExpectAsync("hello", step.Token).ConfigureAwait(false);
             var formats = hello["format"]?.AsArray().Select(n => n?.GetValue<int>() ?? 0).ToHashSet() ?? [];
+            // An adopter that claims agent slots handed in place says so; an older one books them again itself.
+            var adopterClaimsSlots = hello["slots"] is System.Text.Json.Nodes.JsonValue slotsNode
+                && slotsNode.TryGetValue<string>(out var slotsMode) && slotsMode == HandoverManifest.SlotTransfer;
             if (!formats.Contains(format))
             {
                 await channel.SendAsync("fail", new { reason = $"the donor writes format {format}" }, step.Token).ConfigureAwait(false);
                 return new UpgradeOutcome(false, "format", "the new session server cannot read this one's handover format");
             }
+            var features = hello["features"]?.AsArray().Select(n => n?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? [];
+            // Pipes processes in the PTY host go only to a successor that says it adopts them; otherwise they stay
+            // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
+            IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
 
             // Freeze: after this nothing reads the terminals until the adopter does (or a thaw).
             var freezes = processes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync))
-                .Concat(sessions.Select(async s => (Ok: await s.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)s.ThawAsync)));
+                .Concat(sessions.Select(async s => (Ok: await s.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)s.ThawAsync)))
+                .Concat(pipes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync)));
             var results = await Task.WhenAll(freezes).ConfigureAwait(false);
             frozen.AddRange(results.Select(r => r.Thaw));
             if (results.Any(r => !r.Ok)) return new UpgradeOutcome(false, "freeze", "a terminal's read did not stop in time");
@@ -379,12 +483,27 @@ public sealed partial class SessionServer
                     Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host,
                 });
             }
-            foreach (var id in managerIds)
+            var handedPipes = new List<HandedProcess>();
+            foreach (var p in pipes)
             {
-                if (!_sessionManagers.TryGetValue(id, out var sm)) continue;
-                manifest.Managers.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+                var h = (HostPtyConnection)p.Connection;
+                // Frozen: Consumed is exactly the bytes the ring (and the turn reader) has seen.
+                handedPipes.Add(_processHandler.DescribeForHandover(p, -1, -1, screen: null,
+                    new HostTerminal(h.PipeName, h.Session, h.Consumed)) with { PipeState = p.DescribePipeState() });
+                managerIds.Add(p.Model.SessionManagerId);
             }
-            manifest = manifest with { FdCount = fds.Count };
+            if (!LiveUpgradeFaults.Is("donor-without-managers")) // an older donor's manifest, for the tests
+                manifest.Managers.AddRange(ManagersToHand(managerIds));
+            // What the moving programs have up beside their terminals, and the user's acts queued on it: a caller that
+            // polls again on the successor finds its question there, and the window can still answer it.
+            var surfaces = manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id))
+                .Select(_surfaceHandler.Store.ExportOwner).OfType<HandedSurfaceOwner>().ToList();
+            manifest = manifest with
+            {
+                FdCount = fds.Count,
+                Pipes = handedPipes.Count > 0 ? handedPipes : null,
+                Surfaces = surfaces.Count > 0 ? surfaces : null,
+            };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
             if (fds.Count > 0 && OperatingSystem.IsLinux() && channel is HandoverChannel withFds) withFds.SendFds(fds);
@@ -394,7 +513,7 @@ public sealed partial class SessionServer
             if (LiveUpgradeFaults.Is("donor-after-ready")) throw new IOException("injected: donor failure after ready");
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
-            var moved = new HashSet<string>(manifest.Processes.Select(p => p.Id), StringComparer.Ordinal);
+            var moved = new HashSet<string>(manifest.Processes.Select(p => p.Id).Concat(handedPipes.Select(p => p.Id)), StringComparer.Ordinal);
             await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("server.upgrading", new
             {
                 instanceId = InstanceId,
@@ -407,15 +526,19 @@ public sealed partial class SessionServer
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
 
-            UpgradeOutcome LetGo(int? pid, string? instance)
+            async Task<UpgradeOutcome> LetGoAsync(int? pid, string? instance)
             {
+                // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
+                // move is given back as each terminal is let go.
+                if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
+                foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);
                 frozen.Clear();
-                ServerLog.Log($"live-upgrade: handed {processes.Count} terminal(s) and {sessions.Count} session(s) to pid {pid} ({instance})");
-                return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count);
+                ServerLog.Log($"live-upgrade: handed {processes.Count} terminal(s), {sessions.Count} session(s) and {pipes.Count} pipes process(es) to pid {pid} ({instance})");
+                return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
             try
@@ -424,7 +547,7 @@ public sealed partial class SessionServer
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
                 var serving = await channel.ExpectAsync("serving", serve.Token).ConfigureAwait(false);
-                return LetGo(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>());
+                return await LetGoAsync(serving["pid"]?.GetValue<int>(), serving["instanceId"]?.GetValue<string>()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -440,7 +563,7 @@ public sealed partial class SessionServer
                     // The socket is held by a live daemon: the successor IS serving, and only its last
                     // message was lost. Thawing now would read every terminal twice; it has them.
                     ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
-                    return LetGo(adopterPid > 0 ? adopterPid : null, null);
+                    return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                 }
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
             }
@@ -592,11 +715,43 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
+            if (package.Replays is { } replays)
+            {
+                // Its token first: a replay is raw output, and a token it holds is replaced on the screen as it always was.
+                ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
+                managed.SeedReplay(replays[index]);
+            }
+            // The seeded screen is the stream up to here: a crash note written before the next output must say so.
+            if (connection is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
+            // After the screen: a snapshot can carry a reset, which clears what the program said.
+            managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
+            managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
         }
+        var handedPipes = manifest.Pipes ?? [];
+        for (var index = 0; index < handedPipes.Count; index++)
+        {
+            var handed = handedPipes[index];
+            var managed = new ManagedProcess(ModelOf(handed), package.PipeConnection(index), _processHandler.OnProcessExited, hasScreen: false)
+            {
+                LaunchCwd = handed.LaunchCwd,
+                RunOnce = handed.RunOnce,
+                EndsWithParent = handed.EndsWithParent,
+                RelaunchSpec = handed.RelaunchSpec,
+                RelaunchAttempt = handed.RelaunchAttempt,
+                PriorOperationIds = handed.PriorOperationIds ?? [],
+            };
+            if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
+            managed.RestoreProgramState(handed.Program);
+            managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            _processHandler.AdoptHandedOver(managed, handed);
+            if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
+            list.Add(managed);
+        }
+        foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];
@@ -607,22 +762,121 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
-        _handoverRebuild = manifest.Managers.Count == 0 ? Task.CompletedTask : RebuildManagersAsync(manifest, byManager);
+        _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);
+        // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
+        // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).
+        var managers = ManagersToRebuild(manifest.Managers, byManager.ToDictionary(
+            e => e.Key, e => (IReadOnlyList<string?>)e.Value.Select(p => p.LaunchCwd).ToList(), StringComparer.Ordinal));
+        foreach (var m in managers)
+        {
+            _pendingManagers[m.Id] = m;
+            if (!manifest.Managers.Any(h => h.Id == m.Id))
+                ServerLog.Log($"live-upgrade: the donor did not hand session manager {Short(m.Id)}, which adopted terminals run under; rebuilding it without a session key");
+        }
+        _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
+        // On the pool, not on this thread: with no donor to wait for (a crash recovery, which runs before a client is
+        // accepted) nothing in it yields before a PowerShell session is built. That is seconds on a cold server, and the
+        // window gave up on servers that were only doing this, killed them and started others.
+        _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
+            : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
+    }
+
+    private static string Short(string id) => id[..Math.Min(8, id.Length)];
+
+    private static ProcessModel ModelOf(HandedProcess handed) => new()
+    {
+        Id = handed.Id,
+        SessionManagerId = handed.SessionManagerId,
+        Pid = handed.Pid,
+        Kind = ProcessKind.Pty,
+        Command = handed.Command,
+        Args = handed.Args,
+        Name = handed.Name ?? Path.GetFileName(handed.Command),
+        Cols = handed.Cols,
+        Rows = handed.Rows,
+        StartedAt = handed.StartedAt,
+    };
+
+    /// <summary>
+    /// A handed <c>/claude</c> chat's resume record, kept by this daemon from here on exactly as the spawn's was
+    /// (<see cref="SessionManagerInstance"/>: synthesised from the CLI's init line, saved under the process id).
+    /// </summary>
+    private ProgramResumeTracker? ClaudeResumeFor(string processId, HandedPipeState state)
+    {
+        if (_transcripts is not { } store || !ResumePolicy.Allowed) return null;
+        if (state.ClaudeArgv is not { Length: > 0 } argv || !ClaudeResumeArgv.IsClaude(argv[0])) return null;
+        return ProgramResumeTracker.SynthesisOnly(c => ProgramResumeStore.Save(store, processId, c), () => store.DaemonStopping);
+    }
+
+    /// <summary>
+    /// The managers a handover carried that this daemon has not rebuilt yet, by id. A manager leaves it only once
+    /// it is rebuilt; until then a further upgrade hands the record on (<see cref="ManagersToHand"/>). The rebuild
+    /// waits for the donor to exit (up to 30s), so a second upgrade within that window used to find none of them
+    /// in <c>_sessionManagers</c>, hand its successor a manifest with no managers, and drop the rebuild for good:
+    /// every terminal then ran under a manager id no daemon knew, and the window refused its keystrokes.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HandedManager> _pendingManagers = new(StringComparer.Ordinal);
+
+    /// <summary>Test seam: the rebuild waits for this as well as for the donor's exit (a donor that is slow to exit).</summary>
+    internal Task? RebuildGateForTests { get; set; }
+
+    /// <summary>
+    /// What a donor hands on for the managers its handed terminals run under: one it is still waiting to rebuild
+    /// goes as it was handed to this daemon (asked FIRST: a rebuild publishes the manager before it leaves the
+    /// pending set, so this order can never miss one in between), one it holds goes as it is now.
+    /// </summary>
+    internal List<HandedManager> ManagersToHand(IEnumerable<string> managerIds)
+    {
+        var handed = new List<HandedManager>();
+        foreach (var id in managerIds)
+        {
+            if (_pendingManagers.TryGetValue(id, out var pending)) handed.Add(pending);
+            else if (_sessionManagers.TryGetValue(id, out var sm))
+                handed.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+        }
+        return handed;
+    }
+
+    /// <summary>
+    /// The managers an adopter rebuilds: every one the manifest carried, plus one for each manager id an adopted
+    /// terminal names that the manifest did not carry (an older donor, or one that no longer held the manager).
+    /// Such a manager is rebuilt under its id without a session key, in the first terminal's launch directory:
+    /// <c>sm.reconcile</c> then knows it and lists its terminals, <c>sm.stop</c> finds them, and a window that names
+    /// it (<c>sm.attach</c>) gets it back. Without it the id was unknown here while terminals ran under it.
+    /// </summary>
+    internal static List<HandedManager> ManagersToRebuild(IReadOnlyList<HandedManager> handed,
+        IReadOnlyDictionary<string, IReadOnlyList<string?>> launchCwdsByManager)
+    {
+        var managers = new List<HandedManager>(handed);
+        var known = new HashSet<string>(handed.Select(m => m.Id), StringComparer.Ordinal);
+        foreach (var (id, cwds) in launchCwdsByManager.OrderBy(e => e.Key, StringComparer.Ordinal))
+        {
+            if (string.IsNullOrEmpty(id) || !known.Add(id)) continue;
+            managers.Add(new HandedManager(id, IndexKey: null, nameof(ConnectionKind.Local), ConnectionUri: null,
+                Cwd: cwds.FirstOrDefault(c => !string.IsNullOrEmpty(c))));
+        }
+        return managers;
     }
 
     /// <summary>
     /// Rebuilds the session managers that owned the handed terminals — once the donor has exited (its
-    /// transcripts are flushed and its managers' timelines no longer written), or after 30s.
+    /// transcripts are flushed and its managers' timelines no longer written), or after 30s. Stops once this
+    /// daemon has handed its terminals on in turn: its successor rebuilds what is left (<see cref="ManagersToHand"/>).
     /// </summary>
-    private async Task RebuildManagersAsync(HandoverManifest manifest, Dictionary<string, List<ManagedProcess>> byManager)
+    private async Task RebuildManagersAsync(int donorPid, IReadOnlyList<HandedManager> managers, Dictionary<string, List<ManagedProcess>> byManager)
     {
-        await LiveUpgradeAdopter.WaitForExitAsync(manifest.DonorPid, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        foreach (var handed in manifest.Managers)
+        await LiveUpgradeAdopter.WaitForExitAsync(donorPid, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        if (RebuildGateForTests is { } gate) await gate.ConfigureAwait(false);
+        foreach (var handed in managers)
         {
-            if (Volatile.Read(ref _disposed) == 1) return;
+            if (Volatile.Read(ref _disposed) == 1 || HandedOver) return;
             var processes = byManager.TryGetValue(handed.Id, out var list) ? list : [];
-            try { await _smHandler.RebuildForHandoverAsync(handed, processes, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { ServerLog.Log($"live-upgrade: rebuild of {handed.Id[..Math.Min(8, handed.Id.Length)]} failed: {ex.GetType().Name}"); }
+            try
+            {
+                if (await _smHandler.RebuildForHandoverAsync(handed, processes, CancellationToken.None).ConfigureAwait(false) is not null)
+                    _pendingManagers.TryRemove(handed.Id, out _);
+            }
+            catch (Exception ex) { ServerLog.Log($"live-upgrade: rebuild of {Short(handed.Id)} failed: {ex.GetType().Name}"); }
         }
     }
 }

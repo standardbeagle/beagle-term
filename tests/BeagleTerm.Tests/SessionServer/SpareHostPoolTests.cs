@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -56,6 +57,61 @@ public sealed class SpareHostPoolTests : IDisposable
         while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(10);
         Assert.True(condition(), "condition never reached");
     }
+
+    [Fact]
+    public void AnUnclaimedSpare_IsDisposedAfterItsIdleLifetime_AndNotRebuiltUntilTheNextConnect()
+    {
+        var time = new FakeTimeProvider();
+        var expired = 0;
+        using var pool = new SpareHostPool<FakeSpare>(
+            spec => { var s = new FakeSpare(spec); lock (_built) _built.Add(s); return s; },
+            startBuild: action => _queued.Add(action),
+            idleLifetime: TimeSpan.FromMinutes(10), time: time, onExpired: () => Interlocked.Increment(ref expired));
+        Connect(pool, Spec());
+        RunQueued();
+        Assert.Equal((true, false), pool.Snapshot());
+
+        time.Advance(TimeSpan.FromMinutes(9));
+        Assert.Equal((true, false), pool.Snapshot());
+        time.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal((false, false), pool.Snapshot());
+        Assert.Equal(1, Volatile.Read(ref expired));
+        Assert.Empty(_queued); // nothing builds again on its own
+
+        // The next connect builds its own, and the spare after it comes back.
+        Connect(pool, Spec());
+        RunQueued();
+        Assert.Equal((true, false), pool.Snapshot());
+        Assert.Equal(2, _built.Count);
+    }
+
+    [Fact]
+    public async Task ASpareTakenBeforeItsLifetime_IsNotDisposedByTheClock()
+    {
+        var time = new FakeTimeProvider();
+        using var pool = new SpareHostPool<FakeSpare>(
+            spec => { var s = new FakeSpare(spec); lock (_built) _built.Add(s); return s; },
+            startBuild: action => _queued.Add(action),
+            idleLifetime: TimeSpan.FromMinutes(10), time: time);
+        Connect(pool, Spec());
+        RunQueued();
+        var taken = await pool.TryTakeAsync(Spec(), TimeSpan.FromSeconds(1), CancellationToken.None);
+        Assert.NotNull(taken);
+        time.Advance(TimeSpan.FromMinutes(30));
+        Assert.False(taken!.Disposed);
+    }
+
+    [Theory]
+    [InlineData(null, 10.0)]
+    [InlineData("", 10.0)]
+    [InlineData("3", 3.0)]
+    [InlineData("0.5", 0.5)]
+    [InlineData("junk", 10.0)]
+    public void TheIdleLifetimeIsMinutes_TenByDefault(string? value, double minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), SpareHostPool.IdleLifetime(value));
+
+    [Fact]
+    public void NeverKeepsTheSpareForGood() => Assert.Null(SpareHostPool.IdleLifetime("never"));
 
     [Fact]
     public async Task Take_ReturnsTheReadySpare_AndTheNextConnectRefillsIt()

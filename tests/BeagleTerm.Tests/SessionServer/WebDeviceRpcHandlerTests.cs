@@ -207,4 +207,198 @@ public sealed class WebDeviceRpcHandlerTests : IAsyncDisposable
         await Task.WhenAll(asks).WaitAsync(Bound);
         Assert.Equal(0, handler.PendingCount);
     }
+
+    // ---- web hosts on this host (DESIGN.md, "Pairing from another computer") --------------------------
+
+    private const string Origin = "https://box.tailnet.ts.net:8443";
+
+    private async Task<string> RegisterAsync(WebDeviceRpcHandler handler)
+    {
+        await Send(handler, _webHost, WebDeviceRpcHandler.HostRegister, new { window = true, remote = true, origin = Origin + "/" });
+        return Last(_webHost).GetProperty("result").GetProperty("id").GetString()!;
+    }
+
+    /// <summary>The web host's side: waits for the request the daemon hands it, and answers with <paramref name="result"/>.</summary>
+    private async Task<JsonElement> AnswerNextRequestAsync(WebDeviceRpcHandler handler, Peer host, object result, int skip = 0)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (DateTime.UtcNow < deadline)
+        {
+            var requests = host.Lines().Where(l => l.TryGetProperty("method", out var m) && m.GetString() == WebDeviceRpcHandler.HostRequest).ToList();
+            if (requests.Count > skip)
+            {
+                var p = requests[skip].GetProperty("params");
+                await Send(handler, host, WebDeviceRpcHandler.HostReply, new { requestId = p.GetProperty("requestId").GetString(), result });
+                return p;
+            }
+            await Task.Delay(10);
+        }
+        throw new TimeoutException("no webhost.request");
+    }
+
+    [Fact]
+    public async Task AWebHost_Registers_AndTheLocalWindow_GetsACodeFromIt_ThroughTheDaemon()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+
+        await Send(handler, _window, WebDeviceRpcHandler.HostList, new { window = true });
+        var listed = Last(_window).GetProperty("result").GetProperty("webHosts")[0];
+        Assert.Equal(id, listed.GetProperty("id").GetString());
+        Assert.Equal(Origin, listed.GetProperty("origin").GetString());
+
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "code.create" });
+        var asked = await AnswerNextRequestAsync(handler, _webHost, new { code = "abcdefghjkmnpqrstvwxyz0123", expiresAt = "2026-12-10T12:05:00Z" });
+        await call.WaitAsync(Bound);
+        Assert.Equal("code.create", asked.GetProperty("op").GetString());
+        var reply = Last(_window).GetProperty("result");
+        Assert.Equal(Origin, reply.GetProperty("origin").GetString());
+        Assert.Equal("abcdefghjkmnpqrstvwxyz0123", reply.GetProperty("result").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task OnlyARemoteWindow_Registers_AndOnlyTheLocalWindow_ListsOrCalls()
+    {
+        var (handler, _) = Rig();
+        // The local window, a terminal that claims to be a window, and a plain client are not web hosts.
+        await Send(handler, _window, WebDeviceRpcHandler.HostRegister, new { window = true, origin = Origin });
+        Assert.Equal("not-a-web-host", Reason(Last(_window)));
+        _process.Client.MarkProcessCaller();
+        await Send(handler, _process, WebDeviceRpcHandler.HostRegister, new { window = true, remote = true, origin = Origin });
+        Assert.Equal("not-a-web-host", Reason(Last(_process)));
+        Assert.Equal(0, handler.WebHostCount);
+
+        var id = await RegisterAsync(handler);
+        // A phone (a remote window) and a terminal can neither list web hosts nor ask one for a code.
+        await Send(handler, _phone, WebDeviceRpcHandler.HostList, new { window = true, remote = true });
+        Assert.Equal("local-window-only", Reason(Last(_phone)));
+        await Send(handler, _phone, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "code.create" });
+        Assert.Equal("local-window-only", Reason(Last(_phone)));
+        await Send(handler, _process, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "code.create" });
+        Assert.Equal("local-window-only", Reason(Last(_process)));
+        Assert.DoesNotContain(_webHost.Lines(), l => l.TryGetProperty("method", out var m) && m.GetString() == WebDeviceRpcHandler.HostRequest);
+    }
+
+    [Fact]
+    public async Task OnlyTheListedOps_AreRelayed_AndARevokeNamesADevice()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+        foreach (var op in new[] { "device.rescope", "push.test", "webdevice.answer", "" })
+        {
+            await Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op });
+            Assert.Equal("bad-request", Reason(Last(_window)));
+        }
+        await Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "device.revoke", deviceId = "../x" });
+        Assert.Equal("bad-request", Reason(Last(_window)));
+        await Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id = "wh-nope", op = "devices.list" });
+        Assert.Equal("no-web-host", Reason(Last(_window)));
+
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "device.revoke", deviceId = "d_abc" });
+        var asked = await AnswerNextRequestAsync(handler, _webHost, new { revoked = true, cut = 1 });
+        await call.WaitAsync(Bound);
+        Assert.Equal("d_abc", asked.GetProperty("deviceId").GetString());
+        Assert.True(Last(_window).GetProperty("result").GetProperty("result").GetProperty("revoked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AScopeChange_NamesADevice_OneOfTheThreeCheckboxes_AndOnOrOff()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+        // Observe and respond are every device's; anything else is not a checkbox. A scope with no on/off, or a
+        // device that is not a device id, is refused before the web host is asked.
+        foreach (var bad in new object[]
+        {
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "observe", enabled = true },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "admin", enabled = true },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents" },
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = "yes" },
+            new { window = true, id, op = "device.setScope", deviceId = "../x", scope = "agents", enabled = true },
+        })
+        {
+            await Send(handler, _window, WebDeviceRpcHandler.HostCall, bad);
+            Assert.Equal("bad-request", Reason(Last(_window)));
+        }
+        Assert.Empty(_webHost.Lines().Where(l => l.TryGetProperty("method", out var m) && m.GetString() == WebDeviceRpcHandler.HostRequest));
+
+        // Only the user's local window sets one: a phone (a remote window) and the web host itself are refused.
+        foreach (var peer in new[] { _phone, _webHost })
+        {
+            await Send(handler, peer, WebDeviceRpcHandler.HostCall,
+                new { window = true, remote = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = true });
+            Assert.NotEqual(JsonValueKind.Undefined, Last(peer).GetProperty("error").ValueKind);
+        }
+
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall,
+            new { window = true, id, op = "device.setScope", deviceId = "d_abc", scope = "agents", enabled = true });
+        var asked = await AnswerNextRequestAsync(handler, _webHost, new { devices = Array.Empty<object>() });
+        await call.WaitAsync(Bound);
+        Assert.Equal("device.setScope", asked.GetProperty("op").GetString());
+        Assert.Equal("d_abc", asked.GetProperty("deviceId").GetString());
+        Assert.Equal("agents", asked.GetProperty("scope").GetString());
+        Assert.True(asked.GetProperty("enabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task OnlyTheWebHostACallWasHandedTo_AnswersIt()
+    {
+        var (handler, time) = Rig();
+        var id = await RegisterAsync(handler);
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "code.create" });
+        // The phone sees nothing to answer; replaying the id from the web host's stream as the phone is refused.
+        var deadline = DateTime.UtcNow + Bound;
+        JsonElement? request = null;
+        while (request is null && DateTime.UtcNow < deadline)
+        {
+            request = _webHost.Lines().Where(l => l.TryGetProperty("method", out var m) && m.GetString() == WebDeviceRpcHandler.HostRequest)
+                .Select(l => (JsonElement?)l.GetProperty("params")).FirstOrDefault();
+            if (request is null) await Task.Delay(10);
+        }
+        Assert.NotNull(request);
+        await Send(handler, _phone, WebDeviceRpcHandler.HostReply, new { requestId = request!.Value.GetProperty("requestId").GetString(), result = new { code = "x" } });
+        Assert.False(Last(_phone).GetProperty("result").GetProperty("accepted").GetBoolean());
+        Assert.False(call.IsCompleted);
+
+        // Silence is "no answer", never a code.
+        var until = DateTime.UtcNow + Bound;
+        while (!call.IsCompleted && DateTime.UtcNow < until)
+        {
+            time.Advance(handler.CallTimeout);
+            await Task.Delay(10);
+        }
+        await call.WaitAsync(Bound);
+        Assert.Equal("no-answer", Reason(Last(_window)));
+    }
+
+    [Fact]
+    public async Task AWebHostThatGoes_IsUnregistered_AndItsOpenCall_EndsUnanswered()
+    {
+        var (handler, _) = Rig();
+        var id = await RegisterAsync(handler);
+        var call = Send(handler, _window, WebDeviceRpcHandler.HostCall, new { window = true, id, op = "devices.list" });
+        var deadline = DateTime.UtcNow + Bound;
+        while (!_webHost.Lines().Any(l => l.TryGetProperty("method", out _)) && DateTime.UtcNow < deadline) await Task.Delay(10);
+
+        handler.CleanupClient(_webHost.Client.Id);
+        await call.WaitAsync(Bound);
+        Assert.Equal("no-answer", Reason(Last(_window)));
+        Assert.Equal(0, handler.WebHostCount);
+        await Send(handler, _window, WebDeviceRpcHandler.HostList, new { window = true });
+        Assert.Equal(0, Last(_window).GetProperty("result").GetProperty("webHosts").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("https://box.tailnet.ts.net:8443", "https://box.tailnet.ts.net:8443")]
+    [InlineData("https://box.tailnet.ts.net/", "https://box.tailnet.ts.net")]
+    [InlineData("http://127.0.0.1:5290", "http://127.0.0.1:5290")]
+    [InlineData("http://box.tailnet.ts.net:8443", null)]
+    [InlineData("https://box.tailnet.ts.net:8443/pair#c=x", null)]
+    [InlineData("https://user@box.tailnet.ts.net", null)]
+    [InlineData("https://10.0.0.1", null)]
+    [InlineData("https://localhost:8443", null)]
+    [InlineData("javascript:alert(1)", null)]
+    [InlineData("http://127.0.0.1", null)]
+    public void AnOrigin_IsExactlyAnOrigin_TheWindowMayDrawAQrCodeFor(string given, string? expected) =>
+        Assert.Equal(expected, WebDeviceRpcHandler.NormalizeOrigin(given));
 }

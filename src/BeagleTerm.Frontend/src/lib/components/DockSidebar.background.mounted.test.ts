@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+// Mounts the REAL dock rail and cards; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+// "When a process goes back to the cli flow the background column drops back in": the Background
+// column was drawn only while it held something, and a terminal put back into the main panel read as
+// Unplaced for a moment, so the column (and with it the whole dock) appeared and went, reflowing the
+// desktop. Now what any column holds never changes which columns are drawn or how wide.
+const bus = vi.hoisted(() => ({ handlers: new Map<string, Set<(p: unknown) => void>>() }));
+vi.mock('$lib/stores/messages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/stores/messages')>()),
+  on: (type: string, h: (p: unknown) => void) => {
+    if (!bus.handlers.has(type)) bus.handlers.set(type, new Set());
+    bus.handlers.get(type)!.add(h);
+    return () => bus.handlers.get(type)?.delete(h);
+  },
+  send: vi.fn(),
+  onConnectionChange: () => () => {},
+  discardQueued: vi.fn()
+}));
+vi.mock('$lib/stores/rpc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/stores/rpc')>()),
+  request: () => new Promise(() => {}),
+  tryRequest: () => new Promise(() => {})
+}));
+vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
+vi.mock('$lib/stores/process-activity.svelte', () => ({
+  processActivity: { get: () => undefined, notification: () => undefined }
+}));
+vi.mock('$lib/stores/process-preview.svelte', () => ({
+  processPreview: { get: () => undefined, watch: () => () => {} }
+}));
+vi.mock('$lib/stores/attention.svelte', () => ({ attentionStore: { request: vi.fn(), clear: vi.fn() } }));
+vi.mock('$lib/stores/process-close', () => ({ endProcess: vi.fn(() => false) }));
+vi.mock('$lib/stores/interruptions.svelte', () => ({
+  interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {}, reasonFor: () => undefined, restartCasualtiesFor: () => [] }
+}));
+
+import { mount, unmount, flushSync, tick } from 'svelte';
+import DockSidebar from './DockSidebar.svelte';
+import { dockStore, BACKGROUND_SETTLE_MS } from '$lib/stores/dock.svelte';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+
+const desktop: Desktop = {
+  id: 'd1', name: 'Desktop 1',
+  processes: [{ id: 'a', type: 'pty', name: 'a', command: 'a', state: 'backgrounded', startedAt: '2026-01-01T00:00:00Z' } as DesktopProcess],
+  foregroundProcessId: null, outputStream: [], createdAt: '2026-01-01T00:00:00Z'
+};
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+async function settle() {
+  for (let i = 0; i < 4; i++) {
+    await tick();
+    await Promise.resolve();
+  }
+  flushSync();
+}
+
+function emit(type: string, payload: unknown) {
+  for (const h of bus.handlers.get(type) ?? []) h(payload);
+}
+
+const running = (id: string) => ({
+  id, executionId: `e-${id}`, command: 'htop', sessionId: 's1', startTime: '2026-01-01T00:00:00Z',
+  isRunning: true, wasCancelled: false, outputCount: 0
+});
+
+/** Every column drawn, in order: which, how wide, and whether it is drawn at all. */
+function layout() {
+  const aside = host!.querySelector<HTMLElement>('[data-testid="dock-sidebar"]')!;
+  return {
+    dockShown: !aside.classList.contains('hidden'),
+    columns: [...host!.querySelectorAll<HTMLElement>('.dock-column')].map((c) => ({
+      id: c.dataset.columnId ?? c.dataset.testid,
+      width: c.style.width,
+      drawn: !c.classList.contains('hidden-section'),
+      mode: c.dataset.mode ?? null
+    }))
+  };
+}
+
+beforeEach(() => {
+  dockStore.cleanup();
+  bus.handlers.clear();
+  dockStore.dock('d1', 'a');
+});
+
+afterEach(() => {
+  if (mounted) unmount(mounted);
+  mounted = null;
+  host?.remove();
+  host = null;
+  dockStore.cleanup();
+});
+
+function render() {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(DockSidebar, { target: host, props: { desktop, onForeground: () => {}, onLeave: () => {} } });
+  flushSync();
+}
+
+describe('DockSidebar — the Background column takes room only for work', () => {
+  const background = () => layout().columns.at(-1)!;
+  const click = async (id: string) => {
+    (host!.querySelector(`[data-testid="${id}"]`) as HTMLElement).click();
+    await settle();
+  };
+  const work = async (...ids: string[]) => {
+    emit('background:list', { processes: ids.map(running) });
+    await settle();
+  };
+  const pass = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await settle();
+  };
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('empty it is not drawn, and a terminal flipping between the CLI flow and full screen never moves the dock', async () => {
+    render();
+    await settle();
+    const before = layout();
+    expect(before.dockShown).toBe(true);
+    expect(background()).toMatchObject({ id: 'dock-background', drawn: false });
+    for (let i = 0; i < 4; i++) {
+      await work('bg1');
+      await pass(BACKGROUND_SETTLE_MS - 500);
+      expect(layout()).toEqual(before);
+      await work();
+      await pass(200);
+      expect(layout()).toEqual(before);
+    }
+  });
+
+  it('work that stays brings the strip with its count, and the strip goes once the work is over', async () => {
+    render();
+    await work('bg1', 'bg2');
+    await pass(BACKGROUND_SETTLE_MS);
+    expect(background()).toMatchObject({ drawn: true, mode: 'collapsed', width: '40px' });
+    expect(host!.querySelector('[data-testid="dock-background-badge"]')?.textContent).toBe('2');
+    // A gap shorter than that does not take it away.
+    await work();
+    await pass(BACKGROUND_SETTLE_MS - 500);
+    await work('bg3');
+    await pass(BACKGROUND_SETTLE_MS);
+    expect(background().drawn).toBe(true);
+    await work();
+    await pass(BACKGROUND_SETTLE_MS);
+    expect(background().drawn).toBe(false);
+  });
+
+  it('opened in full it still goes when empty, unless it was asked for while empty', async () => {
+    render();
+    await work('bg1');
+    await pass(BACKGROUND_SETTLE_MS);
+    await click('dock-background-expand');
+    expect(background()).toMatchObject({ drawn: true, mode: 'shown', width: `${dockStore.width}px` });
+    await work();
+    await pass(BACKGROUND_SETTLE_MS);
+    expect(background().drawn).toBe(false);
+    dockStore.setBackgroundColumn('shown');
+    await settle();
+    expect(background().drawn).toBe(true);
+  });
+
+  it('hidden, it is counted with what is hidden in the dock, and comes back with it', async () => {
+    render();
+    await work('bg1', 'bg2');
+    await pass(BACKGROUND_SETTLE_MS);
+    await click('dock-background-hide');
+    expect(background().drawn).toBe(false);
+    expect(dockStore.hiddenDocked.count).toBe(2);
+    dockStore.showHidden('d1');
+    await settle();
+    expect(background()).toMatchObject({ drawn: true, mode: 'collapsed' });
+    expect(dockStore.hiddenDocked.count).toBe(0);
+  });
+});
+
+describe('DockSidebar — one column, one bar', () => {
+  it('folds the column’s head into the dock’s bar, and gives each its own with two', async () => {
+    render();
+    await settle();
+    const heads = () => host!.querySelectorAll('[data-testid="dock-column"] .dock-column-head').length;
+    const bar = () => host!.querySelector<HTMLElement>('[data-testid="dock-bar"]')!;
+    expect(heads()).toBe(0);
+    expect(bar().textContent).toContain('Preview');
+    (bar().querySelector('[data-testid="dock-view-menu"]') as HTMLElement).click();
+    await settle();
+    // Both menus' lines, in the one.
+    for (const id of ['dock-view-icons', 'dock-menu-background', 'dock-column-add-compact', 'dock-column-menu-hide'])
+      expect(document.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
+    dockStore.addColumn('d1', 'compact');
+    await settle();
+    expect(heads()).toBe(2);
+    expect(bar().textContent).toContain('Dock');
+  });
+});

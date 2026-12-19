@@ -16,7 +16,7 @@ namespace BeagleTerm.Layout;
 /// SessionServer is an ephemeral child process, so durability must live with
 /// the GUI-side .NET layer rather than the session server.
 /// </summary>
-public sealed class LayoutService
+public sealed partial class LayoutService
 {
     private readonly SessionStore _store;
     private readonly object _lock = new();
@@ -83,6 +83,8 @@ public sealed class LayoutService
         public DateTime? DetachedAt { get; set; }
         /// <summary>What was live and blocked in it when it was closed; null while it is a tab.</summary>
         public DesktopCloseSummary? CloseSummary { get; set; }
+        /// <summary>The desktop's home machine (<see cref="DesktopHomeHost"/>); null until its first terminal.</summary>
+        public string? HomeHostKey { get; set; }
         /// <summary>
         /// The <c>is_active</c> flag as last read from (or written to) the store. Written back
         /// unchanged when this process's active desktop has not moved, so a persist never
@@ -373,6 +375,24 @@ public sealed class LayoutService
     }
 
     /// <summary>
+    /// The user's choice of a desktop's home machine (<c>Desktop → Home machine…</c>): the only act that changes it once
+    /// its first terminal set it. Answers whether the desktop exists and the key was acceptable.
+    /// </summary>
+    public bool SetHomeHost(string id, string homeHostKey)
+    {
+        if (!DesktopHomeHost.IsValidKey(homeHostKey)) return false;
+        lock (_lock)
+        {
+            Load();
+            var entry = _desktops.FirstOrDefault(d => d.Id == id);
+            if (entry is null) return false;
+            entry.HomeHostKey = homeHostKey;
+            _store.SetDesktopHomeHost(id, homeHostKey);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Reorders a desktop from one index to another (drag-and-drop).
     ///
     /// <para>
@@ -478,8 +498,23 @@ public sealed class LayoutService
                 Placement = process.Placement ?? prior?.Placement,
                 // Only the daemon writes tags (SetTagsForDaemonProcess); a re-add keeps them.
                 Tags = process.Tags ?? prior?.Tags,
+                // A re-add (a move, a restore) that does not say where the name came from keeps
+                // what was recorded: a chosen name must not turn back into an automatic one.
+                NameSource = ProcessNameSources.Normalize(process.NameSource) ?? prior?.NameSource,
+                // A re-add that does not say where the process is keeps the last place reported.
+                Place = ProcessPlaces.Normalize(process.Place) ?? prior?.Place,
+                // The CLI mark and a machine shell's console are the layout's own (CliRoles, the console
+                // ops): a re-add from the window never says them, and must not clear them.
+                IsCli = process.IsCli || (prior?.IsCli ?? false),
+                ConsoleOf = process.ConsoleOf ?? prior?.ConsoleOf,
+                Console = process.Console ?? prior?.Console,
             };
             target.Processes.Add(stored);
+            // The desktop's first terminal names its home machine, for good: nothing later moves it (DesktopHomeHost).
+            target.HomeHostKey ??= DesktopHomeHost.KeyOf(stored);
+            // A desktop's first console becomes its CLI as it is added (a new desktop's first shell); a second
+            // CLI arriving from another desktop loses the mark to the one already here (CliRoles).
+            ApplyCliMarksLocked(target);
             if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
                 bound = (dpid, stored.Tags);
 
@@ -513,7 +548,7 @@ public sealed class LayoutService
     /// them in its persist transaction or put them back.
     ///
     /// <para>
-    /// A session attachment — an inline PTY, an <c>acp</c>/<c>copilot</c>/<c>claude</c> chat — is
+    /// A session attachment — an inline PTY, an <c>acp</c>/<c>claude</c> (or legacy <c>copilot</c>) chat — is
     /// work running INSIDE its owner process's tab. Left behind on the old desktop after a move, it
     /// was still that desktop's to stop: shutting the old desktop down killed a claude block that
     /// was now on screen somewhere else. Bindings (widget, editor, viewer, task, browser, panes) are
@@ -766,6 +801,9 @@ public sealed class LayoutService
             if (source is null) return null;
             if (source.Id == target.Id) return source.Id;
 
+            // The desktop's CLI is never moved (docs/features/cli.md, Decision 7): closing it is closing the desktop.
+            if (CliRoles.Assign(source.Processes).CliId == processId)
+                throw new ConsoleOpException("The desktop's console cannot be moved", "cli-not-movable");
             var before = CaptureLocked();
             var moving = source.Processes.First(p => p.Id == processId);
             source.Processes.RemoveAll(p => p.Id == processId);
@@ -799,7 +837,11 @@ public sealed class LayoutService
     /// a reload shows what the click showed.
     /// </para>
     /// </summary>
-    public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null)
+    /// <param name="column">
+    /// The dock column it sits in (<see cref="DockColumns"/>), or null to leave it; the caller has
+    /// checked it is one of the desktop's columns (<see cref="DockColumnsOf"/>).
+    /// </param>
+    public string? SetPlacement(string processId, string? kind, int? size = null, bool? pinned = null, string? column = null)
     {
         lock (_lock)
         {
@@ -813,7 +855,8 @@ public sealed class LayoutService
                 var next = new ProcessPlacement(
                     ProcessPlacement.IsKnownKind(kind) ? kind! : prior.Kind,
                     size ?? prior.Size,
-                    pinned ?? prior.Pinned);
+                    pinned ?? prior.Pinned,
+                    column ?? prior.Column);
                 if (next == p.Placement) return d.Id;
                 var undocked = prior.Kind == ProcessPlacement.Drawer && next.Kind == ProcessPlacement.Pane;
                 if (undocked)
@@ -829,6 +872,48 @@ public sealed class LayoutService
                 return d.Id;
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// The dock columns of <paramref name="desktopId"/> (<see cref="DockColumns.Resolve"/>: the
+    /// default single preview column when it never set any), or null for an unknown desktop.
+    /// </summary>
+    public IReadOnlyList<DockColumn>? DockColumnsOf(string desktopId)
+    {
+        lock (_lock)
+        {
+            Load();
+            var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            return d is null ? null : DockColumns.Resolve(EnsureLayout(d).DockColumns);
+        }
+    }
+
+    /// <summary>
+    /// Sets a desktop's dock columns, in order. The caller has validated them
+    /// (<see cref="DockColumns.Validate"/>). A process whose column is no longer among them moves to
+    /// the first column — it is never undocked or lost because its column was removed — and that is
+    /// written here, so every reader sees the same column without re-deciding it. False for an
+    /// unknown desktop.
+    /// </summary>
+    public bool SetDockColumns(string desktopId, IReadOnlyList<DockColumn> columns)
+    {
+        lock (_lock)
+        {
+            Load();
+            var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            if (d is null) return false;
+            var next = columns.ToList();
+            d.Layout = EnsureLayout(d) with { DockColumns = next };
+            var ids = next.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            for (var i = 0; i < d.Processes.Count; i++)
+            {
+                var p = d.Processes[i];
+                if (p.Placement is { Column: { } col } placement && !ids.Contains(col))
+                    d.Processes[i] = p with { Placement = placement with { Column = null } };
+            }
+            PersistLocked(d.Id);
+            return true;
         }
     }
 
@@ -861,7 +946,7 @@ public sealed class LayoutService
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
         string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
-        string? name = null, string? command = null)
+        string? name = null, string? command = null, string? nameSource = null, string? place = null)
     {
         (string DaemonProcessId, IReadOnlyList<string>? Tags)? bound = null;
         lock (_lock)
@@ -879,6 +964,9 @@ public sealed class LayoutService
                     // A rename is the user's: it used to stay in the frontend alone, so the
                     // process came back under its old name on every reload.
                     Name = string.IsNullOrWhiteSpace(name) ? p.Name : name,
+                    // Said by the caller, never inferred: a Rename says "user"; a browser panel's
+                    // page title updates the name and says nothing, so it stays as it was.
+                    NameSource = ProcessNameSources.Normalize(nameSource) ?? p.NameSource,
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
@@ -894,6 +982,8 @@ public sealed class LayoutService
                     // What the process shows changes under it only for a view process: a browser
                     // tile's row command is the address it is on, and follows every navigation.
                     Command = string.IsNullOrEmpty(command) ? p.Command : command,
+                    // The last place the window saw it in; a call that says nothing keeps it.
+                    Place = ProcessPlaces.Normalize(place) ?? p.Place,
                 };
                 PersistLocked(d.Id);
                 break;
@@ -1007,11 +1097,20 @@ public sealed class LayoutService
                     DetachedAt = d.DetachedAt,
                     CloseSummary = DesktopCloseSummary.FromJson(d.CloseSummaryJson),
                     StoredIsActive = d.IsActive,
+                    HomeHostKey = d.HomeHostKey,
                 };
                 foreach (var p in rows.Processes[d.Id])
                 {
                     entry.Processes.Add(p);
                     if (p.IsForeground) entry.ForegroundProcessId = p.Id;
+                }
+                // The migration's backfill (schema 24): a desktop recorded before its home was stored takes its oldest
+                // surviving terminal's host once, written at once and on its own, so the next Load reads it back instead
+                // of deriving it again from whatever terminal is oldest by then.
+                if (entry.HomeHostKey is null && DesktopHomeHost.Backfill(entry.Processes) is { } backfilled)
+                {
+                    entry.HomeHostKey = backfilled;
+                    _store.SetDesktopHomeHost(entry.Id, backfilled);
                 }
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
@@ -1024,6 +1123,7 @@ public sealed class LayoutService
             }
 
             RepairStrandedAttachmentsLocked();
+            AssignClisLocked();
 
             _activeDesktopId = ResolveActiveAfterLoad(remembered, storedActive);
             // Agreeing with the store means there is nothing to write back for it; anything else
@@ -1114,6 +1214,7 @@ public sealed class LayoutService
         {
             var d = _desktops[i];
             var procs = new List<ProcessSnapshot>(d.Processes.Count);
+            var cli = CliRoles.Assign(d.Processes);
             for (var j = 0; j < d.Processes.Count; j++)
             {
                 var p = d.Processes[j];
@@ -1121,7 +1222,9 @@ public sealed class LayoutService
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
-                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags));
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags,
+                    p.NameSource, p.Place,
+                    CliRoles.RoleOf(p, cli.CliId), p.ConsoleOf, p.Id == cli.CliId ? p.Console : null));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an
@@ -1137,7 +1240,8 @@ public sealed class LayoutService
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary));
+                EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary,
+                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli, d.HomeHostKey));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
@@ -1222,6 +1326,7 @@ public sealed class LayoutService
                     UpdatedAt = DateTime.UtcNow,
                     DetachedAt = d.DetachedAt,
                     CloseSummaryJson = d.CloseSummary?.ToJson(),
+                    HomeHostKey = d.HomeHostKey,
                 });
                 writtenActive.Add((d, isActive));
                 _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));

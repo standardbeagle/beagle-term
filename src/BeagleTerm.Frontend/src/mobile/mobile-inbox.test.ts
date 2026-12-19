@@ -149,7 +149,7 @@ describe('mobile inbox store', () => {
     if (row.kind !== 'post') throw new Error('expected a post row');
     expect(await store.answer(row.post, { actionId: 'approve' })).toBeNull();
 
-    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve' });
+    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String) });
     expect(store.inbox.needs).toEqual([]);
     expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.rowStatus('post:n-ask')).toBeUndefined();
@@ -215,8 +215,8 @@ describe('mobile inbox store', () => {
     store.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(listings).toBe(1);
-    expect(store.place('p-tile')).toEqual({ name: 'pwsh', desktop: 'web-client' });
-    expect(store.place('p-inline')).toEqual({ name: 'claude', desktop: 'web-client' });
+    expect(store.place('p-tile')).toEqual({ name: 'pwsh', given: null, desktop: 'web-client' });
+    expect(store.place('p-inline')).toMatchObject({ name: 'claude', desktop: 'web-client' });
 
     // A terminal the listing did not name: listed again once, however often it reports.
     for (let i = 0; i < 5; i++) t.emit('process:activity', { processId: 'p-unplaced', state: i % 2 ? 'working' : 'idle', agent: 'claude' });
@@ -508,7 +508,7 @@ describe('clearing the inbox from the phone', () => {
     expect(row).toMatchObject({ kind: 'outcome', key: 'term:p-done' });
 
     expect(await store.dismiss(row)).toBeNull();
-    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1' });
+    expect(t.sent.find((s) => s.method === 'process:settle-outcome')?.payload).toEqual({ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 });
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });
@@ -537,7 +537,7 @@ describe('clearing the inbox from the phone', () => {
     expect(dismisses).toHaveLength(2);
     expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'] });
     expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'] });
-    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1' }]);
+    expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 }]);
     expect(store.inbox.done).toEqual([]);
     store.stop();
   });
@@ -668,7 +668,27 @@ describe('every terminal, grouped by project', () => {
     expect(await store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null })).toBeNull();
     expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload).toEqual({ project: 'repo:/w/web' });
     expect(store.opened?.processId).toBe('p-started');
-    expect(store.opened?.project).toEqual({ key: 'repo:/w/web', name: 'web' });
+    expect(store.opened?.project).toEqual({ key: 'repo:/w/web', name: 'web', branch: null });
+    store.stop();
+  });
+
+  it('a WSL host\'s Windows shell is started by its name; only the ones it can open are offered', async () => {
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'shell:list': () => ok({ windows: { shells: [
+        { command: 'windows:pwsh', name: 'p', title: 'PowerShell 7 (Windows · DEVBOX)', available: true },
+        { command: 'windows:ps-bash', name: 'b', title: 'b', available: false }
+      ] } }),
+      'process:spawnInProject': () => ok({ processId: 'p-win', sessionManagerId: 'sm-r', name: 'windows:pwsh' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const project = { key: 'repo:/w/web', name: 'web', hostKey: 'wsl:Ubuntu', via: 'sm-r' };
+    expect((await store.windowsShells(project)).map((s) => s.command)).toEqual(['windows:pwsh']);
+    expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
+      .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
     store.stop();
   });
 
@@ -697,14 +717,14 @@ describe('answering from the inbox card', () => {
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
-    const a = { ...(await import('./inbox-model')).parseActivity(waiting, NOW, undefined, { key: 'build3', via: 'host:build3' })! };
+    const a = { ...(await import('./inbox-model')).parseActivity(waiting, NOW, undefined, { key: 'buildhost3', via: 'host:buildhost3' })! };
     expect(await store.quickKeys(a, '1', 'term:p-ask')).toBeNull();
-    expect(t.sent.find((s) => s.method === 'screen:input')?.payload).toEqual({ processId: 'p-ask', data: btoa('1'), sessionManagerId: 'host:build3' });
+    expect(t.sent.find((s) => s.method === 'screen:input')?.payload).toEqual({ processId: 'p-ask', data: btoa('1'), sessionManagerId: 'host:buildhost3' });
     store.stop();
   });
 
-  it('a quick reply goes as the user’s words at the agent’s prompt, and a refusal is said in words', async () => {
-    let reply: RpcOutcome<unknown> = ok({ status: 'queued' });
+  it('a quick reply goes into the agent’s terminal at once as the user’s words, and a refusal is said in words', async () => {
+    let reply: RpcOutcome<unknown> = ok({ status: 'delivered', submitted: true });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
       'msg:send': () => reply
@@ -731,6 +751,36 @@ describe('answering from the inbox card', () => {
     await settle();
     await settle();
     expect(store.rowsForProject('repo:/w/demo', 'local').map((r) => r.key).sort()).toEqual(['post:n-ask', 'term:p-ask']);
+    store.stop();
+  });
+
+  it('a project’s Messages lists its notices, and looking reads them on their host; post:changed turns them read', async () => {
+    const news = (id: string, over: Record<string, unknown> = {}) => ({
+      id, projectKey: 'repo:/w/demo', projectName: 'demo', kind: 'update', title: `News ${id}`, state: 'open', readAt: null,
+      createdAt: new Date(NOW - 30_000).toISOString(), updatedAt: new Date(NOW - 30_000).toISOString(), from: { processId: 'p-claude' }, ...over
+    });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [news('s1'), news('s2', { readAt: new Date(NOW).toISOString() })] }),
+      'post:read': () => ok({ ids: ['s1'] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    const rows = store.rowsForProject('repo:/w/demo', 'local');
+    expect(rows.map((r) => `${r.section}:${r.key}`).sort()).toEqual(['notice:post:s1', 'notice:post:s2']);
+    // The phone's inbox is unchanged: informing notices are the project sheet's, not Needs you / Done.
+    expect([...store.inbox.needs, ...store.inbox.done]).toEqual([]);
+
+    const unread = rows.flatMap((r) => (r.kind === 'post' && r.post.readAt === null ? [r.post] : []));
+    expect(await store.readNotices(unread)).toBeNull();
+    expect(t.sent.filter((s) => s.method === 'post:read').map((s) => s.payload)).toEqual([{ sessionManagerId: 'sm-1', ids: ['s1'] }]);
+    // Nothing is marked by the page: the daemon's frame is what turns it read.
+    const readAtOf = (key: string) => store.rowsForProject('repo:/w/demo', 'local').flatMap((r) => (r.kind === 'post' && r.key === key ? [r.post.readAt] : []))[0];
+    expect(readAtOf('post:s1')).toBeNull();
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: news('s1', { readAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
+    const now = store.rowsForProject('repo:/w/demo', 'local');
+    expect(now.every((r) => r.kind === 'post' && r.post.readAt !== null)).toBe(true);
     store.stop();
   });
 

@@ -86,6 +86,7 @@ export const TIPS: readonly string[] = [
   'Explain on a finished block says what each part of the line did, and which parameter each argument bound to.',
   'Hover a command in a finished block for its synopsis and examples; click an example to use it.',
   'Help and assists can be switched off one by one in Settings → Commands & widgets → Help & assist.',
+  'The ≡ menu at the top left of the rail has Settings (Ctrl+,), Report a problem, and Reload, Exit or Close all.',
 ];
 
 export function tipAt(index: number): string {

@@ -38,6 +38,18 @@ internal sealed record SurfaceRecord(
     bool Published = false)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
+
+    /// <summary>beaglectl's interview app (<c>beaglectl interview</c>, the <c>interview_*</c> MCP tools).</summary>
+    internal const string InterviewApp = "beagle-interview/1";
+
+    /// <summary>
+    /// Its emitter says it asks nothing more: an interview redrawn as finished (<c>interview_done</c>, data
+    /// <c>status: "done"</c>). A finished surface is not waiting on the user, whatever its last wait left behind.
+    /// </summary>
+    public bool Finished =>
+        Kind == "frame" && Data.ValueKind == JsonValueKind.Object
+        && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
+        && Data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
 }
 
 /// <summary>
@@ -203,7 +215,10 @@ internal sealed class SurfaceStore
         // answered one does not: an emitter that publishes the surface again after the answer has
         // something new to show (an interview's "thinking…", its next round), so it is back on the
         // strip as an ordinary surface until it waits on the user again.
-        if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review)
+        // A finished one is the exception: an interview's closing redraw (interview_done) says nothing waits any
+        // more, and a round that went unanswered left its pending mark behind — kept, it listed the finished
+        // interview under To review as "waiting for your answer".
+        if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review && !record.Finished)
             record = record with { Review = review };
         owner.Surfaces[record.Id] = record;
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
@@ -406,6 +421,59 @@ internal sealed class SurfaceStore
     {
         lock (_lock)
             return _owners.TryGetValue(ownerProcessId, out var owner) ? owner.Events.RemoveAll(e => e.SurfaceId == surfaceId) : 0;
+    }
+
+    /// <summary>
+    /// A live upgrade's copy of one owner's surfaces and the acts queued for it, or null when it has none. The donor
+    /// keeps its own: until the successor serves, the handover can still fall back.
+    /// </summary>
+    internal LiveUpgrade.HandedSurfaceOwner? ExportOwner(string ownerProcessId)
+    {
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0) return null;
+            return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
+                owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList());
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half: the handed owner's surfaces as they were (review state included) and its queued acts, so a
+    /// waiter that polls again finds its question and an answer already given. This store's own limits apply; what does
+    /// not fit is logged and left out, never forced in. Announced like any store (<see cref="Changed"/>).
+    /// </summary>
+    internal int ImportOwner(LiveUpgrade.HandedSurfaceOwner handed)
+    {
+        var stored = new List<SurfaceRecord>();
+        List<SurfaceRecord> expired = [];
+        lock (_lock)
+        {
+            foreach (var r in handed.Records)
+            {
+                if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
+                var limit = r.Kind == "frame" ? MaxFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
+                var record = r with { Seq = NextSeq() };
+                if (record.Bytes > limit || PutLocked(ref record, byUser: true, expired) != PutResult.Ok)
+                {
+                    ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");
+                    continue;
+                }
+                stored.Add(record);
+            }
+            if (handed.Events.Count > 0)
+            {
+                if (!_owners.TryGetValue(handed.OwnerProcessId, out var owner)) _owners[handed.OwnerProcessId] = owner = new Owner();
+                foreach (var e in handed.Events.Take(Math.Max(0, MaxEventsPerOwner - owner.Events.Count)))
+                    owner.Events.Add(e with { EventId = "e" + Interlocked.Increment(ref _eventSeq) });
+                var arrived = owner.Arrived;
+                owner.Arrived = NewSignal();
+                arrived.TrySetResult();
+            }
+        }
+        Expired(expired, "store full or aged out");
+        foreach (var r in stored) Changed?.Invoke(r);
+        return stored.Count;
     }
 
     /// <summary>Test seam: bytes held.</summary>

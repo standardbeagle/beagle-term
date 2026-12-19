@@ -361,6 +361,43 @@ internal sealed class DetachOutputRing
     }
 
     /// <summary>
+    /// Every chunk the ring holds, oldest first, with its sequence, and the counters behind them: what a live
+    /// upgrade carries for a pipes process, whose ring IS its replayable transcript.
+    /// </summary>
+    internal RingHandover ExportForHandover()
+    {
+        var chunks = new List<RingChunk>(_count);
+        for (var i = 0; i < _count; i++)
+        {
+            var c = _slots[(_head + i) % _slots.Length];
+            chunks.Add(new RingChunk(c.Seq, Convert.ToBase64String(c.Span)));
+        }
+        return new RingHandover(_seqCounter, _droppedBytes, _announcedDroppedBytes, _headTorn, chunks);
+    }
+
+    /// <summary>
+    /// Fills an EMPTY ring with <see cref="ExportForHandover"/>'s chunks under their own sequences, so a sequence
+    /// the donor sent (a frame's <c>seq</c>, a turn's <c>outputSeq</c>) names the same chunk here and the next read
+    /// is numbered after them. This ring's own budget applies, as it would to the same chunks read here.
+    /// </summary>
+    internal void RestoreFromHandover(RingHandover state)
+    {
+        if (_count != 0 || _seqCounter != 0) throw new InvalidOperationException("a ring is restored only before its first chunk");
+        long next = 0;
+        foreach (var chunk in state.Chunks)
+        {
+            if (chunk.Seq < next) throw new InvalidDataException("ring chunks out of order in the handover");
+            _seqCounter = chunk.Seq;
+            Append(Convert.FromBase64String(chunk.Data));
+            next = chunk.Seq + 1;
+        }
+        _seqCounter = Math.Max(next, state.NextSeq);
+        _headTorn = _count == 0 ? state.HeadTorn : _headTorn;
+        _droppedBytes += Math.Max(0, state.DroppedBytes);
+        _announcedDroppedBytes = Math.Min(_droppedBytes, Math.Max(0, state.AnnouncedDroppedBytes));
+    }
+
+    /// <summary>
     /// Drops every buffered chunk and forgets any pending truncation marker.
     ///
     /// <para>
@@ -533,3 +570,9 @@ internal static class LineChunks
         return Cut.Partial;
     }
 }
+
+/// <summary>One ring chunk as a live upgrade carries it: its sequence and its bytes (base64).</summary>
+internal sealed record RingChunk(long Seq, string Data);
+
+/// <summary>A <see cref="DetachOutputRing"/> as a live upgrade carries it (<see cref="DetachOutputRing.ExportForHandover"/>).</summary>
+internal sealed record RingHandover(long NextSeq, long DroppedBytes, long AnnouncedDroppedBytes, bool HeadTorn, List<RingChunk> Chunks);

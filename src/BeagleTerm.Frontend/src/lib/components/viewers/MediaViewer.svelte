@@ -4,12 +4,17 @@
 
   An image fits the pane by default — a small one is scaled UP to a usable size (pixelated, so an
   icon reads as its pixels, not a blur), which is what made a 16px icon in the old frame look like
-  an empty viewer. Click or `0` toggles actual size; `+` / `-` zoom.
+  an empty viewer. Click or `0` toggles actual size; `+` / `-` zoom — offered only when zooming
+  would change anything (utils/image-zoom.ts): an image shown at its own size gets no zoom UI.
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { baseName } from '$lib/utils/path-display';
+  import { isZoomable } from '$lib/utils/image-zoom';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { mediaNote } from './media-note';
+  import { handOffMedia, takeMediaHandoff } from './media-handoff';
 
   interface Props {
     kind: 'image' | 'video' | 'audio';
@@ -17,9 +22,41 @@
     url: string;
     sizeBytes?: number | null;
     onClose: () => void;
+    /** Save the file to this computer (the viewer overlay's; absent where it cannot). */
+    onSave?: () => void;
+    /** Show it as a panel beside the terminal instead (the overlay's; absent in a panel). */
+    onPanel?: () => void;
   }
 
-  let { kind, filePath, url, sizeBytes = null, onClose }: Props = $props();
+  let { kind, filePath, url, sizeBytes = null, onClose, onSave, onPanel }: Props = $props();
+
+  /**
+   * "Open in panel": the panel's player carries on where this one is (media-handoff.ts) — the same
+   * moment, still playing if it was — instead of starting the file over.
+   */
+  function toPanel() {
+    if (mediaEl) handOffMedia(filePath, { time: mediaEl.currentTime, playing: !mediaEl.paused && !mediaEl.ended });
+    onPanel?.();
+  }
+
+  /** A player opened by "Open in panel" picks up the moment the overlay's was at, once its metadata allows a seek. */
+  function resumeHandedOff(el: HTMLMediaElement) {
+    const handed = takeMediaHandoff(filePath);
+    if (!handed) return;
+    if (handed.time > 0) el.currentTime = handed.time;
+    if (handed.playing) void el.play()?.catch?.(() => {});
+  }
+
+  /** "Copy mm:ss": the file and the moment playing, for a comment the user types beside it. */
+  async function copyNote() {
+    const note = mediaNote(fileName, mediaEl?.currentTime ?? 0);
+    try {
+      await navigator.clipboard.writeText(note);
+      notificationStore.showToast('Copied', note, 'success');
+    } catch {
+      notificationStore.showToast('Could not copy', note, 'error');
+    }
+  }
 
   const fileName = $derived(baseName(filePath));
   let natural = $state<{ w: number; h: number } | null>(null);
@@ -30,6 +67,24 @@
   let mediaEl = $state<HTMLVideoElement | HTMLAudioElement | undefined>(undefined);
 
   const pixelated = $derived(!!natural && Math.max(natural.w, natural.h) <= 128);
+  let imgEl = $state<HTMLImageElement | undefined>(undefined);
+  /** The size the image is drawn at, kept by a ResizeObserver: the pane resizing or the image loading changes it. */
+  let shown = $state<{ w: number; h: number } | null>(null);
+  const zoomable = $derived(kind === 'image' && isZoomable({ natural, shown, zoom }));
+
+  function measure() {
+    if (!imgEl) return;
+    const r = imgEl.getBoundingClientRect();
+    shown = r.width > 0 && r.height > 0 ? { w: r.width, h: r.height } : null;
+  }
+
+  $effect(() => {
+    const el = imgEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   function sizeLabel(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -50,7 +105,7 @@
   }
 
   function onStageKey(ev: KeyboardEvent) {
-    if (kind !== 'image') return;
+    if (kind !== 'image' || !zoomable) return;
     if (ev.key === '+' || ev.key === '=') zoomBy(1.25);
     else if (ev.key === '-' || ev.key === '_') zoomBy(0.8);
     else if (ev.key === '0') zoom = zoom === 'fit' ? 1 : 'fit';
@@ -75,12 +130,17 @@
       {#if natural}{natural.w} × {natural.h}{/if}{#if natural && sizeBytes !== null} · {/if}{#if sizeBytes !== null}{sizeLabel(sizeBytes)}{/if}{#if kind === 'image' && natural} · {zoom === 'fit' ? 'fit' : `${Math.round(zoom * 100)}%`}{/if}
     </span>
     <span class="spacer"></span>
-    {#if kind === 'image'}
-      <button type="button" class="hdr-btn" title="Zoom out (-)" onclick={() => zoomBy(0.8)} disabled={!natural}>−</button>
-      <button type="button" class="hdr-btn" title="Zoom in (+)" onclick={() => zoomBy(1.25)} disabled={!natural}>+</button>
-      <button type="button" class="hdr-btn" aria-pressed={zoom !== 'fit'} title="Fit / actual size (0)"
-        onclick={() => (zoom = zoom === 'fit' ? 1 : 'fit')} disabled={!natural}>{zoom === 'fit' ? '1:1' : 'Fit'}</button>
+    {#if zoomable}
+      <button type="button" class="hdr-btn" data-testid="image-zoom-out" title="Zoom out (-)" onclick={() => zoomBy(0.8)}>−</button>
+      <button type="button" class="hdr-btn" data-testid="image-zoom-in" title="Zoom in (+)" onclick={() => zoomBy(1.25)}>+</button>
+      <button type="button" class="hdr-btn" data-testid="image-zoom-toggle" aria-pressed={zoom !== 'fit'} title="Fit / actual size (0)"
+        onclick={() => (zoom = zoom === 'fit' ? 1 : 'fit')}>{zoom === 'fit' ? '1:1' : 'Fit'}</button>
     {/if}
+    {#if kind !== 'image'}
+      <button type="button" class="hdr-btn" data-testid="media-copy-time" title="Copy the file name and the time playing now, to paste into a comment" onclick={copyNote}>Copy time</button>
+    {/if}
+    {#if onPanel}<button type="button" class="hdr-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead, so you can type while it plays" onclick={toPanel}>Open in panel</button>{/if}
+    {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
     <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
 
@@ -94,27 +154,30 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <img
+        bind:this={imgEl}
         src={url}
         alt={fileName}
         class:fit={zoom === 'fit'}
+        class:zoomable
         class:pixelated
         style:width={zoom === 'fit' || !natural ? undefined : `${natural.w * zoom}px`}
         style:height={zoom === 'fit' || !natural ? undefined : `${natural.h * zoom}px`}
         style:--min-fit={natural && pixelated ? `${Math.min(natural.w * 16, 512)}px` : undefined}
-        onload={(e) => { const i = e.currentTarget as HTMLImageElement; natural = { w: i.naturalWidth, h: i.naturalHeight }; }}
+        onload={(e) => { const i = e.currentTarget as HTMLImageElement; natural = { w: i.naturalWidth, h: i.naturalHeight }; measure(); }}
         onerror={() => (failed = true)}
-        onclick={() => (zoom = zoom === 'fit' ? 1 : 'fit')}
+        onclick={() => { if (zoomable) zoom = zoom === 'fit' ? 1 : 'fit'; }}
       />
     {:else if kind === 'video'}
       <!-- svelte-ignore a11y_media_has_caption -->
       <video bind:this={mediaEl} src={url} controls preload="metadata"
-        onloadedmetadata={(e) => { const v = e.currentTarget as HTMLVideoElement; natural = { w: v.videoWidth, h: v.videoHeight }; }}
+        onloadedmetadata={(e) => { const v = e.currentTarget as HTMLVideoElement; natural = { w: v.videoWidth, h: v.videoHeight }; resumeHandedOff(v); }}
         onerror={() => (failed = true)}></video>
     {:else}
       <div class="audio-card">
         <div class="audio-icon" aria-hidden="true">♪</div>
         <div class="audio-name">{fileName}</div>
-        <audio bind:this={mediaEl} src={url} controls preload="metadata" onerror={() => (failed = true)}></audio>
+        <audio bind:this={mediaEl} src={url} controls preload="metadata"
+          onloadedmetadata={(e) => resumeHandedOff(e.currentTarget as HTMLAudioElement)} onerror={() => (failed = true)}></audio>
       </div>
     {/if}
   </div>
@@ -155,13 +218,13 @@
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   }
-  img { display: block; cursor: zoom-in; box-shadow: 0 2px 12px var(--scrim-overlay); flex: none; }
+  img { display: block; cursor: default; box-shadow: 0 2px 12px var(--scrim-overlay); flex: none; }
   img.fit {
     max-width: calc(100% - 32px); max-height: calc(100% - 32px); object-fit: contain;
     /* A tiny image is scaled up toward a readable size; max-* still keeps it inside the pane. */
     min-width: min(var(--min-fit, 0px), calc(100% - 32px));
-    cursor: zoom-in;
   }
+  img.fit.zoomable { cursor: zoom-in; }
   img:not(.fit) { cursor: zoom-out; max-width: none; max-height: none; }
   img.pixelated { image-rendering: pixelated; }
   video { max-width: 100%; max-height: 100%; background: #000; outline: none; }

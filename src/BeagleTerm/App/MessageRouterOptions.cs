@@ -58,6 +58,13 @@ public sealed record MessageRouterOptions
     /// </summary>
     public bool ResumesWebHost { get; init; }
 
+    /// <summary>
+    /// Whether this router serves usage statistics and feedback (<see cref="Telemetry.AppTelemetry"/>): the
+    /// consent card, Settings, and the one process that sends. Only the desktop window: the web host is a
+    /// second backend of the same instance, and two senders would count every day twice.
+    /// </summary>
+    public bool Telemetry { get; init; } = true;
+
     /// <summary>Which inbound message types the dispatcher runs (<see cref="MessageGate"/>). Every type, by default.</summary>
     public MessageGate Gate { get; init; } = MessageGate.AllowAll;
 }

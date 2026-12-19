@@ -1,4 +1,5 @@
 import { flushSync, tick } from 'svelte';
+import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { silenceDeadline } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -7,6 +8,7 @@ import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/se
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
+import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
 
 interface ProcessCreatedPayload {
   correlationId: string;
@@ -26,9 +28,8 @@ interface ProcessOutputPayload {
   seq?: number;
 }
 
-interface ProcessExitedPayload {
+interface ProcessExitedPayload extends ExitReport {
   processId: string;
-  exitCode: number;
 }
 
 /** `process:error` as the backend shapes it for a refused attach (see ProcessHandler). */
@@ -315,7 +316,11 @@ function createProcessStore() {
      */
     placement?: SpawnPlacement,
     /** A restart of a terminal a stop or replace cut off: its id on the daemon that went (its shutdown-ledger record). */
-    continueOf?: string
+    continueOf?: string,
+    /** A restart of a recovered /claude chat: the chat whose prompt queue it takes over (the daemon moves it). */
+    adoptQueueOf?: string,
+    /** A terminal opened beside another: that one's daemon id. The daemon starts this one where that one is now. */
+    cwdOf?: string
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -338,8 +343,8 @@ function createProcessStore() {
       pendingSpawns.delete(correlationId);
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
-      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf } : {}),
-      ...cellPixelFields() });
+      ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...cellPixelFields() });
     return correlationId;
   }
 
@@ -724,7 +729,7 @@ function createProcessStore() {
    * the terminal's exited guard). Only LOCAL session managers are reconciled here — remote
    * (WSL/SSH) reconnect is owned by the workspace reconcile path.
    */
-  function reconcileLocalSessions(): void {
+  function reconcileLocalSessions(previousDaemonInstanceId?: string): void {
     const byManager = new Map<string, string[]>();
     for (const proc of processes.values()) {
       const smId = proc.sessionManagerId;
@@ -739,7 +744,10 @@ function createProcessStore() {
 
     const sessions = [...byManager.entries()].map(([sessionManagerId, processIds]) => ({
       sessionManagerId,
-      processIds
+      processIds,
+      // The daemon they ran under, so one a live upgrade or a crash recovery replaced is not taken for it: a process its
+      // successor does not have was cut off, where the same daemon not having it means that it ended.
+      ...(previousDaemonInstanceId ? { daemonInstanceId: previousDaemonInstanceId } : {})
     }));
     send('session:reconcile', { sessions });
   }
@@ -971,7 +979,7 @@ function createProcessStore() {
 
     unsubscribes.push(
       on<ProcessExitedPayload>('process:exited', (payload) => {
-        markExited(payload.processId, payload.exitCode);
+        markExited(payload.processId, reportedExitCode(payload));
       })
     );
 
@@ -993,6 +1001,17 @@ function createProcessStore() {
         interruptProcesses(payload.processIds);
       })
     );
+
+    // This computer's daemon was replaced while the page and the backend stayed up: a crash, a restart, a live
+    // upgrade. The link this page watches never dropped, so nothing below would ask — and a /claude chat, whose
+    // process went with the daemon, kept saying "Ready".
+    for (const event of ['connection:daemonRestarted', 'connection:daemonUpgraded']) {
+      unsubscribes.push(
+        on<{ connectionKey?: string; previousDaemonInstanceId?: string }>(event, (payload) => {
+          if (payload?.connectionKey === 'local') reconcileLocalSessions(payload.previousDaemonInstanceId);
+        })
+      );
+    }
 
     // Reconcile against the daemon whenever the backend link comes back after a drop
     // (a genuine reconnect, not the first connect). See reconcileLocalSessions.

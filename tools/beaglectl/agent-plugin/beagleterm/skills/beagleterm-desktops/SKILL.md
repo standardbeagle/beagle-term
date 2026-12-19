@@ -32,14 +32,17 @@ are an error: use the id.
 shells and agent chats on this host, then forgets the desktop. The answer says what happened:
 `stopped` (ended), `keptForOtherDesktops` (a terminal the stop rule kept because another desktop's
 tab still uses its session; that is correct and does not block the shutdown) and `stoppedElsewhere`.
-If anything could not be ended, the desktop is kept and the error lists each record and why: a
-failed stop, or work on another host (such as a WSL tab on a Windows desktop). Shut that one down
-from the BeagleTerm window, which reaches every host.
+Work on another host (such as a WSL tab on a Windows desktop) is ended through the open BeagleTerm
+window, which reaches every host; the answer then says `forwarded`. If anything could not be ended,
+the desktop is kept and the error lists each record and why: a failed stop, a host that cannot be
+reached, or no window open. Only the user can forget work on a host that cannot be reached, in the
+window: tell them which host it is.
 
 ## Arrange terminals
 
     beaglectl desktop move <process> fleet      # move a terminal to another desktop
-    beaglectl desktop dock <process>            # into the desktop's drawer (--size N, 1-100)
+    beaglectl desktop dock <process>            # into the desktop's dock (--size N, 1-100)
+    beaglectl desktop dock <process> --column compact   # into a dock column: id, 1-based position, or type
     beaglectl desktop undock <process>          # back as a pane, last in the desktop's list
     beaglectl desktop pin <process>             # keep its size fixed (--off to stop)
     beaglectl desktop split <process> --beside <other> [--down]   # show it beside another (--off closes)
@@ -48,6 +51,13 @@ from the BeagleTerm window, which reaches every host.
 A `<process>` is the `processId` from `beaglectl term list`, the desktop's own process id, a name or
 a prefix. `$BEAGLE_PROCESS_ID` is the terminal you are in.
 
+The dock is one or more columns, each with a type, so the user can sort terminals by how closely
+they watch them: a `preview` column shows each terminal's live screen, a `compact` column a small
+icon with its state ring and badges. `beaglectl desktop list` shows each desktop's `dockColumns` and
+each process's `placement.column`. A desktop starts with one preview column; a terminal docked with
+no `--column` goes to the first column. Put work that needs watching in a preview column and work
+that can wait in a compact one; columns themselves are the user's to add, remove and retype.
+
 In the window, a click on a docked terminal's card undocks it: it comes to the front and drops in at
 the end of the desktop's list. Bringing a docked terminal forward any other way undocks it too.
 
@@ -55,7 +65,8 @@ the end of the desktop's list. Bringing a docked terminal forward any other way 
 
 An edit of a desktop another host owns (a desktop on the Windows machine, from a terminal on an SSH
 host) goes through the open BeagleTerm window, which reaches every host. With no window open it
-fails and names the owner: run it there, or open the window. `shutdown` is never passed on.
+fails and names the owner: run it there, or open the window. `shutdown` of a
+desktop another host owns is never passed on.
 
 `focus` and `split` need the window. `focus` switches tab only if the window already has the
 keyboard; otherwise the tab is marked for attention, so a script never steals focus from the user.
@@ -63,7 +74,7 @@ keyboard; otherwise the tab is marked for attention, so a script never steals fo
 ## MCP tools
 
 `desktop_list`, `desktop_new`, `desktop_rename`, `desktop_close`, `desktop_attach`,
-`desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane), `desktop_pin`,
+`desktop_shutdown`, `desktop_move`, `desktop_dock` (undock=true for a pane, column for a dock column), `desktop_pin`,
 `desktop_focus` and `desktop_split` take the same references and an optional `host`.
 
 Exit status: 0 done, 125 nothing matched, 1 refused (the message says why).

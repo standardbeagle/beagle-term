@@ -1,9 +1,17 @@
 ---
 name: beagleterm-operations
-description: Run commands in the BeagleTerm session server that outlive your process (beaglectl op start/wait/get/cancel, run_command and operation_* MCP tools), read build/test/lint results with file:line diagnostics and failed tests instead of scraping a screen (beaglectl check list|get|report, checks_get and check_report MCP tools), report or watch activity states - needs-input, working, idle - with OSC 7501 (beaglectl activity status), and clickable status badges (key=value on the dock card; activity_report MCP tool) for terminals and agents, and watch the daemon's event stream (beaglectl events watch|query|emit, events_watch and events_emit MCP tools) instead of polling, and react when the session server is about to stop (beaglectl shutdown status, the server.shutdownPending event). Use when starting long builds, test runs or servers that must survive the chat or the window closing, when waiting on them or on whatever happens next across terminals, and when an agent's state should show in BeagleTerm's dock.
+description: Run long builds, test suites and servers in the BeagleTerm session server so they outlive you, with their results in the window's Checks panel (beaglectl op start|wait|get|cancel, run_command and operation_* MCP tools); read build/test/lint results as file:line diagnostics and failed tests instead of scraping output (beaglectl check, checks_get, check_report); wait for whatever happens next - an operation finishing, a terminal needing input, a message - with beaglectl events watch or events_watch instead of sleep-and-poll loops; keep your status and badges on the dock true - set, update and close your own status records (beaglectl activity status, activity_report); react when the session server is about to stop (beaglectl shutdown status). Use when starting work that takes minutes, when your terminal still shows working after you finished, waiting for or checking on a build, test run or server, summarizing test results, or when you would otherwise poll with sleep or tail a log.
 ---
 
 # Operations and activity
+
+## Instead of polling
+
+Before: `npm test > out.log &` then `sleep 30; tail out.log` in a loop, and a pasted summary of the
+failures. After: `run_command {command: ["npm", "test"]}`, then `events_watch {types:
+["operation.finished"]}` (or `operation_wait`), then `checks_get {repo: "."}` for the failed tests
+with file:line - the window's Checks panel shows the same results to the user meanwhile. Report the
+verdict with `notice_post` (beagleterm-notices).
 
 ## Run something that outlives you
 
@@ -53,6 +61,17 @@ the list command to run; a bad file is listed by `beaglectl templates` with the 
 MCP: `templates_list`, then `run_command` or `terminal_split` with `template` and `task` (and
 optionally `name`). Writing a template: docs/guides/agent-templates.md.
 
+## Run something in Windows from a WSL host
+
+A WSL host can open a Windows shell on its own computer: `windows:pwsh`, `windows:powershell`,
+`windows:cmd`. The name is the command, anywhere a command goes; arguments follow it.
+
+    beaglectl shells                                           # which it has, and why one is unavailable
+    beaglectl op start --wait -- windows:pwsh -NoProfile -Command "Get-Service"
+
+A Windows exit code comes back as its low 8 bits. A shell that would have administrator rights is
+refused (`windows-elevated`): tell the user, never work around it. MCP: `shells_list`, then `run_command`.
+
 `op cancel` refuses an operation whose terminal another client holds. When that is the user's
 window, only the user can allow it: ask them, and if they agree repeat it with `--force user`, which
 shows them an Allow / Deny question in the window (MCP: `force: "user"`). When it is another agent's
@@ -101,15 +120,11 @@ changed byte asks again. You cannot trust a config for the user. Check what the 
     beaglectl project config --ask-again           # forget an Ignore so the user is asked again
 
 The same schema in `~/.beagleterm/config/*.kdl` is the user's own config and applies without a
-question. Recognizers are tried in a fixed order: trusted project, then user, then built-in. A
-`recognizer` maps an argv pattern (`match "kw" "check|verify"`) to a kind, a tool and a parser: a
-built-in family, `json-lines` with a field map, or `exec <adapter>`. A `match` line can name its own
-kind (`match "kw" "build" kind="build"`), which wins over the recognizer's `kind` for runs that match
-it; the recognizer's `kind` is then needed only for match lines without one. An exec adapter reads the run's
-output on stdin and prints one `beagle-json` check record, the same record `check report --format
-beagle-json` takes. If the adapter fails, the run's `adapterError` says why.
-
-The schema is in docs/features/project-config.md.
+question; trusted project config is tried first, then the user's, then the built-ins. A `recognizer`
+maps an argv pattern (`match "kw" "check|verify"`, optionally with its own `kind=`) to a kind, a tool
+and a parser: a built-in family, `json-lines` with a field map, or `exec <adapter>`, which reads the
+run's output on stdin and prints one `beagle-json` check record (a failure is the run's
+`adapterError`). The schema is in docs/features/project-config.md.
 
 ## Activity states
 
@@ -149,6 +164,57 @@ just before it does. Records are on the `process.programStatus` event
 (`beaglectl events watch --type process.programStatus`) and in `programStatus` on
 `beaglectl activity list`. Full rules: docs/features/program-status.md.
 
+### Your status is a promise: set it, keep it current, close it
+
+The dock, the Inbox, the phone and `terminal_list` show what your records say until you change
+them. A record you never close tells the user you are busy hours after you stopped, and a spinner
+that never stops trains them to ignore yours.
+
+- **Set** a record when you start work the user may look for: the root record for your main job,
+  one `--id` child per parallel job (a background build, one deploy region). Give each an `--app`
+  of your own (`--app deploy`, not your agent's name) and a `--title` that says in words what it is
+  doing: `--title "Unit tests (3/5)"`, never the command line (`until grep -q END ...` is not a
+  title).
+- **Update** it when the step changes: title, `--msg`, `--progress`. Each report replaces the record
+  whole, so repeat `--app` and `--title`. Work that runs for hours reports again at least every few
+  hours: the daemon stops believing a `working` record nobody renewed for 12 hours.
+- **Close** it when the work ends, however it ends:
+  - finished: `done`, or `error` with what failed; the result stays as a line;
+  - killed, cancelled or abandoned: `clear --id <id>`, in the same step as the kill;
+  - in a script, close it on every path, an interrupt included:
+
+        beaglectl activity status working --id sync --app photos --title "Syncing photos"
+        trap 'beaglectl activity status clear --id sync; exit 130' INT TERM
+        if rsync -a ~/Photos backup:/photos; then
+          beaglectl activity status done --id sync --app photos --title "Photos synced"
+        else
+          beaglectl activity status error --id sync --app photos --title "Photo sync failed"
+        fi
+
+- **Say whether you wait on the user or on your own background work.** They look alike in a
+  terminal, and the user cannot tell "my turn" from "still busy" unless you say:
+  - Your turn is over and you need an answer: ask it as a question, `notice_post` with
+    `question.options` and `wait_seconds`, or `interview_ask` (beagleterm-notices,
+    beagleterm-interview). While it waits, the terminal shows needs-input. A question left only in
+    your reply text, with background work still running, shows as "working in background", and the
+    user does not know you are waiting for them.
+  - Your turn is over and only background agents, shells or monitors run: do nothing. The Stop hook
+    reports them and the terminal shows `working` with `phase: background` ("waiting on 1
+    subagent"), which the Inbox lists as working in the background, not as busy. Do not report
+    `working` yourself for that time.
+  - A background job you reported on ends or is killed: close its record as above.
+
+What the daemon cleans up by itself, so a record that outlives these is a bug to report, not
+something to work around:
+
+- the terminal's process exits, or its shell shows its next prompt: `working`, `blocked` and `idle`
+  records go (`done` and `error` stay);
+- the agent running under a shell quits: its `working`, `blocked` and `idle` records go;
+- Claude Code opens a child record per background shell and subagent: when this plugin's Stop or
+  SubagentStop hook reports a task ended, or no longer lists it, that task's `working` record goes;
+- a `working` record nobody renewed for 12 hours expires. `blocked` never expires: a question the
+  user has not answered keeps asking.
+
 The older `OSC 1337;BeagleState=` / `BeagleStatus=` and `OSC 9;4` still work; the daemon maps them
 onto the same records (they stop mapping once the program sends a real OSC 7501 report).
 
@@ -168,6 +234,10 @@ For Claude Code, this plugin's hooks are what decides the state, not the screen
 holds until the next one; the daemon log names the hook behind each change (`activity: <id> working
 -> idle (hook:Stop)`). Other agents report with `beaglectl activity status` / `report`; the screen is
 read only for a program that says nothing.
+
+If you say nothing about your state, BeagleTerm may show a model's guess from your screen on your
+dock card, marked "inferred". Your own report (`beaglectl activity status`, `activity report`, the
+hooks) always replaces it, so the way to correct a wrong guess is to say what you are doing.
 
 An agent whose turn is over while background agents, shells or monitors it started still run is
 `working` with `phase: background` ("waiting on 2 subagents, 1 shell"), not idle: each of them will
@@ -227,6 +297,15 @@ tags, including its exit. A tag is a label, never a permission.
 MCP: `events_watch` long-polls. It returns as soon as events arrive, or `timedOut` after
 `wait_seconds`. Pass its `lastId` back as `since_id` and no event is missed between calls.
 Read `gaps` to learn when one was. `events_emit` raises a custom event.
+
+## Leftover processes: what you leave behind is cleaned up
+
+A `tail -F` you started to follow a log, the `grep` it feeds, a backgrounded tool shell: when your session ends, the
+session server finds the ones that carry your terminal and your agent's pid and ends them (after a two-minute grace, at
+once when your terminal itself ends). Followers only - a server or build you started is reported to the user, never
+ended for you. `beaglectl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
+`beaglectl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
+belongs in `beaglectl op start` or a tman run, which own their processes.
 
 ## Shutdown alerts: the session server is about to stop or be replaced
 

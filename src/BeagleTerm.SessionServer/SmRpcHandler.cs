@@ -52,6 +52,25 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal RepoIdentityCache Repos { get; set; } = new();
 
     /// <summary>
+    /// Where a directory is, by the terminals' rule (<see cref="ProcessRpcHandler.PlaceOfCwd"/>): a PowerShell tab's
+    /// runspace location (<c>Set-Location</c>) named as a project · branch, else a folder. Rides on <c>sm.complete</c>
+    /// and every connect reply as <c>place</c>, so the tab's own row shows where it works. Null until wired.
+    /// </summary>
+    internal Func<string?, TerminalPlace>? PlaceOfCwd { get; set; }
+
+    /// <summary>The wire <c>place</c> for <paramref name="cwd"/>, or null when unwired or unreadable. Never throws.</summary>
+    private object? PlaceWire(string? cwd)
+    {
+        if (PlaceOfCwd is not { } placeOf) return null;
+        try { return TerminalPlaceFacts.Wire(placeOf(cwd)); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shell place read failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// How long a batched row may wait for company (<see cref="ObjectRowBatch"/>'s <c>maxDelay</c>). Null: its
     /// <see cref="ObjectRowBatch.MaxDelay"/>. A test that counts frames sets <see cref="Timeout.InfiniteTimeSpan"/>, so
     /// the count is the size cap's and the ordering flushes', not how many 16 ms ticks the machine took to make the rows.
@@ -63,6 +82,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
+
+    /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<CancellationToken, Task>? RetryLeft { get; set; }
+
+    /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
+        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -99,6 +126,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        RegisterPrompts();
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -201,6 +229,16 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// Records the window's Claude Code renderer setting (<c>claudeTui</c>) on the manager. A connect
+    /// that sends none (an older window, a CLI) leaves what an earlier connect recorded.
+    /// </summary>
+    private static void ApplyClaudeTui(SessionManagerInstance sm, JsonRpcRequest request)
+    {
+        if (request.GetStringParam("claudeTui") is { } claudeTui)
+            sm.ClaudeTuiSetting = claudeTui;
+    }
+
+    /// <summary>
     /// The check-build-publish half of <c>sm.connect</c>, run under this index key's gate. Split
     /// out only so the gate can wrap it without re-indenting the body.
     /// </summary>
@@ -227,6 +265,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             // Hand the manager over from whoever held it.
             HandOver(client, existing);
+            ApplyClaudeTui(existing, request);
 
             var envInfo = existing.GetEnvironmentInfo();
             await client.WriteResponseAsync(request.Id, new
@@ -235,6 +274,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 cwd = existing.Cwd,
                 repo = RepoOf(existing, out var existingRepoSeq),
                 repoSeq = existingRepoSeq,
+                place = PlaceWire(existing.Cwd),
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
@@ -273,19 +313,52 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var spares = SpareHosts;
         var demand = spares?.BeginDemand();
         SpareHostSpec? spec = null;
+        // Where the runspace ended up (docs/design/live-upgrade.md §11): a host process, or this
+        // daemon — and, for the second when hosts are on, why (the limit, a host that failed).
+        string? runspaceHost = null;
+        string? runspaceHostReason = null;
         try
         {
             SpareHost? spare = null;
+            SessionManagerInstance? hostedManager = null;
+            if (RunspaceHost.RunspaceHostLauncher.Current is { } launcher && connectionKind == ConnectionKind.Local)
+            {
+                try
+                {
+                    var hosted = await launcher.LaunchAsync(new SpareHostSpec(null, defaultPsBashRc), cancellationToken);
+                    try { hostedManager = new SessionManagerInstance(hosted.SessionId, client.Id, hosted, connectionKind, connectionUri); }
+                    catch
+                    {
+                        await hosted.StopAsync();
+                        throw;
+                    }
+                    runspaceHost = "process";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // The session is still had, in this daemon, as before hosts existed: a host that
+                    // cannot be started must never be why a tab has no shell.
+                    runspaceHost = "in-daemon";
+                    runspaceHostReason = ex is RunspaceHost.RunspaceHostLimitException
+                        ? ex.Message
+                        : "the PowerShell host process could not be started";
+                    ServerLog.Log($"sm.connect: runspace host unavailable ({ex.GetType().Name}: {ex.Message}); building in the daemon");
+                }
+            }
             // Hosts carry no environment of their own any more: the user's shell environment is
             // applied to the daemon process, which every runspace reads live — so a spare built
             // before the shell reported is as good as one built after.
-            if (spares is not null)
+            if (hostedManager is null && spares is not null)
             {
                 spec = new SpareHostSpec(null, defaultPsBashRc);
                 spare = await spares.TryTakeAsync(spec, PowerShellWarmup.MaxWait, cancellationToken);
             }
 
-            if (spare is not null)
+            if (hostedManager is not null)
+            {
+                sm = hostedManager;
+            }
+            else if (spare is not null)
             {
                 // Adopted under the id it was built for (its host is named after it). A throw
                 // past adoption disposes the spare with the manager, as for a host of its own.
@@ -414,6 +487,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             });
         }
 
+        ApplyClaudeTui(sm, request);
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
@@ -423,6 +497,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             cwd = sm.Cwd,
             repo = RepoOf(sm, out var repoSeq),
             repoSeq,
+            place = PlaceWire(sm.Cwd),
             env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
             shell = info.PsVersion,
             warning,
@@ -439,7 +514,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
-            predecessorInstanceIds = SessionServer.PredecessorInstanceIds
+            predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
+            runspaceHost,
+            runspaceHostReason,
         }, cancellationToken);
     }
 
@@ -490,6 +567,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (RetryLeft is { } retry) await retry(cancellationToken);
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -505,6 +583,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
+                stillRunning = StillRunningWire(),
+                // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
@@ -534,7 +615,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 name = p.Name,
                 exitCode = p.ExitCode
             }).ToArray(),
-            lost = Array.Empty<object>()
+            lost = Array.Empty<object>(),
+            stillRunning = StillRunningWire(),
+            lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
 
@@ -608,6 +691,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var outputBatches = request.GetParam("outputBatches")?.ValueKind == JsonValueKind.True;
         // The client wants the pipeline X-ray (sm.xray) of this command, if it is one it can capture.
         var xray = request.GetParam("xray")?.ValueKind == JsonValueKind.True && XrayCapture.Enabled;
+        // The client draws a command's prompts in its block and answers them (sm.promptOpened / sm.promptAnswer). Absent,
+        // a prompt fails at once: nobody would see it (ConsolePromptBroker).
+        var prompts = request.GetParam("prompts")?.ValueKind == JsonValueKind.True;
 
         SessionManagerInstance? sm;
         if (!string.IsNullOrEmpty(namedSessionId))
@@ -691,7 +777,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // A connection owns the request, not the running command. sm.cancel or manager disposal
         // ends execution; losing this bridge must leave it available to the next bridge.
         var execCts = new CancellationTokenSource();
-        var record = new SmExecutionRecord(sessionId, execCts) { Command = command };
+        var record = new SmExecutionRecord(sessionId, execCts)
+        {
+            Command = command,
+            // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
+            // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
+            ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
+            AcceptId = request.GetStringParam("acceptId") is { Length: > 0 and <= 128 } acceptId && !acceptId.Any(char.IsControl) ? acceptId : null,
+        };
         if (objectBatches)
         {
             record.Rows = new ObjectRowBatch(record, sessionId, executionId, frame => _ = sm.SendNotificationAsync(frame),
@@ -713,7 +806,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task, xray, prompts),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
             ExecQueue.BytesOf(command, cwd),
@@ -907,6 +1000,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             cwd = sm.Cwd,
             repo = RepoOf(sm, out var repoSeq),
             repoSeq,
+            place = PlaceWire(sm.Cwd),
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
@@ -918,6 +1012,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
+
+    /// <summary>
+    /// The outcome of a command that ended without throwing: abandoned (it ignored the cancel and still runs on the
+    /// host) is not known; cancelled is the owner's; otherwise its exit code decides (<see cref="RunOutcome.FromExit"/>).
+    /// </summary>
+    internal static RunOutcome ExecOutcome(int exitCode, string? command, bool cancelled, bool abandoned) =>
+        abandoned ? new(RunOutcome.Unknown, "abandoned")
+        : cancelled ? new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner)
+        : RunOutcome.FromExit(exitCode, command);
 
     /// <summary>How long a cancelled RUNNING command gets to stop before it is reported abandoned.</summary>
     internal TimeSpan CancelGrace { get; set; } = TimeSpan.FromSeconds(5);
@@ -947,10 +1050,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     private async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
         string executionId, int exitCode, string? error = null, bool cancelled = false,
-        bool abandoned = false, bool refreshRepo = false)
+        bool abandoned = false, bool refreshRepo = false, RunOutcome? outcome = null)
     {
         try
         {
+            // How it ended, in the shared vocabulary (RunOutcome): decided here, rendered by the window. A command
+            // that ran and failed is the command's verdict, never the terminal's failure.
+            outcome ??= ExecOutcome(exitCode, record.Command, cancelled, abandoned);
             // The repository the session now stands in (B1), read BEFORE the report lock: it is
             // file I/O, and the lock is what output reports from the pipeline wait on. The cwd is
             // read once so the identity and the reported cwd describe the same directory, and the
@@ -958,6 +1064,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var cwd = sm.Cwd;
             var repoSeq = sm.NextRepoSeq();
             var repo = ReadRepo(cwd, refreshRepo);
+            // Where that is as a project (the terminals' rule), read with it: the tab's row names it.
+            var place = PlaceWire(cwd);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.
@@ -990,9 +1098,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // sequence, so a client drops a delivery older than the one it holds.
                         repo,
                         repoSeq,
+                        // Additive: project {key, name, branch} else folder, as a terminal's listing row says it.
+                        place,
                         // Additive: an older client reads exitCode -1 as it always has.
                         cancelled,
-                        abandoned
+                        abandoned,
+                        // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
+                        outcome = outcome.Wire()
                     }));
                 }))
             {
@@ -1071,7 +1183,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <see cref="SettleAsync"/>.
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
-        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false)
+        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask, bool xray = false,
+        bool prompts = false)
     {
         try
         {
@@ -1107,7 +1220,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
-                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId);
+                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId, record.ConsoleSeq, record.AcceptId);
 
                     // A program of this command that needs a terminal gets one, shown inline in the command's block
                     // (sm.terminal); the command's end closes it.
@@ -1188,7 +1301,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                                 s.record.FlushHeldLocked();
                                 _ = s.sm.SendNotificationAsync(XrayCapture.Notification(s.sessionId, s.executionId, s.report));
                             })
-                            : null);
+                            : null,
+                        // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
+                        executionId: executionId,
+                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null);
                 }
                 finally
                 {
@@ -1208,7 +1324,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             }
             catch (OperationCanceledException)
             {
-                await SettleAsync(sm, record, executionId, -1, cancelled: true);
+                // A prompt the user cancelled, or nobody answered, says so; any other cancel carries no error.
+                await SettleAsync(sm, record, executionId, -1, error: record.CancelReason, cancelled: true);
             }
             catch (Exception ex)
             {
@@ -1216,7 +1333,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // replaced (security rule 3). The transcript gets the same text as the wire: it is
                 // replayed to clients by sm.getHistory.
                 await SettleAsync(sm, record, executionId, 1,
-                    error: PsRpcHandler.DescribeExecFault("sm.exec", ex));
+                    error: PsRpcHandler.DescribeExecFault("sm.exec", ex), outcome: PsRpcHandler.ExecFaultOutcome(ex));
             }
             finally
             {
@@ -1322,16 +1439,23 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Running. Stop exactly this execution's pipeline: its token is what ExecuteAsync polls,
-        // and the host cancel is checked against the running id so that a cancel never stops the
-        // DIFFERENT execution actually on the runspace.
+        // Running. Stop exactly this execution's pipeline (StopRunning).
+        await StopRunningAsync(target, record, sessionId, executionId);
+        _ = AbandonIfStillRunningAsync(target, record, executionId);
+        await Reply(new { cancelled = true, executionId, state = "running" });
+    }
+
+    /// <summary>
+    /// Stops a running execution's pipeline: its token is what ExecuteAsync polls, and the host cancel is checked against
+    /// the running id so that a cancel never stops the DIFFERENT execution actually on the runspace.
+    /// </summary>
+    private async Task StopRunningAsync(SessionManagerInstance target, SmExecutionRecord record, string sessionId,
+        string executionId)
+    {
         try { await record.Cts.CancelAsync(); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
         if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
             target.Cancel();
-
-        _ = AbandonIfStillRunningAsync(target, record, executionId);
-        await Reply(new { cancelled = true, executionId, state = "running" });
     }
 
     /// <summary>
@@ -1384,7 +1508,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             timestamp = e.Timestamp.ToString("O"),
             kind = e.Kind.ToString().ToLowerInvariant(),
             data = e.Data,
-            executionId = e.ExecutionId
+            executionId = e.ExecutionId,
+            // The CLI order (docs/features/cli.md): absent on every entry not run for a CLI.
+            consoleSeq = e.ConsoleSeq,
+            acceptId = e.AcceptId,
         }).ToArray();
 
         // `recovered` names the cut: entries up to throughSeq came from a transcript a previous
@@ -1620,6 +1747,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (RetryLeft is { } retry) await retry(cancellationToken);
         var processes = new List<object>();
 
         // Console process is always present
@@ -1662,7 +1790,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                // Of what is not running here, the ones that went with the PTY host: losses, never exits.
+                lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
@@ -1677,7 +1807,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <c>transcriptsFor</c>: of the pipes process ids a client recorded, those whose transcript this
     /// daemon still holds. A pipes chat (/claude) that EXITED keeps its transcript — only the user's
     /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
-    /// instead of forgetting it, the same verdict the ACP and Copilot journals give
+    /// instead of forgetting it, the same verdict the ACP journal gives
     /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
     /// </summary>
     private List<string>? KeptPipesTranscripts(JsonRpcRequest request)

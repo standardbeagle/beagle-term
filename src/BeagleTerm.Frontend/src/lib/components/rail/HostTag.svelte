@@ -20,6 +20,8 @@
    * The dot takes the connection profile's colour, so two hosts read apart without a word.
    */
   import RailIcon from './rail-icons.svelte';
+  import { upgradeLabel, upgradeTooltip, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
+  import UpgradeNow from './UpgradeNow.svelte';
 
   interface Props {
     label: string;
@@ -27,20 +29,38 @@
     title?: string;
     state?: SessionManagerState;
     color?: string;
+    /**
+     * An automatic live upgrade of the host's server, running or just done (live-upgrade store): the tag says
+     * "upgrading" / "upgraded" and its tooltip the version change. A status only — it replaces the reconnecting look
+     * the upgrade's own reconnect would otherwise show.
+     */
+    upgrade?: LiveUpgradeStatus | null;
+    /**
+     * The name says nothing the row does not already (a desktop named after its host, this computer, a host known only
+     * by its system name): while it is connected and not upgrading the tag is its status dot alone, the name in the
+     * tooltip and for a screen reader. A host that is down or upgrading always shows its whole tag.
+     */
+    quiet?: boolean;
   }
 
-  let { label, title, state, color }: Props = $props();
+  let { label, title, state, color, upgrade = null, quiet = false }: Props = $props();
 
-  const condition = $derived(hostTagCondition(state));
+  const condition = $derived(upgrade ? 'ok' : hostTagCondition(state));
+  const hushed = $derived(quiet && condition === 'ok' && !upgrade);
+  const tip = $derived(upgrade ? `${title ?? label} · ${upgradeTooltip(upgrade)}` : (title ?? label));
 </script>
 
-<span class="host connection-badge" data-c={condition} title={title ?? label} style:--hc={color}>
-  {#if condition === 'ok'}
+<span class="host connection-badge" class:quiet={hushed} data-c={condition} data-upgrade={upgrade?.phase} data-quiet={hushed || undefined} title={tip} style:--hc={color}>
+  {#if upgrade?.phase === 'upgrading'}
+    <i class="spin" aria-hidden="true"></i>
+  {:else if condition === 'ok'}
     <i aria-hidden="true"></i>
   {:else}
     <RailIcon name="retry" size={10} />
   {/if}
-  <b>{label}</b>
+  <b class:sr={hushed}>{label}</b>
+  {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
+  {#if upgrade?.phase === 'pending'}<UpgradeNow connectionKey={upgrade.connectionKey} />{/if}
 </span>
 
 <style>
@@ -59,6 +79,21 @@
     box-sizing: border-box;
   }
 
+  /* Quiet: the status dot alone; the name stays for assistive tech and the tooltip. */
+  .host.quiet {
+    border-color: transparent;
+    padding: 0 2px;
+  }
+
+  .host b.sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   /* A host name is cut only when it alone is wider than the rail; the tooltip has it whole. */
   .host b {
     min-width: 0;
@@ -74,6 +109,30 @@
     border-radius: 50%;
     background: var(--hc, var(--text-subtle));
     flex: none;
+  }
+
+  .upgrade {
+    font-style: normal;
+    color: var(--text-subtle);
+    white-space: nowrap;
+  }
+
+  .host[data-upgrade='upgraded'] .upgrade {
+    color: var(--st-done);
+  }
+
+  /* Upgrading: the dot breathes (no motion for those who asked for none). */
+  .host i.spin {
+    animation: host-upgrade-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes host-upgrade-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.25; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .host i.spin { animation: none; }
   }
 
   .host[data-c='re'] {

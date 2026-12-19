@@ -1,0 +1,79 @@
+// A host's desktops as its daemon keeps them (AGENTS.md, "Closing a desktop detaches it; shutting one down ends
+// its work" and "The window always has a tab is the WINDOW's promise, never a host's"). Closing a tab detaches
+// the desktop: its row stays, away from the window, and reattach brings it back whole. Shutting one down
+// forgets its row. A daemon's LayoutService is built keepsAWindowTab: false, so closing or shutting down its
+// last attached desktop makes nothing in its place — unless the window names the replacement it already drew
+// (desktop.detach {replacementId}), which is made.
+//
+// Two desktops, d1 and d2, empty (a desktop with work in it is DesktopShutdownRpcTests' and DesktopWorkStop's).
+// Observed through desktop.list: each desktop's row and its detachedAt, and how many rows the host has.
+// Refusals are the driver's reading of desktop.reattach's answer, which is never an error: {reattached: false,
+// known: true} is `already-attached`, {known: false} is `unknown`.
+//
+// Not modelled: work on a desktop (processes and session attachments, which shutdown ends first), expected and
+// force on shutdown, the active desktop, a tmux window's desktop that closes with its last pane, renames and
+// order, the window-side copy (keepsAWindowTab: true) and forwarding to another host.
+model "desktops"
+fixture "daemon-no-desktops"
+
+actor "user" role="user"
+
+machine "Host" {
+    state "Up" initial=#true observe="desktop.list answers"
+    field "rows" type="int" initial=0 bound=3 observe="the number of desktops desktop.list returns, attached or detached"
+    instance "host"
+}
+
+machine "Desktop" {
+    state "Absent" unborn=#true observe="desktop.list has no row with its id"
+    state "Attached" observe="its row, with no detachedAt: a tab"
+    state "Detached" observe="its row, with detachedAt: in the Detached list"
+    state "Gone" observe="no row: shut down"
+
+    instance "d1" initial="Absent"
+    instance "d2" initial="Absent"
+
+    action "create" creates=#true description="desktop.create {name}" {
+        move from="Absent" to="Attached"
+        move from="Gone" to="Attached"
+        roles "user"
+        add "host.rows" "1"
+    }
+    action "close" description="desktop.detach {id}: the tab goes, the desktop stays; a repeat, or an unknown id, changes nothing" {
+        move from="Attached" to="Detached"
+        move from="Detached" to="Detached"
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+    // Its Detached and Gone moves are never taken (the guard needs the last tab attached): they keep the same
+    // request on a desktop that is already away, or unknown, from being probed as this variant — it is `close`.
+    action "closeLastNamingReplacement" description="desktop.detach {id, replacementId}: the window's last tab goes and the replacement it drew is made" {
+        move from="Attached" to="Detached" {
+            effect machine="Desktop" from="Absent" to="Attached"
+            effect machine="Desktop" from="Gone" to="Attached"
+            add "host.rows" "1"
+        }
+        move from="Detached" to="Detached"
+        move from="Gone" to="Gone"
+        roles "user"
+        requires "self is Attached and count(Desktop, Attached) == 1 and count(Desktop, Detached) == 0" bound=#true
+    }
+    action "reattach" description="desktop.reattach {id}: back as a tab, with everything it had" {
+        move from="Detached" to="Attached"
+        roles "user"
+        refusal "already-attached" from="Attached" reason="state" text="desktop.reattach: reattached false, known true"
+        refusal "unknown" from="Gone" reason="state" text="desktop.reattach: known false"
+    }
+    action "shutdown" description="desktop.shutdown {id}: an empty desktop's row is forgotten; an unknown id, nothing to forget" {
+        move from="Attached" to="Gone" {
+            add "host.rows" "-1"
+        }
+        move from="Detached" to="Gone" {
+            add "host.rows" "-1"
+        }
+        move from="Gone" to="Gone"
+        roles "user"
+    }
+}
+
+invariant "rows-are-counted" "host.rows == count(Desktop, Attached, Detached)"

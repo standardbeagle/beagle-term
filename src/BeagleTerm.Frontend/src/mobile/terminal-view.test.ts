@@ -93,9 +93,8 @@ describe('terminal view', () => {
     expect(atob(t.sent.at(-1)!.payload.data as string)).toBe('ls\r');
   });
 
-  it('composes to an agent with msg:send, and says queued, sent or not submitted', async () => {
+  it('composes to an agent with msg:send, and says sent or not submitted', async () => {
     const replies = [
-      { status: 'queued', reason: 'queued' },
       { status: 'delivered', reason: null },
       { status: 'delivered', reason: 'not-submitted' }
     ];
@@ -103,11 +102,18 @@ describe('terminal view', () => {
     const view = createTerminalView(t.transport, agent);
     expect(await view.compose('  run the tests  ')).toBe(true);
     expect(t.sent.at(-1)).toEqual({ method: 'msg:send', payload: { processId: 'p1', text: 'run the tests', sessionManagerId: 'sm-host' } });
-    expect(view.status?.kind).toBe('queued');
-    await view.compose('again');
     expect(view.status?.kind).toBe('sent');
     await view.compose('once more');
     expect(view.status?.kind).toBe('not-submitted');
+  });
+
+  it('a line for a busy agent’s terminal goes in at once: the phone never holds or queues it', async () => {
+    // The agent is mid-turn; its TUI queues typed input itself. The phone sends one request and says "Sent".
+    const t = fakeTransport({ 'msg:send': () => ({ ok: true, value: { status: 'delivered', submitted: true } }) });
+    const view = createTerminalView(t.transport, agent);
+    expect(await view.compose('and the docs')).toBe(true);
+    expect(t.sent.filter((s) => s.method === 'msg:send')).toHaveLength(1);
+    expect(view.status).toEqual({ kind: 'sent', text: 'Sent.' });
   });
 
   it('a refusal is said in the phone’s words; held offers Type anyway, which names the holder', async () => {

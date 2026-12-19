@@ -580,6 +580,15 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     private async Task ServeRangeAsync(ServerClient client, JsonRpcRequest request, string resolved,
         long total, long offset, long length, CancellationToken cancellationToken)
     {
+        // A download in slices (`capped: true`, a phone saving a file) is still a whole file: held to the same cap as
+        // an unranged serve, so slicing is never the way around it. A media element's ranges are not capped.
+        if (request.GetParam("capped") is { ValueKind: JsonValueKind.True } && total > MaxFileBytes)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"File exceeds the {MaxFileBytes / (1024 * 1024)} MB limit ({total} bytes)", new { code = "too-large" },
+                cancellationToken);
+            return;
+        }
         if (offset < 0 || length <= 0 || (offset >= total && total > 0) || (total == 0 && offset > 0))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,

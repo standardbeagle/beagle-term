@@ -7,7 +7,7 @@
    * Never imports desktop state (`mobile-import-boundary.test.ts`): desktop restore attaches every PTY with
    * takeover, and a phone must never resize or claim a desktop terminal.
    */
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import { chooseTransport, type MobileTransport, type SessionState } from './transport';
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import InboxSection from './components/InboxSection.svelte';
@@ -19,14 +19,34 @@
   import ApproveControl from './components/ApproveControl.svelte';
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
+  import ChatPermission from './components/ChatPermission.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
-  import { browserUpdateEnv, checkForUpdate, takeUpdatedFlag, type UpdateEnv } from './app-update';
+  import {
+    browserUpdateEnv,
+    createUpdater,
+    dropBustParam,
+    HELLO_TYPE,
+    saveResume,
+    takeResume,
+    UPDATED_SHOW_MS,
+    wireUpdater,
+    type UpdateEnv,
+    type UpdateState
+  } from './app-update';
+  import { onUpdateHoldsReleased, updateHolds } from './update-holds';
+  import BuildInfo from './components/BuildInfo.svelte';
+  import WhatsNew from './components/WhatsNew.svelte';
+  import { fetchChangelog, markNewsSeen, noteLaunch, ownCommit, type Changelog, type News } from './changelog';
   import { pullToRefresh, type PullPhase } from './pull-refresh';
   import SettingsDrawer from './components/SettingsDrawer.svelte';
   import ProjectScreen from './components/ProjectScreen.svelte';
+  import MessagesSheet from './components/MessagesSheet.svelte';
   import { edgeSwipeOpen } from './edge-drawer';
   import { quickReplies } from './quick-replies.svelte';
   import type { ProjectGroup } from './terminals-model';
+  import ChatsView from './components/ChatsView.svelte';
+  import ChatView from './components/ChatView.svelte';
+  import { createMobileChats, type MobileChats } from './chats.svelte';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -38,14 +58,16 @@
     push?: PushClient;
     /** Test seam: consent approvals with WebAuthn, on the web host, instead of the browser's. */
     approvals?: Approvals;
-    /** Test seam: how Refresh looks for a newer build (the browser's service worker and `/m/` otherwise). */
+    /** Test seam: how the app looks for a newer build (the browser's service worker and `/m/version` otherwise). */
     updates?: UpdateEnv;
+    /** Test seam: where "What's new" gets the host's changelog (`/changelog.json` otherwise). */
+    changelog?: () => Promise<Changelog | null>;
   }
 
-  let { transport: given, push: givenPush, approvals: givenApprovals, updates: givenUpdates }: Props = $props();
+  let { transport: given, push: givenPush, approvals: givenApprovals, updates: givenUpdates, changelog: givenChangelog }: Props = $props();
 
   /** Which list is on screen: what needs the user, or every terminal. */
-  let view = $state<'inbox' | 'terminals'>('inbox');
+  let view = $state<'inbox' | 'terminals' | 'chats'>('inbox');
   /** The settings drawer (☰, the bottom bar, or a swipe from just inside the left edge). */
   let drawerOpen = $state(false);
   /** A project's own screen, in a bottom sheet. */
@@ -53,19 +75,71 @@
   let refreshing = $state(false);
   let pull = $state<{ distance: number; phase: PullPhase | 'refreshing' }>({ distance: 0, phase: 'idle' });
   let pullEl = $state<HTMLElement | null>(null);
-  /** "Updated" once, on the page a Refresh moved onto a newer build. */
-  let updated = $state(false);
-  let updatedTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The app keeps itself current (`app-update.ts`): it moves onto a newer build by itself when the page is idle, and
+   * shows only a dot (an update waits for you to finish typing), "Updated" for a moment, or "Update pending".
+   */
+  const updateEnv = givenUpdates ?? browserUpdateEnv(updateHolds);
+  const updater = createUpdater(updateEnv, {
+    beforeReload: () =>
+      saveResume(updateEnv.session, { view, opened: store?.opened?.processId ?? null, scrollTop: scrollEl?.scrollTop ?? 0 })
+  });
+  let upd = $state<UpdateState>(updater.state);
+  let scrollEl = $state<HTMLElement | null>(null);
+  /** Where the page was before an update's reload, until it is back there. */
+  let resume = takeResume(updateEnv.session);
+  if (resume) view = resume.view;
+  let unwireUpdates: (() => void) | null = null;
+  /** The last move between builds and whether the user has looked at it (`changelog.ts`); a dot until they have. */
+  let news = $state<News | null>(noteLaunch(updateEnv.local, ownCommit()));
+  let whatsNewOpen = $state(false);
+  const unseenNews = $derived(!!news && !news.seen);
+  function openWhatsNew(): void {
+    whatsNewOpen = true;
+    drawerOpen = false;
+    news = markNewsSeen(updateEnv.local) ?? news;
+  }
+  const RESUME_WAIT_MS = 15_000;
+
+  /** Connects the updater to the wire (a reconnect, the host's hello) and to the page (visibility, typing, holds). */
+  function wireUpdates(t: MobileTransport): void {
+    if (unwireUpdates) return;
+    const onDoc = (type: string, h: () => void, capture = false) => {
+      document.addEventListener(type, h, capture);
+      return () => document.removeEventListener(type, h, capture);
+    };
+    unwireUpdates = wireUpdater(updater, {
+      onLink: (h) => t.onLink((status, reconnected) => h(status, reconnected)),
+      onHello: (h) => t.on(HELLO_TYPE, h),
+      onVisibility: (h) => onDoc('visibilitychange', () => h(document.visibilityState === 'visible')),
+      onActivity: (h) => {
+        // Typing stopped (a field emptied, a field left) or a hold released: maybe idle now. A blur's new focus is
+        // only known after it, hence the next task.
+        const later = () => setTimeout(h, 0);
+        const offs = [onDoc('input', later, true), onDoc('focusout', later, true), onDoc('change', later, true), onDoc('click', later, true),
+          onUpdateHoldsReleased(h)];
+        return () => offs.forEach((o) => o());
+      },
+      every: (ms, fn) => {
+        const id = setInterval(fn, ms);
+        return () => clearInterval(id);
+      },
+      visible: () => document.visibilityState === 'visible',
+      now: () => Date.now()
+    });
+    void updater.check().catch(() => {});
+  }
 
   /**
    * Refresh (the header button, pull-to-refresh): re-lists every host — posts, terminals, projects — and moves onto a
-   * newer build if the host serves one. Never a bare reload: that would drop the wire and re-pair nothing new.
+   * newer build if the host serves one, past every cache. Never a bare reload: that would drop the wire and re-pair
+   * nothing new.
    */
   async function refresh(): Promise<void> {
     if (refreshing) return;
     refreshing = true;
     try {
-      const check = checkForUpdate(givenUpdates ?? browserUpdateEnv()).catch(() => 'current' as const);
+      const check = updater.check({ manual: true }).catch(() => 'current' as const);
       if (store) await store.refresh();
       else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
       await check;
@@ -90,6 +164,8 @@
 
   let session = $state<SessionState | { kind: 'starting' }>({ kind: 'starting' });
   let store = $state<MobileInboxStore | null>(null);
+  /** The `/acp` agent chats (the Agent chats scope): listed while the Chats tab or a project is on screen. */
+  let chats = $state.raw<MobileChats | null>(null);
   let destroyed = false;
   let transport = $state.raw<MobileTransport | null>(null);
   let unsubLost: (() => void) | null = null;
@@ -113,21 +189,31 @@
     const next = createMobileInbox(transport, { approvals });
     next.start();
     store = next;
+    chats?.stop();
+    chats = createMobileChats(transport, () => [
+      null,
+      ...next.remoteHosts.filter((h) => h.state === 'online').map((h) => h.sessionManagerId)
+    ]);
+    wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
       transport.onSessionLost?.((lost) => {
         store?.stop();
         store = null;
+        chats?.stop();
+        chats = null;
         session = lost;
       }) ?? null;
   }
 
   onMount(() => {
     void begin();
-    if (takeUpdatedFlag(givenUpdates ? givenUpdates.storage : browserUpdateEnv().storage)) {
-      updated = true;
-      updatedTimer = setTimeout(() => (updated = false), 4000);
-    }
+    dropBustParam();
+    const unsubUpdates = updater.subscribe((s) => {
+      upd = s;
+      flushSync();
+    });
+    const updatedTimer = upd.status === 'updated' ? setTimeout(() => updater.clearUpdated(), UPDATED_SHOW_MS) : null;
     const onHash = () => (focusRef = refFromHash(location.hash));
     // Back on screen: what the notifications said is in front of the user, so they (and the badge) go.
     const onVisible = () => {
@@ -138,14 +224,31 @@
     return () => {
       destroyed = true;
       if (updatedTimer) clearTimeout(updatedTimer);
+      unsubUpdates();
+      unwireUpdates?.();
       window.removeEventListener('hashchange', onHash);
       document.removeEventListener('visibilitychange', onVisible);
       unsubLost?.();
       store?.stop();
+      chats?.stop();
     };
   });
 
   const inbox = $derived(store?.inbox);
+  // Back where the page was before an update's reload: the terminal it showed, once the list has it, and the scroll.
+  // The terminal may be listed a moment after the first listing, so it is tried as the list fills, for a while.
+  const resumeUntil = Date.now() + RESUME_WAIT_MS;
+  let scrolled = false;
+  $effect(() => {
+    if (!resume || !store?.listed || !inbox) return;
+    const r = resume;
+    if (!scrolled && r.scrollTop && scrollEl) {
+      scrolled = true;
+      const el = scrollEl;
+      requestAnimationFrame(() => (el.scrollTop = r.scrollTop));
+    }
+    if (!r.opened || store.open(r.opened) || Date.now() > resumeUntil) resume = null;
+  });
   /** The row the notification points at, once the inbox shows it. */
   const focusKey = $derived(inbox ? rowKeyForRef(focusRef, inbox) : null);
   $effect(() => {
@@ -153,12 +256,29 @@
     if (focusKey && location.hash) history.replaceState(null, '', location.pathname + location.search);
   });
   const opened = $derived(store?.opened ?? null);
-  /** The device's scopes, re-read whenever a terminal opens (Full terminal can be turned on or off at the computer). */
+  /**
+   * The device's scopes, re-read whenever a terminal or a project opens (Full terminal and Start agents can be turned
+   * on or off at the computer).
+   */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
+  const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
-    if (!opened || !transport) return;
+    if ((!opened && !project && !openedChat && view !== 'chats') || !transport) return;
     void transport.scopes().then((s) => (scopes = s)).catch(() => {});
   });
+  /** Chats that wait on the user, for the dock's count. */
+  const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
+  /** A chat's project, for the open chat's title. */
+  const chatWhere = (chatId: string): string | null => {
+    const c = chats?.chats.find((x) => x.chatId === chatId);
+    return c ? (c.place?.project ?? c.place?.folder ?? null) : null;
+  };
+  /** A host's name for a routing id, as the rest of the phone names it (null: this computer). */
+  const chatHostName = (via: string | null): string | null => {
+    if (!via) return null;
+    const h = store?.remoteHosts.find((r) => r.sessionManagerId === via);
+    return h ? hostLabelOf(h.connectionKey, h.hostLabel) : null;
+  };
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
   );
@@ -173,23 +293,29 @@
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
       </button>
     {/if}
-    <h1>{view === 'inbox' ? 'Inbox' : 'Terminals'}</h1>
+    <h1>{view === 'inbox' ? 'Inbox' : view === 'chats' ? 'Chats' : 'Terminals'}</h1>
+    {#if upd.status === 'updated'}
+      <button type="button" class="chip" data-testid="mobile-updated" aria-label="Updated. See what's new"
+        disabled={!news} onclick={openWhatsNew}>Updated</button>
+    {:else if upd.status === 'pending'}
+      <span class="chip pending" role="status" data-testid="mobile-update-pending"
+        title="A newer version did not load yet. Refresh to try again.">Update pending</span>
+    {/if}
     {#if store}
       <span class="link" data-link={store.link} data-testid="mobile-link" role="status">
         <span class="dot" aria-hidden="true"></span>{linkWord}
       </span>
     {/if}
-    <button type="button" class="refresh" data-testid="mobile-refresh" aria-label="Refresh" title="Refresh"
+    <button type="button" class="refresh" data-testid="mobile-refresh"
+      aria-label={upd.status === 'ready' ? 'Refresh (a new version is ready)' : 'Refresh'}
+      title={upd.status === 'ready' ? 'A new version is ready. It loads when you finish what you are typing.' : 'Refresh'}
+      data-update={upd.status}
       disabled={refreshing || session.kind === 'starting'} data-refreshing={refreshing || undefined} onclick={() => void refresh()}>
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
         d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
     </button>
   </header>
-  {#if updated}
-    <p class="updated" role="status" data-testid="mobile-updated">Updated</p>
-  {/if}
-
-  <main class="scroll" use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
+  <main class="scroll" bind:this={scrollEl} use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
     <div class="pull" bind:this={pullEl} data-phase={pull.phase} data-testid="mobile-pull" aria-hidden={pull.phase === 'idle'}>
       {#if pull.phase !== 'idle'}
         {pull.phase === 'refreshing' ? 'Refreshing…' : pull.phase === 'armed' ? 'Release to refresh' : 'Pull to refresh'}
@@ -203,6 +329,8 @@
         <p>{session.message}</p>
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
+    {:else if store && chats && view === 'chats'}
+      <ChatsView {chats} {scopes} hostName={chatHostName} />
     {:else if store && inbox && view === 'terminals'}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -243,16 +371,23 @@
           d="M3 5h18v14H3zm2 2v10h14V7zm2 2 4 3-4 3v-2l1.5-1L7 11zm5 5h5v1.5h-5z"/></svg>
         <span>Terminals</span>
       </button>
+      <button type="button" class="dock-btn" aria-pressed={view === 'chats'} data-testid="mobile-tab-chats"
+        onclick={() => (view = 'chats')}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M4 4h16v11H8l-4 4zm2 2v8.2L7.2 13H18V6zm2 2h8v1.5H8zm0 3h5v1.5H8z"/></svg>
+        <span>Chats</span>{#if chatsWaiting}<span class="count">{chatsWaiting}</span>{/if}
+      </button>
       <button type="button" class="dock-btn" aria-pressed={drawerOpen} data-testid="mobile-tab-settings" onclick={() => (drawerOpen = true)}>
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
           d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm8.5 4 2-1.6-2-3.4-2.4.8a7 7 0 0 0-1.7-1L16 4h-4l-.4 2.8a7 7 0 0 0-1.7 1L7.5 7 5.5 10.4 7.5 12l-2 1.6 2 3.4 2.4-.8c.5.4 1.1.8 1.7 1L12 20h4l.4-2.8c.6-.2 1.2-.6 1.7-1l2.4.8 2-3.4z"/></svg>
-        <span>Settings</span>
+        <span>Settings</span>{#if unseenNews}<span class="news-dot" data-testid="mobile-news-dot" aria-label="What's new"></span>{/if}
       </button>
     </nav>
   {/if}
 
   {#if drawerOpen}
     <SettingsDrawer onclose={() => (drawerOpen = false)} replies={quickReplies.list} onreplies={(next) => quickReplies.set(next)}>
+      <BuildInfo info={upd} news={!!news} unseen={unseenNews} onwhatsnew={openWhatsNew} />
       {#if pushClient}
         <PushControl client={pushClient} />
       {/if}
@@ -262,18 +397,44 @@
     </SettingsDrawer>
   {/if}
 
-  {#if store && project && !opened}
-    <ProjectScreen {store} group={project} onclose={() => (project = null)} />
+  {#if whatsNewOpen && news}
+    <WhatsNew from={news.from} to={news.to} load={givenChangelog ?? fetchChangelog} onclose={() => (whatsNewOpen = false)} />
+  {/if}
+
+  {#if store && project && !opened && !openedChat}
+    {#key project.id}
+      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
+        chats={chats ?? undefined} />
+    {/key}
   {/if}
 
   {#if store && !opened}
     <UndoSnackbar pending={store.pending} onundo={(key) => store?.undoClear(key)} />
   {/if}
 
+  {#if chats && openedChat && transport && !opened}
+    {#key openedChat.chatId}
+      <ChatView {transport} target={openedChat} onclose={() => chats?.close()}
+        where={chatWhere(openedChat.chatId)}
+        onresume={scopes.includes('agents') ? () => chats!.resume(openedChat) : undefined}>
+        {#snippet permission(p)}
+          <ChatPermission transport={transport!} {scopes} {...p} />
+        {/snippet}
+      </ChatView>
+    {/key}
+  {/if}
+
   {#if store && opened && transport}
     {#key opened.processId}
-      <TerminalView {transport} {scopes} name={opened.title ?? terminalName(opened)} onclose={() => store?.close()}
-        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }} />
+      <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
+        target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
+    {/key}
+  {/if}
+
+  {#if store?.messagesFor}
+    {#key store.messagesFor.processId}
+      <MessagesSheet {store} activity={store.messagesFor} onclose={() => store?.showMessages(null)} />
     {/key}
   {/if}
 </div>
@@ -402,13 +563,50 @@
     line-height: 22px;
   }
 
-  .updated {
-    text-align: center;
-    padding: 6px;
-    font-size: 14px;
+  .chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
     background: var(--intent-success-bg, var(--surface-overlay));
-    flex: none;
+    color: var(--text-primary);
+  }
+
+  button.chip {
+    border: none;
+    font-family: inherit;
+    min-height: 28px;
+  }
+
+  .news-dot {
+    position: absolute;
+    top: 8px;
+    left: calc(50% + 8px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent, var(--intent-info));
+  }
+
+  .chip.pending {
+    background: var(--intent-warning-bg, var(--surface-overlay));
+  }
+
+  .refresh {
+    position: relative;
+  }
+
+  /* A new version is ready and waits for the user to finish: a dot on Refresh, nothing more. */
+  .refresh[data-update='ready']::after {
+    content: '';
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent, var(--intent-info));
   }
 
   .pull {

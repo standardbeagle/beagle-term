@@ -10,6 +10,10 @@ when the window closes, so these commands work with the window closed and from a
 can reach. Inside a BeagleTerm terminal `beaglectl` is already on PATH and `BEAGLE_PROCESS_ID`
 names the terminal you are in.
 
+To talk to another AGENT, send to its mailbox (beagleterm-messaging) rather than typing into it with
+`term send`; typing is for programs that read only their screen. To show the user a server's output,
+put it in its own read-only terminal (below) rather than pasting its log.
+
 ## Find one
 
     beaglectl term list                  # every live terminal: processId, command, state
@@ -94,7 +98,7 @@ but nothing can type into it: input from anyone, the window included, is refused
 
 ## Arrange it in the window
 
-    beaglectl term rename <id> "build"   # the tab's label (needs the window open)
+    beaglectl term rename <id> "build"   # its name on every surface (kept by its daemon)
     beaglectl term split <id>            # show it beside the foreground terminal
     beaglectl term split --off           # close the split
     beaglectl term split --template reviewer "<task>"   # START an agent template in a pane beside yours

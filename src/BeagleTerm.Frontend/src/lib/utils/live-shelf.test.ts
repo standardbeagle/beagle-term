@@ -165,9 +165,10 @@ describe('lastOutputLine', () => {
 describe('executionShelfState', () => {
   const block = exec('a', { outputs: [text('x', T0 + 1_000)] });
 
-  it('is working while output is recent and stalled after a long silence', () => {
+  it('is working however long a command is silent: silence alone is never a stall', () => {
     expect(executionShelfState(block, undefined, undefined, T0 + 5_000)).toBe('working');
-    expect(executionShelfState(block, undefined, undefined, T0 + 60_000)).toBe('stalled');
+    expect(executionShelfState(block, undefined, undefined, T0 + 60 * 60_000)).toBe('working');
+    expect(executionShelfState(block, { state: 'working', lastOutputAt: new Date(T0).toISOString() }, undefined, T0 + 60 * 60_000)).toBe('working');
   });
 
   it('follows the daemon: waiting on the user, or idle at a prompt', () => {
@@ -175,12 +176,12 @@ describe('executionShelfState', () => {
     expect(executionShelfState(block, { state: 'idle' }, undefined, T0)).toBe('ready');
   });
 
-  it('measures silence from the newest output it knows of', () => {
-    const quiet = exec('b');
-    const recent = new Date(T0 + 59_000).toISOString();
-    expect(executionShelfState(quiet, undefined, recent, T0 + 60_000)).toBe('working');
-    expect(executionShelfState(quiet, { state: 'working', lastOutputAt: recent }, undefined, T0 + 60_000)).toBe('working');
-    expect(executionShelfState(quiet, undefined, undefined, T0 + 60_000)).toBe('stalled');
+  it('is stalled when, and only when, the daemon says its working terminal has gone quiet', () => {
+    expect(executionShelfState(block, { state: 'working', quiet: { since: T0 } }, undefined, T0 + 30_000)).toBe('stalled');
+    // A quiet the daemon decided a moment ago is still a stall: the daemon checked; the page does not re-time it.
+    expect(executionShelfState(block, { state: 'working', quiet: { since: T0 + 29_000 } }, undefined, T0 + 30_000)).toBe('stalled');
+    // Quiet rides only a working state.
+    expect(executionShelfState(block, { state: 'needs-input', quiet: { since: T0 } }, undefined, T0 + 30_000)).toBe('needs-input');
   });
 });
 

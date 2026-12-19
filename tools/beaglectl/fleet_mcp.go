@@ -78,14 +78,19 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name:        "fleet_release",
-			Description: "End a lease this terminal holds or waits on (omit lease_id for all of them). Release as soon as you are done: others are waiting.",
-			InputSchema: noHost(map[string]map[string]any{"lease_id": str("The lease; omit for all of this terminal's.")}),
+			Description: "End a lease this terminal holds or waits on: pass the lease_id fleet_lease gave you. Omitted, it ends this terminal's lease only when there is exactly one; with several it is refused and lists them, since other agents in this terminal may be using them. all=true ends every one. Release as soon as you are done: others are waiting.",
+			InputSchema: noHost(map[string]map[string]any{
+				"lease_id": str("The lease to end (from fleet_lease). Omit to end this terminal's only lease."),
+				"all":      flag("End every lease this terminal holds or waits on, including other agents' in this terminal."),
+			}),
 			Annotations: destructive,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				return own(s, func(c *Client) (string, error) {
-					p := map[string]any{"all": true}
+					p := map[string]any{"only": true}
 					if id := strArg(a, "lease_id"); id != "" {
 						p = map[string]any{"leaseId": id}
+					} else if boolArg(a, "all") {
+						p = map[string]any{"all": true}
 					}
 					r, err := c.Call("fleet.release", p)
 					return string(r), err
@@ -106,7 +111,8 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_allocation",
-			Description: "What every machine in the fleet is running: each machine's tman queues (budget, booked, free, waiting), " +
+			Description: "What every machine in the fleet is running: each machine's tman queues (budget, booked, free, waiting) and its free disk " +
+				"(volumes with the daemon's level, and a disk alert under the floor; absent = unknown), " +
 				"every allocation (tman runs, holds BeagleTerm took for agent terminals and subagents, reservations, leases) with its " +
 				"owner and the actions you may take on it, the agents tree, and physical hosts. Check it before starting heavy work.",
 			InputSchema: noHost(map[string]map[string]any{}),
@@ -120,9 +126,11 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_stats",
-			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind, failures, cpu-hours, booked " +
+			Description: "The fleet's builds, tests and CI over time, per host per day: runs by kind; outcomes (passed; verdicts = failing tests, lint or builds, the work's " +
+				"result and a success for the fleet; fleetFaults = infraFailures by cause + cancelledBySystem, the fleet's own failures, with infraFailureRate; " +
+				"unclassifiedFailures from before outcomes were recorded); cancelled runs (ended while queued), cpu-hours, booked " +
 				"core-hours, median and p90 queue wait, utilisation of the cores, and the trend (are we doing more work at the " +
-				"same or a lower wait). The daemon reads every machine's tman records into an hourly history.",
+				"same or a lower wait), and how far bookings overstate use (bookedOverUsedCores, bookedOverPeakMem). The daemon reads every machine's tman records into an hourly history.",
 			InputSchema: noHost(map[string]map[string]any{
 				"days": num("Days to cover, ending today (1-400, default 14)."),
 			}),
@@ -215,6 +223,28 @@ func fleetMCPTools() []mcpTool {
 						p["machine"] = m
 					}
 					r, err := c.Call("fleet.cancel", p)
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "fleet_overuse_reply",
+			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked. " +
+				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +
+				"(future runs book what they need), restarting (killed and re-run fixed), needs-user (the user should decide). " +
+				"needs-user asks the user now; the others stand the question down unless the run is starving the machine.",
+			InputSchema: noHost(map[string]map[string]any{
+				"incident": str("The incident id from the message (ov-...)."),
+				"action":   {"type": "string", "enum": overuseActions, "description": "What you did or decided."},
+				"note":     str("One line for the user: why, or what you changed."),
+			}, "incident", "action"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"incident": strArg(a, "incident"), "action": strArg(a, "action")}
+					if n := strArg(a, "note"); n != "" {
+						p["note"] = n
+					}
+					r, err := c.Call("fleet.overuseReply", p)
 					return string(r), err
 				})
 			},

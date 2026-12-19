@@ -5,8 +5,12 @@ using BeagleTerm.Store;
 
 namespace BeagleTerm.Web.Auth;
 
-/// <summary>A signed-in device: what a valid cookie stands for.</summary>
-internal sealed record DeviceSession(string DeviceId, string Label, IReadOnlyList<string> Scopes, DateTimeOffset ExpiresAt);
+/// <summary>
+/// A signed-in device: what a valid cookie stands for. <paramref name="SessionId"/> names the session itself (a digest
+/// of its token, never the token): what a per-session grant is kept under, so signing in again starts clean.
+/// </summary>
+internal sealed record DeviceSession(string DeviceId, string Label, IReadOnlyList<string> Scopes, DateTimeOffset ExpiresAt,
+    string SessionId = "");
 
 /// <summary>The outcome of a challenge or a sign-in.</summary>
 internal readonly record struct SessionResult(int Status, string? Error, string? Value = null, DateTimeOffset ExpiresAt = default,
@@ -96,7 +100,7 @@ internal sealed class DeviceSessions
         }
         Touch(deviceId!, force: true);
         DiagnosticLog.Log($"[WebSessions] signed in {deviceId}");
-        return new SessionResult(200, null, token, expires, new DeviceSession(device.Id, device.Label, device.Scopes, expires));
+        return new SessionResult(200, null, token, expires, new DeviceSession(device.Id, device.Label, device.Scopes, expires, SessionIdOf(token)));
     }
 
     /// <summary>The session a cookie's token stands for, or null (unknown, expired, or its device revoked).</summary>
@@ -122,7 +126,7 @@ internal sealed class DeviceSessions
             return null;
         }
         Touch(deviceId, force: false);
-        return new DeviceSession(device.Id, device.Label, device.Scopes, expires);
+        return new DeviceSession(device.Id, device.Label, device.Scopes, expires, SessionIdOf(token));
     }
 
     /// <summary><c>POST /api/session/end</c>.</summary>
@@ -193,6 +197,9 @@ internal sealed class DeviceSessions
 
     internal static bool IsDeviceId(string? id) => id is { Length: 28 } && id.StartsWith("d_", StringComparison.Ordinal)
         && Crockford.IsLowercase(id[2..], 26);
+
+    /// <summary>The id of the session a token stands for (<see cref="DeviceSession.SessionId"/>): a digest, never the token.</summary>
+    public static string SessionIdOf(string token) => "s_" + Hash("session-id:" + token)[..32];
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }

@@ -30,7 +30,10 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Func<IReadOnlySet<string>?>? RecordedOnDesktops { get; set; }
 
-    /// <summary>A command's own terminal (<see cref="AdoptCommandTerminal"/>): shown inside its command, never placed alone.</summary>
+    /// <summary>
+    /// A terminal shown inside something else, never placed alone: a command's own terminal
+    /// (<see cref="AdoptCommandTerminal"/>), or an agent's (<see cref="SpawnAgentTerminalAsync"/>), shown in its chat.
+    /// </summary>
     private readonly ConcurrentDictionary<string, byte> _commandTerminals = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -71,17 +74,22 @@ internal sealed partial class ProcessRpcHandler
 
         var now = DateTime.UtcNow;
         var rows = new List<object>();
+        var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
         foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, _commandTerminals.ContainsKey, now, UnplacedGrace))
         {
             var m = managed.Model;
             var verdict = managed.CurrentActivity(now);
+            var name = TerminalNameOf(managed);
             rows.Add(new
             {
                 processId = m.Id,
                 sessionManagerId = m.SessionManagerId,
                 command = m.Command,
                 args = m.Args,
-                name = m.Name,
+                // What every surface calls it (TerminalNaming); the spawn name is spawnName.
+                name = name.Name,
+                nameSource = name.Source,
+                spawnName = m.Name,
                 // A pipes process (/claude) has no screen to attach a terminal to.
                 usePty = managed.HasScreen,
                 state = verdict?.State ?? ActivityClassifier.Unknown,
@@ -90,6 +98,12 @@ internal sealed partial class ProcessRpcHandler
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,
                 @readonly = ReadonlyFlag(managed),
+                // What the window names a terminal by everywhere else (dock-identity.ts): the agent it runs (found in
+                // its process tree, so an alias or a wrapper counts), the title its program set, and the project it
+                // was started in. Read after CurrentActivity, which refreshes the agent lookup.
+                agent = managed.DetectedAgent,
+                programTitle = managed.CurrentSurface().Title,
+                project = ProjectOfRow(managed.LaunchCwd, projects) is { } project ? new { key = project.Key, name = project.Name, branch = project.Branch } : null,
             });
         }
         await client.WriteResponseAsync(request.Id,

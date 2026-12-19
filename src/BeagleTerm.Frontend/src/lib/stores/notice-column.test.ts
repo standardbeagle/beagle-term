@@ -16,7 +16,7 @@ import {
 } from './notice-column.svelte';
 
 const n1 = { hostKey: 'local', id: 'n-1', windowKey: 'origin:github.com/acme/app' };
-const n2 = { hostKey: 'u@haam:22', id: 'n-2', windowKey: 'folder:u@haam:22|/w/notes' };
+const n2 = { hostKey: 'u@widgetco:22', id: 'n-2', windowKey: 'folder:u@widgetco:22|/w/notes' };
 
 describe('noticeColumn', () => {
   beforeEach(() => {

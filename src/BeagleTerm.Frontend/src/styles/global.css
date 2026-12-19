@@ -20,12 +20,12 @@
   --text-primary: #d4d4d4;
   --text-muted: #9d9d9d;
   --text-subtle: #9a9a9a;
-  --text-on-accent: #ffffff;
+  --text-on-accent: #05140a;
   --border: #3e3e42;
   --border-strong: #4e4e52;
-  --focus-ring: #569cd6;
-  --accent: #569cd6;
-  --accent-hover: #6cb0e6;
+  --focus-ring: #4dff2e;
+  --accent: #4dff2e;
+  --accent-hover: #c9ffbd;
   --category-accent: #a855f7;
   --accent-cyan: #06b6d4;
   --intent-error: #ef4444;
@@ -50,7 +50,7 @@
   --obj-process: #ce9178;
   --obj-generic: #d4d4d4;
   --scrim-overlay: rgba(0, 0, 0, 0.6);
-  --focus-glow: rgba(86, 156, 214, 0.4);
+  --focus-glow: rgba(77, 255, 46, 0.35);
   --surface-hover-scrim: rgba(255, 255, 255, 0.06);
   --on-attention: #1e1e1e;
   --term-bg: #1e1e1e;
@@ -106,23 +106,40 @@
   --rail-bg: var(--surface-raised);
   --rail-hover: var(--surface-hover-scrim);
   --on-accent: var(--surface-base);
-  --st-needs: var(--accent-orange);
-  --st-working: var(--accent);
-  --st-stalled: var(--intent-warning);
+  /* Core-state UI (one vocabulary, one attention colour): derived from the theme slots so every theme gets them.
+     Amber is needs-you and nothing else; green is done and nothing else; focus is neutral. */
+  --fg-faint: color-mix(in srgb, var(--text-subtle) 72%, var(--surface-base));
+  --bg-elevated: var(--surface-overlay);
+  --border-focus: color-mix(in srgb, var(--text-primary) 48%, var(--surface-base));
+  --state-needs: color-mix(in srgb, var(--intent-warning) 82%, var(--text-primary));
+  --state-work: color-mix(in srgb, var(--intent-info) 45%, var(--text-subtle));
+  --state-off: color-mix(in srgb, var(--intent-error) 45%, var(--text-subtle));
+  --state-done: var(--intent-success);
+  --state-fail: var(--intent-error);
+  /* The rail's state colours are the one vocabulary's: amber only for needs-you, blue-grey for working, muted for
+     quiet, green only for done (Decision 4). */
+  --st-needs: var(--state-needs);
+  --st-working: var(--state-work);
+  --st-stalled: var(--text-subtle);
   --st-off: var(--text-subtle);
   --st-error: var(--intent-error);
   --st-done: var(--intent-success);
-  --tx-needs: color-mix(in srgb, var(--accent-orange) 88%, var(--text-primary));
+  --tx-needs: color-mix(in srgb, var(--state-needs) 88%, var(--text-primary));
   --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
   --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
   --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
-  /* === end left rail === */
+  /* The meta line on the row in front (its background is --surface-hover): --text-subtle there is under AA. */
+  --rail-meta-front: color-mix(in srgb, var(--text-primary) 60%, var(--text-subtle));
+/* === end left rail === */
 
   /* === Non-color tokens (unchanged, not theme-dependent) === */
   --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;
   /* Interface font. Defaults to the mono stack — see body below. Both are overwritten at runtime
      by typographyStore from the stored preference. */
   --font-ui: var(--font-mono);
+  /* Documents an agent writes for the user to read (markdown surfaces): always proportional,
+     whatever the interface font is. Code inside them stays --font-mono. */
+  --font-doc: system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   --font-size: 14px;
   /* The rail's three sizes (§7.3), as multiples of the UI size typographyStore sets on :root. */
   --fs-title: calc(var(--font-size) * 0.9);
@@ -234,9 +251,11 @@ body {
  * Every terminal's scrollbar. xterm 6 no longer scrolls its viewport natively: it draws its own
  * scrollbar (VS Code's), visible only while scrolling or hovered and 14px wide. The old rules styled
  * the native viewport scrollbar, which has nothing left to scroll, so the main terminal scrolled with
- * the wheel and showed no bar at all. This keeps xterm's bar on screen whenever there is history to
- * scroll (`.invisible.fade` is "needed, but faded out"; a bare `.invisible` is "nothing to scroll"),
- * at the width the column math reserves (PTY_SCROLLBAR_WIDTH = --scrollbar-width) and in app colours.
+ * the wheel and showed no bar at all. xterm's bar is set to stay visible whenever there is history to
+ * scroll (keepScrollbarVisible, xterm-scrollbar.ts: a bare `.invisible` then means "nothing to
+ * scroll"); these rules draw it at the width the column math reserves (PTY_SCROLLBAR_WIDTH =
+ * --scrollbar-width) and in app colours. The `.invisible.fade` rule ("needed, but faded out") is the
+ * fallback if xterm ever moves what that reaches: the bar then stays once it has been shown.
  */
 .xterm .xterm-viewport {
   overflow-y: hidden !important;
@@ -260,3 +279,67 @@ body {
 .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
   background: var(--scrollbar-thumb-hover) !important;
 }
+
+/* A pane header's buttons show while the header is hovered or holds the keyboard focus, as herdr
+   desktop's pane header does (PaneSplitButtons.svelte). Hidden by opacity, never removed: they stay
+   in the tab order. A touch screen has no hover, so there they always show. */
+.pane-reveal-host .pane-reveal {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.pane-reveal-host:hover .pane-reveal,
+.pane-reveal-host:focus-within .pane-reveal {
+  opacity: 1;
+}
+@media (hover: none) {
+  .pane-reveal-host .pane-reveal { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane-reveal-host .pane-reveal { transition: none; }
+}
+/* The last input decides, not the hardware (input-mode.svelte.ts): after a touch, the controls are drawn. */
+[data-input-mode='touch'] .pane-reveal-host .pane-reveal { opacity: 1; }
+
+/* One header row per tile (TileHeader.svelte draws its inside): 28 px, two lines under 440 px (a container query on
+   this row). Focus is not state: a focused row is one step lighter with a neutral rule under it; needs-you owns the
+   amber bar on its left, and nothing else does. */
+.tile-row {
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 28px;
+  padding: 0 6px 0 5px;
+  box-sizing: border-box;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  border-left: 3px solid transparent;
+  font-size: 13px;
+  line-height: 18px;
+  -webkit-user-select: none;
+  user-select: none;
+  outline: none;
+}
+.tile-row.focused { background: var(--bg-elevated); border-bottom-color: var(--border-focus); }
+.tile-row.needs { border-left-color: var(--state-needs); }
+.tile-row:focus-visible { box-shadow: inset 0 0 0 1px var(--border-focus); }
+.tile-row .header-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  background: none;
+  border: none;
+  border-radius: 3px;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tile-row .header-icon:hover { background: var(--surface-hover-scrim); color: var(--fg-primary); }
+
+/* Touch (input-mode.svelte.ts): a menu's rows are 40 px, a finger's size. */
+[data-input-mode='touch'] .context-menu-item { min-height: 40px; }

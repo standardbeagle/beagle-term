@@ -13,10 +13,11 @@ internal sealed partial class DesktopRpcHandler
 {
     internal const int MaxForwardParamsBytes = 64 * 1024;
 
-    /// <summary>The edits a CLI may forward. Create needs no owner; shutdown must stop work first and is the window's own act.</summary>
+    /// <summary>The edits a CLI may forward. Create needs no owner; a shutdown is asked of the desktop's own daemon, which forwards it itself when it has to (<see cref="ShutdownThroughWindowAsync"/>).</summary>
     internal static readonly IReadOnlySet<string> ForwardableMethods = new HashSet<string>(StringComparer.Ordinal)
     {
         "desktop.rename", "desktop.detach", "desktop.reattach", "desktop.moveProcess", "desktop.setPlacement",
+        "desktop.setDockColumns",
     };
 
     /// <summary>
@@ -292,6 +293,65 @@ internal sealed partial class DesktopRpcHandler
         }
         if (!request.IsNotification)
             await client.WriteResponseAsync(request.Id, new { forwarded = true, owner = answer.Owner, result = answer.Result }, ct);
+    }
+
+    /// <summary>
+    /// The rest of a <c>desktop.shutdown</c> whose desktop records work on hosts this daemon does not reach:
+    /// handed to one window (<c>desktop.forwardRequested {method: "desktop.shutdown", desktop: id}</c>), whose
+    /// backend stops it there and then asks this daemon for the same shutdown, naming what it ended. The
+    /// caller is a CLI or an agent: it gets the result, or each record that is still running and the host
+    /// that could not be reached. It is never offered to forget one; that is the user's to say, in the window.
+    /// </summary>
+    private async Task ShutdownThroughWindowAsync(ServerClient client, JsonRpcRequest request, string id,
+        DesktopStopVerdict here, CancellationToken ct)
+    {
+        var answer = await _forwarding.ForwardAsync(forwardId => new
+        {
+            forwardId, method = "desktop.shutdown", desktop = id,
+        }, DesktopForwarding.ShutdownTimeout, ct);
+        if (answer is { Ok: true })
+        {
+            if (!request.IsNotification)
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    ok = true, forwarded = true, stopped = here.Stopped,
+                    stoppedElsewhere = here.Failures.Select(f => f.Id), keptForOtherDesktops = here.KeptForOtherDesktops,
+                }, ct);
+            return;
+        }
+        var said = answer?.Reason is { } r && DesktopForwarding.Reasons.TryGetValue(r, out var text) ? text
+            : answer is null ? null : DesktopForwarding.Reasons["refused"];
+        var failures = WindowFailures(answer?.Result, here.Failures);
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+            said is null ? ShutdownIncompleteMessage : $"{ShutdownIncompleteMessage}: {said}",
+            new
+            {
+                reason = "work-running", kept = true,
+                failures = failures.Select(f => new { id = f.Id, kind = f.Kind, reason = f.Reason }),
+                stopped = here.Stopped, keptForOtherDesktops = here.KeptForOtherDesktops,
+            }, ct);
+    }
+
+    /// <summary>
+    /// The window's <c>{failures: [{id, host: {label}, unreachable}]}</c> in this daemon's own words; what it did
+    /// not report keeps the reason it had here. Only ids already known to have failed are taken from it.
+    /// </summary>
+    private static List<DesktopStopFailure> WindowFailures(JsonElement? result, IReadOnlyList<DesktopStopFailure> here)
+    {
+        if (result is not { ValueKind: JsonValueKind.Object } o || !o.TryGetProperty("failures", out var arr)
+            || arr.ValueKind != JsonValueKind.Array) return [.. here];
+        var reasons = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var f in arr.EnumerateArray().Take(MaxProcessesPerDesktop + MaxAttachmentsPerDesktop))
+        {
+            if (f.ValueKind != JsonValueKind.Object || JsonString(f, "id", MaxIdChars) is not { } id) continue;
+            var label = f.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.Object
+                && h.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String
+                && l.GetString() is { Length: > 0 and <= MaxNameChars } name && !name.Any(char.IsControl) ? name : "Its host";
+            var down = f.TryGetProperty("unreachable", out var u) && u.ValueKind == JsonValueKind.True;
+            reasons[id] = down ? $"{label} can't be reached; the window can forget it" : "It could not be stopped on its host";
+        }
+        var left = here.Where(f => reasons.ContainsKey(f.Id)).Select(f => f with { Reason = reasons[f.Id] }).ToList();
+        return left.Count > 0 ? left : [.. here];
     }
 
     /// <summary><c>desktop.forwardResult {forwardId, ok, result?, reason?, owner?}</c>: a window answers a forward.</summary>

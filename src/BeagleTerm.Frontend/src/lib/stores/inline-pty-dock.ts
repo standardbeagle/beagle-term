@@ -40,6 +40,8 @@ export interface InlinePtyDockDeps {
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
   dock(desktopId: string, processId: string): void;
+  /** On the dock now (dock.svelte `isDocked`). */
+  isDocked(desktopId: string, processId: string): boolean;
   /** An inline terminal block in `ownerProcessId`'s transcript (execution-actions createPtyExecutionForProcess). */
   createPtyExecution(
     ownerProcessId: string,
@@ -94,16 +96,29 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
   }
 
   /**
+   * The tile a running terminal block becomes when it is carried by its grip: promoted beside the
+   * prompt, for the drop to place. The prompt keeps the front.
+   */
+  function liftTerminal(executionId: string): DockOutcome {
+    const tile = promote(executionId, 'move');
+    return tile.ok ? { ok: true, processId: tile.processId } : tile;
+  }
+
+  /**
    * The shell whose transcript a terminal tile can go back into — the main panel — or null when
    * none can hold it (see the header): a live, not read-only terminal tile, on a desktop with a
    * shell on the tile's session manager. The one in front first, then the one it was started from.
+   *
+   * A DOCKED shell is not one: showing the terminal in its transcript would take the shell off the
+   * dock too, and undocking one process must never undock another. The terminal comes out as a tile.
    */
   function mainPanelFor(desktopId: string, tileId: string): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     const tile = desktop?.processes.find((p) => p.id === tileId);
     if (!desktop || !tile || tile.type !== 'pty' || tile.readonly || tile.state === 'exited') return null;
     if (!tile.sessionManagerId || !tileTerminal(tileId, tile.daemonProcessId)) return null;
-    const shells = desktop.processes.filter((p) => p.type === 'powershell' && p.sessionManagerId === tile.sessionManagerId);
+    const shells = desktop.processes.filter((p) => p.type === 'powershell'
+      && p.sessionManagerId === tile.sessionManagerId && !deps.isDocked(desktopId, p.id));
     return (shells.find((p) => p.id === desktop.foregroundProcessId)
       ?? shells.find((p) => (p.sessionKey ?? p.id) === tile.sessionKey)
       ?? shells[0])?.id ?? null;
@@ -190,6 +205,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
       id: tileId,
       type: 'pty',
       name: pty.command || block.command || 'terminal',
+      // The line it was launched under, never a choice: its project leads wherever it is listed.
+      nameSource: 'auto',
       command: pty.command ?? '',
       args: pty.args ?? [],
       sessionManagerId,
@@ -263,9 +280,9 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop || desktop.foregroundProcessId !== processId) return;
     // A LIVE successor: an exited tile beside it would take the front and leave nothing to type into.
-    const next = successorForegroundProcessId(desktop.processes, processId);
+    const next = successorForegroundProcessId(desktop.processes, processId, (id) => deps.isDocked(desktopId, id));
     if (next !== processId) ctx.setForeground(desktopId, next);
   }
 
-  return { dockTerminal, moveTerminal, mergeTile, canMerge: (desktopId: string, tileId: string) => mainPanelFor(desktopId, tileId) !== null };
+  return { dockTerminal, moveTerminal, liftTerminal, mergeTile, canMerge: (desktopId: string, tileId: string) => mainPanelFor(desktopId, tileId) !== null };
 }

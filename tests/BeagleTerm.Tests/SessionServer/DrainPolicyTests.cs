@@ -28,9 +28,12 @@ public sealed class DrainPolicyTests
         ["process.spawnInProject"] = RpcWork.NewWork,
         ["pane.newWindow"] = RpcWork.NewWork,
         ["pane.respawn"] = RpcWork.NewWork,
+        // A /claude chat to a terminal and back (D8): starts claude in a terminal, or the chat's CLI again.
+        ["process.handover"] = RpcWork.NewWork,
         ["acp.create"] = RpcWork.NewWork,
         ["ai.create"] = RpcWork.NewWork,
-        ["copilot.create"] = RpcWork.NewWork,
+        // A status-bar item clicked: runs its configured command now (docs/features/status-items.md).
+        ["status.run"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,
     };
 
@@ -45,6 +48,7 @@ public sealed class DrainPolicyTests
         ["ps.resolveLaunch"] = "a read: how a command would launch",
         ["sm.exec"] = "the next command of a session that exists: work inside it continues while draining",
         ["process.createReadonly"] = "a view of a stream the caller pipes in; nothing runs here, and refusing it would break the caller's own pipeline",
+        ["secret.recovery.create"] = "generates a recovery key to show once; no process, nothing stored until it is confirmed",
     };
 
     [Fact]

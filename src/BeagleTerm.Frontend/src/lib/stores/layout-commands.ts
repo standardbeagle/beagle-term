@@ -24,12 +24,14 @@ export type LayoutCommand =
   | 'desktop:create'
   | 'desktop:close'
   | 'desktop:rename'
+  | 'desktop:setHomeHost'
   | 'desktop:reorder'
   | 'desktop:addProcess'
   | 'desktop:removeProcess'
   | 'desktop:updateProcess'
   | 'desktop:recordAttachment'
   | 'desktop:setPlacement'
+  | 'desktop:setDockColumns'
   | 'desktop:moveProcess';
 
 /** Origin ids of this window's own recent writes, oldest first. Bounded: an echo arrives in ms. */

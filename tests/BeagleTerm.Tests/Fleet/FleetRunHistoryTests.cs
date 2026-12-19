@@ -17,8 +17,8 @@ public sealed class FleetRunHistoryTests
 
     /// <summary>A finished run as <c>tman ls --all --json</c> prints it.</summary>
     internal static string Run(string id, DateTimeOffset ended, string kind = "build", double wait = 0, double wall = 60, double cpu = 30,
-        double cores = 2, int exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
-        string? extraLabels = null, string state = "exited")
+        double cores = 2, int? exit = 0, string endReason = "exit", string queue = "default", bool service = false, string? parentId = null,
+        string? extraLabels = null, string state = "exited", string? wrapperId = null, bool neverStarted = false, string? killReason = null)
     {
         var queued = ended.AddSeconds(-(wall + wait));
         var admitted = queued.AddSeconds(wait);
@@ -26,9 +26,10 @@ public sealed class FleetRunHistoryTests
         var labels = $"\"kind\":\"{kind}\",\"agent\":\"a-{id}\"" + (extraLabels is null ? "" : "," + extraLabels);
         return FormattableString.Invariant($$"""
             {"id":"{{id}}","state":"{{state}}","labels":{{{labels}}},"queue":"{{queue}}","command":"dotnet","args":["test","--token=SECRET"],
-             "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":"{{T(admitted)}}","endedAt":"{{T(ended)}}",
-             "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{exit}},
-             "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}}}
+             "queuedAt":"{{T(queued)}}","admittedAt":"{{T(admitted)}}","startedAt":{{(neverStarted ? "null" : $"\"{T(admitted)}\"")}},"endedAt":"{{T(ended)}}",
+             "queuedSeconds":{{wait}},"wallSeconds":{{wall}},"cpuSeconds":{{cpu}},"admittedCores":{{cores}},"exitCode":{{(exit is { } x ? x.ToString(CultureInfo.InvariantCulture) : "null")}},
+             "endReason":"{{endReason}}","hold":false,"service":{{(service ? "true" : "false")}},"parentId":{{(parentId is null ? "null" : $"\"{parentId}\"")}},
+             "wrapperId":{{(wrapperId is null ? "null" : $"\"{wrapperId}\"")}},"killReason":{{(killReason is null ? "null" : $"\"{killReason}\"")}}}
             """);
     }
 
@@ -122,18 +123,24 @@ public sealed class FleetRunHistoryTests
     {
         var h = new FleetRunHistory();
         var hour = T0.AddMinutes(-30);
-        var result = h.Ingest("build3", "build3", 32, Records(
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
             Run("b1", hour, kind: "build", wait: 0, wall: 600, cpu: 1200, cores: 4),
             Run("t1", hour.AddMinutes(5), kind: "test", wait: 300, wall: 300, cpu: 600, cores: 2, exit: 1),
             Run("c1", hour.AddMinutes(10), kind: "ci", wait: 60, wall: 100, cpu: 50, cores: 1),
-            Run("j1", hour.AddMinutes(11), kind: "job", extraLabels: "\"runner\":\"build3-1\",\"job\":\"build\""),
+            Run("j1", hour.AddMinutes(11), kind: "job", extraLabels: "\"runner\":\"buildhost3-1\",\"job\":\"build\""),
             Run("k1", hour.AddMinutes(12), kind: "lint", endReason: "max-time", exit: 0)), T0);
         Assert.Equal(5, result.Added);
         var row = Only(h);
         Assert.Equal(FleetRunHistory.HourOf(hour), row.Hour);
         Assert.Equal(5, row.Runs);
         Assert.Equal(new Dictionary<string, int> { ["build"] = 1, ["test"] = 1, ["ci"] = 2, ["lint"] = 1 }, row.Kinds);
-        Assert.Equal(2, row.Failures);                     // t1 exit 1, k1 ended by max-time
+        // t1's exit 1 is the code's verdict, a success for the fleet; k1's max-time is the fleet's fault
+        Assert.Equal(1, row.Failures);
+        Assert.Equal(1, row.Verdicts);
+        Assert.Equal(1, row.InfraFailures);
+        Assert.Equal(new Dictionary<string, int> { ["limit-max-time"] = 1 }, row.InfraCauses);
+        Assert.Equal(3, row.Passed);
+        Assert.Equal(1, row.OutcomeVersion);
         Assert.Equal(1200 + 600 + 50 + 30 + 30, row.CpuSeconds);
         Assert.Equal(600 * 4 + 300 * 2 + 100 * 1 + 60 * 2 + 60 * 2, row.BookedCoreSeconds);
         Assert.Equal(32, row.CapacityCores);
@@ -158,15 +165,138 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(1, Only(h).Runs);
     }
 
+    // ---- cancelled runs and wrapped runs -------------------------------------------------------------
+
+    [Fact]
+    public void ARunCancelledWhileQueued_IsCountedApart_NotAsAFailureOrARun()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-20);
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("work", at, kind: "test", wait: 30, cpu: 100),
+            // tman 0.23: withdrawn by fleet-run while it waited
+            Run("moved", at.AddMinutes(1), kind: "test", wait: 600, cpu: 0, exit: null, endReason: "cancelled", neverStarted: true),
+            // an older tman: "runner died while queued" reads killed, with no child and no exit code
+            Run("died", at.AddMinutes(2), kind: "build", wait: 900, cpu: 0, exit: null, endReason: "killed", neverStarted: true),
+            // a run whose child started and was killed by nobody it names proves nothing either way
+            Run("killed", at.AddMinutes(3), kind: "build", cpu: 10, exit: null, endReason: "killed")), T0);
+
+        Assert.Equal(2, result.Added);
+        Assert.Equal(2, result.Cancelled);
+        Assert.True(result.Changed);
+        var row = Only(h);
+        Assert.Equal(2, row.Runs);
+        Assert.Equal(2, row.Cancelled);
+        Assert.Equal(0, row.Failures);
+        Assert.Equal(1, row.Unknown);                       // "killed"
+        Assert.Equal(2, row.CancelledByOwner);              // neither names who ended it
+        Assert.Equal(new Dictionary<string, int> { ["test"] = 1, ["build"] = 1 }, row.Kinds);
+        Assert.Equal(2, row.Waited);                        // the cancelled runs' waits are not the queue's answer to work
+        Assert.Equal(30, row.WaitMax);
+
+        // read again: nothing counted twice
+        var again = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("moved", at.AddMinutes(1), exit: null, endReason: "cancelled", neverStarted: true)), T0.AddMinutes(10));
+        Assert.Equal(0, again.Cancelled);
+        Assert.Equal(1, again.AlreadyCounted);
+        Assert.Equal(2, Only(h).Cancelled);
+    }
+
+    [Fact]
+    public void AnHourOfOnlyCancelledRuns_IsKept_SoTheyAreNotCountedAgain()
+    {
+        var h = new FleetRunHistory();
+        var listing = Records(Run("moved", T0.AddMinutes(-5), exit: null, endReason: "cancelled", neverStarted: true));
+        Assert.Equal(1, h.Ingest("hub", "hub", 8, listing, T0).Cancelled);
+        var row = Only(h);
+        Assert.Equal(0, row.Runs);
+        Assert.Equal(1, row.Cancelled);
+        Assert.Equal(0, h.Ingest("hub", "hub", 8, listing, T0.AddMinutes(10)).Cancelled);
+    }
+
+    [Fact]
+    public void AWrapperNamedByItsInnerRun_IsNotCounted_TheInnerRunIs()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-20);
+        // five's ./test: the wrapper "test" books nothing and starts "test-run" un-nested, which names it.
+        // Both reported failing tests; one piece of work is one verdict, and a verdict is not a fleet failure.
+        var listing = Records(
+            Run("wrapper", at.AddMinutes(2), kind: "test", wait: 0, wall: 400, cpu: 900, cores: 0, exit: 1),
+            Run("inner", at, kind: "test", wait: 120, wall: 280, cpu: 880, cores: 4, exit: 1, wrapperId: "wrapper"));
+        var result = h.Ingest("buildhost3", "buildhost3", 32, listing, T0);
+
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, result.Wrapped);
+        var row = Only(h);
+        Assert.Equal(1, row.Runs);
+        Assert.Equal(0, row.Failures);
+        Assert.Equal(1, row.Verdicts);
+        Assert.Equal(880, row.CpuSeconds);
+        Assert.Equal(120, row.WaitMax);
+
+        // tman pruned the inner record first (it ended first); the wrapper, read alone, is already accounted for
+        var later = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("wrapper", at.AddMinutes(2), kind: "test", exit: 1)), T0.AddHours(20));
+        Assert.Equal(0, later.Added);
+        Assert.Equal(1, later.AlreadyCounted);
+        Assert.Equal(1, Only(h).Runs);
+    }
+
+    [Fact]
+    public void AWrapperWhoseWorkIsStillRunning_WaitsForIt_AndOneThatIsNamedByNoneIsCounted()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-10);
+        // the wrapper was killed while its un-nested work runs on: the live listing still names it
+        var listing = TmanRunRecords.ParseListing(Listing(
+            Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
+            Run("inner", T0, kind: "test", state: "running", wrapperId: "wrapper"),
+            Run("alone", at, kind: "build")))!;
+        Assert.Equal("wrapper", Assert.Single(listing.WrappersNamedByLiveRuns));
+        var first = h.Ingest("buildhost3", "buildhost3", 32, listing.Finished, T0, listing.WrappersNamedByLiveRuns);
+        Assert.Equal(1, first.Added);                       // "alone"
+        Assert.Equal(1, Only(h).Runs);
+
+        // the work ended: it is counted, and the wrapper is accounted for under it
+        var done = TmanRunRecords.ParseListing(Listing(
+            Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
+            Run("inner", T0.AddMinutes(5), kind: "test", wrapperId: "wrapper"),
+            Run("alone", at, kind: "build")))!;
+        var second = h.Ingest("buildhost3", "buildhost3", 32, done.Finished, T0.AddMinutes(10), done.WrappersNamedByLiveRuns);
+        Assert.Equal(1, second.Added);
+        Assert.Equal(1, second.Wrapped);
+        Assert.Equal(2, h.Rows().Sum(r => r.Runs));
+        Assert.Equal(0, h.Rows().Sum(r => r.Failures));
+    }
+
+    [Fact]
+    public void ACancelledInnerRun_LeavesItsWrapperCounted()
+    {
+        var h = new FleetRunHistory();
+        var at = T0.AddMinutes(-10);
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(
+            Run("inner", at, kind: "test", exit: null, endReason: "cancelled", neverStarted: true, wrapperId: "wrapper"),
+            Run("wrapper", at.AddMinutes(1), kind: "test", exit: 75)), T0);
+        Assert.Equal(1, result.Added);
+        Assert.Equal(1, result.Cancelled);
+        Assert.Equal(0, result.Wrapped);
+        var row = Only(h);
+        Assert.Equal(1, row.Runs);
+        Assert.Equal(1, row.Failures);                      // the wrapper's 75: host busy, ran nothing
+        Assert.Equal(new Dictionary<string, int> { ["tempfail"] = 1 }, row.InfraCauses);
+        Assert.Equal(1, row.Cancelled);
+    }
+
     [Fact]
     public void ReadingTheSameRecordsAgain_CountsNothingTwice()
     {
         var h = new FleetRunHistory();
         var listing = Records(Run("r1", T0.AddMinutes(-50)), Run("r2", T0.AddMinutes(-40), cpu: 90), Run("r3", T0.AddMinutes(-10)));
-        Assert.Equal(3, h.Ingest("build3", "build3", 32, listing, T0).Added);
+        Assert.Equal(3, h.Ingest("buildhost3", "buildhost3", 32, listing, T0).Added);
         var before = h.Rows();
 
-        var again = h.Ingest("build3", "build3", 32, listing, T0.AddMinutes(10));
+        var again = h.Ingest("buildhost3", "buildhost3", 32, listing, T0.AddMinutes(10));
         Assert.Equal(0, again.Added);
         Assert.Equal(3, again.AlreadyCounted);
         Assert.False(again.Changed);
@@ -179,10 +309,10 @@ public sealed class FleetRunHistoryTests
     public void RecordsTmanPruned_KeepTheirCount_AndNewOnesAreAdded()
     {
         var h = new FleetRunHistory();
-        h.Ingest("build3", "build3", 32, Records(Run("old1", T0.AddMinutes(-50)), Run("old2", T0.AddMinutes(-45)), Run("kept", T0.AddMinutes(-20))), T0);
+        h.Ingest("buildhost3", "buildhost3", 32, Records(Run("old1", T0.AddMinutes(-50)), Run("old2", T0.AddMinutes(-45)), Run("kept", T0.AddMinutes(-20))), T0);
 
         // tman pruned old1 and old2; kept is listed again beside a new run.
-        var result = h.Ingest("build3", "build3", 32, Records(Run("kept", T0.AddMinutes(-20)), Run("new", T0.AddMinutes(5))), T0.AddMinutes(10));
+        var result = h.Ingest("buildhost3", "buildhost3", 32, Records(Run("kept", T0.AddMinutes(-20)), Run("new", T0.AddMinutes(5))), T0.AddMinutes(10));
         Assert.Equal(1, result.Added);
         Assert.Equal(4, h.Rows().Sum(r => r.Runs));
     }
@@ -267,7 +397,7 @@ public sealed class FleetRunHistoryFileTests : IDisposable
     private static List<FleetRunHour> SomeHours()
     {
         var h = new FleetRunHistory();
-        h.Ingest("build3", "build3", 32, FleetRunHistoryTests.Records(
+        h.Ingest("buildhost3", "buildhost3", 32, FleetRunHistoryTests.Records(
             FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0.AddMinutes(-70), wait: 5),
             FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0.AddMinutes(-10), kind: "ci", wait: 120)), FleetRunHistoryTests.T0);
         return h.Rows();
@@ -279,7 +409,7 @@ public sealed class FleetRunHistoryFileTests : IDisposable
         var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
         var hours = SomeHours();
         Assert.True(file.Save(hours));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
         var loaded = new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load();
         Assert.Equal(2, loaded.Count);
         Assert.Equal(hours.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)), loaded.Select(h => (h.Machine, h.Hour, h.Runs, h.WaitP90)));
@@ -296,7 +426,22 @@ public sealed class FleetRunHistoryFileTests : IDisposable
         var low = new FleetRunHistoryFile(PathOf, _ => 1);
         Assert.False(low.Save([]));
         Assert.Equal(before, File.ReadAllText(PathOf));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
+    }
+
+    [Fact]
+    public void AnotherDaemonsStage_IsNeitherTruncatedNorRenamedNorDeleted()
+    {
+        // A live upgrade: the outgoing daemon is mid-write on its stage while this one saves and loads. Every build before
+        // this one staged at <file>.tmp, so that is where an outgoing daemon of the last build writes.
+        Directory.CreateDirectory(_dir);
+        var theirs = PathOf + ".tmp";
+        File.WriteAllText(theirs, "the other daemon's half-written stage", Encoding.UTF8);
+        var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
+        Assert.True(file.Save(SomeHours()));
+        Assert.Equal(2, new FleetRunHistoryFile(PathOf, _ => long.MaxValue).Load().Count);
+        Assert.Equal("the other daemon's half-written stage", File.ReadAllText(theirs));
+        Assert.NotEqual(theirs, FleetFiles.StagePath(PathOf));
     }
 
     [Fact]
@@ -304,12 +449,12 @@ public sealed class FleetRunHistoryFileTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         File.WriteAllText(PathOf, "{ not json", Encoding.UTF8);
-        File.WriteAllText(PathOf + ".tmp", "left by a crash", Encoding.UTF8);
+        File.WriteAllText(FleetFiles.StagePath(PathOf), "left by a crash", Encoding.UTF8);
         var file = new FleetRunHistoryFile(PathOf, _ => long.MaxValue);
         Assert.Empty(file.Load());
         Assert.Equal("{ not json", File.ReadAllText(PathOf + ".unreadable"));
         Assert.False(File.Exists(PathOf));
-        Assert.False(File.Exists(PathOf + ".tmp"));
+        Assert.False(File.Exists(FleetFiles.StagePath(PathOf)));
     }
 
     [Fact]
@@ -352,18 +497,18 @@ public sealed class FleetRunCollectorTests : IDisposable
         {
             Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(new TmanResult(0, listing, "", false, false)); },
         };
-        Assert.Equal(2, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(2, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         Assert.Equal("ls --all --json", Assert.Single(asked));
         Assert.True(File.Exists(path));
         time.Advance(TimeSpan.FromMinutes(10));
-        Assert.Equal(0, await c.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(0, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
 
         // A new daemon reads the file back and knows what was counted.
         using var restarted = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
         {
             Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, listing, "", false, false)),
         };
-        Assert.Equal(0, await restarted.CollectAsync("build3", "build3", new Transport("build3"), 32, CancellationToken.None));
+        Assert.Equal(0, await restarted.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         var stats = restarted.Stats(1, TimeZoneInfo.Utc);
         Assert.Equal(2, stats.Fleet.Total.Runs);
         var col = Assert.Single(stats.Collection);

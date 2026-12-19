@@ -28,7 +28,7 @@ public sealed class FleetLiveRunsTests
     private static string? HostOf(string machine) => machine switch
     {
         "box-win" or "box-wsl" => "box",
-        "build3" => "build3",
+        "buildhost3" => "buildhost3",
         _ => null,
     };
 
@@ -36,9 +36,9 @@ public sealed class FleetLiveRunsTests
     public void Runs_AreGroupedBuildTestCiOther_AndSummedPerHost()
     {
         var (allocations, hosts) = FleetLiveRuns.Apply([
-            A("b1", "build3", "build", "running"),
-            A("t1", "build3", "test", "running"),
-            A("l1", "build3", "lint", "running"),
+            A("b1", "buildhost3", "build", "running"),
+            A("t1", "buildhost3", "test", "running"),
+            A("l1", "buildhost3", "lint", "running"),
             A("e1", "box-win", "e2e", "held"),
             A("c1", "box-wsl", "ci", "running"),
             A("j1", "box-wsl", "job", "waiting", 3, labels: new() { ["kind"] = "job", ["runner"] = "box-1", ["job"] = "org/repo:build" }),
@@ -48,7 +48,7 @@ public sealed class FleetLiveRunsTests
         string? G(string id) => allocations.Single(a => a.Id == id).Group;
         Assert.Equal(["build", "test", "test", "test", "ci", "ci", "other"], new[] { "b1", "t1", "l1", "e1", "c1", "j1", "o1" }.Select(G));
 
-        var b3 = hosts["build3"];
+        var b3 = hosts["buildhost3"];
         Assert.Equal(new FleetRunCountsWire(Build: 1, Test: 2), b3.Running);
         Assert.Equal(0, b3.Waiting.Total);
         Assert.Null(b3.OldestWaitSince);
@@ -65,12 +65,12 @@ public sealed class FleetLiveRunsTests
     public void AgentSlots_Leases_Services_AndEndedRuns_AreNotRuns()
     {
         var (allocations, hosts) = FleetLiveRuns.Apply([
-            A("agent", "build3", "agent", "held", source: "beagleterm", queue: "agents"),
-            A("sub", "build3", "subagent", "waiting", 30, source: "beagleterm"),
-            A("slot", "build3", "other", "waiting", 30, queue: "agents"),
-            A("lease", "build3", "e2e", "held", source: "lease", queue: null),
-            A("dev", "build3", "other", "running", service: true),
-            A("gone", "build3", "build", "exited"),
+            A("agent", "buildhost3", "agent", "held", source: "beagleterm", queue: "agents"),
+            A("sub", "buildhost3", "subagent", "waiting", 30, source: "beagleterm"),
+            A("slot", "buildhost3", "other", "waiting", 30, queue: "agents"),
+            A("lease", "buildhost3", "e2e", "held", source: "lease", queue: null),
+            A("dev", "buildhost3", "other", "running", service: true),
+            A("gone", "buildhost3", "build", "exited"),
         ], HostOf, Now, Stall);
         Assert.All(allocations, a => { Assert.Null(a.Group); Assert.Null(a.Attention); });
         Assert.Empty(hosts);
@@ -80,15 +80,15 @@ public sealed class FleetLiveRunsTests
     public void AWaitPastTheThreshold_IsStalled_OnTheRunAndItsHost()
     {
         var (allocations, hosts) = FleetLiveRuns.Apply([
-            A("young", "build3", "test", "waiting", 14),
-            A("old", "build3", "build", "waiting", 40),
-            A("running", "build3", "build", "running", 90),   // waited long once, runs now: not stalled
+            A("young", "buildhost3", "test", "waiting", 14),
+            A("old", "buildhost3", "build", "waiting", 40),
+            A("running", "buildhost3", "build", "running", 90),   // waited long once, runs now: not stalled
         ], HostOf, Now, Stall);
         Assert.Null(allocations.Single(a => a.Id == "young").Attention);
         Assert.Equal("stalled", allocations.Single(a => a.Id == "old").Attention);
         Assert.Null(allocations.Single(a => a.Id == "running").Attention);
-        Assert.Equal("stalled", hosts["build3"].Attention);
-        Assert.Equal(Now.AddMinutes(-40).ToUnixTimeMilliseconds(), hosts["build3"].OldestWaitSince);
+        Assert.Equal("stalled", hosts["buildhost3"].Attention);
+        Assert.Equal(Now.AddMinutes(-40).ToUnixTimeMilliseconds(), hosts["buildhost3"].OldestWaitSince);
     }
 
     [Fact]
@@ -132,8 +132,8 @@ public sealed class FleetLiveRunsTests
     {
         var rows = new List<FleetRunHour>
         {
-            Hour("build3", "build3", Now.AddDays(-1).AddHours(-2), runs: 10, cpuHours: 48, cap: 32),   // yesterday 10:00Z
-            Hour("build3", "build3", Now.AddDays(-1).AddHours(1), runs: 5, cpuHours: 48, cap: 32),     // yesterday 13:00Z
+            Hour("buildhost3", "buildhost3", Now.AddDays(-1).AddHours(-2), runs: 10, cpuHours: 48, cap: 32),   // yesterday 10:00Z
+            Hour("buildhost3", "buildhost3", Now.AddDays(-1).AddHours(1), runs: 5, cpuHours: 48, cap: 32),     // yesterday 13:00Z
             Hour("box-wsl", "box", Now.AddHours(-1), runs: 4, cpuHours: 6, cap: 12, waitSeconds: 600),
             Hour("box-win", "box", Now.AddHours(-1), runs: 2, cpuHours: 0, cap: 12),
         };
@@ -141,7 +141,7 @@ public sealed class FleetLiveRunsTests
         Assert.Equal("2026-12-03", s.From);
         Assert.Equal("2026-12-04", s.To);
 
-        var b3 = s.Hosts.Single(h => h.Host == "build3");
+        var b3 = s.Hosts.Single(h => h.Host == "buildhost3");
         Assert.Equal(["2026-12-03", "2026-12-04"], b3.Days.Select(d => d.Date));
         Assert.Equal(15, b3.Days[0].Runs);
         Assert.Equal(96, b3.Days[0].CpuHours);
@@ -168,11 +168,31 @@ public sealed class FleetLiveRunsTests
     }
 
     [Fact]
+    public void Stats_ReportCancelledRuns_InTheirOwnColumn_ApartFromRunsAndFailures()
+    {
+        var a = Hour("buildhost3", "buildhost3", Now.AddHours(-3), runs: 4, cpuHours: 2, cap: 32, failures: 1);
+        a.Cancelled = 3;
+        var b = Hour("box-wsl", "box", Now.AddHours(-2), runs: 0, cpuHours: 0, cap: 12);
+        b.Cancelled = 2;
+        var s = FleetRunStats.Build([a, b], 1, Now, TimeZoneInfo.Utc);
+
+        var b3 = s.Hosts.Single(h => h.Host == "buildhost3");
+        Assert.Equal(4, b3.Days[0].Runs);
+        Assert.Equal(1, b3.Days[0].Failures);
+        Assert.Equal(3, b3.Days[0].Cancelled);
+        Assert.Equal(3, b3.Total.Cancelled);
+        Assert.Equal(2, s.Hosts.Single(h => h.Host == "box").Total.Cancelled);
+        Assert.Equal(5, s.Fleet.Total.Cancelled);
+        Assert.Equal(1, s.Fleet.Total.Failures);
+        Assert.Equal(4, s.Fleet.Total.Runs);
+    }
+
+    [Fact]
     public void TheTrend_IsMoreEfficient_WhenMoreWorkIsDoneAtTheSameWait()
     {
         var rows = new List<FleetRunHour>();
         for (var d = 1; d <= 6; d++)
-            rows.Add(Hour("build3", "build3", Now.AddDays(-d), runs: d <= 3 ? 40 : 20, cpuHours: 10, cap: 32, waitSeconds: 30));
+            rows.Add(Hour("buildhost3", "buildhost3", Now.AddDays(-d), runs: d <= 3 ? 40 : 20, cpuHours: 10, cap: 32, waitSeconds: 30));
         var s = FleetRunStats.Build(rows, 7, Now, TimeZoneInfo.Utc);
         Assert.Equal("more-efficient", s.Trend.Verdict);
         Assert.Equal(3, s.Trend.WindowDays);
@@ -193,7 +213,7 @@ public sealed class FleetLiveRunsTests
     [Fact]
     public void TheTrend_SaysWhenThereIsNotEnoughHistory()
     {
-        var s = FleetRunStats.Build([Hour("build3", "build3", Now.AddDays(-1), 10, 1, 32)], 14, Now, TimeZoneInfo.Utc);
+        var s = FleetRunStats.Build([Hour("buildhost3", "buildhost3", Now.AddDays(-1), 10, 1, 32)], 14, Now, TimeZoneInfo.Utc);
         Assert.Equal("not-enough-data", s.Trend.Verdict);
         Assert.Equal(14, s.Fleet.Days.Count);
         Assert.Equal(400, FleetRunStats.ClampDays(5000));

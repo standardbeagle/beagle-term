@@ -227,7 +227,7 @@ public sealed class ProjectRegistryTests : IDisposable
     {
         var bt = MakeRepo("beagle-term", "git@github.com:standardbeagle/beagle-term.git");
         var track = MakeRepo("track");
-        var agentCwd = Path.Combine(MakeRepo("haam", "https://example.com/client/haam.git"), "src");
+        var agentCwd = Path.Combine(MakeRepo("widgetco", "https://example.com/client/widgetco.git"), "src");
         Directory.CreateDirectory(agentCwd);
         var plain = Path.Combine(_root, "scratch");
         Directory.CreateDirectory(plain);
@@ -240,7 +240,7 @@ public sealed class ProjectRegistryTests : IDisposable
         Assert.All(ids.Take(3), i => Assert.Equal("repo", i.GetProperty("repo").GetProperty("state").GetString()));
         Assert.Equal("origin:github.com/standardbeagle/beagle-term", ids[0].GetProperty("projectKey").GetString());
         Assert.Equal("repo:" + RepoPaths.Canonicalize(track), ids[1].GetProperty("projectKey").GetString());
-        Assert.Equal("origin:example.com/client/haam", ids[2].GetProperty("projectKey").GetString());
+        Assert.Equal("origin:example.com/client/widgetco", ids[2].GetProperty("projectKey").GetString());
         Assert.Equal("none", ids[3].GetProperty("repo").GetProperty("state").GetString());
         Assert.Equal("folder:" + RepoPaths.Canonicalize(plain), ids[3].GetProperty("projectKey").GetString());
         Assert.Equal(4, h.Registry.Count);

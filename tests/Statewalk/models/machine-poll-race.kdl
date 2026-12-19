@@ -1,0 +1,175 @@
+// Two overlapping polls of one machine's tman, and a hold that tman admits between them (FleetMachinePoller.PollOnceAsync,
+// FleetAllocations' poller Changed -> FleetHolds.ApplyReport). A machine is polled by its loop, by "Retry now", by the
+// spawn gate and by a handover's explicit poll, so two polls can be in flight at once; each prints `tman queue --json`
+// at some moment and lands (becomes the machine's picture, `Last`, and is applied to the holds) later — after its
+// probes, `tman ls` and the disk read, which can take tens of seconds.
+//
+// Steps per poll: start (it is numbered), print (tman prints the queue: without the hold before the admission, with it
+// after), land (one lock: the picture is replaced unless a poll that started later has already landed; then the report
+// is applied to the holds). The hold h1 is a --wait agent slot: admitted by tman, after which a report that does not
+// list it means someone ended it in tman — but only a report printed (at the earliest, started) more than ten seconds
+// after the admission says so.
+//
+// Safety: a poll's picture is never replaced by one that started before it (`later-start-wins`), and a live hold is
+// never ended by a report printed before it was admitted (`no-hold-ended-by-an-old-report`). Both were broken: the
+// picture was whatever landed last, and the ten seconds were counted to when the report was applied, not printed —
+// so a poll that printed before the admission and landed eleven seconds later ended the hold, and the next report's
+// stray sweep then released its real booking. Not held by the model, and not by the daemon: two polls that start in
+// one order and print in the other land by start order, so the picture can be a few seconds older than the newest
+// print; tman's queue report carries no revision that would order them better.
+//
+// Driven (tests/Statewalk/Driver/Fleet/PollDriver.cs) through the poller's own tman seam (FleetMachinePoller.Run):
+// a poll's `tman queue` call parks before it prints and after.
+model "fleet-machine-poll-race"
+fixture "runner-a-hold-waiting"
+
+actor "daemon" role="daemon"
+
+machine "Tman" {
+    state "Without" initial=#true terminal=#true observe="tman's queue does not list h1 as admitted"
+    state "With" terminal=#true observe="tman admitted h1"
+    instance "tman"
+
+    action "admit" environment=#true description="tman admits h1 (its tman hold --wait exits 0)" {
+        move from="Without" to="With"
+        roles "daemon"
+        effect instance="h1" from="Waiting" to="Held"
+    }
+}
+
+machine "Hold" {
+    state "Waiting" initial=#true terminal=#true observe="h1 waits for its slot"
+    state "Held" terminal=#true observe="h1 held, admitted under ten seconds ago"
+    state "HeldLong" terminal=#true observe="h1 held, admitted over ten seconds ago"
+    state "Ended" terminal=#true observe="h1 ended tman-ended"
+    instance "h1"
+
+    action "tenSeconds" environment=#true description="eleven seconds pass" {
+        move from="Held" to="HeldLong"
+        roles "daemon"
+        clock by="PT11S"
+    }
+}
+
+machine "Order" {
+    state "None" initial=#true terminal=#true observe="no poll has started"
+    state "AFirst" terminal=#true observe="pA started first"
+    state "BFirst" terminal=#true observe="pB started first"
+    instance "order"
+}
+
+machine "Picture" {
+    state "Old" initial=#true terminal=#true observe="the machine's Last does not list h1 as admitted"
+    state "New" terminal=#true observe="the machine's Last lists h1 as admitted"
+    instance "last"
+}
+
+machine "LastBy" {
+    state "Neither" initial=#true terminal=#true observe="Last is the fixture's own poll"
+    state "A" terminal=#true observe="Last is pA's"
+    state "B" terminal=#true observe="pB's"
+    instance "lastBy"
+}
+
+machine "PollA" {
+    state "Idle" initial=#true terminal=#true observe="not started"
+    state "Started" observe="numbered; its tman queue has not printed"
+    state "PrintedOld" observe="tman printed the queue without h1 admitted"
+    state "PrintedNew" observe="tman printed the queue with h1 admitted"
+    state "Applied" terminal=#true observe="landed: its report is the machine's Last"
+    state "Dropped" terminal=#true observe="landed after a poll that started later: Last was left as it was"
+    instance "pA"
+
+    action "startAFirst" environment=#true {
+        move from="Idle" to="Started"
+        roles "daemon"
+        requires "order is None" bound=#true
+        effect instance="order" from="None" to="AFirst"
+    }
+    action "startASecond" environment=#true {
+        move from="Idle" to="Started"
+        roles "daemon"
+        requires "order is BFirst" bound=#true
+    }
+    action "printAOld" environment=#true description="tman prints the queue before the admission" {
+        move from="Started" to="PrintedOld"
+        roles "daemon"
+        requires "tman is Without" bound=#true
+    }
+    action "printANew" environment=#true description="tman prints the queue after the admission" {
+        move from="Started" to="PrintedNew"
+        roles "daemon"
+        requires "tman is With" bound=#true
+    }
+    action "landA" environment=#true description="pA lands: its report is Last (and applied to the holds: one printed before the admission ends nothing)" {
+        move from="PrintedOld" to="Applied" {
+            effect instance="last" from="New" to="Old"
+        }
+        move from="PrintedNew" to="Applied" {
+            effect instance="last" from="Old" to="New"
+        }
+        roles "daemon"
+        requires "not (lastBy is B and order is AFirst)" bound=#true
+        effect instance="lastBy" from="Neither" to="A"
+        effect instance="lastBy" from="B" to="A"
+    }
+    action "landAStale" environment=#true description="pA started first and lands after pb: dropped" {
+        move from="PrintedOld" to="Dropped"
+        move from="PrintedNew" to="Dropped"
+        roles "daemon"
+        requires "lastBy is B and order is AFirst" bound=#true
+    }
+}
+
+machine "PollB" {
+    state "Idle" initial=#true terminal=#true observe="not started"
+    state "Started" observe="numbered; its tman queue has not printed"
+    state "PrintedOld" observe="tman printed the queue without h1 admitted"
+    state "PrintedNew" observe="tman printed the queue with h1 admitted"
+    state "Applied" terminal=#true observe="landed: its report is the machine's Last"
+    state "Dropped" terminal=#true observe="landed after a poll that started later: Last was left as it was"
+    instance "pB"
+
+    action "startBFirst" environment=#true {
+        move from="Idle" to="Started"
+        roles "daemon"
+        requires "order is None" bound=#true
+        effect instance="order" from="None" to="BFirst"
+    }
+    action "startBSecond" environment=#true {
+        move from="Idle" to="Started"
+        roles "daemon"
+        requires "order is AFirst" bound=#true
+    }
+    action "printBOld" environment=#true description="tman prints the queue before the admission" {
+        move from="Started" to="PrintedOld"
+        roles "daemon"
+        requires "tman is Without" bound=#true
+    }
+    action "printBNew" environment=#true description="tman prints the queue after the admission" {
+        move from="Started" to="PrintedNew"
+        roles "daemon"
+        requires "tman is With" bound=#true
+    }
+    action "landB" environment=#true description="pB lands: its report is Last (and applied to the holds: one printed before the admission ends nothing)" {
+        move from="PrintedOld" to="Applied" {
+            effect instance="last" from="New" to="Old"
+        }
+        move from="PrintedNew" to="Applied" {
+            effect instance="last" from="Old" to="New"
+        }
+        roles "daemon"
+        requires "not (lastBy is A and order is BFirst)" bound=#true
+        effect instance="lastBy" from="Neither" to="B"
+        effect instance="lastBy" from="A" to="B"
+    }
+    action "landBStale" environment=#true description="pB started first and lands after pa: dropped" {
+        move from="PrintedOld" to="Dropped"
+        move from="PrintedNew" to="Dropped"
+        roles "daemon"
+        requires "lastBy is A and order is BFirst" bound=#true
+    }
+}
+
+invariant "later-start-wins" "not (order is AFirst and lastBy is A and pB is Applied) and not (order is BFirst and lastBy is B and pA is Applied)"
+invariant "no-hold-ended-by-an-old-report" "count(Hold, Ended) == 0"
