@@ -164,11 +164,29 @@ test('a terminal carried by its grip offers the drop bar; Pane below splits the 
   expect(Math.abs(tileBox.x - consoleBox.x)).toBeLessThan(4);
 
   // Carried onto the console's list (its middle), the tile it started goes back in.
-  const tileGrip = tilePane.getByTestId('pane-drag-handle').first();
-  const tFrom = await centre(tileGrip);
+  // The split is still settling for a moment (the new tile takes the focus, the strip and the dock lay out): its
+  // header is measured once it has stopped moving, as split-panes.spec.ts does.
+  let prevBox = '';
+  await expect.poll(async () => {
+    const now = JSON.stringify(await tilePane.getByTestId('pane-title').boundingBox());
+    const settled = now === prevBox;
+    prevBox = now;
+    return settled;
+  }, { timeout: 5_000, intervals: [100] }).toBe(true);
+  // A tile's header is its handle, grabbed anywhere but its controls: a point of it that is on none of them.
+  const tFrom = await tilePane.getByTestId('pane-title').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const y = r.top + r.height / 2;
+    for (let x = r.left + 4; x < r.right - 4; x += 4) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && el.contains(hit) && !hit.closest('button, a, input, [role="button"], [role="group"]')) return { x, y };
+    }
+    return { x: r.left + r.width / 2, y };
+  });
   await page.mouse.move(tFrom.x, tFrom.y);
   await page.mouse.down();
-  await page.mouse.move(tFrom.x + 15, tFrom.y - 15, { steps: 4 });
+  await page.mouse.move(tFrom.x + 40, tFrom.y + 10, { steps: 5 });
+  await expect(page.getByTestId('process-drag-ghost')).toBeVisible();
   const middle = await centre(consolePane);
   await page.mouse.move(middle.x, middle.y, { steps: 8 });
   await expect(page.getByTestId('process-drag-ghost')).toContainText('back into this console');
