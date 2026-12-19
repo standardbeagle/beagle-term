@@ -33,6 +33,10 @@
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
   import { desktopHomeHostKey } from '$lib/stores/desktop-home';
+  import { terminalPlace } from '$lib/stores/process-identity';
+  import { copyText } from '$lib/utils/terminal-copy';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import PlaceCard from '../PlaceCard.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
@@ -306,6 +310,25 @@
   let renamingKey = $state<string | null>(null);
 
   /**
+   * The place card opened from a row's menu (`Location…`, Decision 2): the same card as the tile's `⋯ → Location…`,
+   * anchored at the row. Its facts are read live, so the card follows the terminal while it is open.
+   */
+  let placeCardFor = $state<{ desktopId: string; processId: string; rowKey: string } | null>(null);
+  const placeCard = $derived.by(() => {
+    if (!placeCardFor) return null;
+    const proc = desktopStore.desktops.find((d) => d.id === placeCardFor!.desktopId)?.processes.find((p) => p.id === placeCardFor!.processId);
+    const anchor = rowEl(placeCardFor.rowKey);
+    if (!proc || !anchor) return null;
+    return { proc, anchor, place: terminalPlace(proc), hostLine: hostLabelOf(processConnectionKey(proc)) };
+  });
+
+  async function copyPlacePath(path: string | null) {
+    if (!path) return;
+    const ok = await copyText(path);
+    notificationStore.showToast(ok ? 'Copied path' : 'Could not copy the path', ok ? path : '', ok ? 'info' : 'warning');
+  }
+
+  /**
    * The desktop process a child row presents: a process row's own, or the agent process a chat
    * row is the view of. A chat that is not a desktop process (an overlay chat) and a terminal
    * block inside a shell present none, and get no process menu.
@@ -334,6 +357,7 @@
       facts,
       {
         rename: () => { renamingKey = node.key; },
+        location: () => { placeCardFor = { desktopId, processId, rowKey: node.key }; },
         toggleDock: () => {
           // A docked terminal goes back into the main panel when it can (inline-pty-dock.ts).
           if (docked && desktopStore.canMergeTerminal(desktopId, processId)) {
@@ -854,6 +878,16 @@
     </div>
   {/each}
 </div>
+
+
+{#if placeCard}
+  <PlaceCard place={placeCard.place} anchor={placeCard.anchor} id="rail-place-card" hostLine={placeCard.hostLine}
+    desktopId={placeCardFor?.desktopId ?? null} ownerProcessId={placeCard.proc.id}
+    onCopy={() => void copyPlacePath(placeCard.place.cwd)}
+    onEnter={() => {}}
+    onLeave={() => {}}
+    onClose={() => { const key = placeCardFor?.rowKey; placeCardFor = null; if (key) rowEl(key)?.focus(); }} />
+{/if}
 
 <style>
   .sidebar-cards {

@@ -1212,7 +1212,7 @@
     {/snippet}
     {#snippet rightSlot()}
       <!-- `! N need you` (every question, any host: the old top pill's words are in its tooltip) · `N working`. -->
-      <QuestionsPill />
+      <QuestionsPill onFocusWork={focusWork} />
       <AgentSummary desktops={desktopStore.desktops} activeDesktopId={desktopStore.activeDesktopId} onOpen={openGoto} />
       <!-- The running build and what is coming: the app's update state, and a deploy pipeline's when one is set up. -->
       <BuildChip />
