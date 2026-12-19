@@ -303,7 +303,9 @@ Read `gaps` to learn when one was. `events_emit` raises a custom event.
 A `tail -F` you started to follow a log, the `grep` it feeds, a backgrounded tool shell: when your session ends, the
 session server finds the ones that carry your terminal and your agent's pid and ends them (after a two-minute grace, at
 once when your terminal itself ends). Followers only - a server or build you started is reported to the user, never
-ended for you. `beaglectl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
+ended for you, and a job you detached (`nohup`, `setsid`) owns whatever it starts after you end: its helpers are its
+live work, never yours to clean up. The user is asked once per job, as one entry with what runs under it.
+`beaglectl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
 `beaglectl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
 belongs in `beaglectl op start` or a tman run, which own their processes.
 

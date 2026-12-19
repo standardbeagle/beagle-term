@@ -208,14 +208,32 @@ internal sealed class HostNotices
     /// <summary>
     /// Leftovers the daemon will not end by itself: their owner ended, but they may have been meant to outlive it (a
     /// server, a build), or the setting is report-only. The user decides: Clean up or Keep. Withdrawn when none are left.
+    /// <paramref name="count"/> and <paramref name="lines"/> are per process subtree, not per pid.
     /// </summary>
-    public void LeftoversFound(int count, IReadOnlyList<string> lines)
+    /// <param name="reopen">
+    /// True: a new question — the one notice is replaced in place, open and unread again. False: the same question with
+    /// fewer subtrees — the open notice's text is corrected without re-raising it, and a notice no longer in the queue
+    /// (answered, dismissed) is left alone.
+    /// </param>
+    public void LeftoversFound(int count, IReadOnlyList<string> lines, bool reopen = true)
     {
         if (count <= 0) { Withdraw(LeftoversFoundKey); return; }
-        Write(LeftoversFoundKey, "warning", "decide", $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}",
-            $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
-            + "Clean up ends them (SIGTERM, then SIGKILL); Keep leaves them and stops asking.\n"
-            + string.Join("\n", lines.Take(8).Select(l => "- " + l)),
+        var title = $"{count} leftover process{(count == 1 ? "" : "es")} on {_hostName}";
+        var body = $"Agents or terminals of this session server ended and left {(count == 1 ? "this" : "these")} running. "
+            + "Clean up ends exactly what is listed here, with what runs under it (SIGTERM, then SIGKILL); "
+            + "Keep leaves it, and everything it starts later, and stops asking.\n"
+            + string.Join("\n", lines.Take(8).Select(l => "- " + l));
+        if (!reopen)
+        {
+            try
+            {
+                foreach (var open in _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == LeftoversFoundKey && p.InQueue && p.Pressed is null))
+                    _store.Update(open.Id, p => p with { Title = title, Body = body });
+            }
+            catch (Exception ex) { ServerLog.Log($"host notice {LeftoversFoundKey} was not updated: {ex.GetType().Name}"); }
+            return;
+        }
+        Write(LeftoversFoundKey, "warning", "decide", title, body,
             [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
     }
 
