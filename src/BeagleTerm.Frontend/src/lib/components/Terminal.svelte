@@ -999,6 +999,13 @@ import type { Execution } from '$lib/types';
   const cliCards = $derived(cliInFront && !splitActive
     ? cliLive.filter((e) => e.outputs.some((o) => o.type === 'pty') && !!desktopStore.getLiveInlinePtySession(e.id))
     : []);
+  // A terminal just started comes in front: the focus the user gave an older card does not hold the new one back.
+  let newestCard: string | null = null;
+  $effect(() => {
+    const newest = cliCards.length > 0 ? cliCards[cliCards.length - 1].id : null;
+    if (newest && newest !== newestCard && newestCard !== null) lastFocusedCard = null;
+    newestCard = newest;
+  });
   const cardSizeMap = $derived(cardSizes(
     cliCards.map((e) => ({ id: e.id, needsYou: processActivity.get(liveSessionOf(e.id))?.state === 'needs-input' })),
     cliLive.length, lastFocusedCard, userSizedCards));
