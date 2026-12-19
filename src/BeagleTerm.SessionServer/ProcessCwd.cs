@@ -74,7 +74,7 @@ internal static class ProcessCwd
         catch (Exception) { return null; }
     }
 
-    private static bool IsThisHost(string host)
+    internal static bool IsThisHost(string host)
     {
         if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
         try

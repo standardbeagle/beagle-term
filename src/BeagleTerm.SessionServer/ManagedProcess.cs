@@ -1370,6 +1370,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 case OscSignals.CwdReport cwd:
                     // Read on the next activity push (ProcessRpcHandler.CurrentCwdOf), never resolved here: this runs
                     // under the output lock, and checking the path touches the disk.
+                    // A shell's own report of a new directory is a visit for the smart cd (behind this lock: queued).
+                    if (_reportedCwd?.Path != cwd.Path && (cwd.Host is not { Length: > 0 } reportHost || ProcessCwd.IsThisHost(reportHost)))
+                        SmartCd.SmartCdEngine.Current?.NoteVisit(cwd.Path);
                     _reportedCwd = cwd;
                     _reportedCwdSeq++;
                     _reportedCwdAt = DateTime.UtcNow;

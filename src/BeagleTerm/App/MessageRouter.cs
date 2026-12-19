@@ -293,6 +293,10 @@ public sealed class MessageRouter : IDisposable
         // control socket's browser / window methods use.
         windows: _browserHub.Windows)
         {
+            // The smart cd names another host as this window's console would target it (DaemonDesktopBackend.SmartCd).
+            DescribeHost = host => DaemonDesktopBackend.IdentityOf(host is null
+                ? new LocalTransportConfig()
+                : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
         };
         _desktopBackend = desktopBackend;

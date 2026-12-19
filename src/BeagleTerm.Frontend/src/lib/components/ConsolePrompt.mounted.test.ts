@@ -122,6 +122,41 @@ describe('ConsolePrompt', () => {
     expect(tryRequest).toHaveBeenCalledWith('sm:prompt-answer', { sessionManagerId: 'sm-1', promptId: 'p1', choices: [1] });
   });
 
+  it("many choices (the smart cd's zi) are a list: label and help per row, Up/Down move, a digit answers", async () => {
+    const el = await render(wire({
+      kind: 'choice', fields: [], caption: 'Smart cd', message: "Which directory did you mean by 'agnt'?",
+      choices: [
+        { label: '&1 ~/work/core/agnt', helpMessage: 'project agnt · frecency 12' },
+        { label: '&2 ~/work/core/agnt-wt', helpMessage: 'project agnt · frecency 10' },
+        { label: '&3 devbox:/home/u/agnt', helpMessage: 'project agnt · on devbox' },
+        { label: '&4 ~/old/agnt', helpMessage: 'frecency 1' }
+      ],
+      defaultChoices: [0]
+    }));
+    const list = el.querySelector('[data-testid="console-prompt-choices"]')!;
+    expect(list.classList.contains('list')).toBe(true);
+    expect(list.getAttribute('role')).toBe('listbox');
+    const rows = el.querySelectorAll<HTMLButtonElement>('[data-testid="console-prompt-choice"]');
+    expect([...rows].map((r) => r.querySelector('.choice-label')?.textContent)).toEqual([
+      '1 ~/work/core/agnt', '2 ~/work/core/agnt-wt', '3 devbox:/home/u/agnt', '4 ~/old/agnt'
+    ]);
+    expect(rows[2].querySelector('.choice-help')?.textContent).toBe('project agnt · on devbox');
+    expect(document.activeElement).toBe(rows[0]);
+    key(rows[0], 'ArrowDown');
+    expect(document.activeElement).toBe(rows[1]);
+    key(rows[1], 'ArrowUp');
+    key(rows[0], 'ArrowUp');
+    expect(document.activeElement).toBe(rows[3]); // wraps
+    key(rows[3], '3');
+    await settle();
+    expect(tryRequest).toHaveBeenCalledWith('sm:prompt-answer', { sessionManagerId: 'sm-1', promptId: 'p1', choices: [2] });
+  });
+
+  it('a short question stays a row of buttons', async () => {
+    const el = await render(wire({ kind: 'choice', fields: [], choices: [{ label: '&Yes' }, { label: '&No' }] }));
+    expect(el.querySelector('[data-testid="console-prompt-choices"]')!.classList.contains('list')).toBe(false);
+  });
+
   it('a refused answer leaves the prompt open with the reason; a gone one closes it', async () => {
     vi.mocked(tryRequest).mockResolvedValueOnce({
       ok: false, error: Object.assign(new Error('An answer is limited'), { payload: { code: 'invalid' } })
