@@ -164,3 +164,57 @@ export function sameHelp(a: CommandHelpAtCursor | null, b: CommandHelpAtCursor |
     && a.command?.aliasOf === b.command?.aliasOf
     && JSON.stringify(a.command?.parameterSets) === JSON.stringify(b.command?.parameterSets);
 }
+
+/** PowerShell's internal name for a module made from a script block: it names nothing a user can recognise. */
+const DYNAMIC_MODULE = /^__DynamicModule_/i;
+
+/**
+ * Where the command comes from, as the card shows it: the daemon's `source` (`profile`, a module, a file path), else
+ * a module name that is not PowerShell's internal `__DynamicModule_<guid>` (a daemon older than `source` still sends
+ * that as `module`).
+ */
+export function commandSource(help: CommandHelpInfo): { label: string; path: string | null } | null {
+  if (help.source) return { label: help.source, path: help.sourcePath ?? null };
+  if (help.module && !DYNAMIC_MODULE.test(help.module)) return { label: help.module, path: null };
+  return null;
+}
+
+/** How many parameters the card lists for a set; the rest are summarised. */
+export const MAX_LISTED_PARAMETERS = 12;
+
+/** True when no set declares a parameter. */
+export function declaresNoParameters(help: CommandHelpInfo): boolean {
+  return help.parameterSets.every((s) => s.parameters.length === 0);
+}
+
+/**
+ * What the card says about a command whose parameters do not describe how it is called — instead of showing a bare
+ * name as if it were a signature. Null when the parameter list says it all.
+ */
+export function argumentNote(help: CommandHelpInfo): string | null {
+  switch (help.arguments) {
+    case 'free':
+      return `Takes free arguments: whatever follows ${help.name} is passed to it as $args. It declares no named parameters.`;
+    case 'none':
+      return `Takes no parameters.`;
+    case 'native':
+      return `Native program: its options are its own, so PowerShell cannot list them. Try ${help.name} --help.`;
+    default:
+      return declaresNoParameters(help) && help.commandType !== 'Application' ? 'Takes no parameters.' : null;
+  }
+}
+
+/** A syntax line worth showing: not one that only repeats the name (a set with nothing in it). */
+export function syntaxWorthShowing(help: CommandHelpInfo, set: ParameterSetHelp): boolean {
+  const syntax = set.syntax.trim();
+  return syntax.length > 0 && !sameName(syntax, help.name);
+}
+
+/** What the form button offers, and why when it cannot do more than run the bare name. */
+export function formButtonTitle(help: CommandHelpInfo, shortcut: string): string {
+  if (help.arguments === 'native' || help.arguments === 'free')
+    return `Open ${help.name} as a form: a field for its arguments, then Run or Insert (${shortcut})`;
+  if (help.arguments === 'none' || declaresNoParameters(help))
+    return `Open ${help.name} as a form. It takes no parameters, so the form only runs it (${shortcut})`;
+  return `Fill in ${help.name}'s parameters as a form (${shortcut})`;
+}

@@ -4,7 +4,7 @@ const { tryRequest } = vi.hoisted(() => ({ tryRequest: vi.fn() }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest }));
 
 import type { CommandFormParameter, CommandFormSchema } from '$lib/types/command-form';
-import { buildLine, initialSet, isFilled, orderedParameters, placeholderFor, positionalValues, readForm, splitList, valuesFor } from './form-model';
+import { ARGUMENTS_KEY, buildLine, initialSet, takesFreeText, isFilled, orderedParameters, placeholderFor, positionalValues, readForm, splitList, valuesFor } from './form-model';
 
 const p = (name: string, over: Partial<CommandFormParameter> = {}): CommandFormParameter => ({
   name, kind: 'string', type: 'string', isArray: false, mandatory: false, position: null, valueFromPipeline: false,
@@ -32,6 +32,16 @@ describe('form model', () => {
 
   it('keeps only the values a tab can bind', () => {
     expect(valuesFor(form.parameterSets[1], { Name: 'a', Id: 2, Force: true })).toEqual({ Id: 2, Force: true });
+  });
+
+  it('keeps free-text arguments only for a command that takes them', () => {
+    expect(valuesFor(undefined, { [ARGUMENTS_KEY]: 'status -s' }, true)).toEqual({ $args: 'status -s' });
+    expect(valuesFor(undefined, { [ARGUMENTS_KEY]: '  ' }, true)).toEqual({});
+    expect(valuesFor(form.parameterSets[1], { Id: 2, [ARGUMENTS_KEY]: 'x' })).toEqual({ Id: 2 });
+    expect(takesFreeText({ arguments: 'free' })).toBe(true);
+    expect(takesFreeText({ arguments: 'native' })).toBe(true);
+    expect(takesFreeText({ arguments: 'none' })).toBe(false);
+    expect(takesFreeText({})).toBe(false);
   });
 
   it('knows what is filled', () => {

@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { CommandHelpAtCursor, CommandHelpInfo, ParameterHelp } from '$lib/types/command-help';
 import {
+  argumentNote,
+  commandSource,
+  formButtonTitle,
+  syntaxWorthShowing,
   currentParameter,
   dismissalAfterEdit,
   helpMode,
@@ -168,5 +172,41 @@ describe('dismissalAfterEdit', () => {
     expect(dismissalAfterEdit('Get-ChildItem', '')).toBeNull();
     expect(dismissalAfterEdit('Get-ChildItem', '   ')).toBeNull();
     expect(dismissalAfterEdit(null, 'Get-ChildItem')).toBeNull();
+  });
+});
+
+describe('where a command comes from and how it takes arguments', () => {
+  const info = (extra: Partial<CommandHelpInfo> = {}): CommandHelpInfo => ({
+    name: 'cdsp', commandType: 'Function', module: null, aliasOf: null, synopsis: null, description: null, path: null,
+    hasCommonParameters: false, parameterSets: [{ name: '__AllParameterSets', isDefault: true, syntax: 'cdsp', parameters: [] }],
+    ...extra,
+  });
+
+  it('names the daemon\'s source, a real module, and never the internal dynamic module', () => {
+    expect(commandSource(info({ source: 'profile', sourcePath: '/h/.psbashrc' }))).toEqual({ label: 'profile', path: '/h/.psbashrc' });
+    expect(commandSource(info({ module: 'posh-git' }))).toEqual({ label: 'posh-git', path: null });
+    expect(commandSource(info({ module: '__DynamicModule_2441b7e8-8846-4c5f-922a-754ade1304a7' }))).toBeNull();
+    expect(commandSource(info())).toBeNull();
+  });
+
+  it('describes free, none and native commands, and leaves a declared signature alone', () => {
+    expect(argumentNote(info({ arguments: 'free' }))).toContain('$args');
+    expect(argumentNote(info({ arguments: 'none' }))).toBe('Takes no parameters.');
+    expect(argumentNote(info({ name: 'git', commandType: 'Application', parameterSets: [], arguments: 'native' }))).toContain('git --help');
+    // An older daemon: no `arguments`, and nothing declared.
+    expect(argumentNote(info())).toBe('Takes no parameters.');
+    expect(argumentNote(info({ parameterSets: [{ name: 'A', isDefault: true, syntax: 'cdsp [-a] <string>', parameters: [param('a')] }] }))).toBeNull();
+  });
+
+  it('drops a syntax line that only repeats the name', () => {
+    const help = info();
+    expect(syntaxWorthShowing(help, help.parameterSets[0])).toBe(false);
+    expect(syntaxWorthShowing(help, { name: 'A', isDefault: true, syntax: 'cdsp [-a] <string>', parameters: [] })).toBe(true);
+  });
+
+  it('titles the form button by what the form can do', () => {
+    expect(formButtonTitle(info({ arguments: 'free' }), 'Ctrl+Shift+F')).toContain('arguments');
+    expect(formButtonTitle(info({ arguments: 'none' }), 'Ctrl+Shift+F')).toContain('takes no parameters');
+    expect(formButtonTitle(info({ parameterSets: [{ name: 'A', isDefault: true, syntax: 'cdsp -a', parameters: [param('a')] }] }), 'K')).toContain('parameters as a form (K)');
   });
 });
