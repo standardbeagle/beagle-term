@@ -103,12 +103,6 @@
     border-bottom: 1px solid var(--border-color, #3c4043);
     flex-shrink: 0;
   }
-  .glyph {
-    font-family: var(--font-mono, monospace);
-  }
-  .title {
-    color: var(--fg-secondary, #c4c7c5);
-  }
   .machine {
     max-width: 80px;
     overflow: hidden;
