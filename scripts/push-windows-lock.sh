@@ -27,7 +27,7 @@ PUSH_LOCK_NAME="beagle-term-push-windows"
 PL_DIR=""; PL_KEEPER=""; PL_HOLDER=""
 
 push_lock_acquire() {
-    local host="$1" wait="${2:-1200}" owner="$$" said=0 deadline remote who
+    local host="$1" wait="${2:-1200}" owner="$$" said=0 alive deadline remote who
     who="$(hostname 2>/dev/null || echo '?') pid $$ since $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     PL_DIR=$(mktemp -d) && mkfifo "$PL_DIR/in" || { echo "ERROR: cannot make the push lock's fifo" >&2; return 1; }
     remote=$(cat <<REMOTE
@@ -55,6 +55,12 @@ REMOTE
     PL_KEEPER=$!
     deadline=$((SECONDS + wait + 60))
     while :; do
+        # Whether the holder is alive is sampled BEFORE its output is read: the remote prints its verdict
+        # (PUSH_LOCK_TIMEOUT) and then exits, so a holder seen dead here has finished writing, and the
+        # reads below see its last word. Read first and the holder can print TIMEOUT and exit between the
+        # read and the liveness check, which reported a timeout as "could not take the lock" (#436).
+        alive=1
+        kill -0 "$PL_HOLDER" 2>/dev/null || alive=0
         grep -q PUSH_LOCK_HELD "$PL_DIR/out" 2>/dev/null && return 0
         if grep -q PUSH_LOCK_TIMEOUT "$PL_DIR/out" 2>/dev/null; then
             echo "ERROR: another push still holds $host's push lock after ${wait}s; nothing was sent" >&2
@@ -64,7 +70,7 @@ REMOTE
             echo "==> Another push to $host is installing ($(sed -n 's/^PUSH_LOCK_WAIT *//p' "$PL_DIR/out" | head -n 1)); waiting up to ${wait}s"
             said=1
         fi
-        if ! kill -0 "$PL_HOLDER" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
+        if [ "$alive" = 0 ] || [ "$SECONDS" -ge "$deadline" ]; then
             echo "ERROR: could not take $host's push lock: $(grep -v '^[[:space:]]*$' "$PL_DIR/out" 2>/dev/null | tail -n 1)" >&2
             push_lock_release; return 1
         fi
