@@ -83,14 +83,14 @@ An older daemon answers the ops with MethodNotFound, which the window reports as
 
 ## The entry's target (machine · shell)
 
-The entry starts with one quiet button, `{machine} · {shell} ▾` (for example `build3 · ps-bash ▾`), which replaced
+The entry starts with one quiet button, `{machine} · {shell} ▾` (for example `buildhost3 · ps-bash ▾`), which replaced
 the old `PS` / `bash` toggle. It is drawn only while the desktop's CLI is in front; an extra shell in front keeps
 its own minimal entry (its own shell and the old toggle), so a migrated desktop never has a shell you cannot type
 into.
 
 - The desktop's own machine is plain text; another machine gets the bordered chip; a connecting shell shows a turning
   arc; a shell that could not connect shows `⊘`; `ps-bash` where PsBash failed to load shows `⚠` with the load
-  error in the tooltip. The tooltip lists the machine numbers (`Ctrl+Alt+2 build3, …`).
+  error in the tooltip. The tooltip lists the machine numbers (`Ctrl+Alt+2 buildhost3, …`).
 - **The target dialog** (click, or `Ctrl+Alt+H` from anywhere) holds a pending shell and a pending machine, chosen
   independently. **Shell comes first** (left), so tapping a machine — which applies at once with the selected
   shell — never loses a shell choice made before it. `Use {machine} · {shell} ↵` applies both; Enter applies from
@@ -107,10 +107,10 @@ into.
 
 ### `@machine` for one command
 
-At the very start of the line, `@build3 uname -a` runs one command on build3; `@2 ls` names machine 2;
+At the very start of the line, `@buildhost3 uname -a` runs one command on buildhost3; `@2 ls` names machine 2;
 `@"office build" make` takes a label with spaces. `@(`, `@{`, `@'` and `@"…"` not followed by a space are never read
-as a machine. While the token names a machine, the button is dashed and reads `build3 · pwsh · once`, and the cwd is
-build3's. An `@word` that names no machine reads `@word ?`, and Enter asks — `Run it as typed on …` or `Cancel` —
+as a machine. While the token names a machine, the button is dashed and reads `buildhost3 · pwsh · once`, and the cwd is
+buildhost3's. An `@word` that names no machine reads `@word ?`, and Enter asks — `Run it as typed on …` or `Cancel` —
 before anything is sent. Applying a choice in the dialog, or `Ctrl+Alt+N`, while a token is typed removes the token
 and makes the choice sticky; the polite live region says so.
 

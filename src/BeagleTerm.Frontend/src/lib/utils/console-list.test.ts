@@ -55,7 +55,7 @@ describe('planList', () => {
 
   it('shows the machine column only with two or more machines', () => {
     expect(planList([exec('a', { seq: 1 }), exec('b', { seq: 2 })]).machineColumn).toBe(false);
-    expect(planList([exec('a', { seq: 1 }), exec('b', { seq: 2, host: 'build3' })]).machineColumn).toBe(true);
+    expect(planList([exec('a', { seq: 1 }), exec('b', { seq: 2, host: 'buildhost3' })]).machineColumn).toBe(true);
   });
 });
 
