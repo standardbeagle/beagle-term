@@ -95,8 +95,12 @@ async function openQueue(p: Page): Promise<Locator | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
     if (await queue.isVisible()) return queue;
     if ((await pill.count()) === 0) return null;
-    // A press that could not land means the pill went (or something covered it): look again at once.
-    if (!(await pill.click({ timeout: RACING_ACTION_MS }).then(() => true, () => false))) continue;
+    // The queue opens from its ≡ beside the count where the window has one (the count itself then cycles to the next
+    // waiting tile), else from the count. A press that could not land means it went (or something covered it): look
+    // again at once.
+    const opener = p.getByTestId('questions-queue-open');
+    const press = (await opener.count()) > 0 ? opener : pill;
+    if (!(await press.click({ timeout: RACING_ACTION_MS }).then(() => true, () => false))) continue;
     if (await queue.waitFor({ state: 'visible', timeout: RACING_ACTION_MS }).then(() => true, () => false)) return queue;
   }
   throw new Error('the questions pill is shown, but pressing it does not open the queue');
