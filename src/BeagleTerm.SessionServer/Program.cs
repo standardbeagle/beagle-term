@@ -312,13 +312,14 @@ static async Task<int> RunDaemonAsync(string[] args)
             // In the daemon's own log, with what memory looked like: a SIGTERM names no sender, and
             // the next boot line otherwise follows the last request with nothing to say why.
             ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
-            server.SaveState();
+            // The ledger first: the sender may not wait for dispose (RecordAndSaveOnSignal).
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
         sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
         {
             Console.Error.WriteLine("Received SIGINT, saving state...");
-            server.SaveState();
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
     }
@@ -573,9 +574,14 @@ static async Task<int> RunLocalAsync(string[] args)
         sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ =>
         {
             ServerLog.Log($"received SIGTERM (not a server.shutdown request); {ProcessTitle.MemoryAtSignal() ?? ""}");
+            server.RecordAndSaveOnSignal();
             shutdownCts.Cancel();
         });
-        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ => shutdownCts.Cancel());
+        sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, _ =>
+        {
+            server.RecordAndSaveOnSignal();
+            shutdownCts.Cancel();
+        });
     }
     catch (PlatformNotSupportedException)
     {

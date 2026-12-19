@@ -1380,6 +1380,27 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// A termination signal (SIGTERM, SIGINT) arrived: record what it cuts off in the shutdown ledger NOW, then save.
+    /// <para>
+    /// Dispose records the ledger too, but late — after the listeners and watches are torn down — and a signal sender
+    /// does not wait for that: a TERM-then-KILL, a supervisor's short grace, a cgroup stop. A daemon on an SSH host took
+    /// a SIGTERM from outside (2026-12-19), wrote nothing after it, and its inline <c>claude</c> died with it; with no
+    /// ledger the next daemon had nothing to bring back, and the terminal stayed a tombstone the user had to resume by
+    /// hand. Recording is idempotent per terminal, so dispose's record adds only what started since. Never throws: the
+    /// caller still has the run loop to end.
+    /// </para>
+    /// </summary>
+    public void RecordAndSaveOnSignal()
+    {
+        if (!HandedOver)
+        {
+            try { _shutdown?.RecordAtFinalStop(); }
+            catch (Exception ex) { ServerLog.Log($"signal: ledger not recorded: {ex.GetType().Name}"); }
+        }
+        SaveState();
+    }
+
+    /// <summary>
     /// Saves all session metadata to the registry for crash recovery.
     ///
     /// <para>
