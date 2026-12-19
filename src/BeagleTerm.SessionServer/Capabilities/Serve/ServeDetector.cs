@@ -61,6 +61,10 @@ internal static class ServeDetector
     };
 
     private static readonly Regex ProcfileLine = new(@"^([A-Za-z0-9_.-]+):\s*(\S.*)$", RegexOptions.Compiled);
+    /// <summary>A module-level <c>name = FastAPI(</c> / <c>name = Flask(</c>: the app object a server is pointed at.</summary>
+    private static readonly Regex PythonApp = new(@"^([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=\s*(FastAPI|Flask)\s*\(", RegexOptions.Compiled | RegexOptions.Multiline);
+    /// <summary>The Rust web servers a binary crate is unmistakably one of, by its dependency table.</summary>
+    private static readonly Regex RustWebDependency = new(@"^\s*(axum|actix-web|rocket|warp|poem|salvo)\s*=", RegexOptions.Compiled | RegexOptions.Multiline);
     private static readonly Regex MakeTarget = new(@"^(dev|serve|watch|start|run|preview)\s*:(?!=)", RegexOptions.Compiled | RegexOptions.Multiline);
 
     /// <summary>Lockfiles, in the order they decide: the first found in the folder or above it names the package manager.</summary>
@@ -100,6 +104,7 @@ internal static class ServeDetector
         if (!scripts) FrameworkCommands(full, manager, folder, commands);
         Procfile(full, folder, host, commands, notes);
         Django(full, folder, host, commands);
+        PythonWeb(full, folder, host, commands, notes);
         DotnetWeb(full, folder, commands, notes);
         Cargo(full, folder, commands, notes);
         Makefile(full, folder, commands, notes);
@@ -266,7 +271,7 @@ internal static class ServeDetector
         }
     }
 
-    // ---- Procfile, Django, .NET, Cargo, make -------------------------------------------------
+    // ---- Procfile, Django, FastAPI/Flask, .NET, Cargo, make -------------------------------------------------
 
     /// <summary>A Procfile's process types. Each is a shell line by definition, so it runs under the host's shell.</summary>
     private static void Procfile(string dir, string folder, ServeHost host, List<ServeCommand> commands, List<string> notes)
@@ -296,6 +301,61 @@ internal static class ServeDetector
         commands.Add(Entry("django:runserver", "runserver", "manage.py", argv, folder, serveLike: true));
     }
 
+    /// <summary>The modules a Python web app's object is looked for in: named files directly in the folder, never a walk.</summary>
+    internal static readonly string[] PythonAppModules = ["main.py", "app.py", "server.py", "wsgi.py", "asgi.py"];
+
+    /// <summary>
+    /// A FastAPI or Flask app, only where it is unmistakable: <c>pyproject.toml</c> depends on the framework AND one of
+    /// <see cref="PythonAppModules"/> directly in the folder defines the app object at module level
+    /// (<c>app = FastAPI()</c>). Each found object is one entry — <c>uvicorn module:app --reload</c> or
+    /// <c>flask --app module:app run --debug</c> — through uv or poetry when the project uses one, else the host's
+    /// Python with <c>-m</c>. A dependency with no app object in those files (a factory, a package layout) is not
+    /// guessed at.
+    /// </summary>
+    private static void PythonWeb(string dir, string folder, ServeHost host, List<ServeCommand> commands, List<string> notes)
+    {
+        if (ReadConfig(dir, "pyproject.toml", notes) is not { } pyproject) return;
+        var fastapi = DeclaresPythonDependency(pyproject, "fastapi");
+        var flask = DeclaresPythonDependency(pyproject, "flask");
+        if (!fastapi && !flask) return;
+        string[] runner = File.Exists(Path.Combine(dir, "uv.lock")) ? ["uv", "run"]
+            : File.Exists(Path.Combine(dir, "poetry.lock")) ? ["poetry", "run"] : [];
+        string[] python = host.IsWindows && host.HasProgram("py") ? ["py", "-3"] : host.IsWindows ? ["python"] : ["python3"];
+        foreach (var file in PythonAppModules)
+        {
+            if (!File.Exists(Path.Combine(dir, file)) || ReadConfig(dir, file, notes) is not { } source) continue;
+            var module = Path.GetFileNameWithoutExtension(file);
+            foreach (Match m in PythonApp.Matches(source))
+            {
+                var (name, framework) = (m.Groups[1].Value, m.Groups[2].Value);
+                var target = $"{module}:{name}";
+                if (framework == "FastAPI" && fastapi)
+                {
+                    string[] argv = runner.Length > 0 ? [.. runner, "uvicorn", target, "--reload"] : [.. python, "-m", "uvicorn", target, "--reload"];
+                    commands.Add(Entry($"uvicorn:{target}", $"dev (uvicorn {target})", file, argv, folder, serveLike: true));
+                }
+                else if (framework == "Flask" && flask)
+                {
+                    string[] argv = runner.Length > 0 ? [.. runner, "flask", "--app", target, "run", "--debug"]
+                        : [.. python, "-m", "flask", "--app", target, "run", "--debug"];
+                    commands.Add(Entry($"flask:{target}", $"dev (flask {target})", file, argv, folder, serveLike: true));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether a pyproject.toml names <paramref name="package"/> as a dependency: a PEP 621 requirement string
+    /// (<c>"fastapi[standard]>=0.110"</c>) or a Poetry table key (<c>fastapi = "^0.110"</c>). A bare mention elsewhere
+    /// (a description, a URL) is not one.
+    /// </summary>
+    internal static bool DeclaresPythonDependency(string pyproject, string package)
+    {
+        var name = Regex.Escape(package);
+        return Regex.IsMatch(pyproject, $@"[""']{name}(\s*[\[<>=!~;]|\s*[""'])", RegexOptions.IgnoreCase)
+            || Regex.IsMatch(pyproject, $@"^\s*{name}\s*=", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+    }
+
     /// <summary>An ASP.NET project file in the folder: <c>dotnet watch run</c> and <c>dotnet run</c>.</summary>
     private static void DotnetWeb(string dir, string folder, List<ServeCommand> commands, List<string> notes)
     {
@@ -317,14 +377,29 @@ internal static class ServeDetector
         }
     }
 
-    /// <summary>A Rust web front end, only where it is unmistakable: cargo-leptos metadata, or a Trunk.toml.</summary>
+    /// <summary>
+    /// A Rust web project, only where it is unmistakable: cargo-leptos metadata, a Trunk.toml, a Dioxus.toml
+    /// (<c>dx serve</c>), or a single binary crate — <c>src/main.rs</c>, no <c>[workspace]</c> — that depends on a web
+    /// server framework (axum, actix-web, rocket, warp, poem, salvo): <c>cargo run</c>. A workspace root or a library
+    /// is not guessed at: which member serves is the project's to say.
+    /// </summary>
     private static void Cargo(string dir, string folder, List<ServeCommand> commands, List<string> notes)
     {
         if (ReadConfig(dir, "Cargo.toml", notes) is not { } text) return;
-        if (text.Contains("metadata.leptos", StringComparison.Ordinal))
+        var leptos = text.Contains("metadata.leptos", StringComparison.Ordinal);
+        var trunk = File.Exists(Path.Combine(dir, "Trunk.toml"));
+        var dioxus = File.Exists(Path.Combine(dir, "Dioxus.toml"));
+        if (leptos)
             commands.Add(Entry("cargo:leptos-watch", "watch (leptos)", "Cargo.toml", ["cargo", "leptos", "watch"], folder, serveLike: true));
-        if (File.Exists(Path.Combine(dir, "Trunk.toml")))
+        if (trunk)
             commands.Add(Entry("trunk:serve", "serve (trunk)", "Trunk.toml", ["trunk", "serve"], folder, serveLike: true));
+        if (dioxus)
+            commands.Add(Entry("dioxus:serve", "serve (dioxus)", "Dioxus.toml", ["dx", "serve"], folder, serveLike: true));
+        if (leptos || trunk || dioxus) return;
+        if (Regex.IsMatch(text, @"^\s*\[workspace\]", RegexOptions.Multiline)) return;
+        if (!File.Exists(Path.Combine(dir, "src", "main.rs"))) return;
+        if (RustWebDependency.Match(text) is { Success: true } web)
+            commands.Add(Entry("cargo:run", $"run ({web.Groups[1].Value})", "Cargo.toml", ["cargo", "run"], folder, serveLike: true));
     }
 
     /// <summary>Makefile targets named for serving: dev, serve, watch, start, run, preview.</summary>

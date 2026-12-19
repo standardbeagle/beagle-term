@@ -19,10 +19,12 @@ what it shows.
 
 `beaglectl serve` lists what the current folder (or an `.html` page) can be served with - its
 package.json scripts with the package manager its lockfile implies, deno tasks, Procfile, Django,
-.NET web, Makefile dev/serve targets, a static server - the same list the file explorers' Serve
-menu shows, with what already runs marked. `beaglectl serve run dev` starts one in that folder as
-an operation, waits until it listens and prints its `url`; then `beaglectl open --panel <url>`.
-One already running is not started twice.
+FastAPI/Flask from pyproject.toml, .NET web, Rust web servers, Makefile dev/serve targets, a static
+server - the same list the file explorers' Serve menu shows, with what already runs marked.
+`beaglectl serve run dev` starts one in that folder as an operation, waits until it listens and
+prints its `url`; then `beaglectl open --panel <url>`. One already running is not started twice.
+From MCP: `serve_list {path}` and `serve_run {path, entry}` (absolute path; `host` for another
+connected host) answer the same JSON.
 
 ## Open a page where the user is
 

@@ -135,3 +135,97 @@ func TestServeURLPrefersTheStaticPageElseTheFirstPort(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+const serveDetectReply = `{"path":"/w/app","directory":"/w/app","isDirectory":true,"notes":[],
+	"static":{"id":"static","label":"static","command":"python3","args":["-m","http.server","8123"],"display":"python3 -m http.server 8123","title":"static","port":8123,"url":"http://127.0.0.1:8123/"},
+	"commands":[{"id":"package.json:dev","label":"dev","source":"package.json","command":"pnpm","args":["dev"],"display":"pnpm dev","title":"pnpm dev · app","serveLike":true,"running":null},
+	{"id":"package.json:preview","label":"preview","source":"package.json","command":"pnpm","args":["preview"],"display":"pnpm preview","title":"preview","running":{"processId":"p7","ports":[4173]}}]}`
+
+func TestServeRunStartsTheEntryInItsFolderAndWaitsForItToListen(t *testing.T) {
+	c := &scriptedCaller{results: map[string]string{
+		"serve.detect":        serveDetectReply,
+		"sm.connect":          `{"sessionManagerId":"sm1"}`,
+		"process.spawn":       `{"processId":"p9"}`,
+		"serve.waitListening": `{"listening":true,"ports":[5173]}`,
+	}}
+	r, err := serveRun(c, "/w/app", "dev", true, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r["url"] != "http://localhost:5173/" || r["operationId"] != "op-p9" || r["processId"] != "p9" || r["listening"] != true {
+		t.Fatalf("result %v", r)
+	}
+	var spawn, wait map[string]any
+	for _, call := range c.calls {
+		switch call.Method {
+		case "process.spawn":
+			spawn = call.Params
+		case "serve.waitListening":
+			wait = call.Params
+		}
+	}
+	if spawn["cwd"] != "/w/app" || spawn["command"] != "pnpm" || spawn["sessionManagerId"] != "sm1" {
+		t.Fatalf("spawn %v", spawn)
+	}
+	if wait["entryId"] != "package.json:dev" || wait["timeoutMs"] != float64(30000) {
+		t.Fatalf("wait %v", wait)
+	}
+}
+
+func TestServeRunNeverStartsOneAlreadyRunning(t *testing.T) {
+	c := &scriptedCaller{results: map[string]string{"serve.detect": serveDetectReply}}
+	r, err := serveRun(c, "/w/app", "preview", true, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r["alreadyRunning"] != true || r["url"] != "http://localhost:4173/" || r["processId"] != "p7" {
+		t.Fatalf("result %v", r)
+	}
+	for _, call := range c.calls {
+		if call.Method == "process.spawn" {
+			t.Fatal("an entry already running was started again")
+		}
+	}
+}
+
+func TestServeRunNoWaitReturnsOnceStarted(t *testing.T) {
+	c := &scriptedCaller{results: map[string]string{
+		"serve.detect": serveDetectReply, "sm.connect": `{"sessionManagerId":"sm1"}`, "process.spawn": `{"processId":"p9"}`,
+	}}
+	r, err := serveRun(c, "/w/app", "static", false, 30)
+	if err != nil || r["processId"] != "p9" || r["url"] != nil {
+		t.Fatalf("%v %v", r, err)
+	}
+	for _, call := range c.calls {
+		if call.Method == "serve.waitListening" {
+			t.Fatal("no_wait still waited")
+		}
+	}
+}
+
+func TestServeMCPToolsAreListedAndRequireAPath(t *testing.T) {
+	have := map[string]mcpTool{}
+	for _, tool := range mcpTools() {
+		have[tool.Name] = tool
+	}
+	list, ok := have["serve_list"]
+	if !ok {
+		t.Fatal("beaglectl mcp does not list serve_list")
+	}
+	if req, _ := list.InputSchema["required"].([]string); strings.Join(req, ",") != "path" {
+		t.Errorf("serve_list requires %v", req)
+	}
+	run, ok := have["serve_run"]
+	if !ok {
+		t.Fatal("beaglectl mcp does not list serve_run")
+	}
+	if req, _ := run.InputSchema["required"].([]string); strings.Join(req, ",") != "path,entry" {
+		t.Errorf("serve_run requires %v", req)
+	}
+	if _, err := run.handler(nil, map[string]any{"path": "/w", "entry": "dev", "timeout": float64(500)}); err == nil {
+		t.Error("serve_run accepted a 500s timeout")
+	}
+	if _, err := list.handler(nil, map[string]any{}); err == nil {
+		t.Error("serve_list ran with no path")
+	}
+}

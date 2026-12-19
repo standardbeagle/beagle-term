@@ -213,26 +213,53 @@ func cmdServe(args []string) {
 	}
 	defer client.Close()
 
-	raw, err := client.Call("serve.detect", map[string]any{"path": path})
+	if o.sub == "list" {
+		raw, err := client.Call("serve.detect", map[string]any{"path": path})
+		if err != nil {
+			fatal(err.Error())
+		}
+		if o.json {
+			outputJSON(json.RawMessage(raw), o.pretty)
+			return
+		}
+		var d serveDetect
+		if err := json.Unmarshal(raw, &d); err != nil {
+			fatal("the daemon's serve answer could not be read: " + err.Error())
+		}
+		writeServeList(os.Stdout, d)
+		return
+	}
+	result, err := serveRun(client, path, o.entry, !o.noWait, o.timeoutSec)
 	if err != nil {
 		fatal(err.Error())
+	}
+	outputJSON(result, o.pretty)
+}
+
+// serveDetectAt asks the daemon what path can be served with.
+func serveDetectAt(c caller, path string) (serveDetect, json.RawMessage, error) {
+	raw, err := c.Call("serve.detect", map[string]any{"path": path})
+	if err != nil {
+		return serveDetect{}, nil, err
 	}
 	var d serveDetect
 	if err := json.Unmarshal(raw, &d); err != nil {
-		fatal("the daemon's serve answer could not be read: " + err.Error())
+		return serveDetect{}, nil, errors.New("the daemon's serve answer could not be read: " + err.Error())
 	}
-	if o.sub == "list" {
-		if o.json {
-			outputJSON(json.RawMessage(raw), o.pretty)
-		} else {
-			writeServeList(os.Stdout, d)
-		}
-		return
-	}
+	return d, raw, nil
+}
 
-	entry, err := pickServeEntry(d, o.entry)
+// serveRun starts the entry named in path's folder as an operation — or reports the one already running — and,
+// when wait is set, waits (bounded) until it listens. Shared by `beaglectl serve run` and the serve_run MCP tool,
+// so it never exits.
+func serveRun(c caller, path, name string, wait bool, timeoutSec int) (map[string]any, error) {
+	d, _, err := serveDetectAt(c, path)
 	if err != nil {
-		fatal(err.Error())
+		return nil, err
+	}
+	entry, err := pickServeEntry(d, name)
+	if err != nil {
+		return nil, err
 	}
 	result := map[string]any{"entry": entry.ID, "display": entry.Display, "directory": d.Directory}
 	if entry.Running != nil {
@@ -241,35 +268,101 @@ func cmdServe(args []string) {
 		if len(entry.Running.Ports) > 0 {
 			result["url"] = fmt.Sprintf("http://localhost:%d/", entry.Running.Ports[0])
 		}
-		outputJSON(result, o.pretty)
-		return
+		return result, nil
 	}
-	opID, processID, err := startSpawn(client, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title})
+	opID, processID, err := startSpawn(c, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title})
 	if err != nil {
-		fatal(err.Error())
+		return nil, err
 	}
 	result["operationId"], result["processId"] = opID, processID
-	if !o.noWait {
-		params := map[string]any{"path": path, "entryId": entry.ID, "timeoutMs": o.timeoutSec * 1000}
-		if entry.Port > 0 {
-			params["port"] = entry.Port
+	if !wait {
+		return result, nil
+	}
+	params := map[string]any{"path": path, "entryId": entry.ID, "timeoutMs": timeoutSec * 1000}
+	if entry.Port > 0 {
+		params["port"] = entry.Port
+	}
+	if waited, err := c.Call("serve.waitListening", params); err == nil {
+		var w struct {
+			Listening bool   `json:"listening"`
+			Ports     []int  `json:"ports"`
+			Reason    string `json:"reason"`
 		}
-		if waited, err := client.Call("serve.waitListening", params); err == nil {
-			var w struct {
-				Listening bool   `json:"listening"`
-				Ports     []int  `json:"ports"`
-				Reason    string `json:"reason"`
+		if json.Unmarshal(waited, &w) == nil {
+			result["listening"] = w.Listening
+			if w.Reason != "" {
+				result["reason"] = w.Reason
 			}
-			if json.Unmarshal(waited, &w) == nil {
-				result["listening"] = w.Listening
-				if w.Reason != "" {
-					result["reason"] = w.Reason
-				}
-				result["url"] = serveURL(entry, w.Ports)
-			}
+			result["url"] = serveURL(entry, w.Ports)
 		}
 	}
-	outputJSON(result, o.pretty)
+	return result, nil
+}
+
+// serveMCPTools are `beaglectl serve` for an agent: list what a folder can be served with, and start one.
+func serveMCPTools() []mcpTool {
+	pathProp := str("The folder (or .html/.svg page), absolute on the host that has it.")
+	hostProp := str("A connected host's URI (wsl://..., ssh://...); omit for this terminal's own host.")
+	return []mcpTool{
+		{
+			Name: "serve_list",
+			Description: "What a folder (or an .html/.svg page) can be served with, as BeagleTerm's host detects it: its web-app " +
+				"config's commands (package.json scripts with the lockfile's package manager, deno tasks, Procfile, Django, " +
+				"FastAPI/Flask, .NET web, Rust web servers, Makefile dev/serve targets) and a static server, each with what " +
+				"already runs marked (running.processId and ports). The same list the file explorers' Serve menu shows.",
+			InputSchema: schema(map[string]map[string]any{"path": pathProp, "host": hostProp}, "path"),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				path, err := requireStr(a, "path")
+				if err != nil {
+					return "", err
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					_, raw, err := serveDetectAt(c, path)
+					if err != nil {
+						return "", err
+					}
+					return string(raw), nil
+				})
+			},
+		},
+		{
+			Name: "serve_run",
+			Description: "Start one entry from serve_list (its id, its label such as \"dev\", or \"static\") as an operation in that " +
+				"folder, wait until it listens and return its url, operationId and processId. One already running is not started " +
+				"again (alreadyRunning: true, with its url). Then show the page with the ui tool's browser domain or " +
+				"`beaglectl open --panel <url>`.",
+			InputSchema: schema(map[string]map[string]any{
+				"path":    pathProp,
+				"entry":   str("An id or label from serve_list, or \"static\"."),
+				"no_wait": flag("Return as soon as it starts, without waiting for it to listen."),
+				"timeout": num("Seconds to wait for it to listen (1-180, default 60)."),
+				"host":    hostProp,
+			}, "path", "entry"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				path, err := requireStr(a, "path")
+				if err != nil {
+					return "", err
+				}
+				entry, err := requireStr(a, "entry")
+				if err != nil {
+					return "", err
+				}
+				timeout := int(numArg(a, "timeout", 60))
+				if timeout < 1 || timeout > 180 {
+					return "", errors.New("serve_run: timeout must be 1..180 seconds")
+				}
+				return s.withClient(a, func(c *Client) (string, error) {
+					result, err := serveRun(c, path, entry, !boolArg(a, "no_wait"), timeout)
+					if err != nil {
+						return "", err
+					}
+					out, _ := json.Marshal(result)
+					return string(out), nil
+				})
+			},
+		},
+	}
 }
 
 // serveURL is where a started entry is reached: the static server's own page, else the first port it listens on.
