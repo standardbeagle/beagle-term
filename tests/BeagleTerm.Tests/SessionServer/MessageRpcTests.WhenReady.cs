@@ -13,7 +13,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Messaging;
 
 /// <summary>
-/// <c>msg.send {mode: typed, whenReady}</c> — <c>beaglectl msg send --typed --when-ready</c>: the input
+/// <c>msg.send {mode: typed, whenReady}</c> — <c>bctl msg send --typed --when-ready</c>: the input
 /// writer's when-ready mode holds the line until the target is idle or needs-input, then types it with
 /// its Enter confirmed. One test per outcome. The writer's clock is fake; the activity is reported, so
 /// nothing here waits on the classifier's real-time quiet windows.

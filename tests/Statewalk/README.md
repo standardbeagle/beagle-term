@@ -40,7 +40,7 @@ it is not part of `tman gate` or CI.
 | `machine-poll-race.kdl` | concurrent: two overlapping polls of one machine and a hold tman admits between them. The later-started poll's picture wins, and a report printed before a hold's admission never ends it |
 | `file-stage-race.kdl` | concurrent, check and TLC only (two processes): two daemons saving one fleet file during a live upgrade. Each stages under its own name, so the file is never a half-written stage |
 | `activity-quiet.kdl` | when a working agent terminal is "quiet" (the window's "no output for a while", `ActivityQuiet`): never while its hooks say a tool call or a subagent runs (PreToolUse … PostToolUse, SubagentStart … SubagentStop), never at rest, and only after silence with nothing running — a hook is a sign of life that ends it. Its unprotected variant (`models/unprotected/`, never run) is the window's old rule, silence alone, which `statewalk check` shows calling a running tool stalled |
-| `activity-hook-order.kdl` | an agent's hooks landing out of order (each is its own `beaglectl` on its own connection; `process.reportActivity` is unordered): PreToolUse, PostToolUse, Stop and SessionEnd, fired in that order, delivered in any. Each carries when it fired (`at`), and a hook that fired earlier never overwrites one that fired later — a late PostToolUse does not undo the Stop, a late start does not start a tool, nothing lands after SessionEnd. The unprotected variant stamps hooks on arrival, as before |
+| `activity-hook-order.kdl` | an agent's hooks landing out of order (each is its own `bctl` on its own connection; `process.reportActivity` is unordered): PreToolUse, PostToolUse, Stop and SessionEnd, fired in that order, delivered in any. Each carries when it fired (`at`), and a hook that fired earlier never overwrites one that fired later — a late PostToolUse does not undo the Stop, a late start does not start a tool, nothing lands after SessionEnd. The unprotected variant stamps hooks on arrival, as before |
 | `outcome-settle-race.kdl` | a read of an ended turn (`process.settleOutcome`) landing after the next turn ended: the settle names the outcome it read (`at`), so the newer one, which nobody has seen, stays in every Inbox. The unprotected variant settles whatever is there, as before |
 | `leftover-reaper.kdl` (checked only) | a terminal's agent and what it leaves: its Monitor tail (a follower) and a server it started. The daemon notices either only once the agent has ended - being reparented to init is no evidence, a live Monitor's wrapper dies too - ends the tail after the grace (SIGTERM, then SIGKILL), and only reports the server: the user's Clean up ends it, Keep leaves it. `unprotected/leftover-reaper.kdl` notices by orphanhood and must fail `no-live-work-reaped`; `LeftoverRulesTests`, `LeftoverWatchTests` and `LeftoverReapLinuxTests` drive the cases through the rule, the watch and the real `/proc` |
 | `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
@@ -49,7 +49,7 @@ it is not part of `tman gate` or CI.
 
 `BeagleTerm.Statewalk.Driver` speaks statewalk's driver protocol v1 itself (no Statewalk.DriverKit, so the repo
 needs nothing from outside nuget.org). It is a **test host**: it runs the daemon's own handlers in its own
-process and sends them the JSON-RPC requests `beaglectl` and the MCP tools send. That is what makes the clock
+process and sends them the JSON-RPC requests `bctl` and the MCP tools send. That is what makes the clock
 movable: a lease's 2-minute TTL, the over-use check's 60-second debounce and 5-minute escalation, and a status
 record's 12-hour age bound run on a `FakeTimeProvider`, and a run's thousands of scenarios take seconds. A
 daemon process has no test clock a client can move. The model's fixture picks the host:
@@ -64,7 +64,7 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
-  clock's), its hooks sent as `beaglectl activity hook` sends them, observed through `process.listActivity`.
+  clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
@@ -126,7 +126,7 @@ the poll inside `FleetMachinePoller.Run`.
 
 ## Not covered
 
-Fleet: `beaglectl`'s own argument handling and the window relay (a lease or reply forwarded from another host's
+Fleet: `bctl`'s own argument handling and the window relay (a lease or reply forwarded from another host's
 daemon); a kind target over several resources and capacity above 1; FIFO among more than one waiter; the
 `whileConnected` tie of a waiting lease; leases restored after the owner's restart; reservations; a raised
 booking, a busy agent's mailbox and nudge, an agent on another host, nested runs and unattributed load.

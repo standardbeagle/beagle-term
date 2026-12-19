@@ -37,7 +37,7 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     public string? ConversationKey { get; init; }
 
     /// <summary>
-    /// An operation no desktop needs to show (<c>beaglectl op start</c>, <c>run_command</c>): its spawn as it was asked,
+    /// An operation no desktop needs to show (<c>bctl op start</c>, <c>run_command</c>): its spawn as it was asked,
     /// which the next daemon runs again by itself (<see cref="OperationRelaunch"/>). Null for everything else.
     /// </summary>
     public System.Text.Json.JsonElement? Relaunch { get; init; }

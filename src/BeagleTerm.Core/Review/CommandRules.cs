@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Review;
 
@@ -275,7 +276,7 @@ internal static partial class CommandRules
             case "systemctl" or "service" or "launchctl" or "crontab" or "at" or "schtasks" or "reg" or "regedit" or "netsh" or "sc" or "setx" or "defaults" or "sysctl" or "mount" or "umount" or "iptables" or "ufw" or "passwd" or "useradd" or "usermod" or "shutdown" or "reboot" or "bcdedit" or "dd" or "mkfs" or "fdisk" or "diskpart" or "format" or "set-executionpolicy" or "set-itemproperty" or "new-service":
                 return "changes system settings";
             case "chmod" or "chown" or "chgrp" or "icacls" or "takeown" or "attrib" or "set-acl": return "changes file permissions";
-            case "env" or "printenv" or "set" or "export" or "gpg" or "pass" or "op" or "security" or "keytool" or "vault" or "secret-tool" or "beaglectl": return "may read or change secrets or settings";
+            case "env" or "printenv" or "set" or "export" or "gpg" or "pass" or "op" or "security" or "keytool" or "vault" or "secret-tool" or CliTool.Name or CliTool.LegacyName: return "may read or change secrets or settings";
             case "eval" or "source" or "." or "exec" or "xargs" or "command" or "builtin" or "alias" or "trap" or "time" or "timeout" or "nohup" or "setsid" or "nice" or "watch" or "parallel" or "invoke-expression" or "iex" or "start-process" or "start" or "call": return "runs another command BeagleTerm cannot check";
             case "bash" or "sh" or "zsh" or "dash" or "fish" or "ksh" or "pwsh" or "powershell" or "cmd" or "busybox": return "starts another shell";
             case "python" or "python3" or "py" or "node" or "deno" or "ruby" or "perl" or "php" or "osascript" or "cscript" or "wscript" or "mshta" or "rundll32" or "lua" or "awk" or "gawk": return "runs a script BeagleTerm cannot check";

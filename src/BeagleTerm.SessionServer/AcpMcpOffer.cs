@@ -11,12 +11,12 @@ namespace BeagleTerm.SessionServer;
 /// it holds (the user's switch and the servers listed in Settings, <c>acp.create {mcp}</c>) and decides nothing.
 ///
 /// <list type="bullet">
-/// <item><b>BeagleTerm's own server</b>, always, as stdio: <c>beaglectl mcp</c> from this install, with the chat's
+/// <item><b>BeagleTerm's own server</b>, always, as stdio: <c>bctl mcp</c> from this install, with the chat's
 /// own identity (<see cref="AgentChatCallers"/>) and this daemon's socket — what a terminal's agent gets through
 /// <see cref="AgentPluginEnvironment"/>. Off with <c>BEAGLE_AGENT_PLUGIN=off</c> (the daemon's environment, the
 /// same switch as a terminal's), with <c>mcp.beagleterm: false</c> (the Settings switch), for an agent whose own
 /// configuration already registers it (<see cref="AcpAgentDefinition.SkipBeagleMcp"/>), or when this install has no
-/// <c>beaglectl</c>.</item>
+/// <c>bctl</c>.</item>
 /// <item><b>The user's servers</b>, only those listed in Settings. Their environment and headers come from
 /// BeagleTerm secrets BY NAME, resolved from this daemon's own leases (<see cref="Secrets.SecretLeaseCache"/>) —
 /// a value never crosses the wire from the window and is never stored in settings, logged or journaled. A server
@@ -49,11 +49,11 @@ internal static partial class AcpMcpOffer
     [GeneratedRegex("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")]
     private static partial Regex HeaderNamePattern();
 
-    /// <summary>The tool directory's <c>beaglectl</c>, or null when this install has none.</summary>
-    internal static string? BeaglectlPath(string toolDirectory)
+    /// <summary>The tool directory's <c>bctl</c>, or null when this install has none.</summary>
+    internal static string? BctlPath(string toolDirectory)
     {
         if (string.IsNullOrEmpty(toolDirectory)) return null;
-        var path = Path.Combine(toolDirectory, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl");
+        var path = Path.Combine(toolDirectory, CliTool.FileName);
         return File.Exists(path) ? Path.GetFullPath(path) : null;
     }
 
@@ -78,7 +78,7 @@ internal static partial class AcpMcpOffer
         var facts = mcp is { ValueKind: JsonValueKind.Object } o ? o : (JsonElement?)null;
 
         var wantOwn = facts is not { } f || !f.TryGetProperty("beagleterm", out var own) || own.ValueKind != JsonValueKind.False;
-        if (wantOwn && agent?.SkipBeagleMcp != true && !SwitchedOff(environment) && BeaglectlPath(toolDirectory) is { } beaglectl)
+        if (wantOwn && agent?.SkipBeagleMcp != true && !SwitchedOff(environment) && BctlPath(toolDirectory) is { } bctl)
         {
             var env = new List<AcpNameValue>
             {
@@ -91,7 +91,7 @@ internal static partial class AcpMcpOffer
                 env.Add(new(BeagleTermPaths.InstanceVariable, instance));
             servers.Add(new AcpMcpServer(BeagleTermServerName, AcpMcpTransport.Stdio)
             {
-                Command = beaglectl,
+                Command = bctl,
                 Args = ["mcp"],
                 Env = env,
             });

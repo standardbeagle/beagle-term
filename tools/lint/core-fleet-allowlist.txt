@@ -84,21 +84,21 @@ src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable
 src/BeagleTerm.SessionServer/SessionServer.cs::var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode);  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
-tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook pre-agent", "timeout": 900 }  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "beaglectl fleet hook subagent-stop", "timeout": 30 },  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/client.go::var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_alloc.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_alloc_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_redial_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_mcp.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/main.go::beaglectl fleet lease|renew|release|status|resources Take turns on shared machines (E2E boxes): wait for one,  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/main.go::beaglectl fleet top|reserve|unreserve|cancel What every machine's tman runs; book capacity before heavy work  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/main.go::{name: "fleet", run: cmdFleet},  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/main.go::hold it while this terminal lives, release it (beaglectl fleet --help)  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/mcp.go::surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(append(append(eventsMCPTools(), fleetMCPTools()...), checkMCPTools()...), u  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/client.go::var callerTokenMethods = []string{"msg.", "surface.", "process.", "pane.", "operation.", "window.", "events.", "fleet.", "http.request", "check."}  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_alloc.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_alloc_test.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_redial_test.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_mcp.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_test.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/main.go::bctl fleet lease|renew|release|status|resources Take turns on shared machines (E2E boxes): wait for one,  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/main.go::bctl fleet top|reserve|unreserve|cancel What every machine's tman runs; book capacity before heavy work  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/main.go::{name: "fleet", run: cmdFleet},  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/main.go::hold it while this terminal lives, release it (bctl fleet --help)  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/mcp.go::surfaceMCPTools()...), append(desktopMCPTools(), interviewMCPTools()...)...), append(append(append(eventsMCPTools(), fleetMCPTools()...), checkMCPTools()...), u  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:retry'] = async () => ({ ok: true, value: { retaken: false, why: 'no-room', position: 2 } });  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::answers['fleet:retry'] = async () => {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect(asked).toEqual([{ type: 'fleet:retry', payload: { allocationId: 'fa-abc', sessionManagerId: 'sm-1' } }]);  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
@@ -118,6 +118,6 @@ src/BeagleTerm.Frontend/src/App.svelte::class="status-btn fleet-btn"  # phase 1/
 src/BeagleTerm.Frontend/src/App.svelte::data-testid="status-fleet"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::onclick={() => railStore.showLens('fleet')}  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::title="Fleet: shared machines, their load, and what agents hold or wait for"  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
-tools/beaglectl/fleet_child_linux.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_child_linux_test.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
-tools/beaglectl/fleet_child_other.go::*  # phase 2: beaglectl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_child_linux.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_child_linux_test.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's
+tools/bctl/fleet_child_other.go::*  # phase 2: bctl verbs, MCP tools and skills become the plugin's

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * What a project's terminals cost on their hosts: CPU (percent of one core, as `beaglectl top` shows it) and
+   * What a project's terminals cost on their hosts: CPU (percent of one core, as `bctl top` shows it) and
    * resident memory of each terminal's whole process tree, the totals, and the ports they listen on. Measured
    * by each host's daemon from /proc; a host that cannot be read shows a dash, never a zero.
    */

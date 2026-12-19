@@ -362,7 +362,7 @@ public sealed class GuiBackendGrowthTests
     /// <summary>
     /// A full listing is the host's truth. A desktop shut down while this backend was not listening
     /// used to stay in its rows — and so in the directory it publishes to every daemon — forever:
-    /// half of the duplicate "buildhost2" in <c>beaglectl desktop list</c>.
+    /// half of the duplicate "buildhost2" in <c>bctl desktop list</c>.
     /// </summary>
     [Fact]
     public async Task DaemonDesktopBackend_AListing_ForgetsADesktopTheHostNoLongerHas()

@@ -1,11 +1,11 @@
 /**
- * `beaglectl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
+ * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a Questions button (never the questions
  * themselves, inline), the button or the Inbox's Answer opens them in a popup over the window, the
  * user answers there, and the answers come back to the waiting command. Closing the popup is "not
  * now": the round keeps waiting with what was typed.
  *
- * The Go tests pin the protocol against a fake daemon (tools/beaglectl/interview_test.go), and a
+ * The Go tests pin the protocol against a fake daemon (tools/bctl/interview_test.go), and a
  * headless harness drove the page alone. Only this proves the parts in between: that a surface owned
  * by a tile's DAEMON process id is drawn on that tile (its layout id differs — the strip looked up
  * the wrong one and drew nothing, c41d88db), that the window draws it natively (surface-apps.ts; the
@@ -13,7 +13,7 @@
  * that a later round re-renders in place, and that a waiting round lights the asking
  * desktop's tab (the daemon reads a program waiting on its own surface as needs-input).
  *
- * beaglectl is built from source (as in events.spec.ts) and run INSIDE a `/tile pwsh`, so it has the
+ * bctl is built from source (as in events.spec.ts) and run INSIDE a `/tile pwsh`, so it has the
  * tile's own BEAGLE_PROCESS_ID and token — the identity a real agent has. A second desktop exists
  * throughout and must show nothing (`.claude/rules/test-multi-desktop.md`).
  */
@@ -30,7 +30,7 @@ import { e2eTmpdir } from '../fixtures/temp';
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 
 /** An interview's button, attached to the pane (or chat) that asked. */
 const chipOf = (scope: Page | Locator, id: string) => scope.locator(`[data-testid="interview-chip"][data-surface-id="${id}"]`);
@@ -80,13 +80,13 @@ function readJson(path: string): Record<string, unknown> | null {
 
 function buildCli(token: string): { dir: string; bc: string } {
   const dir = mkdtempSync(join(e2eTmpdir(), `beagle-interview-e2e-${token}-`));
-  const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+  const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
   execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
   return { dir, bc };
 }
 
 /**
- * Starts beaglectl in a fresh `/tile pwsh`, asking one round from `questions`, and returns the
+ * Starts bctl in a fresh `/tile pwsh`, asking one round from `questions`, and returns the
  * native interview it draws and the file the waiting command writes its result to.
  */
 async function askInTile(page: Page, token: string, questions: unknown[]): Promise<{ iv: Locator; out: string; card: Locator }> {
@@ -113,7 +113,7 @@ async function askInTile(page: Page, token: string, questions: unknown[]): Promi
 }
 
 async function answered(out: string): Promise<{ answers: Record<string, unknown>[] }> {
-  await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' }).toBe('answered');
+  await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached bctl' }).toBe('answered');
   return readJson(out)! as { answers: Record<string, unknown>[] };
 }
 
@@ -158,7 +158,7 @@ test.describe('interview', () => {
       await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-      // ---- the asking program: a pwsh tile, beaglectl run with the tile's own identity ----------
+      // ---- the asking program: a pwsh tile, bctl run with the tile's own identity ----------
       const initial = await processTabs(page).count();
       const script = Buffer.from(`$bc = ${psQuote(bc)}; Write-Output 'asker-${token}'`, 'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -226,7 +226,7 @@ test.describe('interview', () => {
       await frame.getByRole('button', { name: 'Accept all recommendations' }).click();
       await frame.getByRole('button', { name: 'Send answers' }).click();
 
-      await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
+      await expect.poll(() => readJson(out1)?.status, { timeout: 60_000, message: 'the answers never reached bctl' })
         .toBe('answered');
       const answered = readJson(out1)! as { answers: Record<string, unknown>[] };
       expect(answered.answers[0]).toMatchObject({ id: 'store', choice: 'sqlite', label: 'SQLite', acceptedRecommendation: true });
@@ -427,7 +427,7 @@ test.describe('interview', () => {
       // ---- the text question is left: send what is answered ------------------------------------
       await expect(iv.getByRole('button', { name: 'Send answers' })).toBeDisabled();
       await iv.getByRole('button', { name: "Send what I've answered" }).click();
-      await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached beaglectl' })
+      await expect.poll(() => readJson(out)?.status, { timeout: 60_000, message: 'the answers never reached bctl' })
         .toBe('answered');
       const result = readJson(out)! as { answers: Record<string, unknown>[]; skipped?: string[]; nextRoundHint?: number };
       expect(result.answers[0]).toMatchObject({ id: 'scope', buckets: { b1: ['auth'], b2: ['export'] } });

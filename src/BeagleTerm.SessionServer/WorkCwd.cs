@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// Where a terminal's work is, and where a terminal that continues it starts: the daemon's rule, over facts only it
-/// holds. A window or <c>beaglectl</c> names what it wants continued (<c>continueOf</c>, <c>cwdOf</c>) and the
+/// holds. A window or <c>bctl</c> names what it wants continued (<c>continueOf</c>, <c>cwdOf</c>) and the
 /// directory it knows of (<c>cwd</c>); it never decides between them.
 /// <para>
 /// Why it matters: an agent CLI files its conversations by directory. <c>claude --continue</c> and

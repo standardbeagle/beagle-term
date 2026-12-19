@@ -33,6 +33,6 @@ The Windows installer is not signed with Authenticode yet, so SmartScreen warns 
 **macOS is a preview.** The app is not signed with an Apple Developer ID or notarized yet. `install.sh` clears the quarantine flag for you; if you unpack the archive by hand after a browser download, run `xattr -dr com.apple.quarantine ~/.local/opt/BeagleTerm` once.
 </macos>
 
-`beaglectl` on its own, any platform: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v{{VERSION}}/install-beaglectl.sh | BEAGLECTL_VERSION=v{{VERSION}} sh`. `SHA256SUMS` covers every asset.
+`bctl` (pronounced *beagle control*, or *B control*; formerly `beaglectl`) on its own, any platform: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v{{VERSION}}/install-bctl.sh | BCTL_VERSION=v{{VERSION}} sh`. `SHA256SUMS` covers every asset.
 
 Full instructions: [Install](https://dev.standardbeagle.com/beagle-term/guide/install/).

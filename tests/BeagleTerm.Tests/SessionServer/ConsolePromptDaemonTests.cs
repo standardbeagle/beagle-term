@@ -142,7 +142,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         }
     }
 
-    /// <summary>A caller that cannot draw a prompt (no <c>prompts</c> flag: MCP, beaglectl, an older window) fails at once.</summary>
+    /// <summary>A caller that cannot draw a prompt (no <c>prompts</c> flag: MCP, bctl, an older window) fails at once.</summary>
     [Fact]
     public async Task ACallerThatCannotAnswer_FailsAtOnce()
     {

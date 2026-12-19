@@ -64,7 +64,7 @@ public sealed class LiveUpgradeTests
     /// <summary>
     /// What the adopter holds while it rebuilds the handed managers: every <c>sm.*</c>, and any request that names a
     /// handed manager (<c>process.spawn</c>, <c>process.list</c>, a pane spawn). Those look the manager up, and a
-    /// "Session manager not found" for an id that is only being rebuilt reads as a restart. <c>beaglectl op start</c>
+    /// "Session manager not found" for an id that is only being rebuilt reads as a restart. <c>bctl op start</c>
     /// sends <c>process.spawn</c> with no <c>sm.*</c> before it. A request keyed by process id is not held: the handed
     /// terminals are registered at adoption, and a window reattaches them at once.
     /// </summary>

@@ -1,6 +1,6 @@
 /**
  * Check runs as info lines (spec v11 §6.6): what the daemon recognised as a build, test or lint — in a
- * terminal, `beaglectl op start`, `beaglectl check report` (docs/features/checks.md) — under the
+ * terminal, `bctl op start`, `bctl check report` (docs/features/checks.md) — under the
  * project its repository is in. A run is placed by its `repoRoot`/`cwd` on the host it ran on, through
  * the Projects store's own path rule; a click opens the Checks panel beside the terminal it ran in.
  */

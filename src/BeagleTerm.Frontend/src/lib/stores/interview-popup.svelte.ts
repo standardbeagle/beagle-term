@@ -1,5 +1,5 @@
 /**
- * The interview popup: which interview (beaglectl's `beagle-interview/1` frame surface) the window is
+ * The interview popup: which interview (bctl's `beagle-interview/1` frame surface) the window is
  * showing in its modal dialog, if any. An interview is never drawn inside a pane any more — it had a
  * fixed-height block across the top of the agent's terminal, its own scrollbar, and questions cut
  * off under the terminal. The pane, the chat, the dock card and the Inbox carry a button instead

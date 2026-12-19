@@ -1632,7 +1632,7 @@ internal sealed class SessionManagerInstance : IDisposable
             var processId = Guid.NewGuid().ToString("N");
             var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
-            // (beaglectl activity report). Set after the session's overlay so a user variable cannot shadow it.
+            // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
                 foreach (var (k, v) in extraEnv) env[k] = v;
             // A tmux pane to any program that asks (FakeTmuxEnvironment): after the spawner's
@@ -1704,7 +1704,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // A terminal program gets a job-control parent where the host has one, so Ctrl+Z
             // suspends it instead of being discarded (JobControlParent). Decided after resolution,
             // so a missing program is still refused by name before anything starts.
-            // Not for a headless operation (jobControl: false, `beaglectl op start`). Under the parent a
+            // Not for a headless operation (jobControl: false, `bctl op start`). Under the parent a
             // stop of the job is honoured and the parent then stops ITSELF until process.resume — which
             // nobody sends to an operation, so the whole tree sits in state T (a fleet build did, for
             // fifty minutes). Launched directly, the program's group is orphaned and the stop is discarded.

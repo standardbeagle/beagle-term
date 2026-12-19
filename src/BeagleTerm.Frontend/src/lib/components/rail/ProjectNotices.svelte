@@ -103,7 +103,7 @@
   {#if list.length === 0 && lists.earlier.length > 0}
     <p class="empty" data-testid="notices-none-unread">Nothing unread.</p>
   {:else if list.length === 0}
-    <p class="empty">Nothing posted for this project. Agents post here with <code>beaglectl notice post</code>.</p>
+    <p class="empty">Nothing posted for this project. Agents post here with <code>bctl notice post</code>.</p>
   {/if}
   {@render rows(list)}
   {#if lists.earlier.length > 0}

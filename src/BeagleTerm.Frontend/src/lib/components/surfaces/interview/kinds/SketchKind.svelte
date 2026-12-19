@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * sketch: draw on a canvas (pen, eraser, clear, three colours) and talk. The recording is made in
-   * the window (MediaRecorder) and, with the drawing, goes to beaglectl as `upload` actions when the
-   * answers are sent (`interview-media.ts`); beaglectl saves both on its host and transcribes the
+   * the window (MediaRecorder) and, with the drawing, goes to bctl as `upload` actions when the
+   * answers are sent (`interview-media.ts`); bctl saves both on its host and transcribes the
    * recording there. When the microphone is refused or missing, a box takes typed words instead.
    *
    * The strokes and the recording live in the draft (interviewState), so a desktop switch keeps

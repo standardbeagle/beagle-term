@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
@@ -5,18 +7,18 @@ namespace BeagleTerm.SessionServer;
 /// setup and without writing anyone's config.
 ///
 /// <para>
-/// The payload ships beaglectl's agent plugin (<c>agent-plugin/beagleterm</c>: skills plus the
-/// <c>beaglectl mcp</c> server; the same files <c>beaglectl plugin install</c> writes out, from
-/// <c>tools/beaglectl/agent-plugin</c>) beside <c>beaglectl</c>. This names it in
+/// The payload ships bctl's agent plugin (<c>agent-plugin/beagleterm</c>: skills plus the
+/// <c>bctl mcp</c> server; the same files <c>bctl plugin install</c> writes out, from
+/// <c>tools/bctl/agent-plugin</c>) beside <c>bctl</c>. This names it in
 /// <c>CLAUDE_CODE_PLUGIN_DIRS</c>, which Claude Code (2.1.280+) loads for that session only, as if
 /// passed with <c>--plugin-dir</c> — nothing is installed and nothing outlives the process. A
 /// session-only plugin replaces an installed plugin of the same name, so a user who also ran
-/// <c>beaglectl plugin install</c> gets one copy, not two. Other agent CLIs have no equivalent
-/// variable; <c>beaglectl agents setup</c> registers them on request.
+/// <c>bctl plugin install</c> gets one copy, not two. Other agent CLIs have no equivalent
+/// variable; <c>bctl agents setup</c> registers them on request.
 /// </para>
 /// <para>
 /// Appended to whatever the variable already holds, never over it. Off when the directory lacks
-/// <c>beaglectl</c> (the plugin's MCP server is <c>beaglectl mcp</c>, so a terminal without it on
+/// <c>bctl</c> (the plugin's MCP server is <c>bctl mcp</c>, so a terminal without it on
 /// PATH would get a server that cannot start) or the plugin, when <c>BEAGLE_AGENT_PLUGIN=off</c>
 /// (inherited or set on the session), or when the session set or unset the variable itself.
 /// Claude Code users can also switch it off with <c>"enabledPlugins": {"beagleterm@inline": false}</c>.
@@ -32,8 +34,7 @@ internal static class AgentPluginEnvironment
     public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay, string directory)
     {
         if (string.IsNullOrEmpty(directory)) return;
-        var tool = OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl";
-        if (!File.Exists(Path.Combine(directory, tool))) return;
+        if (!File.Exists(Path.Combine(directory, CliTool.FileName))) return;
         var plugin = PluginDirectory(directory);
         if (!File.Exists(Path.Combine(plugin, ".claude-plugin", "plugin.json"))) return;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;

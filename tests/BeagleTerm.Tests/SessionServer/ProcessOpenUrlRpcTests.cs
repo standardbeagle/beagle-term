@@ -10,9 +10,9 @@ using Xunit;
 namespace BeagleTerm.Tests.ActivityPush;
 
 /// <summary>
-/// process.openUrl: a program on the host (beaglectl open, as $BROWSER) asks for a page, and the
+/// process.openUrl: a program on the host (bctl open, as $BROWSER) asks for a page, and the
 /// window holding its terminal is told — with the session manager, so it can forward a port of the
-/// right host first. The caller is a different client from the window: beaglectl connects on its own.
+/// right host first. The caller is a different client from the window: bctl connects on its own.
 /// </summary>
 public class ProcessOpenUrlRpcTests
 {
@@ -56,7 +56,7 @@ public class ProcessOpenUrlRpcTests
         return new Peer(client, sink);
     }
 
-    /// <summary>A handler with one terminal p1 in manager "sm-7", held by <c>Window</c>; <c>Cli</c> is beaglectl.</summary>
+    /// <summary>A handler with one terminal p1 in manager "sm-7", held by <c>Window</c>; <c>Cli</c> is bctl.</summary>
     private static (ProcessRpcHandler Handler, Peer Window, Peer Cli, ConcurrentDictionary<string, ServerClient> Clients) Rig(bool owned = true)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
@@ -170,7 +170,7 @@ public class ProcessOpenUrlRpcTests
     [Fact]
     public async Task ATerminalNobodyHolds_IsAnErrorTheCallerCanActOn_NotASilentSuccess()
     {
-        // beaglectl prints the address when it gets this, and exits nonzero so $BROWSER falls through.
+        // bctl prints the address when it gets this, and exits nonzero so $BROWSER falls through.
         var (h, _, cli, _) = Rig(owned: false);
         var reply = await CallAsync(h, cli, new { url = "https://example.com", processId = "p1" });
         var error = reply.GetProperty("error");

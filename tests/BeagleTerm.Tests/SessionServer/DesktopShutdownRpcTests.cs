@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// <c>desktop.shutdown</c> on the daemon ends the work the desktop's rows record on this host and
-/// only then forgets the rows. It used to forget the rows only, so <c>beaglectl desktop shutdown</c>
+/// only then forgets the rows. It used to forget the rows only, so <c>bctl desktop shutdown</c>
 /// and the MCP tool left every terminal, shell and chat running with nothing pointing at it.
 /// </summary>
 [Collection("IntegrationServer")]

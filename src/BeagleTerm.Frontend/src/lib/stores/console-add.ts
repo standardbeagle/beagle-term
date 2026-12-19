@@ -4,7 +4,7 @@
  * CLI, becomes its target, and connects in the background; its connecting / failed / cancelled states live on the
  * target button and the dialog's row, never on a tab.
  *
- * Programmatic paths that NAME a new desktop on a host (`?auto-session`, `beaglectl desktop new --host`, a host
+ * Programmatic paths that NAME a new desktop on a host (`?auto-session`, `bctl desktop new --host`, a host
  * row's "New desktop on …") keep making that desktop; they do not come here.
  */
 import { desktopStore } from './desktop.svelte';

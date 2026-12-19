@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Projects;
 /// <summary>
 /// A repository's BeagleTerm config as this host's daemon sees it now: the files, what they say, and
 /// whether the user trusts these exact bytes (<see cref="Trust"/>). Only a <c>trusted</c> config is
-/// applied; every other state is shown (<c>beaglectl project config</c>, the trust notice) and ignored.
+/// applied; every other state is shown (<c>bctl project config</c>, the trust notice) and ignored.
 /// </summary>
 internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, ParsedConfig Parsed, string Trust)
 {
@@ -297,7 +297,7 @@ internal sealed partial class ProjectConfigService
             sb.Append('\n');
         }
         sb.Append("Trust it only if you trust this repository's code. Any change to these files asks again. ")
-          .Append("`beaglectl project config` shows the details.");
+          .Append("`bctl project config` shows the details.");
         return sb.ToString();
     }
 

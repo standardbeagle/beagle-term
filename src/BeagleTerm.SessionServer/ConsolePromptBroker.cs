@@ -20,7 +20,7 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// <b>Who may answer.</b> Only the client the manager's commands run for (its owner: the window's bridge), and only a
 /// command that client ran from a console block, which said so on <c>sm.exec</c> (<c>prompts: true</c>). Everything
-/// else — <c>ps.execute</c> (MCP <c>powershell_exec</c>, <c>beaglectl exec</c>), an older window that does not draw
+/// else — <c>ps.execute</c> (MCP <c>powershell_exec</c>, <c>bctl exec</c>), an older window that does not draw
 /// prompts, a runspace host — has no answerer, and its prompts fail at once with
 /// <see cref="BeagleHostUserInterface.NoAnswererMessage"/> instead of hanging a caller that cannot answer.
 /// </para>

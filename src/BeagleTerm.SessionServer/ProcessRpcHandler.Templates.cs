@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// Agent templates (<c>docs/guides/agent-templates.md</c>) on the spawn paths. The daemon of the host
 /// that runs the agent owns the whole decision — which file, what argv, which cwd and environment —
-/// so <c>beaglectl op start --template</c>, <c>term split --template</c>, the MCP tools and the window
+/// so <c>bctl op start --template</c>, <c>term split --template</c>, the MCP tools and the window
 /// pass a name and a task and nothing else.
 ///
 /// <list type="bullet">
@@ -102,7 +102,7 @@ internal sealed partial class ProcessRpcHandler
             case AgentTemplateStore.Lookup.NotFound:
                 return await Refuse(shownName is null
                         ? "Not a template name (letters, digits, '.', '_', '-')"
-                        : $"No template named '{shownName}' on this host (beaglectl templates lists them)",
+                        : $"No template named '{shownName}' on this host (bctl templates lists them)",
                     new { reason = "template-not-found", template = shownName });
             case AgentTemplateStore.Lookup.Invalid:
                 return await Refuse($"Template '{shownName}' cannot be used: {problem}",

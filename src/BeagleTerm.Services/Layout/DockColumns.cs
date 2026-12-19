@@ -64,7 +64,7 @@ public static class DockColumns
     /// <summary>
     /// The column a CLI or agent names, or null when none matches: a column id, else a 1-based
     /// position ("2"), else a type ("compact": the first column of that type). So
-    /// <c>beaglectl desktop dock t --column compact</c> works without knowing ids.
+    /// <c>bctl desktop dock t --column compact</c> works without knowing ids.
     /// </summary>
     public static DockColumn? Find(IReadOnlyList<DockColumn>? columns, string? reference)
     {

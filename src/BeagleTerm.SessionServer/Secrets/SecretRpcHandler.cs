@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// <item><b>The lease cache</b> — every daemon: <c>secret.lease</c> takes values in memory,
 /// <c>secret.revoke</c> forgets them, <c>secret.status</c> says what is held (names, never values),
 /// and <c>secret.resolve</c> hands held values to a program on this host that asks by name
-/// (<c>beaglectl secret run</c> — SPEC §5.3 on-request delivery).</item>
+/// (<c>bctl secret run</c> — SPEC §5.3 on-request delivery).</item>
 /// </list>
 /// Only <c>secret.leasesFor</c> and <c>secret.resolve</c> reply with values; no log line ever carries
 /// one. Errors name the field, never echo the input. The daemon socket is owner-only, so a caller of
@@ -342,7 +342,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         ServerLog.Log($"[secrets] resolved {chosen.Count} secret(s) for a local caller ({missing.Count} not held)");
         await client.ReplyAsync(request, new
         {
-            // `variables`: exactly what to set (name, then aliases). `envName` is for a beaglectl from
+            // `variables`: exactly what to set (name, then aliases). `envName` is for a bctl from
             // before aliases, which sets that one variable.
             values = chosen.Select(l => new { name = l.Name, aliases = l.Aliases, variables = l.Variables, envName = l.LegacyEnvName, value = l.Value }),
             missing,

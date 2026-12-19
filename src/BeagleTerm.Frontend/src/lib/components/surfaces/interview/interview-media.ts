@@ -1,14 +1,14 @@
 /**
- * A sketch question's drawing and recording, sent to beaglectl.
+ * A sketch question's drawing and recording, sent to bctl.
  *
  * Neither fits in one surface action (the daemon caps an action's values at 16 KB), so each goes as
  * numbered `upload` actions of at most UPLOAD_CHUNK base64 characters — `{round, sid, upload, part,
  * parts, kind: "sketch" | "audio", mime, data}` — before the `answer` (or `end`) that names it:
- * `sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`. beaglectl
+ * `sketch: {upload, bytes, width, height}`, `audio: {upload, bytes, mime, seconds}`. bctl
  * reassembles them, checks every bound again, saves the files on its own host and transcribes the
  * recording there. Nothing here talks to anything but the surface.
  *
- * The owner's event queue holds 64 events; beaglectl drains it while it waits, so a part refused as
+ * The owner's event queue holds 64 events; bctl drains it while it waits, so a part refused as
  * queue-full is sent again after a pause, for up to UPLOAD_PATIENCE_MS.
  */
 import { pressId, type Draft, type InterviewQuestion } from './interview-model';
@@ -99,7 +99,7 @@ export function needsMedia(questions: readonly InterviewQuestion[], drafts: Reco
   return questions.some((q) => q.kind === 'sketch' && !drafts[q.id]?.delegated && (!!drafts[q.id]?.strokes?.length || !!drafts[q.id]?.audio));
 }
 
-/** The first recording type this browser's MediaRecorder can make that beaglectl takes. */
+/** The first recording type this browser's MediaRecorder can make that bctl takes. */
 export function recordingType(isSupported: (t: string) => boolean): string | null {
   for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']) if (isSupported(t)) return t;
   return null;

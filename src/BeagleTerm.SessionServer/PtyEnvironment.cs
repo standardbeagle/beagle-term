@@ -138,11 +138,11 @@ internal static class PtyEnvironment
     }
 
     /// <summary>
-    /// Restores the execute bit on the tools a host payload carries — <c>beaglectl</c> and its
-    /// <c>tmux-shim/tmux</c> copy — and returns how many it changed. The Windows packager builds
+    /// Restores the execute bit on the tools a host payload carries — <c>bctl</c>, its
+    /// <c>tmux-shim/tmux</c> copy and the <c>beaglectl</c> shim — and returns how many it changed. The Windows packager builds
     /// the Linux payload on NTFS and archives it with the system bsdtar, which records those files
     /// <c>0644</c>, and the deploy marks only the server binary executable: a deployed
-    /// <c>beaglectl</c> was <c>-rw-r--r--</c>, so <c>$BROWSER</c> and the documented command were
+    /// <c>bctl</c> was <c>-rw-r--r--</c>, so <c>$BROWSER</c> and the documented command were
     /// "Permission denied", and a shell searching PATH for <c>tmux</c> skips a non-executable shim
     /// and runs the host's real tmux. Fixed where the files are used rather than in each
     /// transport's extract script: the daemon is the one thing every deploy path starts.
@@ -152,7 +152,8 @@ internal static class PtyEnvironment
     {
         if (OperatingSystem.IsWindows() || string.IsNullOrEmpty(directory)) return 0;
         var changed = 0;
-        foreach (var tool in new[] { Path.Combine(directory, "beaglectl"), FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) })
+        foreach (var tool in new[] { Path.Combine(directory, CliTool.Name), Path.Combine(directory, CliTool.LegacyName),
+                     FakeTmuxEnvironment.ShimPath(directory), Path.Combine(directory, ProgramAskName) })
         {
             try
             {
@@ -176,7 +177,7 @@ internal static class PtyEnvironment
 
     internal const string ProgramQuestionSocketEnvVar = "PROGRAM_QUESTION_SOCKET";
     internal const string ProgramQuestionAskEnvVar = "PROGRAM_QUESTION_ASK";
-    /// <summary>The Program Question Protocol's standard helper, shipped beside beaglectl as a copy of it.</summary>
+    /// <summary>The Program Question Protocol's standard helper, shipped beside bctl as a copy of it.</summary>
     internal const string ProgramAskName = "program-ask";
 
     /// <summary>
@@ -220,14 +221,14 @@ internal static class PtyEnvironment
     private static string? _daemonSocketPath;
 
     /// <summary>
-    /// Names this daemon in <c>BEAGLE_DAEMON_SOCKET</c>, so <c>beaglectl</c> in the terminal — its
-    /// <c>$BROWSER</c>, its tmux shim, an agent's <c>beaglectl msg</c> — talks to the daemon that owns
+    /// Names this daemon in <c>BEAGLE_DAEMON_SOCKET</c>, so <c>bctl</c> in the terminal — its
+    /// <c>$BROWSER</c>, its tmux shim, an agent's <c>bctl msg</c> — talks to the daemon that owns
     /// the terminal's <c>BEAGLE_PROCESS_ID</c>. Discovery alone cannot know which: a host with a GUI's
     /// own <c>--local</c> daemon and a <c>--daemon</c> deployed there over SSH has both in one runtime
     /// directory, the <c>--local</c> discovery file wins, and <c>gh auth</c>'s device page went to a
     /// daemon that had never heard of the terminal — the wrong window, or none. Always overwritten:
     /// a daemon started from inside another daemon's terminal inherits that one's value. The key is
-    /// never exported; beaglectl reads it from beside the socket.
+    /// never exported; bctl reads it from beside the socket.
     /// </summary>
     internal static void SetDaemonSocket(IDictionary<string, string> env, string? socketPath)
     {
@@ -238,7 +239,7 @@ internal static class PtyEnvironment
     internal const string BrowserEnvVar = "BROWSER";
 
     /// <summary>
-    /// Points <c>$BROWSER</c> at <c>beaglectl</c>, which takes a bare address as "open this in the
+    /// Points <c>$BROWSER</c> at <c>bctl</c>, which takes a bare address as "open this in the
     /// window's browser" (<c>process.openUrl</c>). On a WSL or SSH host there is no browser the user
     /// can see — a dev server's <c>--open</c>, <c>xdg-open</c> without a desktop, a CLI's login flow
     /// all consult <c>$BROWSER</c> and otherwise fail or open nothing — so this is what brings those
@@ -263,14 +264,14 @@ internal static class PtyEnvironment
         if (!posix || string.IsNullOrEmpty(directory)) return;
         if (overlay is not null && overlay.ContainsKey(BrowserEnvVar)) return;
         if (env.TryGetValue(BrowserEnvVar, out var existing) && !string.IsNullOrWhiteSpace(existing)) return;
-        var tool = Path.Combine(directory, "beaglectl");
+        var tool = Path.Combine(directory, CliTool.Name);
         if (!File.Exists(tool) || tool.Any(char.IsWhiteSpace)) return;
         env[BrowserEnvVar] = tool;
     }
 
     /// <summary>
     /// Puts the directory this daemon runs from on the END of PATH when it carries the
-    /// <c>beaglectl</c> command-line tool, so a terminal on any host can run it with no install step.
+    /// <c>bctl</c> command-line tool, so a terminal on any host can run it with no install step.
     /// The Windows app ships it beside <c>BeagleTerm.exe</c> (where the local daemon runs from) and
     /// every host payload ships it beside the server, so the daemon's own directory is the one place
     /// that is right for local, WSL and SSH alike. Appended, never prepended: the user's own tools
@@ -278,8 +279,7 @@ internal static class PtyEnvironment
     /// </summary>
     internal static void AppendToolDirectory(Dictionary<string, string> env, string directory)
     {
-        var tool = OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl";
-        if (string.IsNullOrEmpty(directory) || !File.Exists(Path.Combine(directory, tool))) return;
+        if (string.IsNullOrEmpty(directory) || !File.Exists(Path.Combine(directory, CliTool.FileName))) return;
 
         var separator = Path.PathSeparator;
         var trimmed = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

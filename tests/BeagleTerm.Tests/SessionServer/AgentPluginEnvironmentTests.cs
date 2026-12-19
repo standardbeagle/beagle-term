@@ -5,7 +5,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// A terminal names the shipped agent plugin in CLAUDE_CODE_PLUGIN_DIRS when the payload carries
-/// both beaglectl and the plugin — appended to the user's own entries, once — and not at all
+/// both bctl and the plugin — appended to the user's own entries, once — and not at all
 /// without either, when the session opted out, or when the session set or unset the variable itself.
 /// </summary>
 public sealed class AgentPluginEnvironmentTests : IDisposable
@@ -19,7 +19,7 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
     {
         Directory.CreateDirectory(Path.Combine(Plugin, ".claude-plugin"));
         File.WriteAllText(Path.Combine(Plugin, ".claude-plugin", "plugin.json"), "{\"name\":\"beagleterm\"}");
-        File.WriteAllText(Path.Combine(_dir, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        File.WriteAllText(Path.Combine(_dir, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
     }
 
     public void Dispose()
@@ -28,7 +28,7 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
     }
 
     [Fact]
-    public void WithBeaglectlAndThePlugin_ThePluginIsNamed()
+    public void WithBctlAndThePlugin_ThePluginIsNamed()
     {
         var env = new Dictionary<string, string>();
         AgentPluginEnvironment.Apply(env, overlay: null, _dir);
@@ -45,9 +45,9 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
     }
 
     [Fact]
-    public void WithoutBeaglectl_NothingIsSet()
+    public void WithoutBctl_NothingIsSet()
     {
-        File.Delete(Path.Combine(_dir, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"));
+        File.Delete(Path.Combine(_dir, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"));
         var env = new Dictionary<string, string>();
         AgentPluginEnvironment.Apply(env, null, _dir);
         Assert.False(env.ContainsKey(Var));

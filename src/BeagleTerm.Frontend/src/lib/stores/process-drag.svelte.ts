@@ -23,7 +23,7 @@
  * so it is persisted and restored like any split, and does what the tmux command would.
  *
  * The rail (DesktopTree) registers its desktop rows. A header drag released on another desktop's
- * row moves the process there (`moveProcess`, the path `beaglectl desktop move` takes). A rail
+ * row moves the process there (`moveProcess`, the path `bctl desktop move` takes). A rail
  * row's own drag keeps its own desktop targets (it lifts itself and settles in place); it takes
  * the dock and the panes from here.
  *

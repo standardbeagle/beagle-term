@@ -2295,7 +2295,7 @@ function createDesktopStore() {
       },
       dock: (panelId) => {
         const d = desktops.find((x) => x.processes.some((p) => p.id === panelId));
-        // A script's dock (beaglectl browser): the panel goes to the drawer, which stays as the user left it.
+        // A script's dock (bctl browser): the panel goes to the drawer, which stays as the user left it.
         if (d) proc.dockProcess(d.id, panelId, { reveal: false });
       }
     }));
@@ -2381,7 +2381,7 @@ function createDesktopStore() {
     closeSplit,
     splitPairFor,
     /**
-     * Shows a running terminal no desktop shows as a tile on `desktopId` (tmux, `beaglectl desktop
+     * Shows a running terminal no desktop shows as a tile on `desktopId` (tmux, `bctl desktop
      * place`). One a block already holds — a terminal put back into a main panel — is brought to the
      * front where it is: a tile for it as well would attach twice and take the block's stream.
      */

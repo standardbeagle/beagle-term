@@ -13,14 +13,14 @@ internal sealed record HttpCommandDecision(HttpRequestSpec? Request, string? Nat
 /// <summary>
 /// THE one place that turns curl or wget arguments into an HTTP client request — an IMPORT, never an
 /// interception. A <c>curl</c> or <c>wget</c> the user types runs the real program, always; this is
-/// only asked by <c>beaglectl http</c> / the MCP <c>http_request</c> tool (<c>http.request</c>) and by
-/// the panel's own <c>http.parse</c>. Nothing else may parse them — not the frontend, not beaglectl,
+/// only asked by <c>bctl http</c> / the MCP <c>http_request</c> tool (<c>http.request</c>) and by
+/// the panel's own <c>http.parse</c>. Nothing else may parse them — not the frontend, not bctl,
 /// not the GUI backend.
 ///
 /// <para>
 /// Two entry points, one parser: <see cref="Parse"/> takes a pasted line (split by
 /// <see cref="ShellWords"/>, which refuses shell syntax it cannot reproduce: pipes, <c>$VAR</c>,
-/// substitutions), <see cref="ParseArgs"/> takes argv a shell has already split, as beaglectl
+/// substitutions), <see cref="ParseArgs"/> takes argv a shell has already split, as bctl
 /// forwards it verbatim. Flags that only say where curl puts its output (<c>-o</c>, <c>-O</c>,
 /// <c>-w</c>, <c>-D</c>, progress) are ignored: the panel shows the response. A flag that changes what
 /// is sent and that the client cannot reproduce (<c>@file</c> data, an unknown option, two URLs) is

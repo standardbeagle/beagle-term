@@ -10,7 +10,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.App;
 
 /// <summary>
-/// The command round trip behind `beaglectl browser` and the MCP browser tools: the hub sends
+/// The command round trip behind `bctl browser` and the MCP browser tools: the hub sends
 /// browser:command, the window answers browser:result, and only a reply carrying the call's own
 /// correlation id completes it.
 /// </summary>

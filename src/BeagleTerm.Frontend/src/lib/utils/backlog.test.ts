@@ -236,6 +236,7 @@ describe('sources', () => {
 
   it('badges only work imported from elsewhere', () => {
     expect(sourceBadge(item({ source: { kind: 'window' } }))).toBeNull();
+    expect(sourceBadge(item({ source: { kind: 'bctl' } }))).toBeNull();
     expect(sourceBadge(item({ source: { kind: 'beaglectl' } }))).toBeNull();
     expect(sourceBadge(item({}))).toBeNull();
     expect(sourceBadge(item({ source: { kind: 'github', ref: 'o/r#1' } }))).toEqual({ kind: 'github', text: 'github o/r#1', url: null });

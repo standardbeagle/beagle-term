@@ -1,13 +1,13 @@
 /**
- * A program on a host asked to open a web page: `beaglectl` is every Linux terminal's `$BROWSER`, so
+ * A program on a host asked to open a web page: `bctl` is every Linux terminal's `$BROWSER`, so
  * `xdg-open`, a dev server's `--open` and a CLI's sign-in flow on a WSL or SSH host all arrive here
  * as `process:urlRequested` (the daemon's `process.openUrl`, routed to the window holding the
  * terminal). The page opens on the machine the user is sitting at — in their own browser (logins,
  * passkeys) or in a BeagleTerm browser panel.
  *
  * WHERE is decided here and only here (`resolveOpenTarget`): a request that names a target —
- * `beaglectl open --panel|--system`, `beaglectl browser open` (always a panel), a panel's own "Open
- * in system browser" — keeps it; one that does not (`$BROWSER`, bare `beaglectl open`, every in-app
+ * `bctl open --panel|--system`, `bctl browser open` (always a panel), a panel's own "Open
+ * in system browser" — keeps it; one that does not (`$BROWSER`, bare `bctl open`, every in-app
  * link) goes to the system browser if it is a sign-in page (`isSignInUrl`), else where the user's
  * "Open web pages in" setting says (`defaultTarget`, the system browser unless changed). The daemon carries a target through and never chooses one; call sites never
  * choose one either. Forwarding and rewriting below apply to both targets alike.
@@ -170,7 +170,7 @@ export interface Reached {
  * (`forward:ensure`) for that host's session manager, and the page's own address is moved onto the
  * local port. A redirect port inside the query is forwarded but never rewritten (see the module note).
  * Without a session manager the address is taken as one on this machine and returned as it is.
- * Shared by `$BROWSER` opens (`handleUrlRequested`) and a terminal's `beaglectl open --panel` /
+ * Shared by `$BROWSER` opens (`handleUrlRequested`) and a terminal's `bctl open --panel` /
  * `browser open|navigate` (browser-panels), so the two cannot disagree about where a page is.
  */
 export async function reachUrl(original: string, sessionManagerId: string | null | undefined,

@@ -11,7 +11,7 @@ namespace BeagleTerm.Utilities;
 /// a cancel by the system alerts. <c>unknown</c> is shown plainly, without alarm.
 /// </para>
 /// <para>
-/// The daemon decides (and the GUI, for the work it runs itself); the window and <c>beaglectl</c> render <see cref="Wire"/> and never re-decide from the
+/// The daemon decides (and the GUI, for the work it runs itself); the window and <c>bctl</c> render <see cref="Wire"/> and never re-decide from the
 /// exit code. The exit-code rule is the fleet's (tman / fleet-run records use the same table), so a run reads
 /// the same in a terminal as in the fleet's stats.
 /// </para>

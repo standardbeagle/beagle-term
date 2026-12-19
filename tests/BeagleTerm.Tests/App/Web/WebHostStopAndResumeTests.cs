@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.App.Web;
 /// <summary>
 /// A web host is stopped through its own stop and started again with the arguments it had: an install or an
 /// update used to leave it dead (or, on the tablet, fail because it held the install directory open). These pin
-/// the exit event's name, which beaglectl and scripts/windows-appdir-processes.ps1 mirror, the update path's
+/// the exit event's name, which bctl and scripts/windows-appdir-processes.ps1 mirror, the update path's
 /// record, and the log-in entries the uninstaller removes.
 /// </summary>
 public sealed class WebHostStopAndResumeTests : IDisposable

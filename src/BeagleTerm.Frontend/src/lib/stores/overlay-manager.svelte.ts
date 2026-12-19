@@ -110,7 +110,7 @@ export interface OverlayManager {
 
   /**
    * Handle a PTY request event from the terminal. `focus: false` when nobody at the keyboard asked
-   * (an agent's `beaglectl chat open`): the chat opens without taking the keyboard.
+   * (an agent's `bctl chat open`): the chat opens without taking the keyboard.
    */
   handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
 

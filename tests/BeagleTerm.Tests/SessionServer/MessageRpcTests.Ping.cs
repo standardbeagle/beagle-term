@@ -52,7 +52,7 @@ public partial class MessageRpcTests
         await SettledAsync(rig);
 
         Assert.Equal($"[beagleterm] 1 unread message from {rig.LeadPane} lead ({MessageId(sent)}): " +
-                     "read it with message_read (or beaglectl msg recv)\r", rig.MatePty.Typed);
+                     "read it with message_read (or bctl msg recv)\r", rig.MatePty.Typed);
         Assert.DoesNotContain("please review", rig.MatePty.Typed); // it announces, it never delivers
         Assert.Equal(1, rig.Handler.Mailboxes.Count(rig.MatePane));
     }
@@ -226,7 +226,7 @@ public partial class MessageRpcTests
         await SettledAsync(rig);
         Assert.Equal(2, Pings(rig.MatePty));
         Assert.EndsWith($"[beagleterm] 2 unread messages from {rig.LeadPane} lead ({first}, {second}): " +
-                        "read them with message_read (or beaglectl msg recv)\r", rig.MatePty.Typed);
+                        "read them with message_read (or bctl msg recv)\r", rig.MatePty.Typed);
     }
 
     [Fact]
@@ -322,7 +322,7 @@ public partial class MessageRpcTests
             [M(1, "%2", "a"), M(2, "%3", "b"), M(3, "%4", "c\nd"), M(4, "%5", "e"), M(5, "%2", "a"), M(6, "%2", "a")]);
 
         Assert.Equal("[beagleterm] 6 unread messages from %2 a, %3 b, %4 c d and 1 more (m1, m2, m3, m4, m5, …): " +
-                     "read them with message_read (or beaglectl msg recv)", line);
+                     "read them with message_read (or bctl msg recv)", line);
         Assert.DoesNotContain(line, char.IsControl);
     }
 

@@ -1,0 +1,744 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode/utf8"
+)
+
+// bctl notice …: the project's notice queue. An agent posts what must not be lost in its
+// terminal's scrollback — a status, a direct answer, "your action needed" — and the window lists it
+// per project. The poster is the terminal the daemon knows from BEAGLE_PROCESS_TOKEN (callerToken).
+
+const noticeUsage = `bctl notice — post status updates, answers and "action needed" to the project's notice queue
+
+  bctl notice post [--project <ref>] [--kind update|answer|action] [--severity info|warning|error]
+                        [--category tool.kind] [--key k] [--title T] [--summary S]
+                        [--scope project|host] [--demand ambient|outcome|decide|blocked]
+                        [--body <markdown> | --file <path|-> | --html <file>]
+                        [--action id=label:effect]... [--json]
+                        [--option id=label[:detail]]... [--recommend id]... [--multiple] [--free-text] [--ask]
+                                    Post a notice; prints its id. The same --key replaces the earlier notice
+                                    in place instead of stacking. --file - reads markdown from stdin; --html
+                                    posts a whole HTML page (opens in the viewer). --summary is a one-line
+                                    TL;DR (200 characters) the rail and inbox show instead of the body.
+                                    --option makes it a question the user answers in the window (up to 8;
+                                    --recommend marks yours, --multiple lets them pick several, --free-text
+                                    adds a box for their own words); --ask alone asks for their own words.
+                                    A question is kind action. Read the answer with "notice wait".
+                                    --scope host files it under the host (its server, its disk), not a
+                                    project. --demand says what it asks of the user: ambient (only in
+                                    the queue), outcome (To review), decide or blocked (Needs you).
+  bctl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
+                                    This project's notices (--all: every project on this host)
+  bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
+                                    Take back notices you posted. --key looks in this project and the
+                                    host's queue; --project or --scope narrows it to one of them
+  bctl notice wait <id> [--timeout 10m]
+                                    Wait for the user to answer the notice or press one of its actions. Prints
+                                    the action id for a press; for an answer, the chosen option ids (comma
+                                    separated, empty when none) on the first line and their own words after
+                                    it. --json prints the whole reply. Exit 0 answered, 124 timed out.
+
+--action is id=label:effect, split at the first "=" and then at the first ":" after it, so a label
+cannot contain ":" and an effect may. Effects: event (the default when ":effect" is left out; the press
+comes back to you through "notice wait"), open-panel:<id>, open-file:<path>[:<line>], command:<command line>.
+The project is the one your working directory is in unless --project names one (key, name or path).
+Every command takes --host.`
+
+// Bounds the daemon enforces; checked here so an obvious mistake fails before anything is sent.
+const (
+	noticeMaxTitle    = 200
+	noticeMaxSummary  = 200
+	noticeMaxBody     = 64 * 1024
+	noticeMaxHTML     = 1024 * 1024
+	noticeMaxCategory = 64
+	noticeMaxKey      = 128
+	noticeMaxActions  = 8
+	noticeMaxActionID = 64
+	noticeMaxLabel    = 80
+	noticeMaxWait     = 10 * time.Minute
+	noticeMaxListed   = 500
+	noticeMaxOptions  = 8
+	noticeMaxDetail   = 300
+	// noticeMaxPreview bounds one option's preview (HTML or markdown); the daemon holds the same bound.
+	noticeMaxPreview = 16 * 1024
+)
+
+var (
+	noticeKinds       = []string{"update", "answer", "action"}
+	noticeSeverities  = []string{"info", "warning", "error"}
+	noticeActionIDRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	noticeCategoryRe  = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
+	noticeEffectHeads = []string{"open-panel:", "open-file:", "command:"}
+)
+
+// noticeAction is one button on a notice.
+type noticeAction struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Effect string `json:"effect"`
+}
+
+// noticeOption is one choice a question offers.
+type noticeOption struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+	// Preview is static HTML drawn inside the option's card (a mockup, a diagram); the window sanitizes and
+	// frames it. PreviewMarkdown is the same as markdown (code, a sample).
+	Preview         string `json:"preview,omitempty"`
+	PreviewMarkdown string `json:"previewMarkdown,omitempty"`
+}
+
+// hasPreviews: some option carries a preview, which only a post can show (not a protocol round).
+func (q *noticeQuestion) hasPreviews() bool {
+	for _, o := range q.Options {
+		if o.Preview != "" || o.PreviewMarkdown != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// noticeQuestion makes a notice ask: options to choose from and/or the user's own words. The daemon
+// delivers the answer to the poster (notice wait, or a surface event under the post's thread).
+type noticeQuestion struct {
+	Options     []noticeOption `json:"options,omitempty"`
+	Recommended []string       `json:"recommended,omitempty"`
+	Multiple    bool           `json:"multiple,omitempty"`
+	FreeText    *bool          `json:"freeText,omitempty"`
+}
+
+// noticePost is everything a post carries before it becomes params; the CLI and the MCP tool fill it.
+type noticePost struct {
+	Project, Kind, Severity, Category, Key, Title, Summary, Body, HTML string
+	// Scope: "host" files the notice in the host's own queue (a server, a disk), not a project's.
+	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from kind).
+	Scope, Demand string
+	Actions       []noticeAction
+	Question      *noticeQuestion
+}
+
+// parseNoticeOption reads id=label[:detail]: split at the first "=", then at the first ":" after it.
+func parseNoticeOption(s string) (noticeOption, error) {
+	id, rest, ok := strings.Cut(s, "=")
+	if !ok {
+		return noticeOption{}, fmt.Errorf("--option %q: want id=label[:detail]", s)
+	}
+	label, detail, _ := strings.Cut(rest, ":")
+	return noticeOption{ID: id, Label: label, Detail: strings.TrimSpace(detail)}, nil
+}
+
+func (q *noticeQuestion) validate() error {
+	if len(q.Options) > noticeMaxOptions {
+		return fmt.Errorf("%d options; at most %d", len(q.Options), noticeMaxOptions)
+	}
+	seen := map[string]bool{}
+	for _, o := range q.Options {
+		if o.ID == "" || len(o.ID) > noticeMaxActionID || !noticeActionIDRe.MatchString(o.ID) {
+			return fmt.Errorf("option id %q: 1-%d of A-Z a-z 0-9 _ . -", o.ID, noticeMaxActionID)
+		}
+		if strings.TrimSpace(o.Label) == "" || utf8.RuneCountInString(o.Label) > noticeMaxLabel {
+			return fmt.Errorf("option %q: label must be 1-%d characters", o.ID, noticeMaxLabel)
+		}
+		if utf8.RuneCountInString(o.Detail) > noticeMaxDetail {
+			return fmt.Errorf("option %q: detail is at most %d characters", o.ID, noticeMaxDetail)
+		}
+		if utf8.RuneCountInString(o.Preview) > noticeMaxPreview || utf8.RuneCountInString(o.PreviewMarkdown) > noticeMaxPreview {
+			return fmt.Errorf("option %q: a preview is at most %d characters", o.ID, noticeMaxPreview)
+		}
+		if seen[o.ID] {
+			return fmt.Errorf("option id %q is used twice", o.ID)
+		}
+		seen[o.ID] = true
+	}
+	for _, r := range q.Recommended {
+		if !seen[r] {
+			return fmt.Errorf("recommended %q is not one of the options", r)
+		}
+	}
+	if len(q.Recommended) > 1 && !q.Multiple {
+		return errors.New("recommend one option unless --multiple")
+	}
+	if q.Multiple && len(q.Options) < 2 {
+		return errors.New("--multiple needs at least two options")
+	}
+	if len(q.Options) == 0 && q.FreeText != nil && !*q.FreeText {
+		return errors.New("a question needs options, or free text")
+	}
+	return nil
+}
+
+func oneOf(v string, allowed []string) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+// parseNoticeAction reads id=label[:effect]: split at the first "=", then at the first ":" after it.
+func parseNoticeAction(s string) (noticeAction, error) {
+	id, rest, ok := strings.Cut(s, "=")
+	if !ok {
+		return noticeAction{}, fmt.Errorf("--action %q: want id=label:effect", s)
+	}
+	label, effect, hasEffect := strings.Cut(rest, ":")
+	if !hasEffect {
+		effect = "event"
+	}
+	a := noticeAction{ID: id, Label: label, Effect: effect}
+	return a, validateNoticeAction(a)
+}
+
+func validateNoticeAction(a noticeAction) error {
+	if a.ID == "" || len(a.ID) > noticeMaxActionID || !noticeActionIDRe.MatchString(a.ID) {
+		return fmt.Errorf("action id %q: 1-%d of A-Z a-z 0-9 _ . -", a.ID, noticeMaxActionID)
+	}
+	if strings.TrimSpace(a.Label) == "" || utf8.RuneCountInString(a.Label) > noticeMaxLabel {
+		return fmt.Errorf("action %q: label must be 1-%d characters", a.ID, noticeMaxLabel)
+	}
+	if a.Effect == "event" {
+		return nil
+	}
+	for _, head := range noticeEffectHeads {
+		if v, ok := strings.CutPrefix(a.Effect, head); ok {
+			if strings.TrimSpace(v) == "" {
+				return fmt.Errorf("action %q: effect %q names nothing", a.ID, a.Effect)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("action %q: effect %q must be event, open-panel:<id>, open-file:<path>[:<line>] or command:<command line>", a.ID, a.Effect)
+}
+
+// params validates the post and builds notice.post's params. cwd is always sent: the daemon finds the
+// default project from it.
+func (p noticePost) params(cwd string) (map[string]any, error) {
+	if p.Kind != "" && !oneOf(p.Kind, noticeKinds) {
+		return nil, fmt.Errorf("kind %q: one of update, answer, action", p.Kind)
+	}
+	if p.Severity != "" && !oneOf(p.Severity, noticeSeverities) {
+		return nil, fmt.Errorf("severity %q: one of info, warning, error", p.Severity)
+	}
+	if p.Category != "" && (len(p.Category) > noticeMaxCategory || !noticeCategoryRe.MatchString(p.Category)) {
+		return nil, fmt.Errorf("category %q: lowercase <tool>.<kind>, at most %d characters", p.Category, noticeMaxCategory)
+	}
+	if len(p.Key) > noticeMaxKey {
+		return nil, fmt.Errorf("key is %d characters; at most %d", len(p.Key), noticeMaxKey)
+	}
+	if utf8.RuneCountInString(p.Title) > noticeMaxTitle {
+		return nil, fmt.Errorf("title is %d characters; at most %d", utf8.RuneCountInString(p.Title), noticeMaxTitle)
+	}
+	if utf8.RuneCountInString(p.Summary) > noticeMaxSummary {
+		return nil, fmt.Errorf("summary is %d characters; at most %d", utf8.RuneCountInString(p.Summary), noticeMaxSummary)
+	}
+	if strings.ContainsAny(p.Summary, "\r\n") {
+		return nil, errors.New("summary is one line")
+	}
+	if p.Body != "" && p.HTML != "" {
+		return nil, errors.New("give a markdown body or an HTML page, not both")
+	}
+	if len(p.Body) > noticeMaxBody {
+		return nil, fmt.Errorf("body is %d bytes; at most %d (post a report page with --html instead)", len(p.Body), noticeMaxBody)
+	}
+	if len(p.HTML) > noticeMaxHTML {
+		return nil, fmt.Errorf("html is %d bytes; at most %d", len(p.HTML), noticeMaxHTML)
+	}
+	if p.Title == "" && p.Body == "" && p.HTML == "" {
+		return nil, errors.New("a notice needs a title, a body or an HTML page")
+	}
+	if p.Scope != "" && p.Scope != "project" && p.Scope != "host" {
+		return nil, errors.New("scope is project or host")
+	}
+	if p.Scope == "host" && p.Project != "" {
+		return nil, errors.New("a host notice names no project")
+	}
+	switch p.Demand {
+	case "", "ambient", "outcome", "decide", "blocked":
+	default:
+		return nil, errors.New("demand is ambient, outcome, decide or blocked")
+	}
+	if len(p.Actions) > noticeMaxActions {
+		return nil, fmt.Errorf("%d actions; at most %d", len(p.Actions), noticeMaxActions)
+	}
+	seen := map[string]bool{}
+	for _, a := range p.Actions {
+		if err := validateNoticeAction(a); err != nil {
+			return nil, err
+		}
+		if seen[a.ID] {
+			return nil, fmt.Errorf("action id %q is used twice", a.ID)
+		}
+		seen[a.ID] = true
+	}
+	if p.Question != nil {
+		if err := p.Question.validate(); err != nil {
+			return nil, err
+		}
+		if p.Kind != "" && p.Kind != "action" {
+			return nil, errors.New("a question is kind action")
+		}
+		p.Kind = "action"
+	}
+	params := map[string]any{"cwd": cwd}
+	if p.Question != nil {
+		params["question"] = p.Question
+	}
+	for k, v := range map[string]string{"project": p.Project, "kind": p.Kind, "severity": p.Severity,
+		"category": p.Category, "key": p.Key, "title": p.Title, "summary": p.Summary, "body": p.Body, "html": p.HTML,
+		"scope": p.Scope, "demand": p.Demand} {
+		if v != "" {
+			params[k] = v
+		}
+	}
+	if len(p.Actions) > 0 {
+		params["actions"] = p.Actions
+	}
+	return params, nil
+}
+
+// noticeRefusalText words a refusal of notice.*: data.reason, and the candidates of an ambiguous project.
+func noticeRefusalText(err error) string {
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		return err.Error()
+	}
+	var d struct {
+		Reason     string `json:"reason"`
+		Candidates []struct {
+			Key  string `json:"key"`
+			Name string `json:"name"`
+		} `json:"candidates"`
+	}
+	_ = json.Unmarshal(rpc.Data, &d)
+	msg := rpc.Message
+	switch d.Reason {
+	case "no-identity":
+		msg += " (only a terminal BeagleTerm started can post: BEAGLE_PROCESS_TOKEN is not set or not this host's)"
+	case "no-project":
+		msg += " (name one with --project)"
+	}
+	if len(d.Candidates) > 0 {
+		var c []string
+		for _, x := range d.Candidates {
+			c = append(c, fmt.Sprintf("%s (%s)", x.Name, x.Key))
+		}
+		msg += ": " + strings.Join(c, ", ")
+	}
+	return msg
+}
+
+// noticeWire is the part of a notice the list prints.
+type noticeWire struct {
+	ID          string `json:"id"`
+	ProjectName string `json:"projectName"`
+	ProjectKey  string `json:"projectKey"`
+	Kind        string `json:"kind"`
+	Severity    string `json:"severity"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	HTML        string `json:"html"`
+	From        struct {
+		ProcessID string `json:"processId"`
+		Name      string `json:"name"`
+		Agent     string `json:"agent"`
+	} `json:"from"`
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+	ReadAt    string `json:"readAt"`
+}
+
+func (n noticeWire) headline() string {
+	t := n.Title
+	if t == "" {
+		t = n.Body
+		if n.HTML != "" {
+			t = "(HTML page)"
+		}
+	}
+	t = strings.Join(strings.Fields(t), " ")
+	if utf8.RuneCountInString(t) > 60 {
+		t = string([]rune(t)[:59]) + "…"
+	}
+	return t
+}
+
+func noticeWhen(stamp string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return stamp
+	}
+	d := now.Sub(t)
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return t.Local().Format("2006-01-02")
+}
+
+func printNoticeTable(out io.Writer, notices []noticeWire, now time.Time) {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "WHEN\tKIND\tPROJECT\tTITLE\tFROM\tREAD\tID")
+	for _, n := range notices {
+		when := n.UpdatedAt
+		if when == "" {
+			when = n.CreatedAt
+		}
+		kind := n.Kind
+		if n.Severity != "" && n.Severity != "info" {
+			kind += "/" + n.Severity
+		}
+		from := n.From.Name
+		if from == "" {
+			from = n.From.Agent
+		}
+		if from == "" {
+			from = n.From.ProcessID
+		}
+		read := "unread"
+		if n.ReadAt != "" {
+			read = "read"
+		}
+		project := n.ProjectName
+		if project == "" {
+			project = n.ProjectKey
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", noticeWhen(when, now), kind, project, n.headline(), from, read, n.ID)
+	}
+	_ = w.Flush()
+}
+
+// parseNoticeTimeout reads 10m, 90s or a bare number of seconds; at most ten minutes.
+func parseNoticeTimeout(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		secs, err2 := strconv.ParseFloat(v, 64)
+		if err2 != nil {
+			return 0, fmt.Errorf("--timeout %q: a duration like 10m or 90s", v)
+		}
+		d = time.Duration(secs * float64(time.Second))
+	}
+	if d <= 0 || d > noticeMaxWait {
+		return 0, fmt.Errorf("--timeout must be more than 0 and at most %s", noticeMaxWait)
+	}
+	return d, nil
+}
+
+func init() {
+	declareTargets("notice", map[string]int{"wait": 1}, "--id", "--project")
+}
+
+func cmdNotice(args []string) {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		fmt.Fprintln(os.Stderr, noticeUsage)
+		if len(args) == 0 {
+			os.Exit(1)
+		}
+		return
+	}
+	host, rest := takeHostFlag(args[1:])
+	asJSON := hasFlag(rest, "--json")
+	rest = dropFlag(rest, "--json")
+	c, err := connectForOp(host)
+	if err != nil {
+		fatal(err.Error())
+	}
+	defer c.Close()
+	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv}
+	os.Exit(runNotice(c, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
+}
+
+// noticeEnv is what runNotice reads from outside the connection; the tests replace it.
+type noticeEnv struct {
+	stdin    func() (string, error)
+	readFile func(string) ([]byte, error)
+	getwd    func() (string, error)
+	now      func() time.Time
+	// getenv finds the Program Question endpoint; nil (tests of the daemon path) never uses it.
+	getenv func(string) string
+}
+
+func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, out, errOut io.Writer) int {
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
+		return 1
+	}
+	cwd, _ := env.getwd()
+	call := func(method string, params map[string]any) (json.RawMessage, int) {
+		raw, err := c.Call(method, params)
+		if err != nil {
+			return nil, fail("%s", noticeRefusalText(err))
+		}
+		return raw, 0
+	}
+
+	switch sub {
+	case "post":
+		var p noticePost
+		p.Project, args = takeStringFlag(args, "--project")
+		p.Kind, args = takeStringFlag(args, "--kind")
+		p.Severity, args = takeStringFlag(args, "--severity")
+		p.Category, args = takeStringFlag(args, "--category")
+		p.Scope, args = takeStringFlag(args, "--scope")
+		p.Demand, args = takeStringFlag(args, "--demand")
+		p.Key, args = takeStringFlag(args, "--key")
+		p.Title, args = takeStringFlag(args, "--title")
+		p.Summary, args = takeStringFlag(args, "--summary")
+		bodies, args := takeAllFlag(args, "--body")
+		files, args := takeAllFlag(args, "--file")
+		htmls, args := takeAllFlag(args, "--html")
+		actions, args := takeAllFlag(args, "--action")
+		options, args := takeAllFlag(args, "--option")
+		recommended, args := takeAllFlag(args, "--recommend")
+		multiple, freeText, ask := hasFlag(args, "--multiple"), hasFlag(args, "--free-text"), hasFlag(args, "--ask")
+		args = dropFlag(dropFlag(dropFlag(args, "--multiple"), "--free-text"), "--ask")
+		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || ask {
+			q := &noticeQuestion{Recommended: recommended, Multiple: multiple}
+			for _, s := range options {
+				o, err := parseNoticeOption(s)
+				if err != nil {
+					return fail("%v", err)
+				}
+				q.Options = append(q.Options, o)
+			}
+			if freeText || ask {
+				t := true
+				q.FreeText = &t
+			}
+			p.Question = q
+		}
+		if len(args) != 0 {
+			return fail("notice post: unexpected %q (bctl notice --help)", strings.Join(args, " "))
+		}
+		if len(bodies)+len(files)+len(htmls) > 1 {
+			return fail("notice post: give one of --body, --file or --html")
+		}
+		switch {
+		case len(bodies) == 1:
+			p.Body = bodies[0]
+		case len(files) == 1:
+			if files[0] == "-" {
+				s, err := env.stdin()
+				if err != nil {
+					return fail("reading stdin: %v", err)
+				}
+				p.Body = s
+			} else {
+				b, err := readBounded(env.readFile, files[0], noticeMaxBody)
+				if err != nil {
+					return fail("%v", err)
+				}
+				p.Body = string(b)
+			}
+		case len(htmls) == 1:
+			b, err := readBounded(env.readFile, htmls[0], noticeMaxHTML)
+			if err != nil {
+				return fail("%v", err)
+			}
+			p.HTML = string(b)
+		}
+		for _, s := range actions {
+			a, err := parseNoticeAction(s)
+			if err != nil {
+				return fail("%v", err)
+			}
+			p.Actions = append(p.Actions, a)
+		}
+		params, err := p.params(cwd)
+		if err != nil {
+			return fail("notice post: %v", err)
+		}
+		// A plain question goes through the open Program Question Protocol where the terminal offers it, so the
+		// same command asks in any terminal that implements it; project, severity, category, summary, actions and
+		// HTML are BeagleTerm's own and keep the daemon's notice.post.
+		if env.getenv != nil && p.questionOnly() {
+			if id, code, handled := askNoticeQuestion(p, env.getenv, out, errOut, asJSON); handled {
+				_ = id
+				return code
+			}
+		}
+		raw, code := call("notice.post", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var reply struct {
+			Notice struct {
+				ID string `json:"id"`
+			} `json:"notice"`
+			Hint string `json:"hint"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		fmt.Fprintln(out, reply.Notice.ID)
+		// The daemon's note on the post's shape (an action that asks with no options) goes to stderr, so a
+		// script reading the id from stdout is unaffected.
+		if reply.Hint != "" {
+			fmt.Fprintln(errOut, "hint: "+reply.Hint)
+		}
+		return 0
+
+	case "list", "ls":
+		project, rest := takeStringFlag(args, "--project")
+		limit, rest := takeStringFlag(rest, "--limit")
+		all, unread := hasFlag(rest, "--all"), hasFlag(rest, "--unread")
+		rest = dropFlag(dropFlag(rest, "--all"), "--unread")
+		if len(rest) != 0 {
+			return fail("notice list: unexpected %q", strings.Join(rest, " "))
+		}
+		if all && project != "" {
+			return fail("notice list: --all and --project name different things; give one")
+		}
+		params := map[string]any{"cwd": cwd}
+		if project != "" {
+			params["project"] = project
+		}
+		if all {
+			params["all"] = true
+		}
+		if unread {
+			params["unread"] = true
+		}
+		if limit != "" {
+			n, err := strconv.Atoi(limit)
+			if err != nil || n < 1 || n > noticeMaxListed {
+				return fail("--limit must be 1-%d", noticeMaxListed)
+			}
+			params["limit"] = n
+		}
+		raw, code := call("notice.list", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var reply struct {
+			Notices []noticeWire `json:"notices"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return fail("unreadable reply: %v", err)
+		}
+		if len(reply.Notices) == 0 {
+			fmt.Fprintln(errOut, "no notices")
+			return 0
+		}
+		printNoticeTable(out, reply.Notices, env.now())
+		return 0
+
+	case "withdraw":
+		id, rest := takeStringFlag(args, "--id")
+		key, rest := takeStringFlag(rest, "--key")
+		project, rest := takeStringFlag(rest, "--project")
+		scope, rest := takeStringFlag(rest, "--scope")
+		if len(rest) != 0 || (id == "") == (key == "") {
+			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]")
+		}
+		params := map[string]any{"cwd": cwd}
+		for k, v := range map[string]string{"id": id, "key": key, "project": project, "scope": scope} {
+			if v != "" {
+				params[k] = v
+			}
+		}
+		raw, code := call("notice.withdraw", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		var reply struct {
+			Withdrawn int `json:"withdrawn"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		fmt.Fprintf(out, "withdrew %d\n", reply.Withdrawn)
+		return 0
+
+	case "wait":
+		timeout, rest := takeStringFlag(args, "--timeout")
+		if len(rest) != 1 {
+			return fail("usage: bctl notice wait <id> [--timeout 10m]")
+		}
+		d := noticeMaxWait
+		if timeout != "" {
+			var err error
+			if d, err = parseNoticeTimeout(timeout); err != nil {
+				return fail("%v", err)
+			}
+		}
+		if env.getenv != nil && isRoundID(rest[0]) {
+			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON)
+		}
+		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
+		if code != 0 {
+			return code
+		}
+		var reply struct {
+			ActionID string `json:"actionId"`
+			TimedOut bool   `json:"timedOut"`
+			Answer   *struct {
+				Choices []string `json:"choices"`
+				Text    *string  `json:"text"`
+			} `json:"answer"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		switch {
+		case asJSON:
+			fmt.Fprintln(out, string(raw))
+		case reply.TimedOut:
+		case reply.Answer != nil:
+			// The chosen option ids on the first line (empty when none), the user's own words after it.
+			fmt.Fprintln(out, strings.Join(reply.Answer.Choices, ","))
+			if reply.Answer.Text != nil && *reply.Answer.Text != "" {
+				fmt.Fprintln(out, *reply.Answer.Text)
+			}
+		default:
+			fmt.Fprintln(out, reply.ActionID)
+		}
+		if reply.TimedOut || reply.ActionID == "" {
+			if !asJSON {
+				fmt.Fprintln(errOut, "bctl: no answer before the timeout")
+			}
+			return exitTimedOut
+		}
+		return 0
+	}
+	return fail("unknown notice command %q (bctl notice --help)", sub)
+}
+
+// readBounded reads a file, refusing one over limit bytes before it is sent anywhere.
+func readBounded(read func(string) ([]byte, error), path string, limit int) ([]byte, error) {
+	if path == "" {
+		return nil, errors.New("no file named")
+	}
+	if st, err := os.Stat(path); err == nil && st.Size() > int64(limit) {
+		return nil, fmt.Errorf("%s is %d bytes; at most %d", path, st.Size(), limit)
+	}
+	b, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > limit {
+		return nil, fmt.Errorf("%s is %d bytes; at most %d", path, len(b), limit)
+	}
+	return b, nil
+}

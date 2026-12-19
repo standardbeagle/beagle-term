@@ -78,8 +78,8 @@ public sealed class BeagleHostUserInterface : PSHostUserInterface, IHostUISuppor
     /// <summary>The error a prompt fails with when nobody can answer it.</summary>
     public const string NoAnswererMessage =
         "This command asked for input, but it was not run from a BeagleTerm console block that can show a prompt " +
-        "(automated callers — MCP powershell_exec, beaglectl, operations — cannot answer one). " +
-        "Pass the value another way: a parameter, an environment variable, or `beaglectl secret run`.";
+        "(automated callers — MCP powershell_exec, bctl, operations — cannot answer one). " +
+        "Pass the value another way: a parameter, an environment variable, or `bctl secret run`.";
 
     /// <summary>
     /// Installs <paramref name="handler"/> as the answerer for one command's turn; disposing ends it. A null handler

@@ -55,7 +55,7 @@ internal sealed record DesktopStopVerdict(
 /// ending another's terminal by id alone; here nothing is addressed by a bare id — the daemon's
 /// own record of the desktop names the work, and the windows showing that desktop are told it is
 /// gone (<c>desktop.changed</c>). Requiring the caller to hold every terminal would make
-/// <c>beaglectl desktop shutdown</c> fail whenever the window is open.
+/// <c>bctl desktop shutdown</c> fail whenever the window is open.
 /// </para>
 /// </summary>
 internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,

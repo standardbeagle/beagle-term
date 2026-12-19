@@ -11,7 +11,7 @@ public static class Program
         // Velopack's install / update / uninstall hooks. Runs first and exits the process for those
         // invocations; for a normal launch (or a dev build) it returns at once.
         // Before an uninstall, the web host's start-at-log-in entries go too: they name an exe that is
-        // about to be deleted (beaglectl web start --at-login; WebAutostart). Then every instance's session
+        // about to be deleted (bctl web start --at-login; WebAutostart). Then every instance's session
         // server is stopped and the server images removed, keeping user data (UninstallCleanup).
         Velopack.VelopackApp.Build()
             .OnBeforeUninstallFastCallback(_ =>

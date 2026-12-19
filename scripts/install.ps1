@@ -8,7 +8,7 @@
 #   2. downloads BeagleTerm-[beta-]win-Setup.exe and the release's SHA256SUMS, and refuses a mismatch;
 #   3. runs the per-user Velopack installer silently (%LOCALAPPDATA%\BeagleTerm, no elevation). Over an
 #      existing install it upgrades; from then on the app updates itself from the signed feed;
-#   4. puts %LOCALAPPDATA%\BeagleTerm\current on your user PATH, so `beaglectl` (and `BeagleTerm`) work in any
+#   4. puts %LOCALAPPDATA%\BeagleTerm\current on your user PATH, so `bctl` (and `BeagleTerm`) work in any
 #      terminal and follow the app's own updates;
 #   5. starts BeagleTerm.
 #
@@ -117,7 +117,7 @@ function Install-BeagleTerm {
         if ($entries -notcontains $current) {
             # SetEnvironmentVariable broadcasts the change: terminals opened from now on see it.
             [Environment]::SetEnvironmentVariable('Path', (($entries + $current) -join ';'), 'User')
-            Write-Host "Added $current to your user PATH (beaglectl, BeagleTerm); open a new terminal to use it."
+            Write-Host "Added $current to your user PATH (bctl, BeagleTerm); open a new terminal to use it."
         }
         if (($env:Path -split ';') -notcontains $current) { $env:Path = "$env:Path;$current" }
     }

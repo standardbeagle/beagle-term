@@ -61,7 +61,7 @@ if (-not ('BeagleTermGuiClose.Native' -as [type])) {
 }
 
 # The GUI processes running out of $AppDir (by path, so a dev build elsewhere is never touched).
-# `BeagleTerm.exe --serve` is not a window: it runs the web host add-on hidden (a log-in entry, `beaglectl web
+# `BeagleTerm.exe --serve` is not a window: it runs the web host add-on hidden (a log-in entry, `bctl web
 # start --at-login`), exits with it, and install-windows.ps1 stops and restarts it as part of the add-on.
 function Get-BeagleTermGui([string]$AppDir) {
     $serve = @(Get-CimInstance Win32_Process -Filter "Name='BeagleTerm.exe'" -ErrorAction SilentlyContinue |

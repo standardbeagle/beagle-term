@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Capabilities.Http;
 
 /// <summary>
 /// <c>http.*</c>: the HTTP client panel's host side. Sends from this host, keeps this host's history,
-/// collections and environments, and owns the curl/wget import and the curl format — beaglectl, the
+/// collections and environments, and owns the curl/wget import and the curl format — bctl, the
 /// GUI and the frontend pass argv or a definition and render; they decide nothing. A curl or wget the
 /// user TYPES never comes here: it runs the real program (<c>TypedCurlRunsTheRealProgramTests</c>).
 ///
@@ -133,7 +133,7 @@ internal sealed class HttpClientRpcHandler : CapabilityHandler, IDisposable
 
     /// <summary>
     /// <c>http.request {args?: string[], request?: {...}, send?, open?, environment?, desktop?, callerToken?}</c>
-    /// — <c>beaglectl http</c> and the MCP <c>http_request</c> tool. <c>args</c> is argv exactly as the
+    /// — <c>bctl http</c> and the MCP <c>http_request</c> tool. <c>args</c> is argv exactly as the
     /// caller's shell split it (<see cref="HttpCommandLine.ParseArgs"/>: <c>curl …</c>, <c>wget …</c>, or
     /// curl's arguments alone); <c>request</c> is a definition instead. With <c>send</c> it is sent from
     /// this host and the reply carries <c>response</c> and curl's <c>exitCode</c>. With <c>open</c>

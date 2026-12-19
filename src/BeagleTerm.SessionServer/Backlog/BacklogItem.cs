@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>
-/// Where an item came from: <c>beaglectl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).
+/// Where an item came from: <c>bctl</c>, <c>mcp</c>, <c>window</c>, or a source adapter's kind (<c>worktrack</c>, …).
 /// <paramref name="SourceId"/> is the configured source (<see cref="BacklogSourceConfig"/>) that imported it; only such an
 /// item is claimed in that source before it starts (DESIGN.md §8). A client's <c>source</c> never carries one.
 /// </summary>

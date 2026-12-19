@@ -1,6 +1,6 @@
 /**
  * A statechart question's picture: states in layers, top to bottom, arrows between them. Pure and
- * small on purpose (beaglectl caps a chart at 16 states and 20 arrows), so no graph-layout library:
+ * small on purpose (bctl caps a chart at 16 states and 20 arrows), so no graph-layout library:
  *
  *  - layers by breadth-first search from the initial states (else the states nothing points to, else
  *    the first), restarting from any state not reached;

@@ -1,18 +1,18 @@
 /**
  * Process messaging, end to end (docs/features/process-messaging.md): the processes of one daemon
  * list each other and leave each other messages — through the fake tmux (`list-panes -a` with the
- * beagle_* variables) and through `beaglectl msg`.
+ * beagle_* variables) and through `bctl msg`.
  *
  * The unit layers pin each seam — the mailboxes and the RPCs (MessageRpcTests, ProcessMailboxesTests),
- * the CLI, the tmux commands and the MCP tools against fake daemons (tools/beaglectl/msg*_test.go,
+ * the CLI, the tmux commands and the MCP tools against fake daemons (tools/bctl/msg*_test.go,
  * tmux_msg_test.go). Only this proves that a real terminal's identity (BEAGLE_PROCESS_ID / TMUX_PANE)
  * reaches the daemon as the sender, that a mailbox survives between two real processes, and that a
  * typed message lands on the target's screen.
  *
  * Shape follows fake-tmux.spec.ts: a `/tile pwsh` leader on desktop 1 splits a teammate beside it;
  * a second desktop exists throughout and must gain nothing (`.claude/rules/test-multi-desktop.md`).
- * `beaglectl` is the shim binary under its own name: the daemon ships beaglectl as tmux-shim/tmux,
- * and a copy named anything else is the full CLI, so the test needs no installed beaglectl (an
+ * `bctl` is the shim binary under its own name: the daemon ships bctl as tmux-shim/tmux,
+ * and a copy named anything else is the full CLI, so the test needs no installed bctl (an
  * installed one would be another build talking to another instance).
  */
 
@@ -113,10 +113,10 @@ test.describe('process messaging', () => {
       await expect(tabs(page).nth(leaderTab)).toHaveClass(/active/, { timeout: 10_000 });
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-      // ---- the leader, and beaglectl beside it ------------------------------------------------
+      // ---- the leader, and bctl beside it ------------------------------------------------
       const initial = await processTabs(page).count();
       const leaderScript = Buffer.from(
-        `Write-Output 'leader-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+        `Write-Output 'leader-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
         + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${leaderScript}`);
@@ -147,14 +147,14 @@ test.describe('process messaging', () => {
           .toMatch(new RegExp(`^row:${pane}/pty/[a-z-]+\\s*$`, 'm'));
       }
 
-      // ---- mailbox: the leader sends, the teammate reads it with beaglectl msg recv ------------
+      // ---- mailbox: the leader sends, the teammate reads it with bctl msg recv ------------
       // The text is built at run time so the typed command line itself never shows the marker.
       await typeIn(page, leader, `& $bc msg send $p ('mail-' + '${token}'); "sent=$LASTEXITCODE"`);
       await expect.poll(() => allText(page), { timeout: 30_000, message: 'msg send failed' }).toMatch(/sent=0/);
 
       const mateTerm = terminals(page).nth(await indexShowing(page, 'PS ', `leader-${token}`));
       await typeIn(page, mateTerm,
-        `& (Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe') msg recv --wait 30; "recv=$LASTEXITCODE"`);
+        `& (Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe') msg recv --wait 30; "recv=$LASTEXITCODE"`);
       await expect.poll(async () => (await readTerminals(page)).some((t) => !t.includes(`leader-${token}`)
         && t.includes(`mail-${token}`) && t.includes(`from ${me}`) && /recv=0/.test(t)), {
         timeout: 45_000, message: 'the teammate did not receive the mailbox message from the leader',
@@ -177,7 +177,7 @@ test.describe('process messaging', () => {
       await expect(processTabs(page)).toHaveCount(otherProcesses, { timeout: 10_000 });
       await tabs(page).nth(leaderTab).click();
 
-      // Tidy: the teammate goes, and the beaglectl copy with it.
+      // Tidy: the teammate goes, and the bctl copy with it.
       const lead = terminals(page).nth(await indexShowing(page, `leader-${token}`));
       await typeIn(page, lead, `tmux kill-pane -t $p; Remove-Item $bc -ErrorAction SilentlyContinue`);
     } catch (error) {

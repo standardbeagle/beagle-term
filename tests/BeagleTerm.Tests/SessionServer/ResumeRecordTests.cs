@@ -21,7 +21,7 @@ public class ResumeRecordTests
 {
     private const string Uuid = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 
-    // ── The claude rule, shared with beaglectl's SessionStart hook ──────────────────────
+    // ── The claude rule, shared with bctl's SessionStart hook ──────────────────────
 
     private static JsonElement Vectors()
     {

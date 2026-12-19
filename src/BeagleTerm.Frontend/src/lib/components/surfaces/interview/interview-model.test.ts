@@ -17,7 +17,7 @@ describe('the kind tables', () => {
     expect(Object.keys(KIND_COMPONENTS).sort()).toEqual(Object.keys(KIND_LOGIC).sort());
   });
 
-  it('the kinds are the ones beaglectl validates', () => {
+  it('the kinds are the ones bctl validates', () => {
     expect(Object.keys(KIND_LOGIC).sort()).toEqual(['buckets', 'chart', 'choice', 'confirm', 'multi', 'pickorder', 'rank', 'scale', 'sketch', 'statechart', 'text', 'tree']);
   });
 });

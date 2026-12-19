@@ -343,7 +343,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// listing no longer has is gone. Without this the directory (<see cref="DirectoryFor"/>) kept
     /// every desktop it had ever seen on a host until the window closed — one shut down by another
     /// window or a CLI while this bridge was not subscribed (a reconnect, a daemon restart, an
-    /// announcement it missed) was published to every daemon forever, and <c>beaglectl desktop
+    /// announcement it missed) was published to every daemon forever, and <c>bctl desktop
     /// list</c> showed it beside the real one of the same name.
     /// </summary>
     private void ForgetUnlisted(string? host, IReadOnlyCollection<DesktopSnapshot> listed)

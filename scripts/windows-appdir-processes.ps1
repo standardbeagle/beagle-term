@@ -2,7 +2,7 @@
 # install-windows.ps1; written to run under Windows PowerShell 5.1 as well as pwsh.
 #
 # EVERY process whose image is under the directory counts, not a list of names. The list used to be the GUI and
-# the daemon, and the web host add-on (beagle-web, `beaglectl web start`) — which also runs from the directory —
+# the daemon, and the web host add-on (beagle-web, `bctl web start`) — which also runs from the directory —
 # held it open: the swap failed with "something still holds it open" and rolled back, until it was killed by
 # hand. Matching on the image path finds the next add-on too; matching on the command line as well finds what
 # runs as `dotnet <dll>` from the directory (the daemon), whose image is dotnet.exe.
@@ -104,7 +104,7 @@ function Get-WebAddonLaunches($Processes) {
     })
 }
 
-# The named event a web host stops on (WebHostExitEvent in src/BeagleTerm/App/RemoteAccess, and beaglectl's
+# The named event a web host stops on (WebHostExitEvent in src/BeagleTerm/App/RemoteAccess, and bctl's
 # webExitEventName): change the three together. `Session\<id>\` reaches another session's `Local\`.
 function Get-WebExitEventName([int]$ProcessId, [int]$TargetSession, [int]$FromSession) {
     if ($TargetSession -eq $FromSession) { "Local\beagle-web.$ProcessId.Exit" }

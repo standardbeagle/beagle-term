@@ -7,7 +7,7 @@ namespace BeagleTerm.Web;
 /// One web host per instance: an exclusive handle on the instance's <c>web.lock</c>
 /// (<see cref="BeagleTermPaths.WebLockPathFor"/>), held for the life of the process. The OS drops it when the
 /// process dies, however it dies, so a crash leaves nothing to clean up. Beside it the holder publishes
-/// <c>web.json</c> (pid, port, url — never a secret) for <c>beaglectl web</c>, and removes it on dispose.
+/// <c>web.json</c> (pid, port, url — never a secret) for <c>bctl web</c>, and removes it on dispose.
 /// </summary>
 internal sealed class WebHostLock : IDisposable
 {

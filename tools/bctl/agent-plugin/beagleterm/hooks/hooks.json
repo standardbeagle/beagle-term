@@ -1,0 +1,110 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook session-start", "timeout": 10 },
+          { "type": "command", "command": "bctl msg hook session-start", "timeout": 10 },
+          { "type": "command", "command": "bctl resume claude-hook", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook session-end", "timeout": 5 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook user-prompt-submit", "timeout": 10 },
+          { "type": "command", "command": "bctl msg hook user-prompt-submit", "timeout": 10 },
+          { "type": "command", "command": "bctl turn hook user-prompt-submit", "timeout": 10 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook pre-tool-use", "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook permission-request", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook post-tool-use", "timeout": 10 },
+          { "type": "command", "command": "bctl msg hook post-tool-use", "timeout": 10 },
+          { "type": "command", "command": "bctl turn hook post-tool-use", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook post-tool-use-failure", "timeout": 10 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook notification", "timeout": 10 }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook subagent-start", "timeout": 10 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook stop", "timeout": 10 },
+          { "type": "command", "command": "bctl msg hook stop", "timeout": 10 },
+          { "type": "command", "command": "bctl turn hook stop", "timeout": 10 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook stop-failure", "timeout": 10 }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl activity hook interrupt", "timeout": 10 }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },
+          { "type": "command", "command": "bctl activity hook subagent-stop", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

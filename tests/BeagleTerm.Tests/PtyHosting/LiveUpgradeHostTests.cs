@@ -256,7 +256,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             var question = await ActivityOfAsync(next, askerId);
             Assert.Contains("Ship it?", question.GetProperty("evidence").GetString());
 
-            // The asker's long-poll follows the daemon (as beaglectl does): its question is here, still asked.
+            // The asker's long-poll follows the daemon (as bctl does): its question is here, still asked.
             var repoll = next.Send("surface.waitEvent", new { @as = askerId, callerToken = ProcessTokens.TokenOf(askerId), surfaceId = "plan", waitMs = 120_000 });
             await Task.Delay(200);
             Assert.Null(next.TryFindReply(repoll));

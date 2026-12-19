@@ -483,7 +483,7 @@ describe('window', () => {
   });
 });
 
-describe('panel http (beaglectl http)', () => {
+describe('panel http (bctl http)', () => {
   const request = { method: 'POST', url: 'https://x.test/a', headers: [{ name: 'A', value: 'b', enabled: true }] };
 
   it('opens the definition the daemon parsed beside the caller, on the caller host', async () => {

@@ -43,7 +43,7 @@ describe('http-client store', () => {
     const first = await client.call<Record<string, unknown>>(HTTP_RESTORE_METHOD, { request: args.request });
     expect(first.ok && (first.value.request as { method: string }).method).toBe('POST');
     expect(first.ok && (first.value.response as { body: string }).body).toBe('ok');
-    // The seed (beaglectl http --send) is taken once: a later restore (a reload) shows no response.
+    // The seed (bctl http --send) is taken once: a later restore (a reload) shows no response.
     const again = await client.call<Record<string, unknown>>(HTTP_RESTORE_METHOD, { request: args.request });
     expect(again.ok && again.value.response).toBeNull();
     expect(tryRequest).not.toHaveBeenCalled();

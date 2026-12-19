@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -782,7 +783,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     internal static string TypedLine(ProcessMailboxes.Message m, string sanitized)
     {
         if (m.From.AsUser) return sanitized;
-        var who = m.From.PaneId ?? m.From.ProcessId ?? "beaglectl";
+        var who = m.From.PaneId ?? m.From.ProcessId ?? CliTool.Name;
         var name = m.From.Name is { Length: > 0 } n && n != who ? " " + SanitizeTyped(n) : "";
         var re = m.ReplyTo is { Length: > 0 } r ? " re " + r : "";
         return $"[from {who}{name} | {m.Id}{re}] {sanitized}";

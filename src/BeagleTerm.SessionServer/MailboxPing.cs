@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -165,7 +166,7 @@ internal sealed class MailboxPing
 
     /// <summary>
     /// <c>[beagleterm] 2 unread messages from %9 claude, %4 lead (m1, m3): read them with message_read
-    /// (or beaglectl msg recv)</c>. One line, no control characters, addresses and ids only.
+    /// (or bctl msg recv)</c>. One line, no control characters, addresses and ids only.
     /// </summary>
     internal static string PingLine(IReadOnlyList<ProcessMailboxes.Message> unread)
     {
@@ -175,7 +176,7 @@ internal sealed class MailboxPing
         var ids = string.Join(", ", unread.Take(MaxIdsNamed).Select(m => m.Id))
                   + (unread.Count > MaxIdsNamed ? ", …" : "");
         var (noun, it) = unread.Count == 1 ? ("message", "it") : ("messages", "them");
-        var line = $"[beagleterm] {unread.Count} unread {noun} from {who} ({ids}): read {it} with message_read (or beaglectl msg recv)";
+        var line = $"[beagleterm] {unread.Count} unread {noun} from {who} ({ids}): read {it} with message_read (or bctl msg recv)";
         line = MessageRpcHandler.SanitizeTyped(line);
         return line.Length > MessageRpcHandler.MaxTypedChars ? line[..MessageRpcHandler.MaxTypedChars] : line;
     }
@@ -194,7 +195,7 @@ internal sealed class MailboxPing
 
     private static string SenderLabel(ProcessMailboxes.Sender from)
     {
-        var address = from.PaneId ?? from.ProcessId ?? (from.Address.StartsWith("client:", StringComparison.Ordinal) ? "beaglectl" : from.Address);
+        var address = from.PaneId ?? from.ProcessId ?? (from.Address.StartsWith("client:", StringComparison.Ordinal) ? CliTool.Name : from.Address);
         var name = from.Name is { Length: > 0 } n && n != address ? " " + Short(n) : "";
         return address + name;
     }

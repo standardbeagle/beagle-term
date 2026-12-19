@@ -1,5 +1,5 @@
 /**
- * Opens an `httpRequest` widget panel — what `beaglectl http` / the MCP `http_request` tool asks the
+ * Opens an `httpRequest` widget panel — what `bctl http` / the MCP `http_request` tool asks the
  * window for (`window.call panel http`, sent by the daemon after IT parsed the request). The panel is
  * bound to the session it was asked beside and owned by that terminal's desktop process (the durable
  * half of a binding). Its identity is a fresh `http:<uuid>`, so two requests are two panels. A

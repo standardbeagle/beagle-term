@@ -18,7 +18,7 @@ public sealed class AcpMcpOfferTests : IDisposable
     public AcpMcpOfferTests()
     {
         Directory.CreateDirectory(_tools);
-        File.WriteAllText(Path.Combine(_tools, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        File.WriteAllText(Path.Combine(_tools, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
     }
 
     public void Dispose()
@@ -68,7 +68,7 @@ public sealed class AcpMcpOfferTests : IDisposable
     }
 
     [Fact]
-    public void BeagleTermServer_IsOff_WithTheSettingsSwitch_OrWithoutBeaglectl()
+    public void BeagleTermServer_IsOff_WithTheSettingsSwitch_OrWithoutBctl()
     {
         var minted = 0;
         Assert.Empty(Build(Json("""{"beagleterm": false}"""), token: () => { minted++; return "t"; }).Servers);

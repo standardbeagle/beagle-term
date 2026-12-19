@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// Tags (docs/design/process-model §4.2): labels on a live process, such as <c>team:refactor</c> or
 /// <c>role:tester</c>, that the <c>tag:</c> selector picks events by. They are set with
-/// <c>process.tag</c> (<c>beaglectl tag</c>) or <c>tags</c> on <c>process.spawn</c>
+/// <c>process.tag</c> (<c>bctl tag</c>) or <c>tags</c> on <c>process.spawn</c>
 /// (<c>op start --tag</c>), and they go when the process does.
 ///
 /// <para>

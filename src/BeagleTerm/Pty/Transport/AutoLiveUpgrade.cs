@@ -184,7 +184,7 @@ internal static class AutoLiveUpgrade
                 return;
             }
             case ShutdownNegotiation.IdleWaitOutcome.Keep:
-                // Someone took the plan back (beaglectl shutdown cancel, the window's Cancel): the server stays, offered.
+                // Someone took the plan back (bctl shutdown cancel, the window's Cancel): the server stays, offered.
                 s.Status(LiveUpgradePhase.Failed, null);
                 s.Later();
                 return;

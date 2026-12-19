@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// Every process this daemon spawns finds an unguessable token in <see cref="EnvVar"/>, beside
-/// <c>BEAGLE_PROCESS_ID</c>. <c>beaglectl</c> sends it as <see cref="Param"/> on the requests where
+/// <c>BEAGLE_PROCESS_ID</c>. <c>bctl</c> sends it as <see cref="Param"/> on the requests where
 /// identity matters, and the daemon maps it back to the process. The process id itself is not a
 /// credential — it is printed by <c>msg list</c>, <c>term list</c> and every directory — so an
 /// <c>as</c>/<c>from</c>/<c>caller</c> the client names is only ever checked AGAINST the token,

@@ -21,7 +21,7 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 /// <para>
 /// Opt-in per execution (<c>sm.exec { objectBatches: true }</c>): a client that does not ask — an older GUI,
-/// <c>beaglectl</c>, a test — gets <c>sm.object</c> per row as it always has.
+/// <c>bctl</c>, a test — gets <c>sm.object</c> per row as it always has.
 /// </para>
 /// </summary>
 internal sealed class ObjectRowBatch : IDisposable

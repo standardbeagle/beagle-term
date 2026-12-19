@@ -5,7 +5,7 @@ using Xunit;
 namespace BeagleTerm.Tests.HttpRequests;
 
 /// <summary>
-/// The one importer: curl/wget arguments (a pasted line, or argv beaglectl forwards verbatim) as an
+/// The one importer: curl/wget arguments (a pasted line, or argv bctl forwards verbatim) as an
 /// HTTP client request, or the reason they cannot be one. It never intercepts a typed command — see
 /// <c>TypedCurlRunsTheRealProgramTests</c> — so a refusal here is an error shown to whoever asked to
 /// import, never a fallback.

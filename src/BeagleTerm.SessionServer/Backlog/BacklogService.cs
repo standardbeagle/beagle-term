@@ -28,7 +28,7 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 }
 
 /// <summary>
-/// The backlog and its admission loop (docs/design/backlog/DESIGN.md). The daemon owns it; the window, beaglectl and
+/// The backlog and its admission loop (docs/design/backlog/DESIGN.md). The daemon owns it; the window, bctl and
 /// the MCP tools pass facts and draw the answer.
 ///
 /// <list type="bullet">

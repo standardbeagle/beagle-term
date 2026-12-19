@@ -59,7 +59,7 @@ internal sealed record ReapedEntry(int Pid, string Command, string Signal, strin
 /// the process's start time, so a reused pid is never signalled. Each is logged with pid, command, terminal and agent
 /// session, and the window's host notices say what was done (<see cref="Posts.HostNotices"/>).</item>
 /// <item>Uncertain leftovers are only reported: a notice with Clean up / Keep, <c>leftover.list</c>, and the person's own
-/// <c>beaglectl procs leftover --reap --pid</c>.</item>
+/// <c>bctl procs leftover --reap --pid</c>.</item>
 /// <item>Leftovers are grouped by subtree (<see cref="LeftoverVerdict.Root"/>): one line per root ("… and 3 helpers"),
 /// and a subtree is auto-ended only when every member is a follower. The notice is ONE per host (its key), re-raised only
 /// when a root it has never asked about appears — a helper that comes and goes under a root already asked about changes

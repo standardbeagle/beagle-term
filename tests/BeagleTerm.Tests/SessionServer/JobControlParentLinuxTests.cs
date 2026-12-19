@@ -137,7 +137,7 @@ public class JobControlParentLinuxTests : IAsyncLifetime
             "Job control is Linux-only (and needs /bin/bash); run the Linux tier.");
 
         // The same stop the first test honours. Under the parent it stops the job and the parent stops
-        // itself until process.resume — for an operation (`beaglectl op start`, jobControl: false)
+        // itself until process.resume — for an operation (`bctl op start`, jobControl: false)
         // nobody sends one, and the whole tree sits in state T. Launched directly, the program's group
         // is orphaned and the kernel discards the stop, so it runs on to its own exit.
         var id = await SpawnAsync("printf 'one\\n'; kill -TSTP $$; printf 'two\\n'; exit 4", jobControl: false);

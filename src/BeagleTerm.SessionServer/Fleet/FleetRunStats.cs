@@ -53,7 +53,7 @@ internal sealed record FleetRunStatsWire(
     List<FleetRunCollectionWire> Collection, int StoredHours, int RetentionDays);
 
 /// <summary>
-/// The efficiency view (<c>fleet.stats</c>; <c>beaglectl fleet stats</c>; the Fleet panel's chart): the run
+/// The efficiency view (<c>fleet.stats</c>; <c>bctl fleet stats</c>; the Fleet panel's chart): the run
 /// history summed per host per day, the fleet's total, and the trend. A pure function of the stored hours —
 /// the panel and the CLI only render what it returns.
 /// </summary>

@@ -14,7 +14,7 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="ManagedProcess.StatusClock"/>). The process table is empty: the CPU of processes under the terminal
 /// cannot be read here, so quiet rests on the hooks alone — which is what the model is about.
 ///
-/// Bindings (what <c>beaglectl activity hook</c> sends, with the terminal's own token):
+/// Bindings (what <c>bctl activity hook</c> sends, with the terminal's own token):
 ///   prompt / stop                 process.reportActivity {state, lifecycle: hook:UserPromptSubmit | hook:Stop, event}
 ///   toolStarts / toolEnds         {state: working, lifecycle: hook:PreToolUse | hook:PostToolUse, event, toolUseId: toolu_1}
 ///   subStarts / subEnds           {event: SubagentStart | SubagentStop, agentId: a-1, agentType: Explore}

@@ -23,7 +23,7 @@ FILES=(
     README.md
     docs/getting-started/installation.md
     site/src/content/docs/guide/install.md
-    scripts/install-beaglectl.sh
+    scripts/install-bctl.sh
     scripts/install.sh
     scripts/install.ps1
 )

@@ -262,7 +262,7 @@ test.describe('the dock with several terminals on it', () => {
 
   test('another client\'s dock and undock, a program that exits on the dock, and Delete', async () => {
     const [a, b, c] = await tiles(3);
-    /** What `beaglectl desktop dock|undock` becomes when this window's backend performs it. */
+    /** What `bctl desktop dock|undock` becomes when this window's backend performs it. */
     const remotely = (id: string, placement: 'drawer' | 'pane') => page.evaluate(({ processId, to }) => {
       (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket.send(JSON.stringify({
         type: 'desktop:setPlacement', payload: { processId, placement: to, originRequestId: crypto.randomUUID() }

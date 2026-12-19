@@ -1,5 +1,5 @@
 /**
- * Whether the Send feedback form is open, and the text it opens with (`beaglectl feedback <text>`).
+ * Whether the Send feedback form is open, and the text it opens with (`bctl feedback <text>`).
  * One flag in one place, like `reportDialog`, so Settings, the slash command and the CLI open the
  * same form.
  */

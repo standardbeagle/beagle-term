@@ -18,7 +18,7 @@
  *
  * Two kinds of asking, and the difference is the whole point:
  *  - {@link CenterFocus.request} — the USER did something that means "take me there" (a click, a
- *    shortcut, `beaglectl desktop focus`). It may move focus from wherever it is now.
+ *    shortcut, `bctl desktop focus`). It may move focus from wherever it is now.
  *  - {@link CenterFocus.offer} — something happened on its own (a command finished, a session came
  *    up, a pane closed, an interactive program exited). It lands only when focus is nowhere, or
  *    still inside the thing that ended. It never takes the keyboard from where the user is.
@@ -515,7 +515,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
 
     /**
      * A layer was opened on `desktopId`. By the user (`byUser`): its component takes the keyboard
-     * when it mounts ({@link claimOpen}). Otherwise (a restore, an agent's `beaglectl editor open`)
+     * when it mounts ({@link claimOpen}). Otherwise (a restore, an agent's `bctl editor open`)
      * it does not — and any user open still pending for that layer is forgotten.
      */
     noteOpen(desktopId: string | null | undefined, layer: OpenLayer, byUser = true): void {

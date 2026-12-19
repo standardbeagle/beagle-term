@@ -23,7 +23,7 @@ import { closeAllSessions, textarea, isWindows, desktopSidebar, runCommand, addD
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 /** A read leaves every other client's count within this (the broadcast is immediate; the slack is rendering). */
 const CLEARS_WITHIN = 3_000;
@@ -69,7 +69,7 @@ test.describe('project messages read once', () => {
   test('a project notice read in one window or on the phone is read in every project view', async ({ page, browser, baseURL }, testInfo) => {
     const token = randomUUID().slice(0, 8);
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-project-read-${token}-`));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     // A project of its own: a git checkout the session server records once a terminal runs in it.
     const repo = mkdtempSync(join(e2eTmpdir(), `bt-proj-${token}-`));

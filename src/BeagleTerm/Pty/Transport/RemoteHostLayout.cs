@@ -282,7 +282,7 @@ internal sealed class RemoteHostLayout
                 $"; {fits} || {{ _BD=\"$_RT/{compact[1..]}\"; SOCK=\"$_BD/{shortName}.sock\"; }}");
 
         // $_X is XDG_RUNTIME_DIR only when that directory EXISTS — SocketPathBuilder.CurrentInputs'
-        // rule, and beaglectl's. A bare "is it set" test disagreed with the daemon wherever the
+        // rule, and bctl's. A bare "is it set" test disagreed with the daemon wherever the
         // variable names a directory that is not there yet: WSL exports
         // XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir before WSLg has mounted it, so on a freshly booted
         // distro the daemon bound /tmp/beagle-term-<user>-<instance> while the start script watched

@@ -3,7 +3,7 @@
  * its component here and its `KindLogic` in `interview-model.ts` (how a draft starts, when it is
  * answered, what the recommendation sets, what goes on the wire). `interview-model.test.ts` fails
  * when the two tables disagree, and a question of a kind in neither falls back to the page
- * (`renderableNatively`), so beaglectl may add a kind before the window learns it.
+ * (`renderableNatively`), so bctl may add a kind before the window learns it.
  *
  * Every component takes the same three props and edits `draft` in place; the question card around it
  * owns the shared chrome (title, why, note, "You decide", "Use the recommendation", time spent).

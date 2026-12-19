@@ -11,7 +11,7 @@ namespace BeagleTerm.Statewalk;
 /// models/lease.kdl against the lease table's owner: a FleetRpcHandler over a FleetLeaseTable with one
 /// resource, runner-a (kind e2e, capacity 1), its resource and lease files in a temp directory, on a test
 /// clock. Every terminal is a process id with a token minted for it (ProcessTokens, as the daemon mints one
-/// per terminal), so each request proves its caller exactly as <c>beaglectl fleet</c> run in that terminal
+/// per terminal), so each request proves its caller exactly as <c>bctl fleet</c> run in that terminal
 /// does.
 ///
 /// Bindings (docs/features/fleet-leases.md, "Wire"):

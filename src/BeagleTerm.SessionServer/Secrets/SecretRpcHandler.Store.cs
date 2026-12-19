@@ -5,7 +5,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Secrets;
 
 /// <summary>
-/// <c>secret.store</c> — a program on this host (<c>beaglectl secret set</c> / <c>import</c>) adds
+/// <c>secret.store</c> — a program on this host (<c>bctl secret set</c> / <c>import</c>) adds
 /// secrets to the user's vault, with the value read on the host and never put on a command line.
 /// </summary>
 /// <remarks>
@@ -281,7 +281,7 @@ internal sealed partial class SecretRpcHandler
                 problem = $"{name}: envName must be a valid environment variable name";
                 return null;
             }
-            // `aliases`, plus an older beaglectl's single `envName` (`--env VAR`).
+            // `aliases`, plus an older bctl's single `envName` (`--env VAR`).
             IReadOnlyList<string> aliases;
             try
             {

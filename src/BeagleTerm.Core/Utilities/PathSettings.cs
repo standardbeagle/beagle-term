@@ -38,7 +38,7 @@ public sealed record ConfiguredPath(string Value, string Source);
 /// The user's overrides for where BeagleTerm keeps things, read from the environment and
 /// <c>~/.config/beagleterm/paths.conf</c>. The ONE reader of that configuration: the window, the
 /// session server and the host scripts all resolve through <see cref="BeagleTermPaths"/>, which asks
-/// this. <c>beaglectl</c> (Go) mirrors it, held to the same answers by the shared vectors in
+/// this. <c>bctl</c> (Go) mirrors it, held to the same answers by the shared vectors in
 /// <c>tests/fixtures/paths-vectors.json</c>.
 ///
 /// <para>

@@ -172,7 +172,7 @@ internal sealed class SecretBackupHook
             return new SecretBackupHookResult(false, "not-started", null, "no hook is set", run, started);
         Started++;
 
-        // The secrets it listed, through the cache `beaglectl secret run` reads — and only those.
+        // The secrets it listed, through the cache `bctl secret run` reads — and only those.
         var (leases, missing, conflicts) = _cache.Resolve(settings.Secrets);
         if (missing.Count > 0 || conflicts.Count > 0)
         {

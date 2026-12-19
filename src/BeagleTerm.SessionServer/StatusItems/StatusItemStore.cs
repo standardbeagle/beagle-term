@@ -1,6 +1,6 @@
 namespace BeagleTerm.SessionServer.StatusItems;
 
-/// <summary>Where an item came from: a terminal's <c>beaglectl status set</c>, or a command the user configured in Settings.</summary>
+/// <summary>Where an item came from: a terminal's <c>bctl status set</c>, or a command the user configured in Settings.</summary>
 internal static class StatusItemSources
 {
     public const string Pushed = "pushed";

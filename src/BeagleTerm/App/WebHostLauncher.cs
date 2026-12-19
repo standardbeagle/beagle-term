@@ -7,7 +7,7 @@ namespace BeagleTerm.App;
 /// <c>BeagleTerm --serve</c>: finds the optional web host add-on (<c>beagle-web</c>, src/BeagleTerm.Web) and runs
 /// it with the same arguments. The add-on is a separate executable because it alone needs the ASP.NET Core
 /// runtime; this app never loads it, so when the add-on or that runtime is missing, <c>--serve</c> says so
-/// plainly and the desktop window is unaffected. <c>beaglectl web</c> applies the same rules (tools/beaglectl/web.go).
+/// plainly and the desktop window is unaffected. <c>bctl web</c> applies the same rules (tools/bctl/web.go).
 /// </summary>
 internal static class WebHostLauncher
 {
@@ -54,7 +54,7 @@ internal static class WebHostLauncher
     internal static string? Explain(int exitCode) => exitCode switch
     {
         0 => null,
-        2 => "A web host is already running for this instance (beaglectl web status).",
+        2 => "A web host is already running for this instance (bctl web status).",
         FrameworkMissingWindows or FrameworkMissingUnix =>
             "The web host add-on needs the ASP.NET Core runtime (Microsoft.AspNetCore.App 10), which is not installed. " +
             "Install it to use remote access; the desktop app does not need it.",

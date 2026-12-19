@@ -1,5 +1,5 @@
 /**
- * How many messages wait UNREAD in each terminal's mailbox (`msg.send`, `beaglectl msg send`, the fake tmux's
+ * How many messages wait UNREAD in each terminal's mailbox (`msg.send`, `bctl msg send`, the fake tmux's
  * `send-message`, BeagleTerm's own alerts), for the one mark every view shows (CountMark).
  *
  * The daemon owns the mailbox and what "read" means; this store holds its latest word per process and decides nothing.

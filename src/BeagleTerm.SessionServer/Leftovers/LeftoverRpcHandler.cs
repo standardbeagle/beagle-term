@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer.Leftovers;
 
 /// <summary>
 /// <c>leftover.list</c>, <c>leftover.reap</c> and <c>leftover.mode</c>: the wire of <see cref="LeftoverWatch"/>
-/// (<c>beaglectl procs leftover</c>, the <c>leftover_list</c> / <c>leftover_reap</c> MCP tools, the host notice's buttons).
+/// (<c>bctl procs leftover</c>, the <c>leftover_list</c> / <c>leftover_reap</c> MCP tools, the host notice's buttons).
 ///
 /// <para>
 /// <b>Who may do what.</b> Any authenticated client may list, and may end the CLEAR leftovers — what the daemon would end
@@ -27,7 +27,7 @@ internal sealed class LeftoverRpcHandler : RpcHandlerBase
     public LeftoverRpcHandler(LeftoverWatch? watch)
     {
         _watch = watch;
-        // Literal names, beside the consts: beaglectl's capability test reads the daemon's source for them.
+        // Literal names, beside the consts: bctl's capability test reads the daemon's source for them.
         Register("leftover.list", RpcWork.Plumbing, HandleListAsync);
         Register("leftover.reap", RpcWork.Plumbing, HandleReapAsync);
         Register("leftover.mode", RpcWork.Plumbing, HandleModeAsync);

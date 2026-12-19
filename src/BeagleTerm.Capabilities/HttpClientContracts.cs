@@ -4,7 +4,7 @@ namespace BeagleTerm.Capabilities;
 
 /// <summary>
 /// JSON-RPC methods of the HTTP client capability: the Postman-style request panel. It is opened on
-/// purpose — <c>beaglectl http</c>, the MCP <c>http_request</c> tool, the panel itself — and never by a
+/// purpose — <c>bctl http</c>, the MCP <c>http_request</c> tool, the panel itself — and never by a
 /// typed <c>curl</c> / <c>wget</c>, which always runs the real program. Every method runs on the host
 /// of the session (or the terminal) it is sent for, so a request from a WSL or SSH session goes out
 /// from that host, and its collections and environments are that host's files.
@@ -24,7 +24,7 @@ public static class HttpCapabilityMethods
     public const string Format = "http.format";
 
     /// <summary>
-    /// <c>beaglectl http</c> / MCP <c>http_request</c>: curl- or wget-style argv (or a structured
+    /// <c>bctl http</c> / MCP <c>http_request</c>: curl- or wget-style argv (or a structured
     /// request) from a terminal of this host. Parsed here; either opened as a panel in the window
     /// beside the calling terminal (pre-filled, not sent) or, with <c>send</c>, sent and answered.
     /// </summary>

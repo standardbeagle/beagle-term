@@ -5,7 +5,7 @@ public enum DesktopReferenceMatch { None, One, Many }
 
 /// <summary>
 /// What a desktop or process REFERENCE names — the one rule, wherever a person types one:
-/// <c>beaglectl desktop</c> and the MCP tools (through the daemon's <c>desktop.resolve</c>), a
+/// <c>bctl desktop</c> and the MCP tools (through the daemon's <c>desktop.resolve</c>), a
 /// forwarded edit and a focus or split request in the window (through the GUI backend).
 ///
 /// <para>

@@ -87,7 +87,7 @@ machine "Server" {
         roles "daemon"
         requires "agent is Ended"
     }
-    action "userCleansUp" description="the notice's Clean up (or beaglectl procs leftover --reap --pid)" {
+    action "userCleansUp" description="the notice's Clean up (or bctl procs leftover --reap --pid)" {
         move from="Reported" to="Ended"
         roles "user"
     }

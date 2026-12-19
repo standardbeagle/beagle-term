@@ -130,7 +130,7 @@ public sealed record ReplaceFlowChange(ReplaceFlowView? Flow, HeldWork? Held, Ho
 /// in it dies with it, while the work has to start on the REPLACEMENT. The backend outlives both daemons and every page
 /// reload; the daemon keeps the plan (so a restarted backend picks the drain up again through
 /// <c>ShutdownNegotiation.ResumeUntilIdleAsync</c>), and this keeps the held requests and the phase. A caller INSIDE a
-/// terminal of the draining host (tmux split-window, beaglectl run) is refused outright by the daemon instead: holding
+/// terminal of the draining host (tmux split-window, bctl run) is refused outright by the daemon instead: holding
 /// it would keep its own terminal working, and the drain would wait on itself.
 /// </para>
 /// <para>
@@ -148,7 +148,7 @@ public sealed class ReplaceFlows
     public const int MaxHeldTotal = 128;
     public static readonly TimeSpan MaxHeldAge = TimeSpan.FromHours(4);
 
-    /// <summary>How often a held request looks again while its host drains: a drain ended by someone else (beaglectl shutdown cancel) is noticed.</summary>
+    /// <summary>How often a held request looks again while its host drains: a drain ended by someone else (bctl shutdown cancel) is noticed.</summary>
     public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(15);
 
     /// <summary>How long an ended flow (continued, cancelled, failed) stays listed, so the window can say how it ended.</summary>
@@ -303,7 +303,7 @@ public sealed class ReplaceFlows
             if (_held.Count >= MaxHeldTotal || _held.Values.Count(h => h.Key == key) >= MaxHeldPerHost) return null;
             held = new HeldWork("held-" + Interlocked.Increment(ref _seq) + "-" + Guid.NewGuid().ToString("N")[..6], key, planId, request, _time.GetUtcNow());
             _held[held.Id] = held;
-            // A refusal from a daemon this backend did not start the replace on (beaglectl shutdown announce --until-idle,
+            // A refusal from a daemon this backend did not start the replace on (bctl shutdown announce --until-idle,
             // another window, a restarted backend) still has a flow: the daemon says it drains, so it does.
             if (!_flows.TryGetValue(key, out var flow) || flow.Phase != ReplaceFlowPhase.Drain)
             {

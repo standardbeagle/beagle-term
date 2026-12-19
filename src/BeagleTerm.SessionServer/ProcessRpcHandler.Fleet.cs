@@ -10,7 +10,7 @@ namespace BeagleTerm.SessionServer;
 /// The spawn's side of fleet allocation (docs/features/fleet-allocation.md, contract "Enforcement
 /// inside BeagleTerm"). The daemon decides from facts: what program is being started (an agent CLI
 /// it recognises, <see cref="ActivityClassifier.IsAgentProgram"/>) and who is starting it
-/// (<c>launch</c>: <c>operation</c> for <c>beaglectl op start</c>, <c>template</c>, <c>rerun</c> for a
+/// (<c>launch</c>: <c>operation</c> for <c>bctl op start</c>, <c>template</c>, <c>rerun</c> for a
 /// Checks rerun). A command the user types gets no <c>launch</c> and is never wrapped.
 /// </summary>
 internal sealed partial class ProcessRpcHandler

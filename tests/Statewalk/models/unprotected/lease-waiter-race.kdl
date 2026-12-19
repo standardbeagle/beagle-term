@@ -1,7 +1,7 @@
 // UNPROTECTED VARIANT of ../lease-waiter-race.kdl, for evidence only: no waiter lock: the renew runs between the cleanup's untie and its shorten
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
 // A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and
-// fleet.renew, owner side). `beaglectl fleet lease` ties its queued lease to its connection (whileConnected): when
+// fleet.renew, owner side). `bctl fleet lease` ties its queued lease to its connection (whileConnected): when
 // that connection closes, the daemon unties it and cuts the lease's TTL to 20 s (WaiterGoneGrace), so a killed
 // waiter does not keep a machine. A waiter whose socket broke dials again and renews from the new connection,
 // waitMs 25 s, which ties the lease to the new connection and restores its TTL — and then long-polls.

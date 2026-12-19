@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
-   * beaglectl's interview (`app: "beagle-interview/1"`), drawn natively in the window: the app's
+   * bctl's interview (`app: "beagle-interview/1"`), drawn natively in the window: the app's
    * theme, touch targets, and the shared SortableList for every ranking. It reads the same surface
    * data `interview.html` reads and answers with the same frame actions (`answer`, `end`, `revisit`,
-   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `surfaces.act`, so beaglectl,
+   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `surfaces.act`, so bctl,
    * the daemon and the waiting agent cannot tell which one the user answered in. The page stays
    * the renderer for everything that is not this window (`surface-apps.ts` decides).
    *

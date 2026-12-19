@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// One rule, held by two implementations — this one (the daemon: a <c>/claude</c> pipes chat, and a
-/// terminal whose argv names its conversation) and beaglectl's Claude Code SessionStart hook
+/// terminal whose argv names its conversation) and bctl's Claude Code SessionStart hook
 /// (<c>claudeResumeArgv</c>, which reports the same command over OSC 7577) — and pinned for both by
 /// <c>tests/fixtures/claude-resume-vectors.json</c>. Change the rule, the vectors and both together.
 /// </para>

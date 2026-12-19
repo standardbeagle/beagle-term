@@ -330,7 +330,7 @@
   // Opened by the user (a click, `/edit`, a search hit): the editor takes the keyboard once the
   // file is in — each time they open it, the same file at a new line included. It used to focus
   // only on a jump, so a plain open left the keyboard in the command input underneath; and a jump
-  // an agent asked for (`beaglectl editor open --line`) took it from wherever the user was typing.
+  // an agent asked for (`bctl editor open --line`) took it from wherever the user was typing.
   $effect(() => {
     void centerFocus.openSeq;
     void jump;

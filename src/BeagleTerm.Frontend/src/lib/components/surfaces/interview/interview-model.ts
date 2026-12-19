@@ -1,11 +1,11 @@
 /**
  * The interview's data and answers, apart from any DOM (docs/features/surfaces.md, Apps).
  *
- * beaglectl owns the conversation: it posts each round as a frame surface's data (`app:
+ * bctl owns the conversation: it posts each round as a frame surface's data (`app:
  * "beagle-interview/1"`, `round`, `status`, `questions` | `summary`, `history`) and reads the answers
  * back as frame actions (`answer`, `end`, `revisit`, `confirm`, `revise`), each carrying the `round`
  * it answers. The window draws that data natively (InterviewSurface.svelte) and must answer in the
- * exact shape `interview.html` does, so beaglectl cannot tell the two apart. This file is that shape.
+ * exact shape `interview.html` does, so bctl cannot tell the two apart. This file is that shape.
  *
  * Each question kind is one entry in `KIND_LOGIC` (how a draft starts, when it counts as answered,
  * what the recommendation sets, what goes on the wire) plus one component in `kinds/index.ts`.
@@ -26,7 +26,7 @@ export interface InterviewBucket {
   label: string;
 }
 
-/** statechart: a state, and an arrow between two (from/to are state ids; beaglectl resolved labels). */
+/** statechart: a state, and an arrow between two (from/to are state ids; bctl resolved labels). */
 export interface ChartState {
   id: string;
   label: string;
@@ -198,11 +198,11 @@ export interface KindLogic {
   answered(q: InterviewQuestion, d: Draft): boolean;
   /** Sets the draft to the recommendation (only called when `hasRecommendation`). */
   recommend(q: InterviewQuestion, d: Draft): void;
-  /** The kind's part of the answer, as beaglectl reads it. */
+  /** The kind's part of the answer, as bctl reads it. */
   collect(q: InterviewQuestion, d: Draft): Record<string, unknown>;
 }
 
-/** Items a user may add to a rank or buckets question; beaglectl takes no more. */
+/** Items a user may add to a rank or buckets question; bctl takes no more. */
 export const MAX_ADDED = 12;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
@@ -252,7 +252,7 @@ function readArrows(v: unknown, states: ChartState[]): ChartArrow[] {
   });
 }
 
-/** A tree node, bounded the way beaglectl bounds it (depth 6, 8 branches); a malformed node is none. */
+/** A tree node, bounded the way bctl bounds it (depth 6, 8 branches); a malformed node is none. */
 function readTree(v: unknown, depth = 0): TreeNode | undefined {
   if (!v || typeof v !== 'object' || depth > 6) return undefined;
   const r = v as Record<string, unknown>;
@@ -521,7 +521,7 @@ export function itemLabel(q: InterviewQuestion, d: Draft, id: string): string {
 /**
  * Adds the user's own item to a rank (at the bottom, `bucket` undefined) or a buckets question (into
  * `bucket`, or unplaced with null). Returns the new id, or null when the text is empty or the limit
- * is reached. Ids are `added-N`, the only ones beaglectl accepts as the user's.
+ * is reached. Ids are `added-N`, the only ones bctl accepts as the user's.
  */
 export function addItem(d: Draft, text: string, bucket?: string | null): string | null {
   const label = text.trim().slice(0, 200);
@@ -723,7 +723,7 @@ export function secondsOn(t: Timing | undefined, questionId: string): number {
 
 /**
  * The round's answers, keyed by question id, as `interview.html` sends them. With `partial`, a
- * question not answered yet goes as `{skipped: true}` (beaglectl asks it in a later round) rather
+ * question not answered yet goes as `{skipped: true}` (bctl asks it in a later round) rather
  * than as an empty answer. Every answer carries the active `seconds` spent on it.
  */
 export function collectAnswers(

@@ -67,7 +67,7 @@ internal abstract record SourceRenewal
 /// <summary>A source refused or could not be reached; the message is one sentence, safe to show.</summary>
 internal sealed class SourceUnreachableException(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>A setting an adapter takes, for the window's form and <c>beaglectl backlog source add</c>.</summary>
+/// <summary>A setting an adapter takes, for the window's form and <c>bctl backlog source add</c>.</summary>
 internal sealed record SourceSetting(string Name, bool Required, string Help);
 
 /// <summary>

@@ -1,6 +1,6 @@
 /**
  * Read-only terminals (docs/features/readonly-terminals.md): a daemon process with a screen and no
- * child, fed by the client that created it (`beaglectl term create --readonly --from-stdin`). The
+ * child, fed by the client that created it (`bctl term create --readonly --from-stdin`). The
  * daemon decides what one is; this module only names the facts it sends and the words the window
  * shows for them.
  *

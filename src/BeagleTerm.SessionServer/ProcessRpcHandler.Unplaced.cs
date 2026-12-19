@@ -10,7 +10,7 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// "Background work never fully leaves the UI" (docs/design/process-model §2.5) needs someone to
 /// say which work has nowhere to be drawn: a tmux split made while no window held the leader, a
-/// terminal started from <c>beaglectl</c> or a script, a pane whose desktop was shut down by
+/// terminal started from <c>bctl</c> or a script, a pane whose desktop was shut down by
 /// another client. Only this daemon sees all of its processes and all of its own desktops' rows,
 /// so the rule is decided here (<see cref="UnplacedRule"/>); a window passes the one fact the
 /// daemon cannot see — the process ids it is showing on desktops other hosts own (<c>placed</c>) —

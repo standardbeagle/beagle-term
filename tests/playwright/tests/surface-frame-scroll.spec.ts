@@ -30,7 +30,7 @@ import { closeAllSessions, textarea, runCommand, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const SHOTS = resolve(__dirname, '../../../test-results/surface-frame-scroll-shots');
 
 /** A status page like the fleet queue's: a header and many rows, `version` in its heading. */
@@ -117,7 +117,7 @@ for (const program of [
       const token = randomUUID().slice(0, 8);
       const id = `fq-${token}`;
       const dir = mkdtempSync(join(e2eTmpdir(), `beagle-frame-scroll-${token}-`));
-      const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+      const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
       execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
       execFileSync('git', ['init', '-q', dir], { stdio: 'pipe' });
       const fake = writeFake(dir, program.name, bc, id);

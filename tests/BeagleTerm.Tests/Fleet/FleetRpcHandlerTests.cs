@@ -217,7 +217,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Contains($"{a} on basebox-win: e2e 1234", message);
         Assert.Contains($"{b} on basebox2-win: build", message);
         Assert.Contains($"{queued} waiting for e2e-windows", message);
-        Assert.Contains("beaglectl fleet release <id>", message);
+        Assert.Contains("bctl fleet release <id>", message);
         Assert.Equal(new[] { a, b, queued }, reply.GetProperty("error").GetProperty("data").GetProperty("leases").EnumerateArray().Select(e => e.GetString()!).ToArray());
 
         Assert.Equal(3, rig.Table!.Leases().Count);
@@ -550,7 +550,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         var (_, b) = Terminal();
         var (_, c) = Terminal();
         var held = Lease(await Call(rig, rig.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = a })).GetProperty("id").GetString()!;
-        // b's `beaglectl fleet lease` waits on its own connection, and is killed there.
+        // b's `bctl fleet lease` waits on its own connection, and is killed there.
         var killed = rig.NewPeer();
         var lost = Lease(await Call(rig, killed, "fleet.lease", new { target = "basebox-win", callerToken = b, ttlMs = 120_000, whileConnected = true }));
         Assert.Equal("queued", lost.GetProperty("state").GetString());
@@ -585,7 +585,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         rig.Handler.CleanupClient(first.Client.Id);
         rig.Handler.CleanupClient(oneShot.Client.Id);
         time.Advance(TimeSpan.FromSeconds(5));
-        // The socket broke; beaglectl dials again and renews from the new connection.
+        // The socket broke; bctl dials again and renews from the new connection.
         Assert.Equal("queued", Lease(await Call(rig, rig.NewPeer(), "fleet.renew", new { leaseId = redialled, callerToken = b, whileConnected = true }))
             .GetProperty("state").GetString());
         time.Advance(FleetRpcHandler.WaiterGoneGrace + FleetRpcHandler.SweepEvery);

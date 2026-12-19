@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// A terminal's name (docs/design/terminal-names.md): gathered here from what the daemon holds, ordered by
 /// <see cref="TerminalNaming"/>, and carried on every record a client reads. <c>process.rename</c> is how a name is
-/// chosen — the window's Rename, <c>beaglectl term rename</c>, MCP <c>terminal_rename</c> — and it is kept on the
+/// chosen — the window's Rename, <c>bctl term rename</c>, MCP <c>terminal_rename</c> — and it is kept on the
 /// process (handed over in a live upgrade) and on the desktop rows that show it (kept across a restart).
 /// </summary>
 internal sealed partial class ProcessRpcHandler

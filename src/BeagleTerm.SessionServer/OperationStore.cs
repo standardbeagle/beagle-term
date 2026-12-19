@@ -67,7 +67,7 @@ internal sealed class OperationStore
         /// <summary>The directory it was started in, when known: the project a summary files it under.</summary>
         public string? Cwd { get; init; }
         /// <summary>
-        /// Started as an operation (<c>beaglectl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), not as an
+        /// Started as an operation (<c>bctl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), not as an
         /// ordinary terminal. Every spawn is recorded here; only these are what a project summary counts as operations.
         /// </summary>
         public bool Launched { get; init; }

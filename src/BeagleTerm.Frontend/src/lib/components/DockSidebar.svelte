@@ -174,7 +174,7 @@
   /**
    * Whether the window can reach a terminal to show or end it. A request names its session
    * manager, and one the window does not know is routed to this computer's daemon — right for a
-   * terminal here (a `beaglectl op start` one, in the CLI's own session), never for another host's.
+   * terminal here (a `bctl op start` one, in the CLI's own session), never for another host's.
    */
   function canReach(p: UnplacedProcess, host: UnplacedHost) {
     return host.uri === null || !!managerOf(p);
