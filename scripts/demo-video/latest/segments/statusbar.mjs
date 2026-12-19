@@ -1,5 +1,6 @@
-// The slim status bar's ⋯ menu, labelled Settings (and Ctrl+,), and the described power menu (#173/#176).
-import {installCursor, openApp, clickOn, spotlight, say, glide, keycap} from '../../lib/beagle.mjs';
+// The slim status bar's ⋯ menu, and the rail's ≡ app menu: Settings (and Ctrl+,) and the described
+// window acts that were the status bar's Exit… menu (#173/#176, then the app menu).
+import {installCursor, openApp, clickOn, spotlight, say, glide, keycap, openMoreMenu, appMenu} from '../../lib/beagle.mjs';
 
 export default async (d) => {
   const {page} = d;
@@ -7,15 +8,16 @@ export default async (d) => {
   await openApp(page, d.env.UPSTREAM_URL);
   await page.waitForTimeout(2500);
   d.mark('go');
-  await clickOn(page, page.getByTestId('status-more'));
-  const menu = page.getByTestId('status-more-menu');
-  await menu.waitFor({timeout: 5000});
+  await openMoreMenu(page);
   await say(d, 'n9');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(500);
 
-  const settings = page.getByTestId('status-settings');
-  await spotlight(page, settings, {ms: 1800});
+  // Settings is the first entry of the ≡ menu at the top left of the rail.
+  const list = await appMenu(page);
+  await spotlight(page, list.getByTestId('app-menu-settings'), {ms: 1800});
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(600);
   await page.locator('.desktop-content:not(.hidden) .command-input textarea').click().catch(() => {});
   await keycap(page, 'Ctrl + ,');
@@ -27,9 +29,7 @@ export default async (d) => {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(600);
 
-  await clickOn(page, page.getByTestId('status-power'));
-  const power = page.getByTestId('power-menu');
-  await power.waitFor({timeout: 5000}).catch(() => console.log('  statusbar: no power menu'));
+  const power = await appMenu(page).catch((e) => { console.log('  statusbar: no app menu', e.message); return page.getByTestId('app-menu-list'); });
   d.mark('power');
   const items = power.getByRole('menuitem');
   for (let i = 0; i < await items.count(); i++) {

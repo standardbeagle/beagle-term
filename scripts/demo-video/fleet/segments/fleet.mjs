@@ -1,7 +1,7 @@
 // Several agents at once, docked as cards with the shared activity states; the one that needs you
 // lights its desktop tab; answer it and it carries on. Agents are lib/fake-agent.sh (`claude`).
 // The restart-and-continue beat lives in restart.mjs, rehearsal only, until it works (see index.md).
-import {installCursor, openApp, runCommand, clickOn, frontConsole, waitAnyPty, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, runCommand, clickOn, frontConsole, waitAnyPty, say, showDock} from '../../lib/beagle.mjs';
 import {beaglectl, findTerminal} from '../../lib/stack.mjs';
 
 export default async (d) => {
@@ -26,8 +26,7 @@ export default async (d) => {
     if (t) await beaglectl('desktop', 'dock', t.processId).then((o) => console.log(`  dock ${role}: ${o.trim().slice(0, 160)}`))
       .catch((e) => console.log('  dock:', e.message));
   }));
-  const toggle = page.locator('.status-btn.dock-toggle');
-  if (await page.locator('aside.dock-sidebar.hidden').count()) await clickOn(page, toggle);
+  await showDock(page);
   d.mark('tiles');
   await page.locator('[data-testid="dock-card"]').first().waitFor({timeout: 30_000});
   d.mark('go');

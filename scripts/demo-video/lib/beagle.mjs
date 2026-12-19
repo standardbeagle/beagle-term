@@ -389,10 +389,21 @@ export function say(d, id, {wait = true, fallbackMs = 2500} = {}) {
  * puts its new terminal in front, which disables the command bar ("A terminal is in front").
  */
 export async function frontConsole(page, {timeout = 15_000} = {}) {
+  const ready = page.locator(sel.textarea).and(page.locator(':enabled')).first();
+  if (await ready.isVisible().catch(() => false)) return;
   const row = page.locator('[data-testid="process-row"]').filter({hasText: /^\s*PowerShell/}).first();
-  await row.waitFor({state: 'visible', timeout});
-  await row.click();
-  await page.locator(sel.textarea).and(page.locator(':enabled')).first().waitFor({timeout});
+  if (await row.waitFor({state: 'visible', timeout: 3000}).then(() => true, () => false)) await row.click();
+  // The desktop's console (cliRole 'cli') is what a click on its row brings forward; when the row is
+  // labelled otherwise or folded away, do what the click does (the E2E fixture's bringConsoleToFront).
+  if (!(await ready.waitFor({timeout: 3000}).then(() => true, () => false))) {
+    await page.evaluate(async () => {
+      const {desktopStore} = await import('/src/lib/stores/desktop.svelte.ts');
+      const desk = desktopStore.activeDesktop;
+      const cli = desk?.processes.find((p) => p.cliRole === 'cli') ?? desk?.processes.find((p) => p.type === 'powershell');
+      if (desk && cli) desktopStore.foregroundProcess(desk.id, cli.id);
+    });
+  }
+  await ready.waitFor({timeout});
 }
 
 /**
@@ -417,13 +428,47 @@ export async function spotlight(page, locator, {ms = 2200, pad = 6} = {}) {
   return true;
 }
 
-/** Pick an item of the status bar's ⋯ menu by its testid suffix (`dock`, `background`, `settings`…). */
-export async function statusMenu(page, item, {show = 0} = {}) {
+/** Open the status bar's ⋯ menu (if it is not open) and resolve to it. */
+export async function openMoreMenu(page, {show = 0} = {}) {
   const menu = page.getByTestId('status-more-menu');
   if (!(await menu.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('status-more'));
   await menu.waitFor({timeout: 5_000});
   if (show) await page.waitForTimeout(show);
-  await clickOn(page, menu.getByTestId(`status-menu-${item}`));
+  return menu;
+}
+
+/**
+ * Pick an item of the status bar's ⋯ menu by its testid suffix (`dock`, `background`, `ports`…).
+ * Fleet and Projects live in this menu too, under their own ids: `moreMenuItem(page, 'status-fleet')`.
+ * Settings and Exit are not here: they are in the rail's ≡ app menu (`appMenu`).
+ */
+export async function statusMenu(page, item, opts = {}) {
+  await moreMenuItem(page, `status-menu-${item}`, opts);
+}
+
+/** Pick an item of the status bar's ⋯ menu by its full testid. */
+export async function moreMenuItem(page, testId, opts = {}) {
+  const menu = await openMoreMenu(page, opts);
+  await clickOn(page, menu.getByTestId(testId));
+}
+
+/** Show the dock if it is hidden (the ⋯ menu's "Show the dock"; Ctrl+Shift+F is the key). */
+export async function showDock(page) {
+  if (await page.locator('aside.dock-sidebar.hidden').count()) await statusMenu(page, 'dock');
+}
+
+/**
+ * Open the ≡ app menu at the top left of the rail (Settings, shortcuts, help, this desktop, the
+ * build, Report a problem, Reload / Exit / Close all) and resolve to its list. With `item`, pick
+ * that entry by its testid suffix (`settings` -> `app-menu-settings`).
+ */
+export async function appMenu(page, item, {show = 0} = {}) {
+  const list = page.getByTestId('app-menu-list');
+  if (!(await list.isVisible().catch(() => false))) await clickOn(page, page.getByTestId('app-menu').first());
+  await list.waitFor({timeout: 5_000});
+  if (show) await page.waitForTimeout(show);
+  if (item) await clickOn(page, list.getByTestId(`app-menu-${item}`));
+  return list;
 }
 
 /** Show the keys being pressed as a caption over the window (a key press is otherwise invisible). */

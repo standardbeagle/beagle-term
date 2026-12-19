@@ -120,7 +120,10 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   const pass = ['BEAGLE_DEMO_BACKEND_PORT', 'BEAGLE_DEMO_FRONTEND_PORT', 'BEAGLE_DEMO_KEEP']
     .filter((k) => process.env[k]).flatMap((k) => ['-e', `${k}=${process.env[k]}`]);
   // Docker runs the container outside the caller's cgroup (a fleet-run booking), so cap it here.
+  // Labelled with its owner and the tman run it belongs to (as the E2E fixtures are), so a container a
+  // killed run leaves behind can be told apart and reaped by its owner only.
   const args = ['run', '--rm', '--init', '--name', containerName, '--hostname', 'devbox',
+    '--label', 'owner=bt-demo-video', '--label', `tman.run=${process.env.TMAN_RUN_ID || ''}`,
     '--cpus', process.env.BEAGLE_DEMO_STACK_CPUS || '3', '--memory', process.env.BEAGLE_DEMO_STACK_MEM || '4g',
     '-p', `127.0.0.1:${frontendPort}:${frontendPort}`, '-v', `${repo}:${mount}`,
     '-e', 'BEAGLE_DEMO_IN_CONTAINER=1', ...pass, image,

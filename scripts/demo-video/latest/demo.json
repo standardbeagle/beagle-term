@@ -22,8 +22,8 @@
     {"id": "rail", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
      "script": "./segments/rail.mjs", "keep": [["mark:go-0.2", "end"]]},
 
-    {"id": "card-statusbar", "type": "card", "dur": 2.2, "kicker": "3 · Settings and power",
-     "title": "Named, described, one key away", "sub": "A ⋯ menu for the rest · Settings on Ctrl+, · Exit… says what each act does."},
+    {"id": "card-statusbar", "type": "card", "dur": 2.2, "kicker": "3 · Settings and the app menu",
+     "title": "Named, described, one key away", "sub": "A ⋯ menu for the rest · a ≡ menu for the window · Settings on Ctrl+,"},
     {"id": "statusbar", "type": "browser", "raw": true, "contentFrame": "top", "url": "http://127.0.0.1:5373/",
      "script": "./segments/statusbar.mjs", "keep": [["mark:go-0.2", "end"]]},
 
@@ -62,8 +62,8 @@
       {"id": "n7", "text": "So does Projects, headed by each project's live gauges."},
       {"id": "n8", "text": "And every session row leads with its project."},
       {"id": "n9", "text": "Everything the bar dropped is one click away, in this menu."},
-      {"id": "n10", "text": "Settings has a name, and Control comma opens it."},
-      {"id": "n11", "text": "Exit opens a menu that says what each choice does. Only Close all stops your sessions, and it asks first."},
+      {"id": "n10", "text": "Settings has a name, first in the menu at the top of the rail, and Control comma opens it."},
+      {"id": "n11", "text": "That menu holds the window's acts, and says what each one does. Only Close all stops your sessions, and it asks first."},
       {"id": "n12", "text": "Each pane's title now names its project, so two agents on two repositories never look alike."},
       {"id": "n13", "text": "A running inline terminal has the same grip and close as a tile."},
       {"id": "n14", "text": "Close a browser page, and the rest of the layout stays put."},

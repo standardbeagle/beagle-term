@@ -1,6 +1,6 @@
-// Fleet and Projects are lenses of the left rail, opened from the slim status bar (#172/#173), and
+// Fleet and Projects are lenses of the left rail, opened from the slim status bar's ⋯ menu (#172/#173), and
 // the rail's rows lead with their project (#168/#175).
-import {installCursor, openApp, clickOn, spotlight, say} from '../../lib/beagle.mjs';
+import {installCursor, openApp, clickOn, spotlight, say, moreMenuItem} from '../../lib/beagle.mjs';
 import {enableFleet} from '../../lib/stack.mjs';
 
 export default async (d) => {
@@ -14,7 +14,7 @@ export default async (d) => {
   await spotlight(page, page.locator('.status-bar'), {ms: 2600, pad: 2});
   await say(d, 'n5');
 
-  await clickOn(page, page.getByTestId('status-fleet'));
+  await moreMenuItem(page, 'status-fleet', {show: 900});
   const fleet = page.getByTestId('fleet-lens');
   await fleet.waitFor({timeout: 8000}).catch(() => console.log('  rail: no fleet lens'));
   const expand = fleet.getByTestId('dock-fleet-expand').first();
@@ -24,7 +24,7 @@ export default async (d) => {
   await spotlight(page, fleet, {ms: 2600});
   await say(d, 'n6');
 
-  await clickOn(page, page.getByTestId('status-projects'));
+  await moreMenuItem(page, 'status-projects', {show: 600});
   const projects = page.getByTestId('projects-lens');
   await projects.waitFor({timeout: 8000}).catch(() => console.log('  rail: no projects lens'));
   d.mark('projects');
