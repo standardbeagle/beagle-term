@@ -17,6 +17,21 @@ describe('parseAcpCommand', () => {
     });
   });
 
+  it('reads a leading --cwd on bare /acp, so the picker asks about that directory', () => {
+    expect(parseAcpCommand('/acp --cwd ../web')).toEqual({ kind: 'bare', cwd: '../web' });
+    expect(parseAcpCommand('/acp --cwd "my dir"')).toEqual({ kind: 'bare', cwd: 'my dir' });
+  });
+
+  it('reads a leading --cwd before a named agent and keeps the rest verbatim', () => {
+    expect(parseAcpCommand('/acp --cwd ~/src codex --flag')).toEqual({
+      kind: 'named', command: 'codex --flag', args: ['--flag'], label: 'ACP: codex', cwd: '~/src'
+    });
+  });
+
+  it('reports a --cwd with no directory instead of opening the picker silently', () => {
+    expect(parseAcpCommand('/acp --cwd')).toEqual({ kind: 'bare', cwdError: '--cwd needs a directory' });
+  });
+
   it('is not /acp for other lines', () => {
     expect(parseAcpCommand('/acpx')).toBeNull();
     expect(parseAcpCommand('/claude')).toBeNull();
