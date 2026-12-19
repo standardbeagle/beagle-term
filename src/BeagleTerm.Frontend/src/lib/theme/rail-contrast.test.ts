@@ -135,7 +135,7 @@ function ratio(fg: RGBA, bg: RGBA): number {
 interface Pair {
   what: string;
   fg: string;
-  bg: 'rail' | 'hover' | 'active' | 'attn' | 'err' | 'accent';
+  bg: 'rail' | 'hover' | 'active' | 'front' | 'attn' | 'err' | 'accent';
   min: 3 | 4.5;
   /** A different foreground in dark themes (the mockup's link pair uses accent-hover there). */
   darkFg?: string;
@@ -148,6 +148,7 @@ const PAIRS: Pair[] = [
   { what: 'meta line', fg: '--text-subtle', bg: 'rail', min: 4.5 },
   { what: 'meta line on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
   { what: 'meta line on the open desktop', fg: '--text-subtle', bg: 'active', min: 4.5 },
+  { what: 'meta line on the row in front', fg: '--rail-meta-front', bg: 'front', min: 4.5 },
   { what: 'host tag label', fg: '--text-muted', bg: 'rail', min: 4.5 },
   { what: 'host tag label on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
   { what: 'needs word', fg: '--tx-needs', bg: 'rail', min: 4.5 },
@@ -176,6 +177,7 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
     rail,
     hover: over(v('--rail-hover'), rail),
     active: v('--surface-base'),
+    front: v('--surface-hover'),
     attn: v('--st-needs'),
     err: v('--st-error'),
     accent: v('--accent')
@@ -197,8 +199,8 @@ describe('the resolver itself', () => {
   const v = resolver(darkTheme);
 
   it('reads a slot through a legacy alias', () => {
-    // --st-needs → --accent-orange → --obj-process
-    expect(v('--st-needs')).toEqual([0xce, 0x91, 0x78, 1]);
+    // --accent-orange → --obj-process
+    expect(v('--accent-orange')).toEqual([0xce, 0x91, 0x78, 1]);
   });
 
   it('mixes in srgb by the stated percentage', () => {

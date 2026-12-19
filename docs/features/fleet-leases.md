@@ -39,16 +39,31 @@ the user's computer slept, or its window reconnected, every lease and every E2E 
 A daemon that does not own the table proves the caller from its token, hands the request to one
 window as `fleet.forwardRequested` (`WindowRequests`, as `desktop.forward` and `window.call` do), and
 the window performs it on the **home** on that caller's behalf and answers `fleet.forwardResult`. The
-window finds the home by asking each daemon it holds `fleet.home` (`{owner, declared, decided, hub}`,
+window finds the home by asking each daemon it holds `fleet.home` (`{owner, declared, decided, hub, aggregates}`,
 answered by every daemon without forwarding): a declared home wins, else the local daemon. A lease
-relayed from the window's own local daemon is held as host `window-<computer>`. The dock's lease list
+relayed from the window's own local daemon is held as host `window-<computer>`.
+
+Forwards come in two planes, and the forwarding daemon names which (`fleet.forwardRequested`'s
+`plane`, `FleetRpcHandler.PlaneOf`): `lease` (lease, renew, release, status, resources) goes to the
+home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply) goes to the
+**aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local daemon.
+With a hub named those are different daemons, and sending both to the home handed an agent's over-use
+reply from the hub straight back to the hub, which answered `unreachable` while the incident (raised
+by the window's local daemon) escalated to the user. With no connected aggregator the forward fails
+`unreachable`; a forward is never performed on the daemon it came from. The dock's lease list
 and its release go to the home too, and the window subscribes to the home's `fleet.*` events.
 
 Consequences, stated: a lease from a host that is not the home still needs an attached window
 (`no-window` otherwise); the hub's own agents never do. A window whose computer has no inventory
 still has a default table of its own for its local terminals, beside the hub's — deploy the
-inventory there too to keep one table. The Fleet panel's snapshot is still aggregated by the
-window's local daemon, so its lease rows are empty while the hub owns the table.
+inventory there too to keep one table.
+
+The Fleet panel's snapshot is aggregated by the window's local daemon, which does not own the table
+while the hub does. After every lease event the window reads the home's `fleet.status` and hands it
+to its local daemon as `fleet.leaseRows {hub, status}` (window only). That daemon uses the copy only
+while it owns no table itself, maps the home's own `local` holders to the hub's name, and drops the
+copy when the window that carried it disconnects, so the panel never shows rows nobody keeps
+current. Releasing one goes to the home (`fleet:release`).
 
 ## Who holds a lease
 
@@ -93,6 +108,7 @@ A lease that is still not found (`not-found`) is asked for again by name, as bef
 | `fleet.status` | — | `{owner, resources: [{name, kind, capacity, held}], leases}` |
 | `fleet.resources` / `fleet.addResource {name, kind, capacity?}` / `fleet.removeResource {name}` | | `{resources}` |
 | `fleet.home` | — (never forwarded) | `{owner, declared, decided, hub}` |
+| `fleet.leaseRows` | `hub?`, `status` (the home's `fleet.status` reply); window only | `{used}` |
 | `fleet.forwardResult` | `forwardId`, `ok`, `result?`, `reason?` (window → remote daemon) | `{settled}` |
 
 A lease is `{id, target, resource, kind, state: held|queued, reason, holder: {host, processId, name},

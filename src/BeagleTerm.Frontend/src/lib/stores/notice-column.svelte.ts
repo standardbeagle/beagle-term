@@ -67,6 +67,11 @@ function createNoticeColumnStore() {
     refOf(desktopId: string): NoticeColumnRef | undefined {
       return byDesktop[desktopId];
     },
+    /** Whether a desktop's column shows this notice. */
+    isShown(desktopId: string | null | undefined, notice: { hostKey: string; id: string }): boolean {
+      const r = desktopId ? byDesktop[desktopId] : undefined;
+      return !!r && r.hostKey === notice.hostKey && r.noticeId === notice.id;
+    },
     /** Opens (or switches) a desktop's column to a notice. */
     open(desktopId: string, notice: { hostKey: string; id: string; windowKey: string }) {
       const prior = byDesktop[desktopId];

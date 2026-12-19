@@ -45,8 +45,8 @@ function rangeOver(start: Node, end: Node): Range {
 describe('composeBlockCopy', () => {
   it('copies each command with its terminal output, and none of the header chrome', () => {
     const el = mountBlocks(
-      block('a', 'devkey approve anthropic --ttl 5h', '<div class="inline-pty"></div>') +
-      block('b', 'devkey approve runpod --ttl 5h', '<div class="inline-pty"></div>'),
+      block('a', 'acmectl approve anthropic --ttl 5h', '<div class="inline-pty"></div>') +
+      block('b', 'acmectl approve runpod --ttl 5h', '<div class="inline-pty"></div>'),
     );
     const [first, second] = el.querySelectorAll('.inline-pty');
     registerCopySource(first, () => 'granted anthropic\nvars: ANTHROPIC_API_KEY');
@@ -54,8 +54,8 @@ describe('composeBlockCopy', () => {
 
     const blocks = el.querySelectorAll('[data-execution-id]');
     expect(composeBlockCopy(rangeOver(blocks[0], blocks[1]), el)).toBe(
-      '$ devkey approve anthropic --ttl 5h\ngranted anthropic\nvars: ANTHROPIC_API_KEY\n' +
-      '$ devkey approve runpod --ttl 5h\nvars: RUNPOD_API_KEY',
+      '$ acmectl approve anthropic --ttl 5h\ngranted anthropic\nvars: ANTHROPIC_API_KEY\n' +
+      '$ acmectl approve runpod --ttl 5h\nvars: RUNPOD_API_KEY',
     );
   });
 
@@ -75,14 +75,14 @@ describe('composeBlockCopy', () => {
   it('takes just the selected part of a finished terminal shown as text, then the next block', () => {
     const el = mountBlocks(
       block('a', 'git log --oneline', textView('<span style="color:#c4a000">abc123</span> first\n<span style="color:#c4a000">def456</span> second')) +
-      block('b', 'devkey approve runpod', '<div class="inline-pty"></div>'),
+      block('b', 'acmectl approve runpod', '<div class="inline-pty"></div>'),
     );
     registerCopySource(el.querySelectorAll('.inline-pty')[1], () => 'vars: RUNPOD_API_KEY');
     const second = el.querySelector('pre')!.childNodes[1] as Text; // " first\n"
     const r = document.createRange();
     r.setStart(second, 1); // "first"
     r.setEndAfter(el.querySelectorAll('[data-execution-id]')[1]);
-    expect(composeBlockCopy(r, el)).toBe('first\ndef456 second\n$ devkey approve runpod\nvars: RUNPOD_API_KEY');
+    expect(composeBlockCopy(r, el)).toBe('first\ndef456 second\n$ acmectl approve runpod\nvars: RUNPOD_API_KEY');
   });
 
   it('copies a whole finished block with its command, and none of the terminal\'s chrome', () => {

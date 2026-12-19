@@ -25,6 +25,75 @@ public class AcpAgentRegistryTests
         Assert.Equal(args, launched);
     }
 
+    /// <summary>
+    /// The hub, 2026-12-13: <c>/acp agy --dangerously-skip-permissions</c> launched <c>agy --dangerously-skip-permissions</c>
+    /// — the user's flag replaced <c>acp</c> — and agy on a pipe started its interactive mode, never answered
+    /// <c>initialize</c>, and the chat failed after 120s of silence. A known agent's flags are options of its ACP mode.
+    /// (The allow-all flags among them are not passed at all — they become the chat's Allow all level; see below.)
+    /// </summary>
+    [Theory]
+    [InlineData("agy --model gemini-3-pro", "agy", new[] { "acp", "--model", "gemini-3-pro" })]
+    [InlineData("/home/me/.local/bin/agy --model x", "/home/me/.local/bin/agy", new[] { "acp", "--model", "x" })]
+    [InlineData("agy acp --model x", "agy", new[] { "acp", "--model", "x" })]
+    [InlineData("agy --model x acp", "agy", new[] { "--model", "x", "acp" })]
+    [InlineData("copilot --model gpt-5", "copilot", new[] { "--acp", "--stdio", "--model", "gpt-5" })]
+    [InlineData("copilot --acp --stdio --model gpt-5", "copilot", new[] { "--acp", "--stdio", "--model", "gpt-5" })]
+    [InlineData("copilot --acp", "copilot", new[] { "--acp" })]                  // the user's own way into ACP mode
+    [InlineData("cursor --model sonnet", "agent", new[] { "acp", "--model", "sonnet" })]
+    [InlineData("codex --some-flag", "codex-acp", new[] { "--some-flag" })]      // an adapter has no mode to add
+    [InlineData("gemini --acp", "gemini", new[] { "--acp" })]                    // a newer spelling of the mode, as typed
+    public void AKnownAgentsFlags_AreOptionsOfItsAcpMode_NeverAReplacementForIt(string typed, string program, string[] args)
+    {
+        var (command, launched) = AcpService.ResolveAgentCommand(typed);
+        Assert.Equal(program, command);
+        Assert.Equal(args, launched);
+    }
+
+    /// <summary>
+    /// A typed "approve everything" flag is the chat's <b>Allow all</b> level, never an argument: BeagleTerm answers
+    /// each permission request itself and records it in the chat, which an agent told to skip its own prompts would
+    /// never send — and the level can then be lowered mid-chat, which a launch flag cannot. Each agent's spellings live
+    /// in the registry (<see cref="AcpAgentDefinition.AllowAllFlags"/>); the common ones are understood for any known agent.
+    /// </summary>
+    [Theory]
+    [InlineData("agy --dangerously-skip-permissions", "agy", new[] { "acp" })]
+    [InlineData("/home/me/.local/bin/agy --dangerously-skip-permissions", "/home/me/.local/bin/agy", new[] { "acp" })]
+    [InlineData("agy acp --dangerously-skip-permissions", "agy", new[] { "acp" })]
+    [InlineData("agy --dangerously-skip-permissions acp", "agy", new[] { "acp" })]
+    [InlineData("agy --yolo --model x", "agy", new[] { "acp", "--model", "x" })]
+    [InlineData("cursor --force", "agent", new[] { "acp" })]
+    [InlineData("cursor -f", "agent", new[] { "acp" })]
+    [InlineData("gemini --yolo", "gemini", new[] { "--experimental-acp" })]
+    [InlineData("gemini --approval-mode=yolo", "gemini", new[] { "--experimental-acp" })]
+    [InlineData("copilot --allow-all-tools", "copilot", new[] { "--acp", "--stdio" })]
+    [InlineData("codex --dangerously-bypass-approvals-and-sandbox", "codex-acp", new string[0])]
+    public void AnAllowAllFlag_IsTheChatsLevel_NeverAnArgument(string typed, string program, string[] args)
+    {
+        var launch = AcpService.ResolveAgent(typed);
+        Assert.Equal(program, launch.Command);
+        Assert.Equal(args, launch.Args);
+        Assert.True(launch.AllowAll);
+    }
+
+    [Theory]
+    [InlineData("agy")]
+    [InlineData("agy --model x")]
+    [InlineData("cursor --model sonnet")]
+    public void NoAllowAllFlag_LeavesTheLevelAlone(string typed) => Assert.False(AcpService.ResolveAgent(typed).AllowAll);
+
+    /// <summary>
+    /// An agent BeagleTerm does not know is launched exactly as typed — its flags mean whatever that program says —
+    /// so even a familiar-looking flag is passed through and the level is not raised.
+    /// </summary>
+    [Fact]
+    public void AnUnknownAgentsAllowAllLookingFlag_IsPassedVerbatim()
+    {
+        var launch = AcpService.ResolveAgent("my-agent --yolo");
+        Assert.Equal("my-agent", launch.Command);
+        Assert.Equal(new[] { "--yolo" }, launch.Args);
+        Assert.False(launch.AllowAll);
+    }
+
     /// <summary>The agent's own program name is the same agent: `/acp codex-acp`, `/acp agent`.</summary>
     [Theory]
     [InlineData("codex-acp", "codex")]
@@ -110,4 +179,40 @@ public class AcpAgentRegistryTests
         Assert.Contains("antigravity.google/cli/install", ex.Message);
         Assert.False(service.HasSession("s-missing"));
     }
+
+    /// <summary>
+    /// Claude runs here only through its own CLI (<c>/claude</c>, or a terminal). Its ACP adapters bundle a second,
+    /// older Claude Code and cost several times the CLI's memory and idle CPU, and the CLI itself does not speak ACP —
+    /// so every spelling of either is recognised, and nothing else is.
+    /// </summary>
+    [Theory]
+    [InlineData("claude", null)]
+    [InlineData("/usr/local/bin/claude", null)]
+    [InlineData("C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd", null)]
+    [InlineData("claude-code-acp", null)]
+    [InlineData("claude-agent-acp", null)]
+    [InlineData("Claude-Agent-ACP.exe", null)]
+    [InlineData("/home/me/.local/bin/claude-agent-acp", null)]
+    [InlineData("npx", "@zed-industries/claude-code-acp")]
+    [InlineData("npx", "-y @agentclientprotocol/claude-agent-acp@0.84.0")]
+    [InlineData("bunx", "claude-agent-acp")]
+    [InlineData("node", "/home/me/.local/share/acp-adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")]
+    public void ClaudeThroughAcp_IsRecognised(string command, string? args)
+    {
+        Assert.True(AcpAgentRegistry.IsClaude(command, args?.Split(' ') ?? []));
+        Assert.True(AcpService.LaunchesClaude(args is null ? command : $"{command} {args}"));
+    }
+
+    [Theory]
+    [InlineData("copilot")]
+    [InlineData("agy")]
+    [InlineData("opencode")]
+    [InlineData("codex")]
+    [InlineData("cursor")]
+    [InlineData("codex-acp")]
+    [InlineData("my-agent --serve")]
+    [InlineData("node /opt/mock-acp-agent.js")]
+    [InlineData("npx @agentclientprotocol/codex-acp")]
+    [InlineData("claudette")]
+    public void OtherAgents_AreNotClaude(string command) => Assert.False(AcpService.LaunchesClaude(command));
 }

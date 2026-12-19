@@ -69,7 +69,7 @@ export function desktopStateIndicator(processCount: number, executing: boolean, 
 export type DesktopBadge = 'needs' | 'fail' | 'off' | 'unseen' | 'working';
 
 export interface DesktopBadgeFacts extends DesktopAggregateFacts {
-  /** The desktop's last command failed (`desktopStore.hasDesktopError`). */
+  /** The desktop's last command failed to run (`desktopStore.hasDesktopError`: the daemon's outcome alerts; failing tests do not). */
   failed: boolean;
   /**
    * Something ended or arrived while the user was away (`attentionStore` news, unread output).
@@ -97,7 +97,7 @@ export function desktopBadge(f: DesktopBadgeFacts): DesktopBadge | null {
 /** What the badge says, for the row's accessible name and the tile's tooltip. */
 export const DESKTOP_BADGE_LABEL: Record<DesktopBadge, string> = {
   needs: 'needs you',
-  fail: 'last command failed',
+  fail: 'last command failed to run',
   off: 'host disconnected',
   unseen: 'new activity',
   working: 'working'

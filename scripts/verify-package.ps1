@@ -106,6 +106,16 @@ if ($Rid -eq 'win-x64') {
     }
 }
 
+# No statewalk pause points (src/BeagleTerm.SessionServer/StatewalkSeams.cs): they are compiled only in the Statewalk
+# configuration the model driver builds with, and a package built from anything else carries neither the type nor a
+# call to it. A daemon that has them would let a test hook stop its threads; this is the package-side half of
+# StatewalkSeamsAbsentTests.
+$seamed = @('BeagleTerm.SessionServer.dll', 'session-server/linux-x64/BeagleTerm.SessionServer.dll', 'session-server/linux-x64-fd/BeagleTerm.SessionServer.dll') |
+    ForEach-Object { Join-Path $Path $_ } | Where-Object { Test-Path $_ } | Where-Object {
+        [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($_)).Contains('StatewalkSeams')
+    }
+foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release" }
+
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
@@ -185,6 +195,18 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (Test-Path $dir) {
         foreach ($lib in @('libe_sqlite3.so', 'libporta_pty.so', 'Microsoft.Data.Sqlite.dll', 'NOTICE')) {
             if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }
+        }
+        # Size: debugger-only files and non-English satellites stay out of what is pushed to hosts
+        # (BeagleTerm.SessionServer.csproj TrimRemotePayload, Directory.Build.props).
+        $debugOnly = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -eq '.pdb' -or $_.Name -in @('libmscordaccore.so', 'libmscordbi.so', 'createdump') })
+        if ($debugOnly.Count -gt 0) {
+            $problems += "session-server/$variant carries debugger-only files: $(($debugOnly | Select-Object -First 5 | ForEach-Object Name) -join ', ')"
+        }
+        $satellites = @(Get-ChildItem $dir -Recurse -File -Filter '*.resources.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -notmatch '^en(-|$)' })
+        if ($satellites.Count -gt 0) {
+            $problems += "session-server/$variant carries non-English satellite assemblies ($($satellites.Count), e.g. $($satellites[0].Directory.Name)/$($satellites[0].Name)): SatelliteResourceLanguages=en is not in effect"
         }
     }
 }

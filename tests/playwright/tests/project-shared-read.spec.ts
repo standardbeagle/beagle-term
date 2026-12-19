@@ -164,7 +164,8 @@ test.describe('project messages read once', () => {
       await expect(dockBadge(page, projectName)).toHaveText('✉1', { timeout: CLEARS_WITHIN });
       await expect(railCount(windowB, projectName), 'window B kept the read notice unread').toHaveText('1', { timeout: CLEARS_WITHIN });
       await expect(dockBadge(windowB, projectName), 'window B’s mini view waited for a poll').toHaveText('✉1', { timeout: CLEARS_WITHIN });
-      await expect(phoneRow(first), 'the phone kept the read notice unread').not.toHaveAttribute('data-unread', /.*/, { timeout: CLEARS_WITHIN });
+      // Read before the phone looked at this tab: it leaves the list for "Earlier".
+      await expect(phoneRow(first), 'the phone kept listing the read notice').toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(second)).toHaveAttribute('data-unread', 'true');
       await shoot(windowB, 'window-b-after-desktop-read');
 
@@ -176,8 +177,15 @@ test.describe('project messages read once', () => {
         await expect(railCount(w, projectName), 'a window kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
         await expect(dockBadge(w, projectName), 'a window’s mini view kept the phone’s read notice unread').toHaveCount(0, { timeout: CLEARS_WITHIN });
       }
-      // Both notices are still listed (read, not gone) on the phone and in the queue.
+      // Read, not gone. The phone keeps the one read under the reader; the other is behind Earlier. In window A the one
+      // its column shows stays listed, and the one the phone read left for Earlier.
+      await expect(phoneRow(second)).toBeVisible();
+      await sheet.getByTestId('mobile-messages-earlier').tap();
       await expect(phoneRow(first)).toBeVisible();
+      await expect(queue.getByTestId('project-notice').filter({ hasText: first })).toBeVisible();
+      await expect(queue.getByTestId('project-notice').filter({ hasText: second })).toHaveCount(0);
+      await queue.getByTestId('notices-earlier').click();
+      await expect(queue.getByTestId('project-notice').filter({ hasText: second })).toBeVisible();
       await expect(queue.getByTestId('project-notice').filter({ hasText: second })).not.toHaveClass(/unread/);
     } catch (error) {
       // What the window holds, to tell "never posted" from "posted under another key".

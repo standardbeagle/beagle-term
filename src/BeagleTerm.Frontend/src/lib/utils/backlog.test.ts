@@ -186,7 +186,7 @@ describe('labels', () => {
     expect(backlogDetail(item('q', { reason: 'interrupted' }))).toBe('last try: interrupted');
     expect(backlogDetail(item('f', { state: 'failed', reason: 'spawn-failed: no claude' }))).toBe('spawn-failed: no claude');
     expect(backlogDetail(item('d', { state: 'finished', exitCode: 0 }))).toBe('exit 0');
-    expect(backlogDetail(item('r', { state: 'running', activity: 'needs-input' }))).toBe('Waiting for you');
+    expect(backlogDetail(item('r', { state: 'running', activity: 'needs-input' }))).toBe('Needs you');
   });
 
   it('counts attempts only past the first', () => {

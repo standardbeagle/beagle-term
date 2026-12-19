@@ -43,12 +43,12 @@ import { DEFAULT_RPC_TIMEOUT_MS } from '$lib/stores/rpc';
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 
-function render() {
+function render(props: Record<string, unknown> = {}) {
   host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(ConnectionAutocomplete as never, {
     target: host,
-    props: { mode: 'empty-desktop', onSelectConnection: vi.fn(), onRunCommand: vi.fn(), onClose: vi.fn() }
+    props: { mode: 'empty-desktop', onSelectConnection: vi.fn(), onRunCommand: vi.fn(), onClose: vi.fn(), ...props }
   }) as Record<string, unknown>;
   return host;
 }
@@ -149,5 +149,43 @@ describe('ConnectionAutocomplete connection list', () => {
     mounted = null;
     expect(listenerCount('connections:list:result')).toBe(0);
     expect(sentOf('rpc:cancel')).toEqual([{ correlationId: req.correlationId }]);
+  });
+});
+
+describe('a WSL host\'s Windows shells', () => {
+  const shellHost = { sessionManagerId: 'sm-1', kind: 'wsl', uri: 'wsl://Ubuntu', label: 'Ubuntu' };
+
+  it('are listed beside the connections; choosing one opens it, and one that cannot be opened says why', async () => {
+    const onSelectConnection = vi.fn();
+    const el = render({ shellHosts: [shellHost], onSelectConnection });
+    await settle();
+    const asked = sentOf('shell:list')[0];
+    expect(asked.sessionManagerId).toBe('sm-1');
+    deliver('shell:list:result', { correlationId: asked.correlationId, windows: { computer: 'DEVBOX', shells: [
+      { command: 'windows:pwsh', name: 'PowerShell 7', title: 'PowerShell 7 (Windows · DEVBOX)', available: true },
+      { command: 'windows:powershell', name: 'b', title: 'b', available: false, message: 'Not on this computer.' }
+    ] } });
+    await settle();
+
+    const missing = el.querySelector('[data-shell="windows:powershell"]') as HTMLButtonElement;
+    expect(missing.textContent).toContain('Not on this computer.');
+    missing.click();
+    expect(onSelectConnection).not.toHaveBeenCalled();
+
+    const pwsh = el.querySelector('[data-shell="windows:pwsh"]') as HTMLButtonElement;
+    expect(pwsh.textContent).toContain('PowerShell 7 (Windows · DEVBOX)');
+    expect(pwsh.textContent).toContain('through Ubuntu');
+    pwsh.click();
+    expect(onSelectConnection.mock.calls[0][0].shell).toMatchObject({ command: 'windows:pwsh', host: shellHost });
+  });
+
+  it('a host whose shells would all be an administrator\'s shows the reason, not the shells', async () => {
+    const el = render({ shellHosts: [shellHost] });
+    await settle();
+    deliver('shell:list:result', { correlationId: sentOf('shell:list')[0].correlationId, windows: {
+      computer: 'DEVBOX', elevated: true, message: 'WSL was started as administrator.', shells: [] } });
+    await settle();
+    expect(el.querySelector('[data-testid="windows-shells-notice"]')?.textContent).toContain('started as administrator');
+    expect(el.querySelector('[data-shell]')).toBeNull();
   });
 });

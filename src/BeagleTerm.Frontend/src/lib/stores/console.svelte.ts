@@ -1,0 +1,413 @@
+/**
+ * The CLI frame's window half (docs/features/cli.md). The desktop owner's daemon decides which row is the CLI, its
+ * machines and their numbers, its target and shell, and the order of accepted commands; this store holds what it
+ * said, connects the machine shells it named, and sends facts back (`desktop:{op}`). It never invents a number or
+ * an order.
+ *
+ * A machine shell is never a tab: it is a session manager keyed on its row's id (so a reload reattaches the same
+ * runspace), whose commands run as executions of the CLI and land in the CLI's list.
+ */
+import { SvelteMap } from 'svelte/reactivity';
+import { tryRequest, type RpcError } from './rpc';
+import { sessionManagerStore } from './session-manager.svelte';
+import { processConnectionKey, connectionStore, LOCAL_CONNECTION_KEY } from './connection.svelte';
+import { notificationStore } from './notifications.svelte';
+import { hostLabelOf } from '../utils/host-name';
+import type { DesktopProcess } from '../types/desktop';
+import type { ConnectionKind } from '../types/session-models';
+import {
+  isShell,
+  openHosts,
+  type ConsoleMachine,
+  type ConsoleSettings,
+  type ConsoleShell
+} from '../utils/console-target';
+
+/** Where a machine shell's session is. */
+export type ShellStatus = 'ready' | 'connecting' | 'failed';
+
+interface MachineShell {
+  processId: string;
+  hostKey: string;
+  kind: ConnectionKind;
+  uri: string;
+  label: string;
+  sessionManagerId?: string;
+  status: ShellStatus;
+  error?: string;
+  /** The saved connection it was added from: its connect goes through the profile (auth, identity, alias). */
+  profileId?: string;
+  /** The user cancelled the connect: its failure is theirs, not news, and a late success is not kept. */
+  cancelled?: boolean;
+  /** Which connect attempt is current; an older attempt's late answer is ignored (Cancel, then Retry). */
+  attempt?: number;
+  /** Called once when this machine's connect fails (not when cancelled): the Host box opens the connection test. */
+  onFailed?: () => void;
+  /** Called once when this machine's connect succeeds (the Host box records a typed host under Recent then). */
+  onConnected?: () => void;
+}
+
+/** A machine the dialog offers outside this CLI (this computer, a WSL distro, a pinned or recent SSH host). */
+export interface OtherMachine {
+  kind: ConnectionKind;
+  uri: string;
+  label: string;
+  detail: string;
+  /** The backend's connection key when it knows it (a profile's, which carries the user it logs in as). */
+  hostKey?: string;
+  /** A saved connection: the machine shell connects through the profile. */
+  profileId?: string;
+}
+
+/** What an op refusal says: the owner's fixed text, and the reason word to switch on. */
+export interface ConsoleRefusal {
+  message: string;
+  reason?: string;
+}
+
+/** What the caller of an add wants to hear about its connect. */
+export interface MachineConnectHooks {
+  onFailed?: () => void;
+  onConnected?: () => void;
+}
+
+function hooksOf(h: MachineConnectHooks): MachineConnectHooks {
+  return { ...(h.onFailed ? { onFailed: h.onFailed } : {}), ...(h.onConnected ? { onConnected: h.onConnected } : {}) };
+}
+
+function refusalOf(error: RpcError): ConsoleRefusal {
+  const payload = error.payload as { error?: string; reason?: string } | undefined;
+  return { message: payload?.error ?? error.message, reason: payload?.reason };
+}
+
+/** The desktop's CLI: the row its daemon marked, else (an older daemon) the first shell, the same rule in memory. */
+export function cliOf(desktop: { processes: DesktopProcess[] } | undefined): DesktopProcess | undefined {
+  if (!desktop) return undefined;
+  return desktop.processes.find((p) => p.cliRole === 'cli')
+    ?? desktop.processes.find((p) => p.type === 'powershell' && p.cliRole === undefined);
+}
+
+function createConsoleStore() {
+  /** The CLI's settings by CLI process id, as the daemon last answered or the row carried them. */
+  const settings = new SvelteMap<string, ConsoleSettings>();
+  /** Machine shells by their row id. */
+  const shells = new SvelteMap<string, MachineShell>();
+  /** CLIs whose daemon has no console ops (an older build): the entry falls back to the old per-desktop toggle. */
+  const unsupported = new SvelteMap<string, true>();
+
+  function homeKeyOf(cli: DesktopProcess): string {
+    return processConnectionKey(cli);
+  }
+
+  function apply(cliId: string, next: unknown): ConsoleSettings | null {
+    const s = next as ConsoleSettings | undefined;
+    if (!s || !Array.isArray(s.hosts)) return null;
+    settings.set(cliId, { hosts: s.hosts, target: s.target ?? null, shell: isShell(s.shell) ? s.shell : null });
+    return settings.get(cliId)!;
+  }
+
+  async function op(method: string, cliId: string, payload: Record<string, unknown>): Promise<{ ok: true; value: any } | { ok: false; refusal: ConsoleRefusal }> {
+    const outcome = await tryRequest<any>(`desktop:${method}`, payload);
+    if (!outcome.ok) {
+      const refusal = refusalOf(outcome.error);
+      if (refusal.reason === 'unsupported') unsupported.set(cliId, true);
+      return { ok: false, refusal };
+    }
+    if (outcome.value?.console) apply(cliId, outcome.value.console);
+    return { ok: true, value: outcome.value };
+  }
+
+  /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
+  function connect(shell: MachineShell): void {
+    const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
+    shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, cancelled: false, attempt });
+    const uri = shell.kind === 'local' ? null : shell.uri;
+    const opened = shell.profileId
+      ? sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId, { profileId: shell.profileId })
+      : sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId);
+    opened
+      .then((result) => {
+        const current = shells.get(shell.processId);
+        if (!current || current.cancelled) {
+          // Closed or cancelled while connecting: nothing will address this session, so it is not kept running.
+          void sessionManagerStore.disconnect(result.sessionManagerId, { processId: shell.processId, type: 'powershell' });
+          return;
+        }
+        if (current.attempt !== attempt) return;
+        shells.set(shell.processId, {
+          ...current, sessionManagerId: result.sessionManagerId, status: 'ready', error: undefined,
+          onConnected: undefined, onFailed: undefined
+        });
+        readyListeners.forEach((fn) => fn(shell.processId));
+        current.onConnected?.();
+      })
+      .catch((err: Error) => {
+        const current = shells.get(shell.processId);
+        if (!current || current.attempt !== attempt || current.cancelled) return;
+        shells.set(shell.processId, { ...current, status: 'failed', error: err.message, onFailed: undefined, onConnected: undefined });
+        readyListeners.forEach((fn) => fn(shell.processId));
+        // The connect the user asked for did not happen: said once, where every failed connect is said, and the
+        // target button and its dialog row keep the ⊘ with Retry. Grouped: several dead hosts are one problem.
+        notificationStore.showToast('Connection failed', `${current.label}: ${err.message}`, 'error',
+          { demand: 'Decide', groupKey: 'connection:failed' });
+        current.onFailed?.();
+      });
+  }
+
+  const readyListeners = new Set<(processId: string) => void>();
+
+  function markCancelled(shell: MachineShell): void {
+    shells.set(shell.processId, { ...shell, status: 'failed', error: 'Cancelled', cancelled: true, onFailed: undefined, onConnected: undefined });
+    readyListeners.forEach((fn) => fn(shell.processId));
+  }
+
+  return {
+    /** The CLI's settings, from the daemon; null until it has any (and for an older daemon). */
+    settingsOf(cliId: string | undefined): ConsoleSettings | null {
+      return cliId ? settings.get(cliId) ?? null : null;
+    },
+
+    /** True once the CLI's daemon answered that it has no console ops. */
+    isUnsupported(cliId: string | undefined): boolean {
+      return !!cliId && unsupported.has(cliId);
+    },
+
+    /** Takes the settings a restored or listed row carried. */
+    applyRow(cliId: string, console: unknown): void {
+      apply(cliId, console);
+    },
+
+    /**
+     * The CLI's machines with their labels, in number order. Before the daemon has settings (a fresh CLI, an older
+     * daemon), the CLI's own machine as number 1.
+     */
+    machinesOf(cli: DesktopProcess | undefined): ConsoleMachine[] {
+      if (!cli) return [];
+      const home = homeKeyOf(cli);
+      const s = settings.get(cli.id);
+      const hosts = s ? openHosts(s) : [{ hostKey: home, number: 1 }];
+      return hosts.map((h) => {
+        const shell = h.processId ? shells.get(h.processId) : undefined;
+        return {
+          hostKey: h.hostKey,
+          number: h.number,
+          label: shell?.label ?? hostLabelOf(h.hostKey),
+          ...(h.processId ? { processId: h.processId } : {}),
+          home: !h.processId
+        };
+      });
+    },
+
+    /** The machine the next command runs on: the daemon's target, else home. */
+    targetOf(cli: DesktopProcess | undefined): ConsoleMachine | undefined {
+      const machines = this.machinesOf(cli);
+      const target = cli ? settings.get(cli.id)?.target : null;
+      return machines.find((m) => m.hostKey === target) ?? machines[0];
+    },
+
+    /** The shell the CLI types in: its row's, else the old per-desktop toggle the caller passes. */
+    shellOf(cli: DesktopProcess | undefined, fallbackBash: boolean): ConsoleShell {
+      const s = cli ? settings.get(cli.id)?.shell : null;
+      return s ?? (fallbackBash ? 'ps-bash' : 'pwsh');
+    },
+
+    /** A machine shell's state, for the button and the dialog. The home machine is the CLI's own process. */
+    statusOf(machine: ConsoleMachine | undefined, cli: DesktopProcess | undefined): ShellStatus {
+      if (!machine) return 'connecting';
+      if (machine.home || !machine.processId) return cli?.sessionManagerId ? 'ready' : cli?.connectionStatus?.startsWith('Failed') ? 'failed' : 'connecting';
+      return shells.get(machine.processId)?.status ?? 'connecting';
+    },
+
+    errorOf(machine: ConsoleMachine | undefined): string | undefined {
+      return machine?.processId ? shells.get(machine.processId)?.error : undefined;
+    },
+
+    /** Whether the machine's last connect was cancelled by the user (its row then says so, not "couldn't connect"). */
+    wasCancelled(machine: ConsoleMachine | undefined): boolean {
+      return !!machine?.processId && !!shells.get(machine.processId)?.cancelled;
+    },
+
+    /**
+     * Cancels a machine shell's connect (the dialog row's Cancel). The machine stays in the console as failed, so
+     * its waiting commands fail rather than run later or elsewhere, and Retry or ✕ is the user's next act. The
+     * transport is asked to stop the connect (`workspace:cancel`); the row does not wait for it to confirm.
+     */
+    cancelConnect(machine: ConsoleMachine | undefined): boolean {
+      const shell = machine?.processId ? shells.get(machine.processId) : undefined;
+      if (!shell || shell.status !== 'connecting') return false;
+      if (shell.kind !== 'local') connectionStore.cancelConnect(shell.hostKey);
+      markCancelled(shell);
+      return true;
+    },
+
+    /**
+     * A connect to `hostKey` was cancelled somewhere else (the Connection picker's Cancel on a profile): every
+     * machine shell connecting there is cancelled with it, exactly as from its own row. The transport has already
+     * been asked; this only settles the rows.
+     */
+    cancelledOn(hostKey: string): void {
+      for (const shell of [...shells.values()]) {
+        if (shell.hostKey === hostKey && shell.status === 'connecting') markCancelled(shell);
+      }
+    },
+
+    /** Connects a failed or cancelled machine shell again, under the same row (and so the same runspace key). */
+    retry(machine: ConsoleMachine | undefined): boolean {
+      const shell = machine?.processId ? shells.get(machine.processId) : undefined;
+      if (!shell || shell.status !== 'failed') return false;
+      connect(shell);
+      return true;
+    },
+
+    /** The URI a machine shell connects by (the connection test is opened on it). */
+    uriOf(machine: ConsoleMachine | undefined): string | undefined {
+      return machine?.processId ? shells.get(machine.processId)?.uri || undefined : undefined;
+    },
+
+    /** The session manager a command for `machine` runs in; undefined until it is up. */
+    sessionManagerOf(machine: ConsoleMachine | undefined, cli: DesktopProcess | undefined): string | undefined {
+      if (!machine) return undefined;
+      if (machine.home || !machine.processId) return cli?.sessionManagerId;
+      return shells.get(machine.processId)?.sessionManagerId;
+    },
+
+    /** A machine shell's CLI, machine and session manager, by its row id. */
+    shellInfo(processId: string): { cliId: string; hostKey: string; sessionManagerId?: string } | undefined {
+      const shell = shells.get(processId);
+      if (!shell) return undefined;
+      for (const [cliId, s] of settings) {
+        if (s.hosts.some((h) => h.processId === processId)) return { cliId, hostKey: shell.hostKey, sessionManagerId: shell.sessionManagerId };
+      }
+      return undefined;
+    },
+
+    /** Called with a machine shell's row id when it becomes ready or fails (the waiting rows' dispatcher). */
+    onShellSettled(fn: (processId: string) => void): () => void {
+      readyListeners.add(fn);
+      return () => readyListeners.delete(fn);
+    },
+
+    /** Makes the CLI's settings exist on its daemon, seeded with the old per-desktop shell choice. */
+    async ensure(cli: DesktopProcess, fallbackBash: boolean): Promise<void> {
+      if (settings.has(cli.id) || unsupported.has(cli.id)) return;
+      await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), shell: fallbackBash ? 'ps-bash' : 'pwsh' });
+    },
+
+    /** Sets the sticky target and/or shell. */
+    async setTarget(cli: DesktopProcess, hostKey: string | null, shell: ConsoleShell | null): Promise<ConsoleRefusal | null> {
+      const r = await op('setConsoleTarget', cli.id, {
+        consoleId: cli.id, homeHostKey: homeKeyOf(cli),
+        ...(hostKey ? { hostKey } : {}), ...(shell ? { shell } : {})
+      });
+      return r.ok ? null : r.refusal;
+    },
+
+    /**
+     * Adds a machine to the CLI and targets it. The daemon numbers it and records its shell row; the shell connects
+     * in the background and the entry stays usable (commands to it wait). Answers the machine's key, or a refusal.
+     */
+    async addMachine(cli: DesktopProcess, other: OtherMachine, opts: MachineConnectHooks = {}):
+      Promise<{ hostKey: string } | ConsoleRefusal> {
+      const hostKey = other.kind === 'local'
+        ? LOCAL_CONNECTION_KEY
+        : other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
+      const processId = crypto.randomUUID();
+      const r = await op('addMachineShell', cli.id, {
+        consoleId: cli.id, homeHostKey: homeKeyOf(cli), hostKey,
+        process: { id: processId, name: other.label, sourceKind: other.kind, ...(other.kind === 'local' ? {} : { sourceUri: other.uri }) }
+      });
+      if (!r.ok) return r.refusal;
+      const host = r.value?.host as { processId?: string; hostKey: string } | undefined;
+      if (host?.processId && !shells.has(host.processId)) {
+        connect({
+          processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
+          ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
+        });
+      } else if (host?.processId) {
+        // Already a machine of this console (the daemon answered idempotently): a failed one is connected again.
+        const existing = shells.get(host.processId);
+        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) });
+      }
+      return { hostKey: host?.hostKey ?? hostKey };
+    },
+
+    /** Closes a machine's shell in the CLI (the user's act): the daemon forgets it, this ends its session. */
+    async closeMachine(cli: DesktopProcess, hostKey: string): Promise<ConsoleRefusal | null> {
+      const r = await op('closeMachineShell', cli.id, { consoleId: cli.id, hostKey });
+      if (!r.ok) return r.refusal;
+      const removed = r.value?.removed as { id?: string } | undefined;
+      const shell = removed?.id ? shells.get(removed.id) : undefined;
+      if (removed?.id) shells.delete(removed.id);
+      if (shell?.sessionManagerId) {
+        void sessionManagerStore.disconnect(shell.sessionManagerId, { processId: shell.processId, type: 'powershell' });
+      }
+      return null;
+    },
+
+    /**
+     * Folds an extra shell into the CLI as its shell for that machine (desktop:foldIntoCli): same session manager,
+     * nothing restarts. Answers a refusal (`machine-taken`, …) or null.
+     */
+    async foldIntoCli(cli: DesktopProcess, shell: DesktopProcess): Promise<ConsoleRefusal | null> {
+      const hostKey = processConnectionKey(shell);
+      const r = await op('foldIntoCli', cli.id, { processId: shell.id, homeHostKey: homeKeyOf(cli), hostKey });
+      if (!r.ok) return r.refusal;
+      shells.set(shell.id, {
+        processId: shell.id, hostKey, kind: (shell.source?.kind ?? 'local') as ConnectionKind, uri: shell.source?.uri ?? '',
+        label: hostLabelOf(hostKey), sessionManagerId: shell.sessionManagerId,
+        status: shell.sessionManagerId ? 'ready' : 'connecting'
+      });
+      return null;
+    },
+
+    /** Whether the CLI already has a shell on `shell`'s machine (Fold is then refused, with the reason). */
+    holdsMachineOf(cli: DesktopProcess, shell: DesktopProcess): boolean {
+      const key = processConnectionKey(shell);
+      return this.machinesOf(cli).some((m) => m.hostKey === key);
+    },
+
+    /** Restores the machine shells a desktop's rows named (they are never tabs). */
+    restoreShells(rows: { id: string; sourceKind?: string | null; sourceUri?: string | null; name?: string }[]): void {
+      for (const row of rows) {
+        if (shells.has(row.id)) continue;
+        let hostKey: string | undefined;
+        for (const s of settings.values()) hostKey ??= s.hosts.find((h) => h.processId === row.id)?.hostKey;
+        const kind = (row.sourceKind ?? 'local') as ConnectionKind;
+        connect({
+          processId: row.id, hostKey: hostKey ?? LOCAL_CONNECTION_KEY, kind,
+          uri: row.sourceUri ?? '', label: row.name ?? 'shell', status: 'connecting'
+        });
+      }
+    },
+
+    /**
+     * Accepts a command with the CLI's owner: its place in the one cross-machine order. Null when the daemon has no
+     * console ops (the command then runs with a window-local order, as before); a refusal otherwise.
+     */
+    async accept(cli: DesktopProcess, hostKey: string, command: string, place: 'inline' | 'pane-right' = 'inline'):
+      Promise<{ seq: number; acceptId: string } | ConsoleRefusal | null> {
+      if (unsupported.has(cli.id)) return null;
+      const acceptId = crypto.randomUUID();
+      const r = await op('consoleAccept', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), acceptId, hostKey, command, place });
+      if (!r.ok) return r.refusal.reason === 'unsupported' ? null : r.refusal;
+      const seq = Number(r.value?.entry?.seq);
+      return Number.isFinite(seq) && seq > 0 ? { seq, acceptId } : null;
+    },
+
+    /** Claims an accepted command before running it (compare-and-set), so it runs once. */
+    async claim(cli: DesktopProcess, acceptId: string, to: 'started' | 'failed' | 'cancelled', reason?: string): Promise<boolean> {
+      const r = await op('consoleClaim', cli.id, { consoleId: cli.id, acceptId, from: 'waiting', to, ...(reason ? { reason } : {}) });
+      return r.ok && r.value?.moved === true;
+    },
+
+    /** Test seam. */
+    _reset(): void {
+      settings.clear();
+      shells.clear();
+      unsupported.clear();
+      readyListeners.clear();
+    }
+  };
+}
+
+export const consoleStore = createConsoleStore();

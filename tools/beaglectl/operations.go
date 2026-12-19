@@ -24,6 +24,10 @@ type operation struct {
 	Tail        *string `json:"tail"`
 }
 
+func init() {
+	declareTargets("op", map[string]int{"get": 1, "wait": 1, "cancel": 1}, "--report-to")
+}
+
 // cmdOp implements `beaglectl op list|get|wait|cancel`. These talk to the session-server daemon, not the
 // GUI, so they work with the window closed and for work another client started.
 func cmdOp(args []string) {

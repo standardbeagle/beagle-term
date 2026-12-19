@@ -20,6 +20,8 @@
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { viewerHostLabel } from '$lib/stores/viewer-host-lookup';
+  import type { SourceKind } from '$lib/types/desktop';
   // TreeViewer (and the yaml parser behind it) loads when a tree file is first viewed.
   import { loadTreeViewer, loadMarkdownViewer } from '$lib/components/lazy-components';
   import { describeLoadError } from '$lib/utils/lazy-module';
@@ -32,6 +34,11 @@
      * The parent keys this component on (owner, path), so neither changes under a live instance.
      */
     sessionId?: string | null;
+    /**
+     * The host the file is on as the viewer's binding records it (`viewerHost`), for naming where a
+     * file was looked for. The session above is what it reads through.
+     */
+    host?: { kind: SourceKind; uri: string } | null;
     cache: ViewerCache | null;
     /**
      * Which opening of the viewer this instance shows (`DesktopOverlayState.viewerBinding`), read
@@ -65,12 +72,27 @@
     onOpenFile?: (path: string) => void;
     /** Open this file in the editor instead (the text viewer's Edit button), by absolute path. */
     onEdit?: (path: string) => void;
+    /**
+     * Shown as a pane beside the terminal (a `viewer` desktop process) rather than over the desktop:
+     * no scrim, Escape is the terminal's, it never takes the keyboard, and Close ends the panel.
+     */
+    panel?: boolean;
+    /**
+     * A folder's listing: where a file's View goes — a panel beside it for a folder panel, this
+     * viewer for the overlay — bound as this viewer is (owner and host). Absent, the row's own
+     * action re-derives an owner from the listing's session.
+     */
+    onOpenFromFolder?: (path: string) => void;
+    /** The overlay's "Open in panel": show this path beside the terminal instead, by absolute path. */
+    onPanel?: (path: string) => void;
   }
 
   let {
-    filePath, sessionId = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
-    onOpenFile, onEdit,
+    filePath, sessionId = null, host = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
+    onOpenFile, onEdit, panel = false, onOpenFromFolder, onPanel,
   }: Props = $props();
+  // Fixed for the instance's life: a panel never becomes an overlay.
+  const asPanel = untrack(() => panel);
 
   // Hidden desktops stay mounted; this says whether ours is the one on screen.
   const desktopLifecycle = getDesktopLifecycle();
@@ -94,6 +116,11 @@
 
   let isLoading = $state(!cachedResolvedViewer());
   let error = $state<string | null>(null);
+  /**
+   * The session this viewer reads through could not be reached. A quiet state, never an error: the
+   * parent re-resolves the session when its owner or host reconnects and remounts the viewer on it.
+   */
+  let hostUnavailable = $state(false);
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
 
   // Opened by the user: the viewer takes the keyboard. Text and media take it themselves, on the
@@ -102,7 +129,8 @@
   $effect(() => {
     const kind = resolvedViewer;
     void centerFocus.openSeq;
-    if (!kind) return;
+    // A panel sits beside the terminal the user is typing into: it never takes the keyboard.
+    if (!kind || asPanel) return;
     let frame: number | null = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         frame = null;
@@ -150,7 +178,17 @@
     size?: number;
     /** The host's word that the path is a folder (file.stat isDirectory). */
     isDirectory?: boolean;
+    /**
+     * The backend has no live route to the session the request named (an id from before a daemon
+     * handover, a host that is down). Not a fact about the file: the viewer waits for its host.
+     */
+    sessionUnavailable?: boolean;
     error?: string;
+  }
+
+  /** "Not found on <host>", or the host's own reason with where it was looked for. */
+  function notFoundText(reason: string | undefined, where: string): string {
+    return !reason || /^file not found\.?$/i.test(reason.trim()) ? `Not found on ${where}` : `${reason} (on ${where})`;
   }
 
   /** Shows `path` as a folder listing when the host says it is one. False when it is not, or the listing failed. */
@@ -164,6 +202,8 @@
     folderRows = directoryObjects(listing.entries);
     folderTruncated = listing.truncated;
     flushSync();
+    // A panel's row is pinned to the folder the host named, as a file's is (onResolvedPath below).
+    if (asPanel && dir !== untrack(() => filePath)) onResolvedPath?.(dir);
     return true;
   }
 
@@ -187,14 +227,24 @@
 
         isLoading = false;
         if (!outcome.ok) {
+          // A not-found is answered as `view:info {exists: false, error}`, which the request layer
+          // reads as a failed request: it still says WHERE it looked (notFoundText).
+          const said = outcome.error.payload as ViewInfo | undefined;
           error = outcome.error.code === 'timeout'
             ? 'Timeout resolving file type'
-            : outcome.error.message;
+            : said && typeof said === 'object' && said.exists === false
+              ? notFoundText(said.error ?? outcome.error.message, viewerHostLabel(owner, untrack(() => host)))
+              : outcome.error.message;
           flushSync();
           return;
         }
 
         const payload = outcome.value;
+        if (payload.sessionUnavailable) {
+          hostUnavailable = true;
+          flushSync();
+          return;
+        }
         if (payload.exists && payload.isDirectory) {
           // A folder, by the host's own word: shown as its `ls` listing, from the same host.
           const dir = typeof payload.path === 'string' && payload.path ? payload.path : path;
@@ -209,7 +259,9 @@
           // filetree:list, on the owner's session), and a folder is shown as its `ls` listing.
           if (owner && await openFolder(owner, path, lifetime.signal)) return;
           if (lifetime.signal.aborted) return;
-          error = payload.error || 'File not found';
+          // Says WHERE it looked: a remote file read on the wrong host is otherwise indistinguishable
+          // from a missing one ("File not found" on a path the folder beside it lists).
+          error = notFoundText(payload.error, viewerHostLabel(owner, untrack(() => host)));
           flushSync();
           return;
         }
@@ -282,6 +334,7 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
+    if (asPanel) return;
     if (event.key === 'Escape' && ownsKey(event)) {
       handleClose();
     }
@@ -327,35 +380,48 @@
   }
 
   const editHandler = $derived(onEdit ? () => onEdit(resolvedPath) : undefined);
+  const panelHandler = $derived(onPanel && !asPanel ? () => onPanel(resolvedPath) : undefined);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="viewer-overlay" tabindex="-1" bind:this={rootElement} onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
+<div class="viewer-overlay" class:panel={asPanel} data-testid={asPanel ? 'viewer-panel' : undefined} tabindex="-1" bind:this={rootElement}
+  onclick={(e) => { if (!asPanel && e.target === e.currentTarget) handleClose(); }}>
   <div class="viewer-container">
     {#if isLoading}
       <div class="loading-state">
         <span class="loading-spinner"></span>
         <span>Opening {fileName}...</span>
       </div>
+    {:else if hostUnavailable}
+      <div class="loading-state" role="status" data-testid="viewer-host-unavailable">
+        <span>Waiting for the host {fileName} is on to reconnect…</span>
+        {#if !asPanel}
+          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+        {/if}
+      </div>
     {:else if folderRows}
       <div class="folder-view" data-testid="viewer-folder">
         <div class="folder-header">
           <span class="folder-path" title={resolvedPath}>{resolvedPath}</span>
           <span class="folder-count">{folderRows.length}{folderTruncated ? '+' : ''} entries</span>
+          {#if panelHandler}
+            <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show this folder beside the terminal; a file opened from it opens beside it too" onclick={panelHandler}>Open in panel</button>
+          {/if}
           <button type="button" class="close-btn" onclick={handleClose} aria-label="Close">Close</button>
         </div>
         {#if folderRows.length === 0}
           <div class="folder-empty">This folder is empty.</div>
         {:else}
           <div class="folder-body">
-            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer />
+            <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer
+              onView={onOpenFromFolder} />
           </div>
         {/if}
       </div>
     {:else if error}
       <div class="error-state">
-        <span class="error-message">{error}</span>
+        <span class="error-message" data-testid="viewer-error">{error}</span>
         <button type="button" class="close-btn" onclick={handleClose}>Close</button>
       </div>
     {:else if resolvedViewer === 'tree'}
@@ -419,7 +485,7 @@
             : undefined}
       />
     {:else if resolvedViewer && isMediaViewer(resolvedViewer)}
-      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} />
+      <MediaViewer kind={resolvedViewer} filePath={resolvedPath} url={iframeUrl} sizeBytes={fileSize} onClose={handleClose} onSave={saveLocal} onPanel={panelHandler} />
     {:else if resolvedViewer && isFramedViewer(resolvedViewer)}
       <div class="iframe-viewer">
         <div class="viewer-header">
@@ -427,6 +493,9 @@
           <span class="hdr-actions">
             {#if resolvedViewer === 'html'}
               <button type="button" class="close-btn" title="Show the page's source" onclick={() => (asText = true)}>Source</button>
+            {/if}
+            {#if panelHandler}
+              <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead" onclick={panelHandler}>Open in panel</button>
             {/if}
             <button type="button" class="close-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={saveLocal}>Save to computer</button>
             <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
@@ -485,6 +554,24 @@
     align-items: stretch;
     justify-content: stretch;
     z-index: 10;
+  }
+
+  /* A pane beside the terminal: the pane is the frame, so no scrim, margin or shadow. */
+  .viewer-overlay.panel {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    background: none;
+    z-index: auto;
+  }
+  .viewer-overlay.panel .viewer-container {
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
   }
 
   .viewer-container {

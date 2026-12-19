@@ -1,3 +1,4 @@
+import type { RunOutcome } from '../utils/run-outcome';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -252,15 +253,32 @@ export interface Execution {
   id: string;
   command: string;
   sessionId: string;
+  /**
+   * The CLI's machine this ran on, when it ran in one of the CLI's machine shells (docs/features/cli.md); absent
+   * for the process's own shell. The list's machine column reads it.
+   */
+  hostKey?: string;
+  /** The CLI order the desktop owner's daemon gave it (desktop:consoleAccept): what the list sorts by. */
+  consoleSeq?: number;
+  /** Joined the CLI's list from a folded shell: placed by its own time, once, not by the daemon's order. */
+  orderApproximate?: boolean;
   /** Session-manager id of the process that produced this execution. Routes follow-up
    *  RPCs (e.g. sm:children for tree expansion) to the SAME host that produced the
    *  output — sessionId diverges from sessionManagerId on remote channels (WSL/SSH/
    *  workspace), and the backend defaults missing ids to the local session. */
   sessionManagerId?: string;
   startTime: Date;
+  /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
+  submittedAt?: Date;
   endTime?: Date;
   outputs: TerminalOutput[];
   exitCode?: number;
+  /**
+   * How it ended, as the session daemon classified it (run-outcome.ts). A command that ran and failed is a
+   * finding (`failed-verdict`), not a failed terminal; only `alerts` turns the block, the dock and the tab red.
+   * Absent for one still running, one read back from history, or from an older daemon: then nothing alarms.
+   */
+  outcome?: RunOutcome;
   cancelled?: boolean;
   backgrounded?: boolean;
   /** Render state that survives component unmount/remount on desktop switch.
@@ -321,7 +339,7 @@ export type TerminalOutput =
        * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
        */
       startAgain?: { respawnId: string } }
-  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
+  | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
       /**
        * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),
        * attached rather than spawned. Like a spawn, it may take the keyboard (center-focus claimSpawn);
@@ -335,6 +353,8 @@ export type TerminalOutput =
        * daemon takes its shutdown-ledger record (and types the continuation into an agent that was working).
        */
       continueOf?: string;
+      /** Opened beside another terminal (a pane's Split): that one's daemon id. The daemon starts this one where it is now. */
+      cwdOf?: string;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean }

@@ -1,12 +1,27 @@
 import { describe, it, expect } from 'vitest';
 import {
-  CONTAINER_FLAG_CPU_SHARE, bubbleAlerts, containerGroup, groupAttention, indicators, machineViews, measureText, shareAlerts, sumTotal, treeOpen
+  CONTAINER_FLAG_CPU_SHARE, bubbleAlerts, containerGroup, diskFreeView, groupAttention, indicators, machineViews, measureText, shareAlerts, sumTotal, treeOpen
 } from './host-rows';
 import type { HostResourcesReply } from '$lib/types/host-resources';
 
 const NOW = Date.parse('2026-12-05T22:00:00Z');
 
 describe('host rows', () => {
+  it("shows the free disk of the volume that most needs a look, with the daemon's level, and nothing when unknown", () => {
+    expect(diskFreeView(undefined)).toBeUndefined();
+    expect(diskFreeView([])).toBeUndefined();
+    expect(diskFreeView([{ mount: '/home', totalMb: 1_048_576, freeMb: 614_400, level: 'ok' }]))
+      .toEqual({ text: '/home 600.0 GB free', level: 'ok', title: '/home: 600.0 GB free of 1024.0 GB (58.6%)' });
+    const d = diskFreeView([
+      { mount: '/', totalMb: 100_000, freeMb: 50_000, level: 'ok' },
+      { mount: '/work', totalMb: 512_000, freeMb: 15_360, level: 'warning' },
+      { mount: '/scratch', totalMb: 512_000, freeMb: 2_048, level: 'error' }
+    ])!;
+    expect(d.text).toBe('/scratch 2.0 GB free');
+    expect(d.level).toBe('error');
+    expect(d.title).toContain('nearly full');
+  });
+
   it('flags a container group when its uncapped containers take 10% of the cores or 25% of the memory', () => {
     expect(CONTAINER_FLAG_CPU_SHARE).toBe(0.1);
     const items = (cpu: number, mem: number, uncapped = true) =>

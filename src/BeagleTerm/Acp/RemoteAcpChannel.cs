@@ -46,11 +46,27 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolStart"] = "acp:toolStart",
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
+            // A permission request the host approved at the chat's level, and a change of that level.
+            ["acp.permissionAutoApproved"] = "acp:permissionAutoApproved",
+            ["acp.permissionLevel"] = "acp:permissionLevel",
             ["acp.configOptions"] = "acp:configOptions",
+            // D9: the agent is signed out, and what to run (AcpSignIn).
+            ["acp.signedOut"] = "acp:signedOut",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // The prompt queue changed (design §6.1): the whole queue, and the item just sent, if one was.
+            ["acp.queue"] = "acp:queue",
+            // The running or settled turn's work fold, reduced by the daemon (design §4.6).
+            ["acp.turnFold"] = "acp:turnFold",
+            // Where the agent works changed (a turn's end, a git state that moved): §6.3.
+            ["acp.placeChanged"] = "acp:placeChanged",
             // Another client named this bridge in a takeover and the host handed it the chat.
             ["acp.displaced"] = "acp:displaced",
+            // One of the agent's terminals started or ended (ACP client terminals: AcpTerminalHost).
+            ["acp.terminal"] = "acp:terminal",
+            // Another window (the paired phone) sent a prompt, or answered the question this chat shows (AcpRpcHandler.Watch).
+            ["acp.prompted"] = "acp:prompted",
+            ["acp.permissionResolved"] = "acp:permissionResolved",
         };
 
     private readonly BridgeSessionContext _context;
@@ -111,7 +127,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
         await _context.Agents.CreateAcpSessionAsync(
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
-            request.ResumeAgentSessionId)
+            request.ResumeAgentSessionId, request.AdoptQueueOf, request.AutoContinue, request.Permission, request.DefaultPermission,
+            request.RemoteWindow, request.OpenedByCaller, request.Mcp)
             .ConfigureAwait(false);
     }
 
@@ -207,14 +224,31 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     public Task AbortAsync(string sessionId, CancellationToken ct = default)
         => _context.Agents.AbortAcpSessionAsync(sessionId, ct);
 
+    public Task KillTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+        => _context.Agents.KillAcpTerminalAsync(sessionId, terminalId, ct);
+
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
-        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
+        => _context.Agents.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct, answer);
 
     public Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
         => _context.Agents.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
+    public Task<JsonElement?> QueueAsync(
+        string sessionId, string op, string? text, string? itemId, CancellationToken ct = default)
+        => _context.Agents.AcpQueueAsync(sessionId, op, text, itemId, ct);
+
+    /// <summary>The place the host reads now; the <c>place</c> field of its <c>acp.place</c> answer.</summary>
+    public async Task<JsonElement?> PlaceAsync(string sessionId, CancellationToken ct = default)
+    {
+        var result = await _context.Agents.PlaceAcpAsync(sessionId, ct).ConfigureAwait(false);
+        return result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("place", out var place)
+            && place.ValueKind == JsonValueKind.Object
+            ? place.Clone()
+            : null;
+    }
 
     public void Dispose()
     {

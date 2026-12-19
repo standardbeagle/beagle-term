@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, statusMenu } from '../fixtures';
+import { appMenu, resetAppState } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 test.describe.configure({ mode: 'serial' });
@@ -52,7 +52,7 @@ test.afterEach(async ({ localPage: page }) => {
 });
 
 async function openSecrets(page: Page): Promise<void> {
-  await statusMenu(page, 'settings');
+  await appMenu(page, 'settings');
   const dialog = page.getByRole('dialog', { name: /Settings/i });
   await expect(dialog).toBeVisible({ timeout: 5_000 });
   await dialog.locator('.nav-item', { hasText: 'Secrets' }).click();

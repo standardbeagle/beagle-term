@@ -196,6 +196,22 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A viewer tile (a file shown beside the terminal) is a view in the window like a browser tile: a
+    /// shutdown stops nothing for it and does not refuse it as an unknown kind of process.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_OfADesktopWithAViewerTile_StopsNothingForIt_AndForgetsTheRows()
+    {
+        await Desktop("desktop.create", new { id = "d1", name = "Clips" });
+        await AddProcess("d1", new { id = "viewer-1", name = "take1.mp4", type = "viewer", command = "/home/u/clips/take1.mp4", sessionKey = "term-1" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    /// <summary>
     /// A recorded Copilot SDK chat (legacy: the SDK is gone) has nothing running anywhere. Its record is ended by
     /// saying so — never a failure that keeps the desktop forever — and nothing is asked to stop it.
     /// </summary>
@@ -295,6 +311,32 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.DoesNotContain("d1", await DesktopIds());
     }
 
+    /// <summary>
+    /// The user agreed to leave one record on a host that cannot be reached. Everything else here is still
+    /// ended, a record that was not named still keeps the desktop, and the reply says what was left.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Abandoned_LeavesOnlyTheNamedRecord_AndStillEndsTheRest()
+    {
+        var id = await Connect("tab-here");
+        await Desktop("desktop.create", new { id = "d1" });
+        await AddProcess("d1", new { id = "tab-here", name = "pwsh", type = "powershell", sourceKind = "local" });
+        await AddProcess("d1", new { id = "far-1", name = "pwsh", type = "powershell", sourceKind = "wsl", sourceUri = "wsl://x" });
+        await AddProcess("d1", new { id = "far-2", name = "pwsh", type = "powershell", sourceKind = "wsl", sourceUri = "wsl://x" });
+
+        var refused = await Desktop("desktop.shutdown", new { id = "d1", abandoned = new[] { "far-1" } });
+        Assert.Equal("far-2", Assert.Single(refused.GetProperty("error").GetProperty("data").GetProperty("failures")
+            .EnumerateArray()).GetProperty("id").GetString());
+        Assert.Contains("d1", await DesktopIds());
+
+        var done = await Desktop("desktop.shutdown", new { id = "d1", abandoned = new[] { "far-1", "far-2" } });
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        Assert.Equal(["far-1", "far-2"], Strings(done.GetProperty("result").GetProperty("abandoned")));
+        Assert.False(_managers.ContainsKey(id));
+        Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
     [Fact]
     public async Task Force_ForgetsRowsWithoutStopping_AndADaemonWithoutAStopperRefusesWork()
     {
@@ -308,6 +350,99 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         var forced = await Desktop("desktop.shutdown", new { id = "d1", force = true });
         Assert.True(forced.GetProperty("result").GetProperty("forced").GetBoolean());
         Assert.DoesNotContain("d1", await DesktopIds());
+    }
+
+    // ── A desktop closed before its daemon was replaced ──────────────────────────────────────────
+    // Its record carries an earlier daemon's instance id and the URI a window reached this host by.
+
+    private static OwnHostProof Proof(string? ledger = null, TranscriptStore? transcripts = null) =>
+        new(ledger, transcripts, byAddress: true)
+        {
+            Addresses = () => [System.Net.IPAddress.Parse("192.0.2.7"), System.Net.IPAddress.Parse("2001:db8::7")],
+            UserName = "me",
+        };
+
+    private async Task<JsonElement> ShutDownOnAReplacedDaemon(OwnHostProof own, string sourceUri, string? daemonInstanceId = null)
+    {
+        var replaced = new DesktopRpcHandler(new LayoutService(_store))
+        {
+            WorkStop = new DesktopWorkStop(_sm, acp: null, localHost: false, own: own),
+        };
+        await Call(replaced, "desktop.create", new { id = "old", name = "Old" });
+        await Call(replaced, "desktop.addProcess", new
+        {
+            desktopId = "old",
+            process = new { id = "old-tab", name = "pwsh", type = "powershell", sourceKind = "workspace", sourceUri, daemonInstanceId },
+        });
+        await Call(replaced, "desktop.recordAttachment", new { desktopId = "old", id = "old-inline", kind = "pty", ownerProcessId = "old-tab" });
+        await Call(replaced, "desktop.detach", new { id = "old" });
+        return await Call(replaced, "desktop.shutdown", new { id = "old" });
+    }
+
+    [Theory]
+    [InlineData("workspace://me@192.0.2.7")]
+    [InlineData("workspace://me@192.0.2.7:22")]
+    [InlineData("workspace://me@[2001:db8::7]")]
+    public async Task AfterAReplacement_ARecordNamingThisHostsOwnAddress_GoesInOneStep(string uri)
+    {
+        var done = await ShutDownOnAReplacedDaemon(Proof(), uri, "a-daemon-that-was-replaced");
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        Assert.Equal(["old-inline", "old-tab"], Strings(done.GetProperty("result").GetProperty("stopped")));
+        Assert.DoesNotContain("old", await DesktopIds());
+    }
+
+    /// <summary>
+    /// A wrong yes would forget another host's work. Another address, another account, a port something else
+    /// may answer on, loopback and any name are not proof, and the desktop is kept.
+    /// </summary>
+    [Theory]
+    [InlineData("workspace://me@192.0.2.8")]
+    [InlineData("workspace://other@192.0.2.7")]
+    [InlineData("workspace://192.0.2.7")]
+    [InlineData("workspace://me@192.0.2.7:2222")]
+    [InlineData("workspace://me@127.0.0.1")]
+    [InlineData("workspace://me@localhost")]
+    [InlineData("ssh://me@192.0.2.7")]
+    [InlineData("wsl://Ubuntu")]
+    public async Task AfterAReplacement_ARecordNotProvenToBeThisHosts_IsKept(string uri)
+    {
+        var refused = await ShutDownOnAReplacedDaemon(Proof(), uri, "a-daemon-that-was-replaced");
+        Assert.Equal("work-running", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Contains("old", await DesktopIds());
+    }
+
+    [Fact]
+    public async Task AfterAReplacement_AnInstanceThisDataDirectoryRecorded_IsProof()
+    {
+        var dir = Directory.CreateTempSubdirectory("own-host-");
+        try
+        {
+            var ledger = Path.Combine(dir.FullName, OwnHostProof.LedgerFile);
+            await File.WriteAllTextAsync(ledger, """["the-daemon-before"]""");
+            var done = await ShutDownOnAReplacedDaemon(Proof(ledger), "workspace://me@devbox", "the-daemon-before");
+            Assert.False(done.TryGetProperty("error", out _), done.ToString());
+            // This daemon wrote itself down for the one after it.
+            Assert.Equal(["the-daemon-before", BeagleTerm.SessionServer.SessionServer.InstanceId],
+                JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(ledger))!);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    /// <summary>A shell whose history this data directory keeps ran here, whatever name its host was given.</summary>
+    [Fact]
+    public async Task AfterAReplacement_ATranscriptKeptUnderTheRecordsKey_IsProof()
+    {
+        var dir = Directory.CreateTempSubdirectory("own-host-");
+        try
+        {
+            await using var transcripts = new TranscriptStore(dir.FullName);
+            transcripts.Begin(ConsoleProcess.TranscriptKind, SessionManagerRegistry.IndexKeyFor("old-tab", null),
+                new TranscriptHeader { Kind = ConsoleProcess.TranscriptKind, Key = "old-tab", DaemonInstanceId = "the-daemon-before" });
+            await transcripts.FlushAsync();
+            var done = await ShutDownOnAReplacedDaemon(Proof(transcripts: transcripts), "workspace://me@devbox");
+            Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        }
+        finally { dir.Delete(recursive: true); }
     }
 
     private sealed class RecordingPty : IPtyConnection

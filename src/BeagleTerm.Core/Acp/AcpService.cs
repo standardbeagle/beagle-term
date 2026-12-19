@@ -3,12 +3,13 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Review;
 
 namespace BeagleTerm.Acp;
 
 /// <summary>
 /// Manages Agent Client Protocol (ACP) chat sessions against a configurable agent
-/// command (e.g. <c>copilot --acp --stdio</c>, <c>agy acp</c> or <c>claude-code-acp</c>; see
+/// command (e.g. <c>copilot --acp --stdio</c>, <c>agy acp</c> or <c>codex-acp</c>; see
 /// <see cref="AcpAgentRegistry"/>). The frontend <c>AiChat.svelte</c> shell renders it like Claude.
 ///
 /// Lives in BeagleTerm.Core so it runs both in-GUI (local channel) and inside the
@@ -33,6 +34,16 @@ public sealed class AcpService : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, AcpSession> _sessions = new();
     private readonly Action<string>? _logger;
+
+    /// <summary>
+    /// Where agents' <c>terminal/*</c> requests run, or null where nothing can host them (the GUI's
+    /// in-process fallback). Advertised at <c>initialize</c> as <c>clientCapabilities.terminal</c> only
+    /// when set, so set it before the first session is created. See <see cref="IAcpTerminalHost"/>.
+    /// </summary>
+    public IAcpTerminalHost? Terminals { get; set; }
+
+    /// <summary>The clock grants are aged by (<see cref="AcpTerminalGrants"/>); a test may fix it.</summary>
+    internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
     private int _disposed;
 
     public AcpService(Action<string>? logger = null)
@@ -87,7 +98,20 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, string, string>? ToolExecutionStarted;   // sessionId, toolCallId, title, argsJson
     public event Action<string, string, string, string>? ToolExecutionCompleted; // sessionId, toolCallId, title, status
     public event Action<string, string>? PermissionRequested;          // sessionId, requestJson
+    /// <summary>
+    /// A permission request BeagleTerm answered itself at the session's level (<see cref="AcpPermissionPolicy"/>):
+    /// (sessionId, payload). The payload names the request, its tool call, the option chosen and the level, so the
+    /// chat records it in its transcript — an approval the user did not click is still one they can read.
+    /// </summary>
+    public event Action<string, AcpAutoApproval>? PermissionAutoAnswered;
     public event Action<string>? SessionExited;                        // sessionId
+
+    /// <summary>
+    /// The agent is signed out (D9): raised once its <c>session/new</c> was refused for want of a
+    /// login (the session is then kept, alive and signed out, so the chat can show what to run and a
+    /// reattach shows it again), or when a turn or an <c>authenticate</c> is refused for that reason.
+    /// </summary>
+    public event Action<string, AcpSignInRequired>? SignInRequired;
     /// <summary>Agent settings reported at session/new, or changed later. (sessionId, options)</summary>
     public event Action<string, IReadOnlyList<AcpConfigOption>>? ConfigOptionsReceived;
 
@@ -108,6 +132,21 @@ public sealed class AcpService : IAsyncDisposable
     /// </para>
     /// </summary>
     public event Action<string, string, JsonElement>? SessionUpdateReceived;
+
+    /// <summary>
+    /// A prompt was accepted and is about to be sent (sessionId, text). Raised once per turn,
+    /// after <see cref="TurnBegan"/> and before anything the agent says in answer, so a transcript
+    /// that records it holds the user's turn in its place. ACP agents do not echo a live prompt
+    /// back; they send it as <c>user_message_chunk</c> only when a <c>session/load</c> replays it.
+    /// </summary>
+    public event Action<string, string>? PromptSent;
+
+    /// <summary>
+    /// The <see cref="SessionUpdateReceived"/> kind that carries one turn's token counts (the
+    /// <c>usage</c> of the <c>session/prompt</c> result). Underscored: an extension name, never a
+    /// kind the protocol defines.
+    /// </summary>
+    public const string TurnUsageKind = "_turn_usage";
 
     /// <summary>
     /// Resolve the agent executable + args from an explicit override, env var, or default.
@@ -132,6 +171,21 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Whether this agent command (or, when it is empty, <c>BEAGLE_ACP_COMMAND</c> or the default) would drive Claude
+    /// through ACP (<see cref="AcpAgentRegistry.IsClaude"/>), which no create starts. False for a command that does not
+    /// resolve at all: the create reports that itself.
+    /// </summary>
+    public static bool LaunchesClaude(string? overrideSpec)
+    {
+        try
+        {
+            var launch = ResolveAgent(overrideSpec);
+            return AcpAgentRegistry.IsClaude(launch.Command, launch.Args);
+        }
+        catch (AcpUserFacingException) { return false; }
+    }
+
+    /// <summary>
     /// <see cref="ResolveAgentCommand"/> with the agent it named (<see cref="AcpAgentRegistry"/>), so the launch can
     /// apply what the registry records for it — its environment today, more of the launch as it grows.
     /// </summary>
@@ -147,10 +201,14 @@ public sealed class AcpService : IAsyncDisposable
         if (parts.Length == 0 || string.IsNullOrWhiteSpace(parts[0]))
             throw new AcpUserFacingException("Empty ACP agent command");
 
-        // An agent's id becomes its program (`cursor` -> `agent acp`); activation args are filled in only when the
-        // caller gave none — never appended to an explicit invocation (`opencode acp` is not `opencode acp acp`).
+        // An agent's id becomes its program (`cursor` -> `agent acp`); its ACP-mode args go in front of the user's
+        // options unless the user named ACP mode, and its allow-all flags become the chat's level (AcpAgentRegistry.Resolve).
         return AcpAgentRegistry.Resolve(parts[0], parts[1..]);
     }
+
+    /// <summary>A launch as one line for a person (a message, the log): the program, then each argument, quoted when it has a space.</summary>
+    internal static string LaunchLine(string command, IEnumerable<string> args)
+        => string.Join(' ', new[] { command }.Concat(args).Select(a => a.Contains(' ') || a.Length == 0 ? $"\"{a}\"" : a));
 
     /// <summary>
     /// Splits a command line into tokens the way a POSIX shell would for the common cases:
@@ -228,20 +286,50 @@ public sealed class AcpService : IAsyncDisposable
     public string? AgentSessionIdOf(string sessionId)
         => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
 
+    /// <summary>
+    /// The agent can resume this session by its id (<c>session/load</c>, advertised at initialize). False when it cannot,
+    /// or the session is unknown: a restart then starts a fresh conversation, with the transcript as the only continuity.
+    /// </summary>
+    public bool CanLoadSessionOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) && s.CanLoadSession && s.AcpSessionId is not null;
+
+    /// <summary>
+    /// Whether the agent took the conversation a create named (<c>session/load</c> answered), or null when the
+    /// create named none or the session is unknown. False is a fresh conversation in place of the one asked for:
+    /// the agent cannot load (no <c>loadSession</c> at initialize) or refused that id. Only a true here is a
+    /// proven resume, and only a proven resume may be told to continue (it has nothing to continue otherwise).
+    /// </summary>
+    public bool? ContextRestoredOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ContextRestored : null;
+
+    /// <summary>
+    /// The MCP servers a session's agent was given (names) and those withheld from it (name and reason), or null
+    /// for an unknown session. Never a value: what the agent was handed stays on its stdin.
+    /// </summary>
+    public (IReadOnlyList<string> Offered, IReadOnlyList<AcpMcpWithheld> Withheld)? McpServersOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? (s.McpOffered, s.McpWithheld) : null;
+
     /// <param name="resumeAgentSessionId">
     /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
     /// only when the agent advertises <c>loadSession</c> at initialize; otherwise a new session is
     /// started and the caller's recovered transcript is all the continuity there is.
     /// </param>
+    /// <param name="permission">
+    /// The chat's permission level from its first request (<see cref="AcpPermissionLevel"/>). The caller decides it
+    /// (the daemon's <c>AcpPermissionAuthority</c>); a typed allow-all flag is already reflected in it.
+    /// </param>
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
         bool sendInitialPrompt = true, CancellationToken ct = default,
-        string? resumeAgentSessionId = null)
+        string? resumeAgentSessionId = null, AcpPermissionLevel permission = AcpPermissionLevel.Ask,
+        IReadOnlyList<AcpMcpServer>? mcpServers = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
         var launch = ResolveAgent(command);
         var (cmd, args) = (launch.Command, launch.Args);
+        // Claude runs only through its own CLI (/claude, or a terminal), never through an ACP adapter.
+        if (AcpAgentRegistry.IsClaude(cmd, args)) throw new AcpUserFacingException(AcpAgentRegistry.ClaudeNotAnAcpAgent);
 
         // No fallback. This was the last of the four places that could invent a directory for an
         // agent (see SessionScope), and the only one whose answer was this PROCESS's cwd — for a
@@ -268,6 +356,10 @@ public sealed class AcpService : IAsyncDisposable
 
         AcpSession? session = null;
         AcpConnection conn;
+        // What is actually run, as process.spawn logs its own: an agent started in the wrong mode is a launch line away
+        // from being diagnosed, and was invisible (the hub's hung `/acp agy` ran `agy --dangerously-skip-permissions`).
+        _logger?.Invoke($"[ACP] launching {LaunchLine(cmd, args)} for {sessionId}" +
+            (string.IsNullOrEmpty(resumeAgentSessionId) ? "" : " (resuming the agent's own session)"));
         try
         {
             conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
@@ -283,7 +375,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new AcpUserFacingException(AcpAgentRegistry.NotFoundMessage(cmd), ex);
         }
 
-        session = new AcpSession(sessionId, conn, workdir);
+        session = new AcpSession(sessionId, conn, workdir) { Agent = launch.Agent, Command = cmd, Permission = permission };
         // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
         using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var silence = HandshakeSilenceTimeout;
@@ -310,7 +402,19 @@ public sealed class AcpService : IAsyncDisposable
             var initRes = await conn.RequestAsync("initialize", new
             {
                 protocolVersion = 1,
-                clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true } }
+                clientCapabilities = new
+                {
+                    fs = new { readTextFile = true, writeTextFile = true },
+                    // Boolean config options (codex-acp's fast mode) and compaction progress: the agent
+                    // sends either only to a client that says it shows them.
+                    session = AcpSessionSettings.ClientCapability,
+                    // Questions mid-turn (codex-acp's plan-mode questions, agy's ask_question). An
+                    // agent asks only a client that says it can answer (AcpQuestions).
+                    elicitation = AcpQuestions.ClientCapability,
+                    // Commands the agent runs become terminals the user can watch, scroll and stop
+                    // (IAcpTerminalHost) — offered only where a host can run them beside the agent.
+                    terminal = Terminals is not null,
+                }
             }, handshake.Token).ConfigureAwait(false);
 
             // The agent lists how it can be authenticated. An agent that needs a login it has not
@@ -328,60 +432,79 @@ public sealed class AcpService : IAsyncDisposable
                 && caps.ValueKind == JsonValueKind.Object
                 && caps.TryGetProperty("loadSession", out var loadEl)
                 && loadEl.ValueKind == JsonValueKind.True;
+            session.CanLoadSession = canLoad;
             var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
 
-            JsonElement newRes;
+            // The MCP servers this agent is given, filtered by what it said it can reach: stdio always (the
+            // spec makes it mandatory), http/sse only after mcpCapabilities said so. Values (a process token,
+            // a secret) go onto the agent's stdin and nowhere else — the log names servers only.
+            var (offered, withheld) = AcpMcpServers.ForAgent(mcpServers, AcpMcpCapabilities.From(initRes));
+            session.McpOffered = offered.Select(s => s.Name).ToArray();
+            session.McpWithheld = withheld;
+            var mcpWire = AcpMcpServers.Wire(offered);
+            if (mcpServers is { Count: > 0 })
+                _logger?.Invoke($"[ACP] MCP servers for {sessionId}: {AcpMcpServers.Describe(offered)}"
+                    + (withheld.Count > 0 ? $"; withheld {string.Join(", ", withheld.Select(w => $"{w.Name} ({w.Reason})"))}" : ""));
+
+            JsonElement newRes = default;
             try
             {
-                newRes = resuming
-                    ? await conn.RequestAsync("session/load", new
-                    {
-                        sessionId = resumeAgentSessionId,
-                        cwd = workdir,
-                        mcpServers = Array.Empty<object>()
-                    }, handshake.Token).ConfigureAwait(false)
-                    : await conn.RequestAsync("session/new", new
-                    {
-                        cwd = workdir,
-                        mcpServers = Array.Empty<object>()
-                    }, handshake.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (resuming && ex is not OperationCanceledException)
-            {
-                // The agent no longer has that session (its own store aged it out, or a different
-                // install). Start fresh instead of reporting the resume as the failure of the chat.
-                _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
-                resuming = false;
-                newRes = await conn.RequestAsync("session/new", new
+                try
                 {
-                    cwd = workdir,
-                    mcpServers = Array.Empty<object>()
-                }, handshake.Token).ConfigureAwait(false);
+                    newRes = resuming
+                        ? await conn.RequestAsync("session/load", new
+                        {
+                            sessionId = resumeAgentSessionId,
+                            cwd = workdir,
+                            mcpServers = mcpWire
+                        }, handshake.Token).ConfigureAwait(false)
+                        : await conn.RequestAsync("session/new", new
+                        {
+                            cwd = workdir,
+                            mcpServers = mcpWire
+                        }, handshake.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (resuming && ex is not OperationCanceledException)
+                {
+                    // The agent no longer has that session (its own store aged it out, or a different
+                    // install). Start fresh instead of reporting the resume as the failure of the chat.
+                    _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                    resuming = false;
+                    newRes = await conn.RequestAsync("session/new", new
+                    {
+                        cwd = workdir,
+                        mcpServers = mcpWire
+                    }, handshake.Token).ConfigureAwait(false);
+                }
             }
-            catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
+            catch (Exception ex) when (AcpSignIn.ClassifySessionNewFailure(ex, session.AuthMethods) is { } reason)
             {
-                // User-facing on purpose: the agent addressed these instructions to its user.
-                throw new AcpUserFacingException(
-                    "The agent could not start a session and reports it needs authentication: " +
-                    string.Join("; ", session.AuthMethods.Select(m =>
-                        string.IsNullOrWhiteSpace(m.Description) ? m.Name : m.Description)), ex);
+                // D9: signed out is a STATE of the chat, not a failed create. The agent is alive and
+                // initialized; it only lacks a login. The session is kept — journaled, attachable —
+                // so the chat can say what to run, and a reload shows the same card. Retry re-creates.
+                _logger?.Invoke($"[ACP] {sessionId} is signed out ({reason}): {ex.GetType().Name}: {ex.Message}");
+                session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods);
             }
 
-            // session/load's result carries no sessionId — the one we asked for IS the session.
-            session.AcpSessionId = newRes.TryGetProperty("sessionId", out var sidEl)
-                ? sidEl.GetString()
-                : resuming ? resumeAgentSessionId : null;
+            if (session.SignIn is null)
+            {
+                // session/load's result carries no sessionId — the one we asked for IS the session.
+                session.AcpSessionId = newRes.ValueKind == JsonValueKind.Object && newRes.TryGetProperty("sessionId", out var sidEl)
+                    ? sidEl.GetString()
+                    : resuming ? resumeAgentSessionId : null;
 
-            if (session.AcpSessionId is null)
-                throw new InvalidOperationException("session/new returned no sessionId");
-            resumed = resuming;
+                if (session.AcpSessionId is null)
+                    throw new InvalidOperationException("session/new returned no sessionId");
+                resumed = resuming;
+                if (!string.IsNullOrEmpty(resumeAgentSessionId)) session.ContextRestored = resumed;
 
-            // The agent's configuration arrives HERE, in the session/new result — there is no
-            // config file for this app to read. opencode reports `model` (drawn from the
-            // user's own credentials), `mode` and `effort`, with the resolved value in
-            // currentValue. Dropping this response is why /acp had no model picker and always
-            // ran whatever default the agent chose.
-            session.ConfigOptions = ParseConfigOptions(newRes);
+                // The agent's configuration arrives HERE, in the session/new result — there is no
+                // config file for this app to read. opencode reports `model` (drawn from the
+                // user's own credentials), `mode` and `effort`, with the resolved value in
+                // currentValue; an agent that still reports its mode or model only the older way
+                // (`modes`, `models`) gets the same pickers (AcpSessionSettings).
+                session.ConfigOptions = AcpSessionSettings.FromSessionResult(newRes);
+            }
         }
         catch (Exception ex)
         {
@@ -391,7 +514,7 @@ public sealed class AcpService : IAsyncDisposable
             {
                 // The command is the user's own text, as in the not-found message above.
                 throw new AcpUserFacingException(
-                    $"The agent command '{cmd}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
+                    $"The agent command '{LaunchLine(cmd, args)}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
                     "during the ACP handshake, so it was stopped. Check that it is being run in ACP mode.", ex);
             }
             throw;
@@ -402,9 +525,21 @@ public sealed class AcpService : IAsyncDisposable
 
         SessionCreated?.Invoke(sessionId);
 
+        // After created, like the options below: a chat binds the session before it hears it is signed out.
+        if (session.SignIn is { } signIn)
+        {
+            SignInRequired?.Invoke(sessionId, signIn);
+            return sessionId;
+        }
+
         // After created, so the GUI has bound its sessionId before the options land.
         if (session.ConfigOptions.Count > 0)
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
+
+        // Accept edits is the agent's own mode as well, where that can be relied on; otherwise an agent whose own settings,
+        // or the conversation it just resumed, start it in a mode that skips questions is asked to leave it, or the level
+        // would promise questions nobody asks. Written before this returns, so ahead of the first prompt.
+        _ = ApplyModeAsync(session, permission);
 
         // A load replays the conversation as deltas and then simply returns: no turn ended, so
         // nothing says the agent is idle, and a chat that took the deltas for a live answer sits
@@ -429,6 +564,8 @@ public sealed class AcpService : IAsyncDisposable
         // answer either. Released so the awaiting handlers unwind instead of being held by a
         // session that no longer exists.
         ReleasePendingPermissions(exited, "the agent exited");
+        // Nothing is left to release its terminals; they end with it (what the chat shows of them stays).
+        ReleaseTerminals(exited.Id);
         SessionExited?.Invoke(exited.Id);
     }
 
@@ -459,38 +596,75 @@ public sealed class AcpService : IAsyncDisposable
     /// would be attributed to the wrong question.
     /// </para>
     /// </summary>
-    public Task StartTurn(string sessionId, string content)
+    /// <param name="accepted">
+    /// Runs once the turn is claimed and its beginning announced, before the prompt is written — so anything it
+    /// sends is ordered ahead of the turn's output. The daemon's prompt queue uses it to say which item went.
+    /// </param>
+    public Task StartTurn(string sessionId, string content, Action? accepted = null)
     {
-        if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
+        if (!_sessions.TryGetValue(sessionId, out var s))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+        // Signed out: the prompt cannot run, and the answer is the same card's text, not "not found".
+        if (s.SignIn is { } signIn)
+            throw new AcpSignedOutException(signIn);
+        if (s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
         // The claim and the Begin are one hold of the turn state's lock, so a StartTurn admitted the
         // instant RunTurnAsync clears the flag can only Begin after that End: its turnBegan is
         // queued behind the idle, never ahead of it (the page would drop the idle as older).
-        s.Turns.BeginIf(() => Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) == 0, uncertain: false,
+        s.Turns.BeginIf(() =>
+            {
+                if (Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) != 0) return false;
+                Volatile.Write(ref s.CancelRequested, 0);
+                return true;
+            }, uncertain: false,
             a => TurnBegan?.Invoke(s.Id, a.State), out var claimed);
         if (!claimed)
             throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
+        // What was approved between turns does not carry into this one.
+        s.TerminalGrants.EndTurn();
 
+        accepted?.Invoke();
+        PromptSent?.Invoke(s.Id, content);
         return RunTurnAsync(s, content);
     }
 
     private async Task RunTurnAsync(AcpSession s, string content)
     {
         Exception? failure = null;
+        string? stopReason = null;
         try
         {
             // session/prompt resolves when the turn ends.
-            await s.Connection.RequestAsync("session/prompt", new
+            var result = await s.Connection.RequestAsync("session/prompt", new
             {
                 sessionId = s.AcpSessionId,
                 prompt = new[] { new { type = "text", text = content } }
             }).ConfigureAwait(false);
+            if (result.ValueKind == JsonValueKind.Object
+                && result.TryGetProperty("stopReason", out var reason) && reason.ValueKind == JsonValueKind.String)
+                stopReason = reason.GetString();
+
+            // The turn's token counts are in its result (opencode, codex-acp, agy), not in any
+            // update; dropping the result is why /acp showed context and cost but never tokens.
+            // Forwarded as an update of BeagleTerm's own kind so it is journaled and replayed with
+            // the rest, before the idle that ends the turn.
+            if (result.ValueKind == JsonValueKind.Object
+                && result.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+                SessionUpdateReceived?.Invoke(s.Id, TurnUsageKind, usage.Clone());
         }
         catch (Exception ex)
         {
             failure = ex;
         }
+
+        // How the turn ended. ACP's stopReason says "cancelled" for a turn the client's session/cancel ended,
+        // and an agent may instead fail the prompt it was asked to abandon: after Abort that is the cancel
+        // too. The prompt queue sends an Interrupt & send only on an ending it can trust (ChatQueueService).
+        var outcome = stopReason == "cancelled" || (failure is not null && Volatile.Read(ref s.CancelRequested) == 1)
+            ? AgentTurnOutcomes.Cancelled
+            : failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed;
 
         // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
         // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle
@@ -503,12 +677,17 @@ public sealed class AcpService : IAsyncDisposable
         // Both on failure: the error is what happened, idle is that the turn is over. A client
         // that got only the error kept its spinner up for a turn that would never end. The two
         // are raised outside the lock, error first.
-        s.Turns.End(failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed,
+        // A turn's unused approvals end with it (AcpTerminalGrants): a later turn's terminal is asked about anew.
+        s.TerminalGrants.EndTurn();
+        s.Turns.End(outcome,
             () => Volatile.Write(ref s.TurnInFlight, 0),
             a =>
             {
                 if (failure is not null) ReportFailure(s.Id, "session/prompt", failure);
                 SessionIdle?.Invoke(s.Id, a.State);
+                // A login that expired mid-session: the turn failed, and the chat is now signed out.
+                if (failure is not null && AcpSignIn.IsAuthRequired(failure))
+                    MarkSignedOut(s, AcpSignInReasons.AuthRequired);
             });
     }
 
@@ -533,6 +712,8 @@ public sealed class AcpService : IAsyncDisposable
         // the button does not do what it says. The agent gets an error reply for the request it
         // is blocked on, which is what lets it act on the cancel it is about to receive.
         ReleasePendingPermissions(s, "the turn was aborted");
+
+        if (Volatile.Read(ref s.TurnInFlight) == 1) Volatile.Write(ref s.CancelRequested, 1);
 
         if (s.AcpSessionId is not null)
         {
@@ -563,15 +744,11 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
+        var (method, parameters) = AcpSessionSettings.SetRequest(s.ConfigOptions, s.AcpSessionId, optionId, value);
         JsonElement result;
         try
         {
-            result = await s.Connection.RequestAsync("session/set_config_option", new
-            {
-                sessionId = s.AcpSessionId,
-                configId = optionId,
-                value
-            }, ct).ConfigureAwait(false);
+            result = await s.Connection.RequestAsync(method, parameters, ct).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("ACP error:", StringComparison.Ordinal))
         {
@@ -581,23 +758,125 @@ public sealed class AcpService : IAsyncDisposable
                 $"The agent did not accept '{value}' for '{optionId}': {ex.Message["ACP error:".Length..].Trim()}", ex);
         }
 
-        var updated = ParseConfigOptions(result);
-        if (updated.Count > 0)
+        // set_config_option answers with the full list; set_mode / set_model answer with nothing,
+        // and their acceptance is the confirmation.
+        if ((AcpSessionSettings.AfterConfigUpdate(s.ConfigOptions, result)
+             ?? AcpSessionSettings.AfterAccepted(s.ConfigOptions, optionId, value)) is { } updated)
         {
             s.ConfigOptions = updated;
             ConfigOptionsReceived?.Invoke(sessionId, updated);
         }
     }
 
+    /// <summary>The agent's settings as last reported, or null when there is no such session.</summary>
+    public IReadOnlyList<AcpConfigOption>? ConfigOptionsOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.ConfigOptions : null;
+
+    /// <summary>The session's permission level, or null when there is no such session.</summary>
+    public AcpPermissionLevel? PermissionOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.Permission : null;
+
+    /// <summary>The agent's current mode by name when it skips questions the session's level promises, else null.</summary>
+    public string? SkipsQuestionsOf(string sessionId, IReadOnlyList<AcpConfigOption> options)
+        => _sessions.TryGetValue(sessionId, out var s)
+            ? AcpPermissionPolicy.SkipsQuestions(s.Permission, options, s.Agent)
+            : AcpPermissionPolicy.SkipsQuestions(AcpPermissionLevel.Ask, options);
+
+    /// <summary>
+    /// Changes the session's permission level, mid-turn included. Requests already waiting on the user that the new
+    /// level approves are answered now (each raising <see cref="PermissionAutoAnswered"/>), so choosing Allow all on a
+    /// blocked chat unblocks it; the agent's mode follows where it has a matching one (<see cref="AcpPermissionPolicy.ModeFor"/>).
+    /// Who may change it is the caller's rule, not this method's. Returns the requests it answered.
+    /// </summary>
+    /// <summary>The user's standing answer for (the chat's directory, a request's fingerprint). Null: there is no store.</summary>
+    public Func<string, string, ReviewRuleAnswer?>? ReviewRuleFor { get; set; }
+
+    internal ActionReviewer Reviewer { get; set; } = new();
+
+    /// <summary>A request the reviewer saw lately in this chat, so a standing answer is made from the request itself.</summary>
+    public ReviewVerdict? ReviewOf(string sessionId, string requestId) =>
+        _sessions.TryGetValue(sessionId, out var s) && s.Reviews.TryGetValue(requestId, out var v) ? v : null;
+
+    /// <summary>The directory a session runs in.</summary>
+    public string? CwdOf(string sessionId) => _sessions.TryGetValue(sessionId, out var s) ? s.Cwd : null;
+
+    /// <summary>What the level says of a request: answer it with this option, or ask the user. The verdict at Review.</summary>
+    private async Task<(AcpPermissionOptionChoice? Choice, ReviewVerdict? Verdict)> DecideAsync(
+        AcpSession s, AcpPermissionLevel level, string requestId, JsonElement? prm)
+    {
+        if (level != AcpPermissionLevel.Review) return (AcpPermissionPolicy.AutoAnswer(level, prm, s.Cwd, s.Agent), null);
+        var verdict = await ReviewAsync(s, AcpReviewAdapter.From(prm, s.Cwd)).ConfigureAwait(false);
+        s.KeepReview(requestId, verdict);
+        // Allowed, but the agent offers no allow option that can be told apart: the user's after all.
+        return (verdict.Allow && prm is { } p ? AcpPermissionPolicy.AllowOnceOption(p) : null, verdict);
+    }
+
+    private Task<ReviewVerdict> ReviewAsync(AcpSession s, ReviewRequest request) => Reviewer.ReviewAsync(request, new ReviewFacts
+    {
+        ChatCwd = s.Cwd,
+        EditedByAgent = s.EditedTooMany ? null : s.Edited.Keys.ToArray(),
+        RuleFor = ReviewRuleFor is { } rule ? key => rule(s.Cwd, key) : null,
+    });
+
+    public async Task<IReadOnlyList<string>> SetPermissionAsync(string sessionId, AcpPermissionLevel level, CancellationToken ct = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+        s.Permission = level;
+        var answered = new List<string>();
+        foreach (var (requestId, request) in s.PendingRequests.ToArray())
+        {
+            var (decided, verdict) = await DecideAsync(s, level, requestId, request).ConfigureAwait(false);
+            if (decided is not { } choice || s.Permission != level) continue;
+            if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) continue;
+            s.PendingRequests.TryRemove(requestId, out _);
+            if (!tcs.TrySetResult(AutoOutcome(level, choice.OptionId))) continue;
+            answered.Add(requestId);
+            PermissionAutoAnswered?.Invoke(s.Id, AcpAutoApproval.For(requestId, request, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
+        }
+        await ApplyModeAsync(s, level, ct).ConfigureAwait(false);
+        return answered;
+    }
+
+    /// <summary>
+    /// Puts the agent in the mode <paramref name="level"/> maps to, if any. A refusal is logged and left: BeagleTerm's own
+    /// answers do not depend on the agent's mode, and a mode that skips questions is named in the chat (<see cref="SkipsQuestionsOf"/>).
+    /// </summary>
+    private async Task ApplyModeAsync(AcpSession s, AcpPermissionLevel level, CancellationToken ct = default)
+    {
+        if (AcpPermissionPolicy.ModeFor(level, s.ConfigOptions, s.Agent) is not { } change) return;
+        try { await SetConfigOptionAsync(s.Id, change.OptionId, change.Value, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger?.Invoke($"[ACP] {s.Id}: the agent did not take mode '{change.Value}' for {AcpPermissionPolicy.Wire(level)}: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>The selected outcome on the wire, as the level gave it: a review's is told apart from a person's.</summary>
+    private static object AutoOutcome(AcpPermissionLevel level, string optionId)
+    {
+        var chosen = new { outcome = "selected", optionId };
+        return level == AcpPermissionLevel.Review ? new ReviewAnswer(chosen) : new { outcome = chosen };
+    }
+
+    /// <summary>A permission answer BeagleTerm's review gave (its shape is the protocol's: one <c>outcome</c>).</summary>
+    private sealed record ReviewAnswer([property: System.Text.Json.Serialization.JsonPropertyName("outcome")] object Outcome);
+
     /// <summary>
     /// Answers a permission request. Returns false when there was nothing to answer — an id
     /// already answered, released by an abort, or never issued — so a caller can say so rather
     /// than report success for a click that changed nothing.
     /// </summary>
-    public bool RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
+    public bool RespondPermission(
+        string sessionId, string requestId, string? optionId, bool cancelled, AcpQuestionAnswer? answer = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
+        s.PendingRequests.TryRemove(requestId, out _);
+
+        // An agent's question (elicitation/create) waits on the same table; its reply has its own shape.
+        if (s.Questions.TryRemove(requestId, out _))
+            return tcs.TrySetResult(AcpQuestions.Reply(answer, cancelled));
 
         object outcome = cancelled || optionId is null
             ? new { outcome = "cancelled" }
@@ -627,7 +906,36 @@ public sealed class AcpService : IAsyncDisposable
         await s.Connection.StopAsync(ct).ConfigureAwait(false);
         _sessions.TryRemove(new KeyValuePair<string, AcpSession>(s.Id, s));
         ReleasePendingPermissions(s, "the session was closed");
+        ReleaseTerminals(s.Id);
         s.Connection.Dispose();
+    }
+
+    /// <summary>Whether the session has a terminal whose command still runs (the chat counts as working).</summary>
+    public bool HasRunningTerminals(string sessionId) => Terminals?.HasRunning(sessionId) == true;
+
+    /// <summary>
+    /// The user's Stop on a terminal block: the spec's <c>terminal/kill</c>, so the agent still reads
+    /// the output and the exit status, and still releases it. False when the chat has no such terminal.
+    /// </summary>
+    public async Task<bool> KillTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
+    {
+        if (Terminals is not { } host) return false;
+        try
+        {
+            await host.KillAsync(sessionId, terminalId, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (KeyNotFoundException) { return false; }
+    }
+
+    private void ReleaseTerminals(string sessionId)
+    {
+        if (Terminals is not { } host) return;
+        _ = Task.Run(async () =>
+        {
+            try { await host.ReleaseAllAsync(sessionId).ConfigureAwait(false); }
+            catch (Exception ex) { _logger?.Invoke($"[ACP] releasing the terminals of {sessionId} failed: {ex.GetType().Name}"); }
+        });
     }
 
     /// <summary>
@@ -651,7 +959,13 @@ public sealed class AcpService : IAsyncDisposable
     {
         foreach (var requestId in session.PendingPermissions.Keys.ToList())
         {
-            if (session.PendingPermissions.TryRemove(requestId, out var pending))
+            if (!session.PendingPermissions.TryRemove(requestId, out var pending)) continue;
+            session.PendingRequests.TryRemove(requestId, out _);
+            // A question is answered "cancel", which the protocol has for exactly this: the user
+            // did not answer and the agent should go on without one.
+            if (session.Questions.TryRemove(requestId, out _))
+                pending.TrySetResult(AcpQuestions.Cancelled);
+            else
                 pending.TrySetException(new OperationCanceledException($"Permission request abandoned: {reason}."));
         }
     }
@@ -695,7 +1009,28 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        await s.Connection.RequestAsync("authenticate", new { methodId }, ct).ConfigureAwait(false);
+        try
+        {
+            await s.Connection.RequestAsync("authenticate", new { methodId }, ct).ConfigureAwait(false);
+        }
+        catch (AcpRpcErrorException ex)
+        {
+            // The agent refused the sign-in itself. Typed, so the caller renders the card, not the agent's error.
+            _logger?.Invoke($"[ACP] authenticate ({methodId}) refused for {sessionId}: {ex.Message}");
+            throw new AcpSignedOutException(MarkSignedOut(s, AcpSignInReasons.AuthenticateFailed), ex);
+        }
+    }
+
+    /// <summary>What the session is waiting on to sign in, or null when it is signed in (or unknown).</summary>
+    public AcpSignInRequired? SignInOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.SignIn : null;
+
+    private AcpSignInRequired MarkSignedOut(AcpSession s, string reason)
+    {
+        var signIn = AcpSignIn.For(reason, s.Agent, s.Command, s.AuthMethods);
+        s.SignIn = signIn;
+        SignInRequired?.Invoke(s.Id, signIn);
+        return signIn;
     }
 
     /// <summary>Auth methods from the initialize result; empty when the agent needs none.</summary>
@@ -721,61 +1056,6 @@ public sealed class AcpService : IAsyncDisposable
         return methods;
     }
 
-    /// <summary>
-    /// Reads the <c>configOptions</c> array from a session/new result or a config_option_update
-    /// notification. Unknown shapes yield an empty list rather than throwing: a malformed or
-    /// absent block must not take down an otherwise working session — agents that report no
-    /// options at all are legitimate.
-    /// </summary>
-    private static IReadOnlyList<AcpConfigOption> ParseConfigOptions(JsonElement source)
-    {
-        if (source.ValueKind != JsonValueKind.Object
-            || !source.TryGetProperty("configOptions", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            return [];
-
-        var result = new List<AcpConfigOption>();
-        foreach (var el in arr.EnumerateArray())
-        {
-            if (el.ValueKind != JsonValueKind.Object) continue;
-            if (!el.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString() is not { } id) continue;
-
-            var choices = new List<AcpConfigOptionChoice>();
-            if (el.TryGetProperty("options", out var optArr) && optArr.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var opt in optArr.EnumerateArray())
-                {
-                    if (opt.ValueKind != JsonValueKind.Object) continue;
-                    if (!opt.TryGetProperty("value", out var vEl) || vEl.ValueKind != JsonValueKind.String || vEl.GetString() is not { } v) continue;
-                    choices.Add(new AcpConfigOptionChoice
-                    {
-                        Value = v,
-                        Name = GetString(opt, "name")
-                    });
-                }
-            }
-
-            result.Add(new AcpConfigOption
-            {
-                Id = id,
-                Name = GetString(el, "name"),
-                Category = GetString(el, "category"),
-                Type = GetString(el, "type"),
-                // A non-string current value (a number, a bool) is still a value; render it as text.
-                CurrentValue = el.TryGetProperty("currentValue", out var curEl)
-                    ? curEl.ValueKind switch
-                    {
-                        JsonValueKind.String => curEl.GetString(),
-                        JsonValueKind.Null or JsonValueKind.Undefined => null,
-                        _ => curEl.GetRawText(),
-                    }
-                    : null,
-                Options = choices
-            });
-        }
-
-        return result;
-    }
-
     private void HandleNotification(AcpSession session, string method, JsonElement? prm)
     {
         if (method != "session/update" || prm is not { } p || p.ValueKind != JsonValueKind.Object)
@@ -799,8 +1079,19 @@ public sealed class AcpService : IAsyncDisposable
             {
                 // The agent reports the change it actually applied — it stays authoritative,
                 // so re-read rather than assuming our requested value took effect.
-                var options = ParseConfigOptions(update);
-                if (options.Count > 0)
+                if (AcpSessionSettings.AfterConfigUpdate(session.ConfigOptions, update) is { } options)
+                {
+                    session.ConfigOptions = options;
+                    ConfigOptionsReceived?.Invoke(session.Id, options);
+                }
+                break;
+            }
+            case "current_mode_update":
+            {
+                // The older way an agent says its mode changed (its own /plan, an approval it
+                // escalated). Shown only where the mode came from the `modes` block; otherwise
+                // the agent's config_option_update carries it.
+                if (AcpSessionSettings.AfterModeUpdate(session.ConfigOptions, update) is { } options)
                 {
                     session.ConfigOptions = options;
                     ConfigOptionsReceived?.Invoke(session.Id, options);
@@ -812,6 +1103,8 @@ public sealed class AcpService : IAsyncDisposable
                 break;
             case "tool_call":
             {
+                // What the agent changes is noted whether or not it asked: a later `npm test` runs it.
+                foreach (var file in AcpReviewAdapter.Edited(update)) session.NoteEdited(file);
                 var toolCallId = GetString(update, "toolCallId") ?? "";
                 var title = GetString(update, "title") ?? GetString(update, "kind") ?? "tool";
                 var argsJson = update.TryGetProperty("rawInput", out var ri) ? ri.GetRawText() : "{}";
@@ -820,6 +1113,7 @@ public sealed class AcpService : IAsyncDisposable
             }
             case "tool_call_update":
             {
+                foreach (var file in AcpReviewAdapter.Edited(update)) session.NoteEdited(file);
                 var status = GetString(update, "status");
                 if (status is "completed" or "failed")
                 {
@@ -837,9 +1131,48 @@ public sealed class AcpService : IAsyncDisposable
         switch (method)
         {
             case "session/request_permission":
-                return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+            {
+                var turn = session.TerminalGrants.Turn;
+                var answer = await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+                // An approved execute tool call covers the terminal that runs it (AcpTerminalGrants) — when a person, or
+                // Allow all, approved it. A review's yes is to one request as BeagleTerm read it, so at Review the terminal
+                // is reviewed itself, by the same rules, rather than matched against what was announced.
+                if (answer is not ReviewAnswer) session.TerminalGrants.Observe(prm, answer, turn, session.Cwd, UtcNow());
+                return answer;
+            }
+
+            case "terminal/create" when Terminals is not null:
+                return await CreateTerminalAsync(session, prm).ConfigureAwait(false);
+
+            case "terminal/output" when Terminals is { } host:
+            {
+                var output = host.Output(session.Id, RequireTerminalId(prm));
+                var reply = new Dictionary<string, object?> { ["output"] = output.Output, ["truncated"] = output.Truncated };
+                // Present only once the command has exited, as the spec has it.
+                if (output.ExitStatus is { } exit)
+                    reply["exitStatus"] = new { exitCode = exit.ExitCode, signal = exit.Signal };
+                return reply;
+            }
+
+            case "terminal/wait_for_exit" when Terminals is { } host:
+            {
+                var exit = await host.WaitForExitAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { exitCode = exit.ExitCode, signal = exit.Signal };
+            }
+
+            case "terminal/kill" when Terminals is { } host:
+                await host.KillAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { };
+
+            case "terminal/release" when Terminals is { } host:
+                await host.ReleaseAsync(session.Id, RequireTerminalId(prm), CancellationToken.None).ConfigureAwait(false);
+                return new { };
+
+            case "elicitation/create":
+                return await HandleQuestionAsync(session, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
+                await GateFileAsync(session, ResolvePath(session.Cwd, GetString(prm, "path")), write: false).ConfigureAwait(false);
                 return await ReadTextFileAsync(session, prm).ConfigureAwait(false);
 
             case "fs/write_text_file":
@@ -848,6 +1181,8 @@ public sealed class AcpService : IAsyncDisposable
                 var content = GetString(prm, "content") ?? "";
                 if ((long)content.Length * sizeof(char) > MaxFsBytes)
                     throw new InvalidOperationException($"content exceeds the {MaxFsBytes} byte limit");
+                await GateFileAsync(session, path, write: true).ConfigureAwait(false);
+                session.NoteEdited(path);
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, content).ConfigureAwait(false);
@@ -905,19 +1240,224 @@ public sealed class AcpService : IAsyncDisposable
         return new { content = sb.ToString() };
     }
 
-    private Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
+    /// <summary>Bounds on a <c>terminal/create</c>, checked before anything is started.</summary>
+    internal const int MaxTerminalArgs = 1024;
+    internal const int MaxTerminalEnv = 256;
+    internal const int MaxTerminalTextChars = 32 * 1024;
+
+    /// <summary>
+    /// <c>terminal/create</c>: validated, then passed through the permission flow unless the user
+    /// already approved this command as the agent's own tool call (<see cref="AcpTerminalGrants"/>),
+    /// then started by the host. Answers with the terminal id at once; the command runs on.
+    /// </summary>
+    private async Task<object?> CreateTerminalAsync(AcpSession session, JsonElement? prm)
+    {
+        var spec = ReadTerminalSpec(session, prm);
+        var line = AcpTerminalCommandLine.Display(spec.Command, spec.Args);
+
+        if (!session.TerminalGrants.TryConsume(spec, session.Cwd, UtcNow()))
+        {
+            // The same flow as the agent's own requests: the chat's prompt, its level, its release on
+            // Stop and close. A terminal is never a way to run a command nobody approved.
+            var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec)).ConfigureAwait(false);
+            if (AcpTerminalCommandLine.SelectedOption(answer) != TerminalAllowOption)
+                throw new AcpUserFacingException($"The user did not allow running '{line}'.");
+        }
+
+        var terminalId = await Terminals!.CreateAsync(session.Id, spec, CancellationToken.None).ConfigureAwait(false);
+        // The chat ended while the command was starting: its terminals were released before this one
+        // existed, and nothing else would ever end it.
+        if (!_sessions.TryGetValue(session.Id, out var live) || !ReferenceEquals(live, session))
+        {
+            await Terminals.ReleaseAllAsync(session.Id).ConfigureAwait(false);
+            throw new AcpUserFacingException("The session has ended.");
+        }
+        return new { terminalId };
+    }
+
+    internal const string TerminalAllowOption = "allow";
+    internal const string TerminalRejectOption = "reject";
+
+    /// <summary>The permission request a <c>terminal/create</c> nobody approved is asked as: run this command, here.</summary>
+    private static JsonElement TerminalPermissionRequest(AcpSession session, AcpTerminalSpec spec)
+        => JsonSerializer.SerializeToElement(new
+        {
+            sessionId = session.AcpSessionId,
+            toolCall = new
+            {
+                toolCallId = "terminal-" + Guid.NewGuid().ToString("N"),
+                // The prompt shows the title alone, so the folder and the environment are in it.
+                title = AcpTerminalCommandLine.Question(spec, session.Cwd),
+                kind = "execute",
+                status = "pending",
+                rawInput = new { command = spec.Command, args = spec.Args, cwd = spec.Cwd, env = spec.Env },
+                locations = new[] { new { path = spec.Cwd } },
+            },
+            options = new object[]
+            {
+                new { optionId = TerminalAllowOption, name = "Run it", kind = "allow_once" },
+                new { optionId = TerminalRejectOption, name = "Don't run", kind = "reject_once" },
+            },
+        });
+
+    /// <summary>Reads and bounds a <c>terminal/create</c>'s parameters; a request out of bounds is refused, not trimmed.</summary>
+    internal static AcpTerminalSpec ReadTerminalSpec(string sessionCwd, JsonElement? prm)
+    {
+        if (prm is not { ValueKind: JsonValueKind.Object } p)
+            throw new AcpUserFacingException("terminal/create needs parameters.");
+
+        var command = GetString(p, "command");
+        if (string.IsNullOrWhiteSpace(command) || command.Length > MaxTerminalTextChars || command.Contains('\0'))
+            throw new AcpUserFacingException("terminal/create needs a command.");
+
+        var args = new List<string>();
+        if (p.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in argsEl.EnumerateArray())
+            {
+                if (args.Count >= MaxTerminalArgs)
+                    throw new AcpUserFacingException($"terminal/create accepts at most {MaxTerminalArgs} arguments.");
+                if (a.ValueKind != JsonValueKind.String || a.GetString() is not { } s || s.Length > MaxTerminalTextChars || s.Contains('\0'))
+                    throw new AcpUserFacingException("terminal/create arguments must be strings.");
+                args.Add(s);
+            }
+        }
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (p.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var e in envEl.EnumerateArray())
+            {
+                if (env.Count >= MaxTerminalEnv)
+                    throw new AcpUserFacingException($"terminal/create accepts at most {MaxTerminalEnv} environment variables.");
+                var name = GetString(e, "name");
+                var value = GetString(e, "value");
+                if (string.IsNullOrEmpty(name) || name.Length > 256 || name.Contains('=') || name.Contains('\0')
+                    || value is null || value.Length > MaxTerminalTextChars || value.Contains('\0'))
+                    throw new AcpUserFacingException("terminal/create environment variables need a name and a value.");
+                env[name] = value;
+            }
+        }
+
+        var cwd = GetString(p, "cwd");
+        if (string.IsNullOrEmpty(cwd)) cwd = sessionCwd;
+        else if (!Path.IsPathRooted(cwd))
+            throw new AcpUserFacingException("terminal/create needs an absolute cwd.");
+        if (!Directory.Exists(cwd))
+            throw new AcpUserFacingException($"The directory '{cwd}' does not exist on this host.");
+
+        long? limit = p.TryGetProperty("outputByteLimit", out var limitEl) && limitEl.ValueKind == JsonValueKind.Number
+            && limitEl.TryGetInt64(out var l) ? l : null;
+
+        return new AcpTerminalSpec(command, args, env, cwd, AcpTerminalOutputBuffer.ResolveLimit(limit));
+    }
+
+    private static AcpTerminalSpec ReadTerminalSpec(AcpSession session, JsonElement? prm) => ReadTerminalSpec(session.Cwd, prm);
+
+    private static string RequireTerminalId(JsonElement? prm)
+        => GetString(prm, "terminalId") is { Length: > 0 } id ? id : throw new AcpUserFacingException("Missing terminalId.");
+
+    private async Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
     {
         var requestId = Guid.NewGuid().ToString();
+
+        // At Accept edits or Allow all, BeagleTerm answers for the user — with the agent's allow-once option, and a
+        // record of it (PermissionAutoAnswered) in place of the prompt. Nothing is held: the agent goes straight on.
+        var level = session.Permission;
+        var (decided, verdict) = await DecideAsync(session, level, requestId, prm).ConfigureAwait(false);
+        // Changed while the review ran: the level as it is now is the one that counts.
+        if (session.Permission is var now && now != level) (decided, verdict) = await DecideAsync(session, level = now, requestId, prm).ConfigureAwait(false);
+        if (decided is { } choice)
+        {
+            session.NoteGranted(prm);
+            PermissionAutoAnswered?.Invoke(session.Id, AcpAutoApproval.For(requestId, prm, choice, level) with { Reason = verdict?.Reason, Subject = verdict?.Subject });
+            return AutoOutcome(level, choice.OptionId);
+        }
+
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
         session.PendingPermissions[requestId] = tcs;
+        // Kept so a later level change can answer it (SetPermissionAsync).
+        if (prm is { ValueKind: JsonValueKind.Object } held) session.PendingRequests[requestId] = held.Clone();
 
         var optionsJson = prm is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
         var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
 
         // Forward to the frontend as opaque JSON so the dialog can render options + tool.
-        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
+        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}{ReviewJson(verdict)}}}";
         PermissionRequested?.Invoke(session.Id, payload);
 
+        var answer = await tcs.Task.ConfigureAwait(false);
+        if (AllowedBy(prm, answer)) session.NoteGranted(prm);
+        return answer;
+    }
+
+    private static string ReviewJson(ReviewVerdict? v) => v is null ? "" : ",\"review\":" + JsonSerializer.Serialize(new
+    {
+        // Allowed, but the agent's options say nothing that reads as one allow.
+        reason = v.Allow ? "the agent offers no plain Allow to answer with" : v.Reason,
+        risky = v.Kind == ReviewAskKind.Risky, canRemember = v.Fingerprint is not null, subject = v.Subject,
+    });
+
+    /// <summary>Whether <paramref name="answer"/> chose one of the request's allow options.</summary>
+    private static bool AllowedBy(JsonElement? prm, object? answer)
+    {
+        var chosen = JsonSerializer.SerializeToElement(answer);
+        if (chosen.ValueKind != JsonValueKind.Object || !chosen.TryGetProperty("outcome", out var o) || GetString(o, "optionId") is not { } id) return false;
+        return prm is { } p && p.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array
+            && options.EnumerateArray().Any(x => GetString(x, "optionId") == id && GetString(x, "kind") is "allow_once" or "allow_always");
+    }
+
+    /// <summary>
+    /// A file the agent has BeagleTerm read or write for it (<c>fs/*</c>). No permission request announces one, and
+    /// BeagleTerm itself would carry it out, so a level's promise has to hold here too — unless the user or the level has
+    /// just allowed that file, which is how an agent that does ask goes about the same edit. At Review it is reviewed; at
+    /// Ask and Accept edits an ordinary file of the project passes (the agent asks about those itself, or is in a mode
+    /// that need not) and anything else is put to the user.
+    /// </summary>
+    private async Task GateFileAsync(AcpSession session, string path, bool write)
+    {
+        if (session.Permission == AcpPermissionLevel.AllowAll || session.TakeGranted(path)) return;
+        if (session.Permission == AcpPermissionLevel.Review)
+        {
+            var verdict = await ReviewAsync(session, new ReviewRequest
+            {
+                Action = write ? ReviewAction.Edit : ReviewAction.Read, Cwd = session.Cwd, Paths = [path],
+            }).ConfigureAwait(false);
+            if (verdict.Allow) return;
+        }
+        else
+        {
+            var paths = new ReviewPaths(session.Cwd, OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix);
+            if ((write ? paths.WriteProblem(path, session.Cwd) : paths.ReadProblem(path, session.Cwd)) is null) return;
+        }
+        var request = JsonSerializer.SerializeToElement(new
+        {
+            options = new[] { new { optionId = "allow", name = "Allow", kind = "allow_once" }, new { optionId = "reject", name = "Reject", kind = "reject_once" } },
+            toolCall = new { toolCallId = "", title = (write ? "Write " : "Read ") + path, kind = write ? "edit" : "read", locations = new[] { new { path } } },
+        });
+        var answer = await HandlePermissionRequestAsync(session, request).ConfigureAwait(false);
+        session.TakeGranted(path);
+        if (!AllowedBy(request, answer)) throw new UnauthorizedAccessException("The user did not allow this file");
+    }
+
+    /// <summary>
+    /// An agent's question in the middle of a turn. Held among the pending permissions so it is
+    /// journaled, restated on attach, released by Stop and owned like one (see <see cref="AcpQuestions"/>).
+    /// </summary>
+    private Task<object?> HandleQuestionAsync(AcpSession session, JsonElement? prm)
+    {
+        var requestId = Guid.NewGuid().ToString();
+        var (payload, immediate) = AcpQuestions.Prepare(requestId, prm);
+        if (payload is null)
+        {
+            _logger?.Invoke($"[ACP] declined a question the chat cannot show for {session.Id}");
+            return Task.FromResult(immediate);
+        }
+
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Questions[requestId] = 0;
+        session.PendingPermissions[requestId] = tcs;
+        PermissionRequested?.Invoke(session.Id, payload);
         return tcs.Task;
     }
 
@@ -992,6 +1532,7 @@ public sealed class AcpService : IAsyncDisposable
         foreach (var (_, session) in _sessions)
         {
             ReleasePendingPermissions(session, "the service shut down");
+            ReleaseTerminals(session.Id);
             session.Connection.Dispose();
         }
         _sessions.Clear();
@@ -1004,15 +1545,79 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>The agent advertised <c>loadSession</c> at initialize: its session can be resumed by id.</summary>
+        public bool CanLoadSession { get; set; }
+        /// <summary>See <see cref="ContextRestoredOf"/>.</summary>
+        public bool? ContextRestored { get; set; }
         /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
         public int TurnInFlight;
+        /// <summary>1 once <see cref="Abort"/> asked the running turn to cancel; reset when a turn begins.</summary>
+        public int CancelRequested;
         /// <summary>The daemon's count of this session's turns (B11).</summary>
         public AgentTurnState Turns { get; } = new();
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>
         public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
+        public IReadOnlyList<string> McpOffered { get; set; } = [];
+        public IReadOnlyList<AcpMcpWithheld> McpWithheld { get; set; } = [];
+        /// <summary>The registry's agent this session runs, if any, and the program launched — for the sign-in card.</summary>
+        public AcpAgentDefinition? Agent { get; init; }
+        public string? Command { get; init; }
+        /// <summary>Set while the agent is signed out (D9). A signed-out session takes no prompts.</summary>
+        public AcpSignInRequired? SignIn { get; set; }
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
+        /// <summary>Which of <see cref="PendingPermissions"/> are questions (elicitation/create), not permission prompts.</summary>
+        public ConcurrentDictionary<string, byte> Questions { get; } = new();
+        /// <summary>The <c>session/request_permission</c> params of each held permission prompt (not questions).</summary>
+        public ConcurrentDictionary<string, JsonElement> PendingRequests { get; } = new();
+        /// <summary>The chat's permission level; read by the agent's reader thread, set by a client's request.</summary>
+        public AcpPermissionLevel Permission
+        {
+            get => (AcpPermissionLevel)Volatile.Read(ref _permission);
+            set => Volatile.Write(ref _permission, (int)value);
+        }
+        private int _permission;
+        /// <summary>The agent's approved execute tool calls, covering the terminals that run them.</summary>
+        public AcpTerminalGrants TerminalGrants { get; } = new();
+
+        private const int MaxEdited = 2000, MaxReviews = 200;
+
+        /// <summary>Files the agent was seen to change in this chat, asked or not.</summary>
+        public ConcurrentDictionary<string, byte> Edited { get; } = new();
+        public bool EditedTooMany { get; private set; }
+        public void NoteEdited(string path)
+        {
+            if (path.Length is 0 or > 4096) return;
+            if (Edited.Count >= MaxEdited && !Edited.ContainsKey(path)) { EditedTooMany = true; return; }
+            Edited[path] = 0;
+        }
+
+        /// <summary>The latest reviews, by request id: what a standing answer is made from.</summary>
+        public ConcurrentDictionary<string, ReviewVerdict> Reviews { get; } = new();
+        private readonly ConcurrentQueue<string> _reviewOrder = new();
+        public void KeepReview(string requestId, ReviewVerdict verdict)
+        {
+            if (!Reviews.ContainsKey(requestId)) _reviewOrder.Enqueue(requestId);
+            Reviews[requestId] = verdict;
+            while (_reviewOrder.Count > MaxReviews && _reviewOrder.TryDequeue(out var old)) Reviews.TryRemove(old, out _);
+        }
+
+        /// <summary>Files an answered request allowed, each good for the one file call that carries it out.</summary>
+        private readonly ConcurrentDictionary<string, byte> _granted = new();
+        public void NoteGranted(JsonElement? prm)
+        {
+            if (Permission == AcpPermissionLevel.AllowAll) return;
+            if (_granted.Count > MaxEdited) _granted.Clear();
+            var request = AcpReviewAdapter.From(prm, Cwd);
+            foreach (var p in request.Paths)
+            {
+                // Noted now, not when the edit lands: a command asked about beside it would run the changed file.
+                if (request.Action is ReviewAction.Edit or ReviewAction.Move or ReviewAction.Delete) NoteEdited(p);
+                _granted[Path.IsPathRooted(p) ? p : Path.Combine(Cwd, p)] = 0;
+            }
+        }
+        public bool TakeGranted(string path) => _granted.TryRemove(path, out _);
 
         public AcpSession(string id, AcpConnection connection, string cwd)
         {

@@ -75,6 +75,19 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
+    public async Task Resume_ContinuesAStoppedProgram_AsTheUsersWindow()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("process.resume", """{"processId":"p1","resumed":true,"suspended":false}""");
+        var (type, payload) = await rig.SendAsync("screen:resume", """{"correlationId":"c1","processId":"p1"}""");
+        Assert.Equal("screen:resume:result", type);
+        Assert.False(payload.GetProperty("suspended").GetBoolean());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("process.resume", method);
+        Assert.Contains("\"window\":true", sent);
+    }
+
+    [Fact]
     public async Task ARefusal_ReachesThePhone_WithItsReason_AndTheHolderToName()
     {
         var rig = new Rig();
@@ -88,16 +101,18 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
-    public async Task Send_IsTypedWhenReady_AsADevice_AndSaysWhatBecameOfIt()
+    public async Task Send_IsTypedNow_AsADevice_NeverHeldUntilReady_AndSaysWhatBecameOfIt()
     {
+        // A terminal is never queued by BeagleTerm: a busy TUI (Claude Code mid-turn) queues a typed line itself.
         var rig = new Rig();
-        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":false,"mode":"typed","reason":"queued","queued":true,"status":"queued"}]}""");
+        rig.Bridge.On("msg.send", """{"messageId":"m1","results":[{"address":"%1","processId":"p1","delivered":true,"mode":"typed","status":"delivered","submitted":true}]}""");
         var (type, payload) = await rig.SendAsync("msg:send", """{"correlationId":"c1","processId":"p1","text":"run the tests"}""");
         Assert.Equal("msg:send:result", type);
-        Assert.Equal("queued", payload.GetProperty("status").GetString());
+        Assert.Equal("delivered", payload.GetProperty("status").GetString());
         var sent = Assert.Single(rig.Bridge.Requests, r => r.Method != "server.capabilities").Params;
         Assert.Contains("\"mode\":\"typed\"", sent);
-        Assert.Contains("\"whenReady\":true", sent);
+        Assert.Contains("\"interrupt\":true", sent);
+        Assert.DoesNotContain("whenReady", sent);
         Assert.Contains("\"device\":true", sent);
     }
 
@@ -130,6 +145,7 @@ public sealed class ScreenHandlerTests
 
     [Theory]
     [InlineData("screen:watch", """{"correlationId":"c1"}""")]
+    [InlineData("screen:resume", """{"correlationId":"c1"}""")]
     [InlineData("screen:input", """{"correlationId":"c1","processId":"p1"}""")]
     [InlineData("msg:send", """{"correlationId":"c1","processId":"p1","text":"   "}""")]
     public async Task AMalformedRequest_IsRefusedWithoutAskingTheDaemon(string type, string json)

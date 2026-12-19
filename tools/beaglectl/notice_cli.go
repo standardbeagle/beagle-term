@@ -39,7 +39,9 @@ const noticeUsage = `beaglectl notice — post status updates, answers and "acti
                                     the queue), outcome (To review), decide or blocked (Needs you).
   beaglectl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
-  beaglectl notice withdraw (--id ID | --key K) [--project <ref>]    Take back notices you posted
+  beaglectl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
+                                    Take back notices you posted. --key looks in this project and the
+                                    host's queue; --project or --scope narrows it to one of them
   beaglectl notice wait <id> [--timeout 10m]
                                     Wait for the user to answer the notice or press one of its actions. Prints
                                     the action id for a press; for an answer, the chosen option ids (comma
@@ -437,6 +439,10 @@ func parseNoticeTimeout(v string) (time.Duration, error) {
 	return d, nil
 }
 
+func init() {
+	declareTargets("notice", map[string]int{"wait": 1}, "--id", "--project")
+}
+
 func cmdNotice(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprintln(os.Stderr, noticeUsage)
@@ -642,11 +648,12 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		id, rest := takeStringFlag(args, "--id")
 		key, rest := takeStringFlag(rest, "--key")
 		project, rest := takeStringFlag(rest, "--project")
+		scope, rest := takeStringFlag(rest, "--scope")
 		if len(rest) != 0 || (id == "") == (key == "") {
-			return fail("usage: beaglectl notice withdraw (--id ID | --key K) [--project <ref>]")
+			return fail("usage: beaglectl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]")
 		}
 		params := map[string]any{"cwd": cwd}
-		for k, v := range map[string]string{"id": id, "key": key, "project": project} {
+		for k, v := range map[string]string{"id": id, "key": key, "project": project, "scope": scope} {
 			if v != "" {
 				params[k] = v
 			}

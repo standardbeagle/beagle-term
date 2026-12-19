@@ -1,0 +1,135 @@
+// A terminal's mailbox and the idle ping (docs/features/process-messaging.md, "Mailbox" and "Idle ping"). The
+// lead terminal (a shell) mails the mate, a Claude Code terminal; the mate reads it (msg.recv, which takes
+// everything waiting) or acks one message at a time (msg.ack {ids}). Mail that arrives while the mate's agent
+// is idle at its prompt makes the daemon type one line into it — "[beagleterm] N unread messages from …: read
+// them with message_read" — and press Enter: the ping. Once per batch: a ping disarms the mailbox's gate, and
+// only a new message, or the reader taking or acking something, arms it again; an agent that is working is
+// pinged when it next becomes idle, if it is still owed one.
+//
+// Claude Code titles its terminal from the prompt it was given, and the ping is typed in as one, so the agent
+// titles itself with the notice. A notice is never a terminal's name (MailboxPing.IsPingTitle,
+// TerminalNaming.CleanTitle): the terminal keeps the name it had a moment before.
+//
+// Observed through the daemon's wire, never its tables: `msg.status {ids}` from the sender for each message
+// (queued, or read — via recv or via ack); `msg.waiting {processId}` from the window for the mate's unread
+// count; `msg.directory` for the name every surface shows; and the pings counted on the mate's terminal, the
+// one thing seen past the RPC surface (what was typed into its PTY). Whether a ping is owed shows only in
+// what follows from it, so Busy and BusyOwed are both seen as process.listActivity's working, Idle and
+// IdleOwed as its idle.
+//
+// Roles: `sender` is the lead's terminal (its token); `reader` is the mate's terminal (its token); `stranger`
+// is the lead naming the mate's mailbox (`as: <mate>`), which its token disproves. Not modelled: noPing
+// messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then skips), a mate
+// that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
+model "mailbox"
+fixture "lead-and-claude-mate"
+
+actor "lead" role="sender"
+actor "mate" role="reader"
+actor "other" role="stranger"
+
+machine "Inbox" {
+    // Owed: the gate is armed and mail is unread, so the next idle pings.
+    state "Busy" initial=#true observe-as="Working" observe="the mate's agent is working (its hook said so); no ping is owed"
+    state "BusyOwed" observe-as="Working" observe="working, with a ping owed: it is typed when the agent next becomes idle"
+    state "Idle" observe-as="Idle" observe="the agent is idle at its prompt; no ping is owed (nothing unread, or already pinged for it)"
+    state "IdleOwed" observe-as="Idle" observe="idle with a ping owed: the reader acked one message and left another; no ping until the next idle"
+
+    field "unread" type="int" initial=0 bound=3 observe="msg.waiting's unread for the mate, from the window"
+    field "pings" type="int" initial=0 bound=4 observe="ping lines typed into the mate's terminal"
+    field "name" type="string" initial="Fix the dispatcher" observe="the mate's name in msg.directory (its agent's title)"
+
+    instance "mate"
+
+    action "becomeIdle" environment=#true description="the agent's Stop hook: idle at its prompt; owed, it is pinged now" {
+        move from="Busy" to="Idle"
+        move from="BusyOwed" to="Idle" {
+            add "pings" "1"
+        }
+        roles "reader"
+    }
+    action "becomeBusy" environment=#true description="the agent's UserPromptSubmit hook: a new turn" {
+        move from="Idle" to="Busy"
+        move from="IdleOwed" to="BusyOwed"
+        roles "reader"
+    }
+    action "recv" description="msg.recv as the mate: every waiting message, taken (read via recv); the gate re-arms with nothing unread" {
+        move from="Busy" to="Busy"
+        move from="BusyOwed" to="Busy"
+        move from="Idle" to="Idle"
+        move from="IdleOwed" to="Idle"
+        roles "reader"
+        effect machine="Message" from="Queued" to="Read"
+        set "unread" "0"
+        no-route "sender"
+        refusal "not-you" reason="role" role="stranger" text="That is another terminal's mailbox"
+    }
+    action "titlePing" environment=#true description="the agent titles its terminal from the ping line it was given (OSC 2)" {
+        move from="Busy" to="Busy"
+        move from="BusyOwed" to="BusyOwed"
+        move from="Idle" to="Idle"
+        move from="IdleOwed" to="IdleOwed"
+        roles "reader"
+    }
+    action "titleTask" environment=#true description="the agent titles its terminal with what the conversation is about (OSC 2)" {
+        move from="Busy" to="Busy"
+        move from="BusyOwed" to="BusyOwed"
+        move from="Idle" to="Idle"
+        move from="IdleOwed" to="IdleOwed"
+        roles "reader"
+        set "name" "'Review the parser'"
+    }
+}
+
+machine "Message" {
+    state "Absent" unborn=#true observe="msg.status: unknown (never sent)"
+    state "Queued" observe="msg.status: queued for the mate"
+    state "Read" terminal=#true observe="msg.status: read, via recv"
+    state "Acked" terminal=#true observe="msg.status: read, via ack"
+
+    instance "m1" initial="Absent"
+    instance "m2" initial="Absent"
+
+    action "send" creates=#true description="msg.send {to: mate} from the lead, while the agent works: queued, and a ping is owed" {
+        move from="Absent" to="Queued"
+        roles "sender"
+        no-route "reader" "stranger"
+        requires "mate in (Busy, BusyOwed)" bound=#true
+        effect instance="mate" from="Busy" to="BusyOwed"
+        add "mate.unread" "1"
+    }
+    action "sendWhileIdle" creates=#true description="msg.send while the agent is idle: queued, and the ping is typed at once" {
+        move from="Absent" to="Queued"
+        roles "sender"
+        no-route "reader" "stranger"
+        requires "mate in (Idle, IdleOwed)" bound=#true
+        effect instance="mate" from="IdleOwed" to="Idle"
+        add "mate.unread" "1"
+        add "mate.pings" "1"
+    }
+    action "ack" description="msg.ack {ids: [m]} as the mate, the last message unread: the gate re-arms with nothing owed" {
+        move from="Queued" to="Acked"
+        roles "reader"
+        requires "count(Message, Queued) == 1" bound=#true
+        effect instance="mate" from="BusyOwed" to="Busy"
+        effect instance="mate" from="IdleOwed" to="Idle"
+        add "mate.unread" "-1"
+        refusal "not-queued" from="Absent,Read,Acked" reason="state" text="msg.ack acked nothing: no such message is waiting"
+        no-route "sender"
+        refusal "not-you" reason="role" role="stranger"
+    }
+    action "ackOneOfTwo" description="msg.ack {ids: [m]} with the other still unread: the gate re-arms, owed for the next idle" {
+        move from="Queued" to="Acked"
+        roles "reader"
+        requires "count(Message, Queued) == 2" bound=#true
+        effect instance="mate" from="Busy" to="BusyOwed"
+        effect instance="mate" from="Idle" to="IdleOwed"
+        add "mate.unread" "-1"
+        refusal "not-queued" from="Absent,Read,Acked" reason="state"
+        no-route "sender"
+        refusal "not-you" reason="role" role="stranger"
+    }
+}
+
+invariant "unread-is-counted" "mate.unread == count(Message, Queued)"
+invariant "owed-only-with-mail" "mate in (BusyOwed, IdleOwed) => count(Message, Queued) >= 1"

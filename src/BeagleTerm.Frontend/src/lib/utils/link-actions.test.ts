@@ -29,6 +29,15 @@ describe('a file path’s menu', () => {
     expect(a.find((x) => x.primary)?.id).toBe('open-viewer');
   });
 
+  it('desktop with panels: the viewer as a panel beside the terminal, and the folder as one', () => {
+    const a = linkActions(path, { ...desktop, hasPanels: true });
+    expect(a.map((x) => x.id)).toEqual(['open-viewer', 'open-viewer-panel', 'open-editor', 'open-folder-panel', 'save-local', 'copy-path', 'insert-path', 'reveal']);
+    expect(a.find((x) => x.primary)?.id).toBe('open-viewer');
+    expect(a.find((x) => x.id === 'open-viewer-panel')?.label).toBe('Open in panel beside');
+    // A phone has no panes: never offered there.
+    expect(ids(path, { ...phone, hasPanels: true })).not.toContain('open-viewer-panel');
+  });
+
   it('leaves out what the surface cannot do', () => {
     expect(ids(path, { surface: 'desktop', canType: false })).toEqual(['copy-path']);
     expect(ids(path, { ...desktop, canType: false, hasFileTree: false })).toEqual(['open-viewer', 'open-editor', 'save-local', 'copy-path']);

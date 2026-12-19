@@ -64,6 +64,46 @@ public sealed class WorkspaceReconcileIdSpaceTests
         Assert.Equal("local-pty-2", ptyExited.GetProperty("sessionId").GetString());
     }
 
+    /// <summary>
+    /// A live upgrade: the reconnect lands on the successor daemon, and the reconnect's other handler
+    /// (EventBridge's health probe) records the successor's id in the daemon ledger while the reconcile's
+    /// <c>session.list</c> is in flight. The successor has not finished rebuilding the PowerShell manager
+    /// it was handed, so its list does not name it yet. The reconcile read the "recorded" daemon AFTER
+    /// the list returned — the successor's id — took the successor for the daemon that owned the manager,
+    /// and reported the manager as a proven exit: a "Session lost" toast for a tab whose terminal was
+    /// adopted and running. A different daemon answering is a restart casualty, never an exit.
+    /// </summary>
+    [Fact]
+    public async Task SuccessorRecordedWhileTheListIsInFlight_UnlistedManagerIsNotLost()
+    {
+        var transport = new RecordingTransport();
+        var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var managers = new StubBridgeManager();
+        var registry = new SessionTransportRegistry();
+        using var sessions = new SessionManager();
+        using var contexts = new SessionContextManager(managers, managers);
+        using var handler = new WorkspaceMessageHandler(sender, null!, contexts,
+            new TransportResolver(managers, managers), registry: registry);
+
+        var key = BridgeSessionContext.ComputeConnectionKey(Host);
+        contexts.RegisterBridgeSession("sm-ps", Host);
+        registry.Daemons.Note(key, "d1"); // the daemon the tab's manager ran under
+
+        const string successorList =
+            """
+            { "daemonInstanceId": "d2", "predecessorInstanceIds": ["d1"], "sessions": [] }
+            """;
+        var bridge = new ListBridge(successorList, onRequest: () => registry.Daemons.Note(key, "d2"));
+
+        await handler.ReconcileSessionsAsync(key, bridge).WaitAsync(TestTimeouts.Hang);
+
+        var reconciled = Assert.Single(transport.Payloads("session:reconciled"));
+        Assert.Empty(reconciled.GetProperty("lost").EnumerateArray());
+        Assert.Empty(reconciled.GetProperty("exited").EnumerateArray());
+        var restarted = Assert.Single(reconciled.GetProperty("restarted").EnumerateArray());
+        Assert.Equal("sm-ps", restarted.GetString());
+    }
+
     private sealed class StubBridgeManager : ISessionBridgeManager
     {
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
@@ -74,13 +114,16 @@ public sealed class WorkspaceReconcileIdSpaceTests
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
-    private sealed class ListBridge(string json) : ISessionBridge
+    private sealed class ListBridge(string json, Action? onRequest = null) : ISessionBridge
     {
         public string Host => "devbox";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
-            => Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse(json).RootElement.Clone(), null));
+        {
+            onRequest?.Invoke();
+            return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse(json).RootElement.Clone(), null));
+        }
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
             => Task.CompletedTask;
         public void Dispose() { }

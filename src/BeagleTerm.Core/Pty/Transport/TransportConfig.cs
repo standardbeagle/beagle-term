@@ -82,6 +82,17 @@ public abstract record TransportConfig
     public abstract string HostLabel { get; }
 
     /// <summary>
+    /// The host an SSH connect goes to once <c>~/.ssh/config</c> has named it, or null for a transport that
+    /// dials none. <see cref="ConnectionKey"/> keeps the name the user gave, so one machine reached by its
+    /// alias and by its address has two keys; what says they are one is where they go
+    /// (<see cref="EndpointAt"/>).
+    /// </summary>
+    public virtual string? DialedHost => null;
+
+    /// <summary>Who and where a connect to <paramref name="address"/> of this host is: equal for two configs of one login.</summary>
+    public virtual string? EndpointAt(string address) => null;
+
+    /// <summary>
     /// The COMPUTER this config reaches, as a person names it — the one decision behind every host
     /// name the page prints (<see cref="ComputerName"/>). <paramref name="reportedHostName"/> is what
     /// the host's own daemon said it is called (<c>hostName</c> on <c>sm.connect</c> / <c>health</c>;
@@ -175,9 +186,11 @@ public abstract record TransportConfig
                 Hostname = hostname,
                 Port = port ?? 22,
                 PortIsDefaulted = port is null,
-                Username = username
+                Username = username,
+                AskBeforeTrustingNewHostKey =
+                    HostInputResolver.BlockNaming(hostname, port, ListSshHostsOrNone(sshConfigPath)) is null
             };
-            return ApplySshConfig(config, hostname, port, sshConfigPath);
+            return WithKnownAs(ApplySshConfig(config, hostname, port, sshConfigPath), sshConfigPath);
         }
 
         // Docker: docker://container
@@ -240,6 +253,12 @@ public abstract record TransportConfig
 
         return SshConfigReader.ListHosts(File.ReadAllLines(sshConfigPath),
             Path.GetDirectoryName(Path.GetFullPath(sshConfigPath)) ?? ".");
+    }
+
+    private static IReadOnlyList<(string Alias, SshHostConfig Config)> ListSshHostsOrNone(string? sshConfigPath)
+    {
+        try { return ListSshHosts(sshConfigPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
 
     /// <summary>
@@ -320,6 +339,38 @@ public abstract record TransportConfig
             },
             _ => config
         };
+    }
+
+    /// <summary>
+    /// A workspace reached at an ADDRESS (<c>workspace://beagle@192.0.2.7</c>, typed by hand) is
+    /// labelled by the <c>~/.ssh/config</c> alias whose <c>HostName</c> is that address, when one
+    /// is: the name the user knows the machine by. Only the label changes — the connection key, the
+    /// URI and the destination stay on the address, because the user did not connect by the alias
+    /// (and <c>Match originalhost</c> must not evaluate as though they had). An alias whose
+    /// <c>User</c> or <c>Port</c> disagrees with the URI's is a different login and is not taken.
+    /// </summary>
+    private static TransportConfig WithKnownAs(TransportConfig config, string? sshConfigPath)
+    {
+        if (config is not WorkspaceTransportConfig { HostAlias: null } ws || !ComputerName.IsAddress(ws.Hostname))
+            return config;
+        IReadOnlyList<(string Alias, SshHostConfig Config)> hosts;
+        try
+        {
+            hosts = ListSshHosts(sshConfigPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return config;
+        }
+        foreach (var (alias, host) in hosts)
+        {
+            if (!string.Equals(host.HostName, ws.Hostname, StringComparison.OrdinalIgnoreCase)) continue;
+            if (ws.Username is not null && host.User is not null && !string.Equals(ws.Username, host.User, StringComparison.Ordinal)) continue;
+            if (!ws.PortIsDefaulted && host.Port is { } p && p != ws.Port) continue;
+            if (ComputerName.IsAddress(alias) || alias.Contains('.')) continue;
+            return ws with { KnownAs = alias };
+        }
+        return config;
     }
 
     private protected static (string Hostname, int? Port, string? Username) ParseHostUri(string hostPart)
@@ -450,7 +501,34 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </summary>
     public string? HostAlias { get; init; }
 
+    /// <summary>
+    /// True for a host typed by hand: no <c>~/.ssh/config</c> Host block names it (by alias, or
+    /// by its address and port — <see cref="HostInputResolver.BlockNaming"/>). Its first host key
+    /// is then shown to the person and trusted only when they say so, instead of on sight; a
+    /// block-named host keeps trust-on-first-use. Set by <see cref="TransportConfig.Parse(string?)"/>;
+    /// false (the old behaviour) for a config built any other way.
+    /// </summary>
+    public bool AskBeforeTrustingNewHostKey { get; init; }
+
     public override string Kind => "workspace";
+
+    /// <summary>
+    /// What a list names this destination by (Recent): the <c>~/.ssh/config</c> alias it was named
+    /// through, else <c>user@host</c> (or the host alone when no user was given), with the port only
+    /// when one was spelled out and is not 22. Never the URI.
+    /// </summary>
+    public string ShortLabel
+    {
+        get
+        {
+            if (HostAlias is { Length: > 0 } alias) return alias;
+            var host = Hostname.Contains(':') ? $"[{Hostname}]" : Hostname;
+            var user = Username is { Length: > 0 } u ? u + "@" : "";
+            var port = !PortIsDefaulted && Port != 22 ? $":{Port}" : "";
+            return user + host + port;
+        }
+    }
+
     /// <summary>
     /// Always carries the port and a user: two configs for one host that differ only in whether
     /// the user was spelled out must share a connection, not open two.
@@ -466,6 +544,8 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// </para>
     /// </summary>
     public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{HostAlias ?? Hostname}:{Port}";
+    public override string? DialedHost => Hostname;
+    public override string? EndpointAt(string address) => $"{Username ?? Environment.UserName}@{address.ToLowerInvariant()}:{Port}";
     public override string? Uri => SshStyleUri("workspace", Username, HostAlias ?? Hostname, PortIsDefaulted ? null : Port);
 
     /// <summary>
@@ -474,8 +554,16 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     /// would be skipped; it is carried here and given to the client explicitly.
     /// </summary>
     public string? ProxyJump { get; init; }
-    public override string HostLabel => Hostname;
-    protected override string? NameItWasReachedBy => ComputerName.IsAddress(HostAlias) ? null : HostAlias;
+
+    /// <summary>
+    /// The <c>~/.ssh/config</c> alias whose <c>HostName</c> is <see cref="Hostname"/>, for a host
+    /// given directly as an address (<see cref="TransportConfig"/>'s <c>WithKnownAs</c>). A label
+    /// only: it is not in <see cref="ConnectionKey"/>, <see cref="Uri"/> or the destination.
+    /// </summary>
+    public string? KnownAs { get; init; }
+
+    public override string HostLabel => KnownAs ?? Hostname;
+    protected override string? NameItWasReachedBy => (ComputerName.IsAddress(HostAlias) ? null : HostAlias) ?? KnownAs;
 }
 
 public enum SshAuthMethod

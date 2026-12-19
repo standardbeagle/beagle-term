@@ -77,6 +77,22 @@ afterEach(() => {
   document.querySelectorAll('[data-testid="dock-hover"]').forEach((n) => n.remove());
 });
 
+describe('NodeRow status badges', () => {
+  it('shows what this terminal\'s program set, inert inside the treeitem and named in its label', async () => {
+    render({ badges: [{ key: 'post', value: 'crossing-out', processId: 'd2' }, { key: 'mode', value: 'split', processId: 'd2' }] });
+    await settle();
+    expect([...row().querySelectorAll('[data-testid="activity-badge"]')].map((b) => b.textContent)).toEqual(['post=crossing-out', 'mode=split']);
+    expect(row().querySelector('[data-testid="activity-badges"] button')).toBeNull();
+    expect(row().getAttribute('aria-label')).toContain('post=crossing-out, mode=split');
+  });
+
+  it('has no badge line without any', async () => {
+    render();
+    await settle();
+    expect(row().querySelector('[data-testid="activity-badges"]')).toBeNull();
+  });
+});
+
 describe('NodeRow identity', () => {
   it('leads an agent row with its mark, the project and branch · task, instead of the path', async () => {
     h.activity.set('d2', { state: 'idle', agent: 'claude', title: 'claude-task' });
@@ -119,6 +135,8 @@ describe('NodeRow identity', () => {
 
   it('an inline terminal (no process of its own) is named by the daemon\'s project, its command below', async () => {
     h.activity.set('d9', { state: 'idle', agent: 'claude', project: { key: 'k', name: 'track' } });
+    // The daemon's place for it, which the store records from the same listing row (terminal-places).
+    h.places.set('d9', { project: { key: 'k', name: 'track', branch: null }, folder: null });
     const inline = {
       kind: 'terminal', key: 'terminal:x', desktopId: 'd1', hostKey: 'local', hostLabel: null,
       title: 'claude --continue', status: 'quiet', facts: {}, project: { repoPath: null },
@@ -144,13 +162,25 @@ describe('NodeRow identity', () => {
     expect(tip()).toBeNull();
   });
 
-  it('says where a row that is not an agent works: project · branch, from where the daemon says it is', async () => {
+  it('says where a row that is not an agent works: project ⎇ branch, from where the daemon says it is', async () => {
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
     const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
     h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
     render({ process: shell, node: n });
     await settle();
-    expect(row().textContent).toContain('acme-web · main');
+    expect(row().textContent).toContain('acme-web ⎇ main');
+  });
+
+  it('leads with the state when it asks something of the user, so a narrow rail never drops it', async () => {
+    const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'build-watch', detail: 'npm', status: 'needs' } as Record<string, unknown>;
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    h.activity.set(String(n.activityId), { state: 'needs-input', evidence: 'Allow edit?' });
+    render({ process: shell, node: n });
+    await settle();
+    const phrases = [...row().querySelectorAll('.m .sg')].map((e) => e.textContent?.trim());
+    expect(row().querySelector('.m .sg')?.classList.contains('needs')).toBe(true);
+    expect(phrases.indexOf('acme-web ⎇ main')).toBeGreaterThan(0);
   });
 
   it('keeps the line its place will fill from the first paint, so the place landing adds no line', async () => {
@@ -169,7 +199,7 @@ describe('NodeRow identity', () => {
     // Named: the same two lines, the slot filled.
     expect(row().classList.contains('two')).toBe(true);
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
-    expect(row().textContent).toContain('acme-web · main');
+    expect(row().textContent).toContain('acme-web ⎇ main');
   });
 
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
@@ -239,6 +269,9 @@ describe('NodeRow identity', () => {
     await settle();
     expect(tip()).toBeNull();
 
+    // Away and back: the pointer comes onto the row from another place than the press was at.
+    leave(row());
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 300, clientY: 300 }));
     enter(row());
     vi.advanceTimersByTime(500);
     await settle();

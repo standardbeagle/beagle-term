@@ -23,8 +23,8 @@ export const DESKTOP_ATTR = 'data-desktop-id';
 
 /** What the front of a center wants focused. */
 export type CenterFocusSpec =
-  /** A PowerShell console's command input. */
-  | { kind: 'input' }
+  /** A PowerShell console's command input; `connecting` while its session is on its way and it is disabled. */
+  | { kind: 'input'; connecting?: boolean }
   /** A terminal: the xterm of this execution (null: whichever live one is in front). */
   | { kind: 'xterm'; executionId: string | null }
   /** An agent chat: its composer, else (disabled mid-turn) the chat itself. */

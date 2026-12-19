@@ -59,6 +59,22 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
 
     /// <summary>Why <see cref="ShellResume"/> is null for a shell that ran an agent, for the log.</summary>
     public string? ShellResumeWhy { get; init; }
+
+    /// <summary>
+    /// Where its work was at the cut (<see cref="ProcessRpcHandler.WorkCwdOf"/>): the directory its restart starts in
+    /// (<see cref="WorkCwd.ForSpawn"/>). A shell that had moved, or had an agent working somewhere else, comes back
+    /// there — not where it was first started, which is all a window records.
+    /// </summary>
+    public string? Cwd { get; init; }
+
+    /// <summary>An agent chat (<c>/acp</c>, a <c>/claude</c> pipes process), never told to park: see <see cref="ShutdownLedger.Restate"/>.</summary>
+    public bool Chat { get; init; }
+
+    /// <summary>
+    /// Its conversation can be resumed: a <c>/claude</c> with its session id recorded, an ACP agent that advertised
+    /// <c>loadSession</c> with its session id known. An idle one comes back ready (<see cref="LedgerDecision.Ready"/>).
+    /// </summary>
+    public bool Resumable { get; init; }
 }
 
 /// <summary>What the next daemon does with one recorded piece of work.</summary>
@@ -75,13 +91,26 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     public IReadOnlyList<string> PriorOperationIds { get; init; } = [];
     public IReadOnlyList<string>? ShellResume { get; init; }
     public string? ShellResumeWhy { get; init; }
+    /// <summary>Where its work was at the cut (<see cref="LedgerTerminal.Cwd"/>): where its restart starts.</summary>
+    public string? Cwd { get; init; }
+
+    /// <summary>
+    /// An idle agent chat whose conversation resumes: the window brings it back by itself, ready, with no continuation
+    /// (a live upgrade's class "resumes", <see cref="BeagleTerm.Utilities.LiveUpgradePolicy.ClassifyChat"/>). Never with
+    /// <see cref="Continue"/>, which is for a chat the cut stopped mid-turn.
+    /// </summary>
+    public bool Ready { get; init; }
 
     /// <summary>The run a re-run of this operation is: one more than the one cut off.</summary>
     public int NextAttempt => Attempt + 1;
 
+    /// <summary>
+    /// The <c>continuable</c> entry a window reads. <c>cwd</c> is a fact for its "Restart" (it need not ask the user where
+    /// to run a terminal the daemon knows the place of); the spawn that names <c>continueOf</c> starts there regardless.
+    /// </summary>
     public object Wire() => Kind == LedgerKinds.Terminal && Relaunch is null
-        ? new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action }
-        : new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, kind = Kind, attempt = Attempt };
+        ? new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, ready = Ready, cwd = Cwd }
+        : new { restart = Restart, @continue = Continue, why = Why, cut = Cut, action = Action, kind = Kind, attempt = Attempt, ready = Ready, cwd = Cwd };
 }
 
 /// <summary>
@@ -215,16 +244,49 @@ internal sealed class ShutdownLedger
                     PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
                     ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : null,
                     ShellResumeWhy = t.ShellResumeWhy,
+                    Cwd = t.Cwd is { Length: > 0 and <= MaxCwdChars } cwd && !cwd.Any(char.IsControl) ? cwd : null,
+                    Chat = t.Chat ? true : null,
+                    Resumable = t.Resumable ? true : null,
                 };
                 added++;
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
                     (relaunch is null ? "" : $" re-run by the daemon (attempt {t.Attempt + 1} next)") +
-                    (t.ShellResume is { Count: > 0 } ? " resumes its claude in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
+                    (t.ShellResume is { Count: > 0 } ? $" resumes its {t.Agent} in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
             }
             if (added == 0) return;
             Trim(entries);
             Save(entries);
+        }
+    }
+
+    /// <summary>
+    /// The plan proceeds: THIS daemon's records of agent chats take the state each chat has NOW, and whether it can
+    /// resume. A chat is never told to park, so a turn that ended during the wait ended on its own: recorded as working
+    /// at the announcement, it would be told to continue a turn that is over. (A terminal agent keeps its
+    /// announcement-time state: the note is what made it stop.)
+    /// </summary>
+    public void Restate(IReadOnlyList<LedgerTerminal> chats)
+    {
+        if (chats.Count == 0) return;
+        lock (_gate)
+        {
+            var entries = Load();
+            var changed = 0;
+            foreach (var c in chats)
+            {
+                if (!entries.TryGetValue(c.ProcessId, out var e) || e.Cut != _instanceId) continue;
+                var resumable = c.Resumable ? true : (bool?)null;
+                var conversation = c.ConversationKey is { Length: > 0 and <= 300 } k ? k : e.Conversation;
+                if (e.State == c.State && e.Resumable == resumable && e.Conversation == conversation) continue;
+                ServerLog.Log($"shutdownLedger: {c.ProcessId} restated at the cut: {e.State} -> {c.State}" + (c.Resumable ? " (resumable)" : ""));
+                e.State = c.State;
+                e.Resumable = resumable;
+                e.Conversation = conversation;
+                e.Chat = true;
+                changed++;
+            }
+            if (changed > 0) Save(entries);
         }
     }
 
@@ -364,6 +426,8 @@ internal sealed class ShutdownLedger
             PriorOperationIds = e.PriorOperationIds ?? [],
             ShellResume = e.ShellResume,
             ShellResumeWhy = e.ShellResumeWhy,
+            Cwd = e.Cwd,
+            Ready = restart && agent && idle && e.Resumable == true,
         };
     }
 
@@ -373,6 +437,8 @@ internal sealed class ShutdownLedger
     /// <summary>The largest spawn kept for a daemon re-run (an operation's params, its task text included).</summary>
     internal const int MaxRelaunchChars = 64 * 1024;
     internal const int MaxPriorOperationIds = 8;
+    /// <summary>The longest directory kept for a restart (a path, not a document).</summary>
+    internal const int MaxCwdChars = 4096;
 
     /// <summary>
     /// Why this must not run again, or null when it may. An agent always may: it resumes its conversation. Otherwise:
@@ -535,6 +601,9 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? PriorOperationIds { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? ShellResume { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ShellResumeWhy { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Cwd { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Chat { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Resumable { get; set; }
     }
 }
 

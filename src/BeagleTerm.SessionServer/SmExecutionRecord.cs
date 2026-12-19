@@ -31,6 +31,10 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// <summary>The command as typed (what a re-run after a server replace runs again). Never logged.</summary>
     public string? Command { get; init; }
 
+    /// <summary>The CLI order and accept id this command was accepted under (docs/features/cli.md), if any.</summary>
+    public long? ConsoleSeq { get; init; }
+    public string? AcceptId { get; init; }
+
     /// <summary>
     /// Why the command was stopped from inside its own turn — the user cancelled its prompt, or nobody answered it
     /// (<see cref="ConsolePromptBroker"/>) — reported as the error its cancelled completion carries. Null for any other

@@ -19,7 +19,10 @@
 <script lang="ts">
   /**
    * One desktop in the rail (spec v11 §4.1, §7.4): a monogram tile with its corner badge, the
-   * name, and a meta line of host tag · branch · path. Replaces `DesktopCard.svelte` and keeps
+   * name, and a meta line that describes the DESKTOP: what its terminals are doing, then its home machine once
+   * (`1 needs you · 3 working · buildhost2`, Decision 3/7). Only a desktop of one terminal shows that terminal's
+   * branch, path and status badges: with several, they would be one terminal's facts worn by all of
+   * them (each is on its own row). Replaces `DesktopCard.svelte` and keeps
    * every contract the E2E suite reads from it (§9.1): the root is `card tab` with `active` /
    * `needs-input` / `collapsed`; `.tab-name` (absent when collapsed); `.tab-rename-input`;
    * `.tab-close`; `.card-initials`; `.state-indicator`; `.connection-badge`; `.unread-badge`.
@@ -40,11 +43,16 @@
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
+  import UpgradeNow from './UpgradeNow.svelte';
   import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
+  import CountMark from '../marks/CountMark.svelte';
+  import { processMessages } from '$lib/stores/process-messages.svelte';
+  import { openMessages } from '$lib/stores/terminal-marks';
+  import { unreadWords } from '$lib/utils/unread-messages';
 
   interface Props {
     desktop: Desktop;
@@ -62,6 +70,11 @@
     /** The worst connection state across the desktop's remote session managers, if any. */
     connectionIndicator?: SessionManagerState;
     host?: DesktopRowHost;
+    /**
+     * The desktop's home machine when it is this computer (Decision 3): named in plain text at the end of the meta line,
+     * never as a connection badge. Absent when the name already says it, and while a remote host's tag (`host`) is shown.
+     */
+    home?: { label: string; title: string };
     /** A local desktop (no host tag) while this computer's own server is being, or was just, upgraded live. */
     localUpgrade?: LiveUpgradeStatus | null;
     profileColor?: string;
@@ -73,10 +86,12 @@
     /** The desktop's children, counted (rail graph). */
     aggregate?: NodeAggregate;
     /**
-     * Status badges its terminals' programs set (`key=value`, activity-badges.ts): shown under the
-     * name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
+     * Status badges its one terminal's program set (`key=value`, activity-badges.ts), while that
+     * terminal has no row of its own below to carry them: shown under the name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
      */
     badges?: OwnedBadge[];
+    /** Its terminals with no row of their own below: their unread messages are marked here. */
+    mailIds?: readonly string[];
     expanded?: boolean;
     /** The id of the children group this row owns while expanded. */
     groupId?: string;
@@ -108,6 +123,7 @@
     unreadCount = 0,
     connectionIndicator,
     host,
+    home,
     localUpgrade = null,
     profileColor,
     gitBranch,
@@ -116,6 +132,7 @@
     tabStop = false,
     aggregate = EMPTY_AGGREGATE,
     badges = [],
+    mailIds = [],
     expanded = false,
     groupId,
     posinset,
@@ -155,6 +172,7 @@
   const badge = $derived(
     desktopBadge({ needsInput: needsInput || aggregate.needs > 0, connection: connectionIndicator, executing, failed: hasError, unseen })
   );
+  const mail = $derived(processMessages.unread(mailIds));
   const hasChildren = $derived(aggregate.total > 0);
   const counts = $derived(aggregatePhrases(aggregate));
   const unreadText = $derived(unseen && unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} unread` : '');
@@ -162,8 +180,16 @@
     badge === null ? undefined : badge === 'unseen' && unreadText ? unreadText : DESKTOP_BADGE_LABEL[badge]
   );
 
+  /** Several terminals: the line is about all of them, never one of them's branch and path. */
+  const several = $derived(processCount > 1);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
+    // State first, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
+    // longer read the same. One terminal's desktop adds its branch and path after it.
+    for (const text of counts) {
+      out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / failed$/.test(text) ? 'err' : undefined });
+    }
+    if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
     if (cwd) out.push({ key: 'path', text: cwd, title: cwd, elide: true });
     return out;
@@ -181,11 +207,12 @@
       // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
       // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
       // desktops differ.
-      host ? host.label : null,
-      ...phrases.map((p) => p.text),
+      ...phrases.slice(0, counts.length).map((p) => p.text),
+      host ? host.label : home ? home.label : null,
+      ...phrases.slice(counts.length).map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
-      ...counts,
       ...badges.map(badgeText),
+      mail ? unreadWords(mail) : null,
       'Enter to open',
       canClose ? 'Delete to close' : null
     ].filter(Boolean).join(', ')
@@ -288,6 +315,9 @@
     {indicator}
     {badgeLabel}
   />
+  {#if collapsed}
+    <span class="corner">{@render mailMark()}</span>
+  {/if}
 
   {#if !collapsed}
     <span class="tx">
@@ -308,8 +338,10 @@
         {:else}
           <span class="t tab-name">{desktop.name}</span>
         {/if}
+        {@render mailMark()}
       </span>
-      <MetaLine {phrases} lead={host || localUpgrade ? hostLead : undefined} />
+      <MetaLine {phrases} lead={!host && localUpgrade ? hostLead : undefined}
+        tail={host || home ? hostTail : undefined} tailAt={counts.length} />
       {#if badges.length > 0}
         <ActivityBadges {badges} inert />
       {/if}
@@ -344,13 +376,25 @@
   {/if}
 </div>
 
-{#snippet hostLead()}
+{#snippet mailMark()}
+  <CountMark kind="message" size="small" inert count={mail} label={unreadWords(mail)}
+    onopen={(el) => openMessages(mailIds, desktop.name, el)} />
+{/snippet}
+
+{#snippet hostTail()}
   {#if host}
     <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} />
-  {:else if localUpgrade}
+  {:else if home}
+    <span class="home-host" title={home.title} data-testid="desktop-home-host">{home.label}</span>
+  {/if}
+{/snippet}
+
+{#snippet hostLead()}
+  {#if localUpgrade}
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
       {upgradeLabel(localUpgrade)}
+      {#if localUpgrade.phase === 'pending'}<UpgradeNow connectionKey={localUpgrade.connectionKey} />{/if}
     </span>
   {/if}
 {/snippet}
@@ -382,7 +426,7 @@
     min-height: 40px;
     margin: 1px 6px;
     padding: 6px;
-    border-radius: 4px;
+    border-radius: 6px;
     border-left: 0 solid transparent;
     cursor: pointer;
     font-family: var(--font-ui);
@@ -405,11 +449,12 @@
     outline-offset: -2px;
   }
 
-  /* Selection: the pane's own surface and an accent bar. Attention is the badge, focus the
-     outline — three facts, three marks, none blended (§7.1). */
+  /* Selection: the pane's own surface and an accent outline, like the active tab in the docs site's
+     illustration. Attention is the badge, focus the 2px focus ring — three facts, three marks, none
+     blended (§7.1). */
   .card.active {
     background: var(--surface-base);
-    box-shadow: inset 3px 0 0 var(--accent), 0 0 0 1px var(--border);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 65%, transparent);
     --bdg-bg: var(--surface-base);
   }
 
@@ -480,6 +525,12 @@
     text-overflow: ellipsis;
     font-weight: 600;
   }
+
+  /* At the line's end: the name gives way, and nothing else moves when it comes or goes. */
+  .l1 :global(.count-mark) { margin: 0 0 0 auto; }
+  /* The narrow rail: over the tile's top corner, its state badge keeping the bottom one. */
+  .corner { position: absolute; top: 0; right: 1px; z-index: 1; display: flex; }
+  .corner :global(.count-mark) { height: 12px; padding: 0 3px; gap: 2px; font-size: 10px; }
 
   .card.active .t {
     font-weight: 700;

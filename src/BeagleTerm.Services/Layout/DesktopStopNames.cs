@@ -83,16 +83,21 @@ public static class DesktopStopNames
         var newSessionWork = (current.Attachments ?? []).Any(a =>
             DesktopAttachmentKinds.IsSession(a.Kind) && !expectedAttachments.Any(e => e.Id == a.Id));
         return newSessionWork || current.Processes.Any(p => !expected.Processes.Any(e => e.Id == p.Id
-            && e.Type == p.Type && (e.Command == p.Command || IsBrowser(p))
+            && e.Type == p.Type && (e.Command == p.Command || IsWindowView(p))
             && e.SourceKind == p.SourceKind && e.SourceUri == p.SourceUri));
     }
 
     /// <summary>
-    /// A browser tile: the view of a page, never work. Its row's command is the address it shows and
-    /// follows every navigation, so a page that moved on is not a process that changed identity.
+    /// A tile that is a view in the window, never work: a browser tile (a page) or a viewer tile (a
+    /// file or folder shown beside the terminal). Its row's command is what it shows — the address,
+    /// the path — and follows every navigation, so one that moved on is not a process that changed
+    /// identity, and nothing on any host runs for it.
     /// </summary>
-    public static bool IsBrowser(ProcessSnapshot p) => p.Type == BrowserProcessType;
+    public static bool IsWindowView(ProcessSnapshot p) => p.Type is BrowserProcessType or ViewerProcessType;
 
     /// <summary>The process type of a browser tile (the frontend's <c>ProcessType</c> 'browser').</summary>
     public const string BrowserProcessType = "browser";
+
+    /// <summary>The process type of a viewer tile (the frontend's <c>ProcessType</c> 'viewer').</summary>
+    public const string ViewerProcessType = "viewer";
 }

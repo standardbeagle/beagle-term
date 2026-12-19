@@ -169,7 +169,7 @@ public sealed class RemoteHostWatchTests
         Assert.Equal(route, host["sessionManagerId"]);
         Assert.Null(host["why"]);
         // Only what the phone shows: no address beyond the key, nothing about credentials.
-        Assert.Equal(["computerName", "connectionKey", "hostLabel", "sessionManagerId", "state", "why"], host.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["computerName", "connectionKey", "hostLabel", "sessionManagerId", "setup", "state", "why"], host.Keys.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -190,6 +190,25 @@ public sealed class RemoteHostWatchTests
         rig.Manager.Fail = null;
         await rig.AdvanceUntil(() => rig.Watch.Snapshot()[0]["state"] as string == "online", "the retry to attach");
         Assert.True(rig.Manager.Calls >= 2);
+    }
+
+    /// <summary>A host that answers and cannot run the server is never "unreachable", and recovers by itself.</summary>
+    [Fact]
+    public async Task AHostThatNeedsSetup_SaysWhatItLacks_AndAttachesOnceItCan()
+    {
+        using var rig = new Rig();
+        rig.Manager.Fail = ConnectionFailedException.HostSetupNeeded(
+            HostSetup.Missing(["tar"], [], HostOs.Parse(["ID=ubuntu"]))!, "raw output");
+        rig.Watch.Start();
+
+        await rig.WaitForState("offline");
+        var host = rig.Watch.Snapshot()[0];
+        Assert.Equal(RemoteHostWatch.WhyNeedsSetup, host["why"]);
+        Assert.Equal("tar is not installed. Run there: sudo apt-get update && sudo apt-get install -y tar", host["setup"]);
+
+        rig.Manager.Fail = null;
+        await rig.AdvanceUntil(() => rig.Watch.Snapshot()[0]["state"] as string == "online", "the retry to attach");
+        Assert.Null(rig.Watch.Snapshot()[0]["setup"]);
     }
 
     [Fact]

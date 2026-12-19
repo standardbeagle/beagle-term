@@ -1,6 +1,6 @@
 /**
  * The questions the backend asks the user mid-connect: a credential (`auth:required` — an SSH
- * password, a key passphrase) and whether to replace a session server on a different build
+ * password, a key passphrase; `auth:expired` when the backend stops waiting for one) and whether to replace a session server on a different build
  * (`auth:confirm-required`, held by serverReplacePromptStore), plus the backend giving up on the
  * latter (`auth:confirm-expired`).
  *
@@ -23,6 +23,11 @@ export interface CredentialPrompt {
    */
   connectionKey?: string | null;
   hostLabel?: string | null;
+  /**
+   * The backend can keep this answer: an SSH login password, saved in BeagleTerm's secrets only
+   * if the person ticks "Remember this password" (off for every question) and the login works.
+   */
+  offerRemember?: boolean;
 }
 
 function createAuthPromptStore() {
@@ -49,12 +54,21 @@ function createAuthPromptStore() {
           requestId: payload.requestId,
           prompt: payload.prompt,
           ...(payload.connectionKey != null ? { connectionKey: payload.connectionKey } : {}),
-          ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {})
+          ...(payload.hostLabel != null ? { hostLabel: payload.hostLabel } : {}),
+          ...(payload.offerRemember === true ? { offerRemember: true } : {})
         };
         // The same request asked again (a resync) replaces its entry in place.
         queue = queue.some((c) => c.requestId === next.requestId)
           ? queue.map((c) => (c.requestId === next.requestId ? next : c))
           : [...queue, next];
+        flushSync();
+      }),
+      // The backend stopped waiting for a credential (the connect's budget fired, or it was
+      // cancelled). Take its dialog down: left up, it would keep a typed secret on screen for a
+      // request nothing is listening for, ahead of the next host's question.
+      on<{ requestId?: string }>('auth:expired', (payload) => {
+        if (typeof payload?.requestId !== 'string') return;
+        remove(payload.requestId);
         flushSync();
       }),
       // A remote daemon on a different build is currently serving; replacing it ends its
@@ -94,8 +108,15 @@ function createAuthPromptStore() {
     /** Every credential the backend is waiting on, oldest first. */
     get credentials(): readonly CredentialPrompt[] { return queue; },
     subscribe,
-    respond(requestId: string, value: string) {
-      send('auth:response', { requestId, credential: value });
+    /**
+     * Answers ONE request, by the id its dialog was opened for. The secret goes straight onto the
+     * wire and is never kept here: this store holds questions, not answers.
+     */
+    respond(requestId: string, value: string, remember = false) {
+      const asked = queue.find((c) => c.requestId === requestId);
+      if (!asked) return;
+      // "Remember" is only ever sent for a question that offered it.
+      send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) });
       remove(requestId);
     },
     cancel(requestId: string) {

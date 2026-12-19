@@ -107,18 +107,55 @@ func TestParseWindowCLI_PrimaryFlagsAndAbsolutePaths(t *testing.T) {
 	}
 }
 
+func TestParseWindowCLI_ViewerOpenPanelFlag(t *testing.T) {
+	cwd := t.TempDir()
+	v := findWindowVerb("viewer", "open")
+	raw, _, err := parseWindowCLI(v, []string{"clips/take1.mp4", "--panel"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := windowArgs(v, raw, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args["panel"] != true || args["path"] != filepath.Join(cwd, "clips", "take1.mp4") {
+		t.Fatalf("viewer open --panel must send panel:true with the absolute path, got %v", args)
+	}
+	raw, _, _ = parseWindowCLI(v, []string{"clips"}, cwd, nil)
+	if args, _ = windowArgs(v, raw, cwd); args["panel"] != nil {
+		t.Fatalf("without --panel the viewer is an overlay, got %v", args)
+	}
+}
+
+// An MCP client may send a flag as a string (the ui tool's args are a bare object). `panel: "true"`
+// reached the window, which reads only the boolean, and an overlay opened where a panel was asked for.
+func TestWindowArgs_FlagGivenAsStringIsABooleanOrRefused(t *testing.T) {
+	v := findWindowVerb("viewer", "open")
+	for in, want := range map[any]bool{"true": true, "TRUE": true, " false ": false, true: true, false: false} {
+		args, err := windowArgs(v, map[string]any{"path": "/srv/clips", "panel": in}, "")
+		if err != nil {
+			t.Fatalf("panel %#v: %v", in, err)
+		}
+		if args["panel"] != want {
+			t.Fatalf("panel %#v must be sent as %v, got %#v", in, want, args["panel"])
+		}
+	}
+	for _, in := range []any{"yes", "1", float64(1)} {
+		if _, err := windowArgs(v, map[string]any{"path": "/srv/clips", "panel": in}, ""); err == nil || !strings.Contains(err.Error(), "panel must be true or false") {
+			t.Fatalf("panel %#v must be refused, got %v", in, err)
+		}
+	}
+}
+
 func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T) {
 	cwd := t.TempDir()
 	v := findWindowVerb("panel", "open")
-	args, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": ".", "host": "ignored", "bogus": 1}, cwd)
+	args, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": "."}, cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if args["repo"] != cwd {
 		t.Fatalf("repo = %v want %v", args["repo"], cwd)
-	}
-	if args["host"] != nil || args["bogus"] != nil {
-		t.Fatalf("only the verb's fields are sent: %v", args)
 	}
 	// With --host there is no meaningful cwd: a relative path is an error, never resolved here.
 	if _, err := windowArgs(v, map[string]any{"kind": "gitStatus", "repo": "src"}, ""); err == nil {
@@ -145,6 +182,17 @@ func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T)
 	}
 	if args, _ := windowArgs(chat, raw, cwd); args["agent"] != "agy" || args["kind"] != "acp" {
 		t.Fatalf("CLI --agent: %v", args)
+	}
+}
+
+func TestWindowArgs_ChatCwdIsAbsolutised(t *testing.T) {
+	cwd := t.TempDir()
+	args, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "claude", "cwd": "api"}, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cwd, "api"); args["cwd"] != want {
+		t.Fatalf("cwd = %v want %v", args["cwd"], want)
 	}
 }
 
@@ -359,5 +407,101 @@ func TestBrowserCall_DoesNotFallBackOnAWindowsRefusal(t *testing.T) {
 	}
 	if called.Load() {
 		t.Fatal("the control socket must not be asked after a window refused")
+	}
+}
+
+func TestWindowArgs_ChatPermission(t *testing.T) {
+	cwd := t.TempDir()
+	chat := findWindowVerb("chat", "open")
+	for _, level := range []string{"ask", "accept-edits", "allow-all"} {
+		got, err := windowArgs(chat, map[string]any{"kind": "acp", "agent": "agy", "permission": level}, cwd)
+		if err != nil || got["permission"] != level {
+			t.Fatalf("permission %s must pass through: %v %v", level, got, err)
+		}
+	}
+	if _, err := windowArgs(chat, map[string]any{"kind": "acp", "permission": "yolo"}, cwd); err == nil ||
+		!strings.Contains(err.Error(), "ask, accept-edits or allow-all") {
+		t.Fatalf("an unknown level must be refused naming the levels: %v", err)
+	}
+	if _, err := windowArgs(chat, map[string]any{"kind": "claude", "permission": "ask"}, cwd); err == nil {
+		t.Fatal("permission applies to an acp chat only")
+	}
+	got, err := windowArgs(chat, map[string]any{"kind": "acp"}, cwd)
+	if err != nil || got["permission"] != nil {
+		t.Fatalf("no permission sends none (the remembered level applies): %v %v", got, err)
+	}
+	raw, _, err := parseWindowCLI(chat, []string{"acp", "--agent", "agy", "--permission", "allow-all"}, cwd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args, err := windowArgs(chat, raw, cwd); err != nil || args["permission"] != "allow-all" || args["agent"] != "agy" {
+		t.Fatalf("CLI --permission: %v %v", args, err)
+	}
+}
+
+// An argument a verb does not take is refused, naming what it does take. It used to be dropped
+// silently: `ui chat open {kind:"acp", agent:"agy"}` sent to a beaglectl from before `agent` existed
+// opened the default agent, because `agent` never left this process.
+func TestWindowArgs_UnknownArgumentIsRefusedNotDropped(t *testing.T) {
+	cwd := t.TempDir()
+	_, err := windowArgs(findWindowVerb("panel", "open"), map[string]any{"kind": "gitStatus", "repo": ".", "host": "wsl://x", "bogus": 1}, cwd)
+	if err == nil || !strings.Contains(err.Error(), "panel open does not take bogus, host") || !strings.Contains(err.Error(), "it takes kind") {
+		t.Fatalf("unknown args must be refused by name, got %v", err)
+	}
+	// The case that hid this: a chat verb that did not know `agent` (simulated by its old field list).
+	old := windowVerb{domain: "chat", name: "open", fields: []string{"kind", "process", "desktop"}, require: []string{"kind"}}
+	if _, err := windowArgs(&old, map[string]any{"kind": "acp", "agent": "agy"}, cwd); err == nil || !strings.Contains(err.Error(), "does not take agent") {
+		t.Fatalf("an agent this build does not know must be refused, not dropped: %v", err)
+	}
+	for _, agent := range []string{"copilot", "agy", "opencode", "codex", "cursor", "agy acp"} {
+		got, err := windowArgs(findWindowVerb("chat", "open"), map[string]any{"kind": "acp", "agent": agent, "process": "p1"}, cwd)
+		if err != nil || got["agent"] != agent {
+			t.Fatalf("chat open passes agent %q through: %v %v", agent, got, err)
+		}
+	}
+}
+
+func TestBrowserArgs_UnknownArgumentIsRefused(t *testing.T) {
+	v := findBrowserVerb("snapshot")
+	if v == nil {
+		t.Skip("no browser snapshot verb")
+	}
+	if _, panel, err := browserArgs(v, map[string]any{"panel": "b1"}); err != nil || panel != "b1" {
+		t.Fatalf("panel is accepted: %q %v", panel, err)
+	}
+	if _, _, err := browserArgs(v, map[string]any{"bogus": true}); err == nil || !strings.Contains(err.Error(), "does not take bogus") {
+		t.Fatalf("an unknown browser arg must be refused: %v", err)
+	}
+}
+
+// A long-lived MCP server outlives its install: once an upgrade replaces the file it was started
+// from, a refusal says so and names the fix.
+func TestStaleBinary_ReplacedFileIsDetected(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "beaglectl")
+	if err := os.WriteFile(p, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	started, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exeReplacedAt(p, started) {
+		t.Fatal("an unchanged file is not replaced")
+	}
+	if err := os.Rename(p, p+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if !exeReplacedAt(p, started) {
+		t.Fatal("a moved-away install is replaced")
+	}
+	if err := os.WriteFile(p, []byte("newer build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !exeReplacedAt(p, started) {
+		t.Fatal("a new file at the path is a replacement")
+	}
+	if exeReplacedAt("", nil) {
+		t.Fatal("an unknown start is never reported stale")
 	}
 }

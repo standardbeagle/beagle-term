@@ -239,6 +239,25 @@ A header action, capability-gated per agent:
      in the same cwd.
   3. When that terminal exits, "Back to chat" resumes the session over stream-json.
   4. The two never run the same session at once.
+
+  **Shipped (D8, `/claude`).** One daemon RPC, `process.handover {processId, to: "terminal"|"chat",
+  confirmStop?}` (`ProcessRpcHandler.ClaudeTerminal`), with the state in `ClaudeTerminalHandovers`. To the
+  terminal: refused mid-turn (`turn-running`) unless the user confirmed the Stop, which interrupts the turn
+  and waits for it to end (a turn that will not end changes nothing); refused before the CLI has named its
+  conversation; then the chat's CLI is ended (not killed as a close: transcript, resume record and queue
+  stay) and `claude <the user's flags> --resume <id>` starts in a PTY in the chat's cwd on the chat's
+  session manager, without the stream-json protocol flags. The window shows it as an inline terminal in
+  the chat owner's transcript, split beside the chat, and the chat shows "Continuing in a terminal" with
+  Back to chat disabled until the daemon says the terminal has exited (`canReturn`). Back to chat starts
+  the stream-json CLI with `--resume`, seeded with the old chat's transcript plus a
+  `system/beagleterm_handover` marker, and adopts the queue (`adoptQueueOf`, proven on the init, else
+  paused as a fresh conversation, which the chat also says). The queue takes prompts while the chat is in
+  the terminal and sends nothing (paused `InTerminal`; interrupt/sendNow/resend refused). Exclusion is the
+  daemon's: one handover per chat and per conversation, no Back to chat while the terminal lives, and any
+  other `/claude --resume` of that conversation is refused (`conversation-in-terminal`). Every change is a
+  `process.handover` notification to every window, and the state rides `process.transcript` and
+  `process.attach`, so a reload in any phase shows it. Closing the chat ends the handover; the terminal
+  keeps running as the user's.
 - **ACP agents, plain terminal (P1).** A terminal beside the chat runs the agent's CLI in the same cwd,
   for login, configuration and anything else. The chat keeps running; nothing is handed over.
 - **ACP agents, same-session handover (P2, per agent).** Only where a probe proves the agent's CLI can
@@ -402,6 +421,44 @@ Sources were read on 2026-12-12 unless a date is given.
    - An opt-in "ask for a recap" button sends a visible prompt. Its reply is labelled a recap, never mixed
      with the derived facts (D14).
 
+#### Shipped (items 1–2, ACP; the `/claude` mapper without its delivery)
+
+- **The reducer** is `ChatTurnFold` (`src/BeagleTerm.Core/Agents/Turns/`): one turn, fed the common
+  turn-event calls (`Text`, `ToolStarted`, `ToolUpdated`, `AwaitUser`, `UserAnswered`, `End`). Its
+  snapshot carries the typed counts (distinct files for edits and reads), the latest call, the rows
+  (capped at 200, the rest counted), the turn's text segments with their fold membership, and the
+  anchor segment the fold line sits before. Narration is prose a call followed that is under 300
+  characters and does not end in `?`. A failed call, a call awaiting a permission prompt, a `question`
+  call and (while running) the running call are never folded. At the end an open call becomes
+  `interrupted`. A text-only turn has no fold; a stopped one always has one, so it can say "You stopped
+  after …".
+- **Mappers**: `AcpTurnMapper` (raw `session/update` plus the permission request) and
+  `ClaudeTurnMapper` (one stream-json line). Nothing after them branches on the adapter.
+- **ACP delivery**: `AcpTurnTracker` (one per `AcpService`, in the daemon's `AcpRpcHandler` and in the
+  GUI's no-bridge `LocalAcpChannel`) sends `acp.turnFold {sessionId, fold}`. A running fold is sent
+  unjournaled, only when a call starts or changes (never for streamed output or prose), and is restated
+  in `acp.attached.turnFold`. The final fold (`completed` / `stopped` / `failed`, from the idle's
+  outcome; an agent exit is `failed`) is journaled and goes out ahead of `acp.idle`, so an attach replay
+  and a recovered chat's transcript render their turns folded with no second reducer. `acp.delta` now
+  carries `segKey`, the text segment the prose belongs to; the window starts a new message per segment
+  and the fold names messages by that key.
+- **Rendering**: `AiChat.svelte` lays the transcript out with `layoutTranscript`
+  (`lib/stores/chat-turn-fold.ts`) and draws `ai/TurnFold.svelte`, a button with `aria-expanded`. The
+  open state lives on the session. `AcpActivity.svelte` keeps only the plan and the silence diagnostic;
+  its tool-call reduction, batch markers and done bar are deleted.
+- **Deviations**:
+  - The event is `acp.turnFold`, not `chat.turn`: `process.turn` already names the B11 turn state, and
+    every other ACP notification is `acp.*`.
+  - Turns are not yet persisted in their own `turns` kind. The final fold rides the ACP journal, which
+    is enough for items 1–2. The `turns` kind arrives with the P1 card.
+  - A chat recorded before this shipped replays its prose with no fold and no tool rows; there is no
+    raw-row fallback.
+  - `/claude`: the mapper and its tests ship. Feeding it from the pipes read loop, the
+    `process.turnFold` notification and its GUI relay, the rebuild from the ring on attach, and
+    `ClaudeChat.svelte` keying its messages by message id are a follow-up. `/claude` keeps its single
+    "active tool" line until then.
+  - Thinking is left as it was: ACP's reasoning toggle is outside the fold.
+
 #### Where this lives
 
 | Piece | Owner |
@@ -513,6 +570,86 @@ Sources were read on 2026-12-12 unless a date is given.
 **Testing**: one E2E spec per adapter against a fake ACP agent and a fake claude, plus a manual smoke
 test with the real copilot, agy and opencode.
 
+**Shipped (D2a, ACP).**
+- **Core**: `ChatQueueService` (`src/BeagleTerm.SessionServer/ChatQueue/`) owns every decision. An agent
+  plugs in through `IChatQueueAgent`: turn running, question pending, start a turn, interrupt. ACP's
+  adapter is `AcpChatQueueAgent`. The agent's facts arrive through `On…` methods. The user's ops arrive
+  through `ApplyAsync`.
+- **RPC**: named `acp.queue {sessionId, op, text?, itemId?}`, not `chat.queue`. It rides the ACP
+  conversation chain. The ops are `add`, `interrupt`, `sendNow`, `remove`, `edit`, `resume`, `resend`
+  and `discard`. The reply carries the queue.
+- **Notifications**: each change goes to the chat's holder as an unjournaled `acp.queue` notification
+  (`{sessionId, queue, sent?}`, through `AgentSurface.SendUnjournaled`). `sent` is the prompt just handed
+  to the agent; the window shows it as the user's message. The queue also rides `acp.attached`.
+  `acp.created` says `queues: true`. A chat with no daemon behind it (`LocalAcpChannel`) has no queue,
+  so it keeps the old closed composer.
+- **Turn outcomes**: ACP turns now end `cancelled` when `stopReason` says so, or when the prompt fails
+  after an Abort. They used to end `done`. Interrupt & send fires on `cancelled` or `done`; it also
+  accepts a turn that finished before the cancel landed. Without a turn end within 15 s, the queue
+  pauses.
+- **Permission prompts**: a permission prompt is a sticky pause, which the user Resumes (the
+  conservative reading). The idle a resumed `session/load` announces raises no completed-turn count,
+  so it does not drain the queue.
+- **Disconnect**: does not pause. A detached chat keeps draining, because the agent belongs to the
+  daemon.
+- **Upgrades**: any shutdown or upgrade plan (`ShutdownPlanner.HasPlan`) holds the queue at turn end.
+  It is not a pause. The plan is polled every 2 s while a queue is held, so the planner needs no new
+  event.
+- **Restarts**: a queue read back after a restart starts paused ("Restored after a restart"), and an
+  item found `dispatching` becomes `uncertain`. `acp.create {adoptQueueOf}` moves a recovered chat's
+  queue to its restart: it drains if `session/load` was proven (`AcpService.ContextRestoredOf`),
+  otherwise it pauses ("fresh conversation"). Only a chat whose agent is gone gives up its queue.
+- **Limits**: 50 items and 100 000 characters per item.
+
+**Shipped (D2b, `/claude`).** The same `ChatQueueService`, a second adapter, the same chips.
+- **Adapter**: `ClaudeChatQueueAgent` (`ChatQueue/`), over a pipes `ManagedProcess` that runs `claude`.
+  The daemon builds the stream-json user line itself and writes it through `TerminalInputWriter`
+  (`InputPolicy.ChatQueue`) as a turn start, so the B11 turn count is the one that tracks it. Dispatch
+  needs no window. The process's facts come from two observers set before its read loop starts:
+  `TurnObserved` (every `process.turn` announcement) and `StreamWatcher` (`ClaudeStreamFacts`, which
+  reads only a line's top-level fields plus one level into `request` / `response`).
+- **Turn ends**: the stream-json `result` judges the turn through the existing tracking. A normal end
+  drains one item; an error result pauses (Failed); an exit pauses (Exited).
+- **Interrupt & send** writes the same `control_request` `interrupt` the Stop button writes. **Deviation**:
+  a turn the daemon or the user asked to interrupt counts as `cancelled` whatever its `result` says,
+  because the CLI may report an interrupted turn as an error. An exit stays an exit. The 15 s timeout
+  pause is unchanged.
+- **Stop**: the daemon reads the window's own `process.input` before writing it, so an `interrupt` in it
+  pauses the queue (Stopped). /claude has no separate abort RPC, so this is the only place to learn of it.
+- **Permission and questions**: `can_use_tool` covers both a permission and `AskUserQuestion`.
+  **Deviation**: one pauses the queue only if it is still unanswered after a 2 s grace
+  (`ClaudeChatQueueAgent.PermissionGrace`). The window auto-approves some prompts itself according to its
+  permission mode, within milliseconds, and the daemon cannot tell those from the user's. A prompt
+  answered (`control_response` on stdin), withdrawn (`control_cancel_request`) or ended with its turn is
+  no longer pending; Claude cannot end a turn while one is open.
+- **RPC**: `process.queue {processId, op, text?, itemId?}`, on the process's ordering key (the
+  `Process` group in `DispatchOrdering`, beside `process.input`). It has the same ops as `acp.queue`,
+  passes the holder check like `process.input`, and also accepts the id of a recovered chat's kept queue
+  (edit or discard it before a restart). The GUI relays it as `process:queue`; the daemon's refusal
+  text, composed for the user, passes through.
+- **Notifications**: unjournaled `process.queue {processId, queue, sent?}` to the holder and every window,
+  on the process's ordered notification chain, so `sent` arrives before the turn it began. The queue
+  rides the `process.attach` reply, and the `process.transcript` reply of a recovered chat.
+  `process.spawn` answers `queues: true` for a /claude chat.
+- **Storage**: the same `queue` kind, keyed by process id. The header's `command` names the surface
+  (`acp` / `claude`), so each handler reads back only its own files; a file without it is ACP's.
+- **Restarts**: `process.spawn {adoptQueueOf}` takes over a recovered chat's queue once the new CLI's
+  `system/init` arrives. It drains when the init's `session_id` equals the `--resume` id it was spawned
+  with, and otherwise pauses ("fresh conversation"). The window's close of the superseded chat, which
+  follows that init, does not forget a queue an adoption is about to take. A /claude chat carried across
+  a live upgrade (the PTY host) had no restart, so its queue, read back paused, drains again unless an
+  item is uncertain (`ContinueAfterHandoverAsync`).
+- **Frontend**: one store for both adapters (`chat-queue-state.svelte.ts`; `sendQueueOp` takes an ACP or
+  a process target). `ClaudeChat.svelte` renders the same `ChatQueue.svelte`. **The ring count** is a
+  "N queued" badge beside the chat's title, given by both adapters (`AiChat` `queuedCount`). It was
+  missing from D2a.
+- **Tests**: `ClaudeChatQueueAgentTests` (facts, drain, pauses, adoption against a fake pipe);
+  `ClaudeChatQueueIntegrationTests` (an in-process daemon running `mock-claude.js` behind a `claude`
+  wrapper: drain after a result, interrupt and send, a failed turn pauses, draining while detached,
+  restored paused after a restart and adopted by a proven `--resume`); `chat-queue-state.test.ts`;
+  `ClaudeChat.mounted.test.ts`; `tests/playwright/tests/claude-queue.spec.ts`. The mock CLI gained
+  `/slow <ms>` and `/fail`.
+
 ### 6.2 Upgrades: classify, defer, come back ready (D3 decided)
 
 **A. Classify each chat** (`LiveUpgradePolicy`, stamped on the preview). The first matching class applies:
@@ -584,6 +721,39 @@ timeout).
 - The default stays the owning session's live cwd.
 - "New worktree task…" is P2 and reuses Tasks (`stores/tasks.svelte.ts`).
 
+**Shipped (feat/chat-place)**
+- The daemon's `ChatPlaces` (`SessionServer/ChatPlaces.cs`) is the one reader for both adapters. Wire:
+  `place: {cwd, root?, project?, projectKey?, folder?, branch?, isLinkedWorktree, detached, git?: {dirty,
+  untracked, ahead?, behind?}}`. Repository facts come from `RepoIdentityResolver` (file reads). The git summary
+  is `git --no-optional-locks status --porcelain=v2 --branch` in the working tree's root, parsed by
+  `GitWorktreeOps.ParseStatusCounts` (the worktree status uses the same parse). One run per root at a time,
+  reused for 2 s, a 1.5 s budget, no fetch. `git: null` is unknown; `ahead`/`behind` null means no upstream.
+  `BEAGLE_CHAT_GIT=off` turns the git half off on a host.
+- ACP: `acp.created` and `acp.attached` carry the place as it stands (no git run on the reply path). A background
+  read follows them and every `SessionIdle`, and pushes `acp.placeChanged` when the place changed. The push is
+  journaled like every gated notification; `acp.attached` restates the current place after a replay.
+  `acp.place {sessionId}` reads now.
+- `/claude`: the pipes process's live cwd (`CurrentCwdOf`, so it follows `/cd`). The `process.spawn` and
+  `process.attach` replies carry it, a turn's end (`ManagedProcess.TurnEnded`) re-reads, and the holder is
+  pushed `process.placeChanged`. `process.place {processId}` reads now. A PTY carries no place.
+- Reads happen only for a chat some client holds. Both requests are `Unordered` in `DispatchOrdering`.
+- Frontend: `stores/chat-places.svelte.ts` keeps the last place per chat daemon id. `ChatPlaceChip.svelte`
+  renders it on the shared `AiChat` header. Its menu offers Terminal here (at the place's cwd), Git panel
+  (`gitStatus` widget panel on the root), Open folder (viewer folder listing) and Refresh. Dock cards show the
+  compact chip. `processWhere` uses the daemon's place for agents, so rail rows and pane titles take its branch
+  instead of asking `project:identify`.
+- `/acp --cwd <path> [agent]`, `/claude --cwd <path> [prompt]` and `beaglectl chat open --cwd`. The typed path is
+  resolved by the host (`process:resolve-path`: `~`, relative to the session's directory) before the chat opens.
+
+**Deviations**
+- Providers do not pass `place`. `AiChat` reads it from the store by `session.sessionId`, so `AcpChat` and
+  `ClaudeChat` are unchanged.
+- No slow timer and no `sm.complete` refresh yet. Refreshes happen at turn end, on attach and on request.
+- `project:identify` is not deleted. The Projects lens (`projects.svelte.ts`) still identifies agent launch paths
+  through it. Agents with a daemon place no longer need it for the dock, rail rows or titles.
+- Not done: the Inbox and tile chip, the rail row chip (rows show the branch only), the editable start chip,
+  and the `process.activity` delivery for ACP before its process record exists.
+
 ## 7. Phased plan
 
 **Phase 1 (P0): stop blocking the user**
@@ -647,6 +817,33 @@ timeout).
 | D17 | Where a turn's answer sits | After the work fold, in the order it happened: message, work, answer, card |
 
 All decisions are answered.
+
+**Shipped (D9, P0): a signed-out agent says what to run**
+
+- *Detection is the daemon's* (`AcpSignIn`, `BeagleTerm.Core/Acp/AcpSignIn.cs`). Three cases: ACP's
+  auth-required error (JSON-RPC `-32000`, or an agent error whose text says so), a refused `authenticate`,
+  and an agent that listed `authMethods` at initialize and then refused `session/new`. `AcpConnection`
+  now raises the agent's errors as `AcpRpcErrorException` with the code. The message keeps its
+  `ACP error:` prefix.
+- *Signed out is a state, not a failed create.* The agent is alive and initialized; the session is
+  committed, `acp.created` goes out, then `acp.signedOut {sessionId, reason, agentId, agentName,
+  loginCommand, methods, message}`. It is gated and journaled like every notification, so a reattach
+  replays the card. A prompt is refused with the card's text (`AcpSignedOutException`, user-facing),
+  and the initial prompt is held for Retry. A turn that fails auth-required mid-session raises the same state.
+- *The registry names the login* (`AcpAgentDefinition.LoginCommand`, additive). Verified against vendor
+  docs: copilot `copilot login`, agy `agy` (first run signs in; there is no `agy login`), opencode
+  `opencode auth login`, cursor `agent login`. Codex is unverified and left null: codex-acp signs in through
+  `authenticate`, and nothing says it reads `codex login`. The card then lists the agent's own
+  `authMethods`. Every text comes from the registry and the agent's method names, never an exception.
+- *The chat renders it* (`AcpSignInCard`): "<Agent> is signed out. Run `<cmd>` in a terminal, then
+  Retry", with Copy and Retry. Retry re-creates the session through the overlay's restart, keeping the
+  agent, directory and prompt; the signed-out session is retired once the new one exists. The ring
+  reads needs-input.
+- *Seam for P1:* the login terminal runs `loginCommand` from the same payload, and Retry is the call it
+  makes when that terminal exits.
+- Tests: `BeagleTerm.Tests.AgentSignIn` (recognition, registry, wire, and an integration flow against
+  `mock-acp.js --auth-required [--signed-in-file f] [--auth-error-code n]`), vitest for the card and the
+  chat, and `tests/playwright/tests/acp-signin.spec.ts`.
 
 ## 9. Competitors as they ship today (dated sources)
 

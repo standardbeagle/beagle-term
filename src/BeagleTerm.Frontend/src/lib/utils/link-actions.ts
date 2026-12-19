@@ -5,8 +5,8 @@
  * by its id.
  *
  * A web address: open it (where the "Open web pages in" setting says, then the other place — the window's browser
- * panel exists only on the desktop), or copy it. A file path (with its `:line[:col]`): open it in the viewer or the
- * editor, save it to this device, copy it, type it at the terminal's prompt, or show it in the file tree. Actions a
+ * panel exists only on the desktop), or copy it. A file path (with its `:line[:col]`): open it in the viewer (over the
+ * desktop, or as a panel beside the terminal), open its folder in a panel, or open it in the editor; save it to this device, copy it, type it at the terminal's prompt, or show it in the file tree. Actions a
  * surface cannot perform are left out rather than shown disabled, except Save on a phone without the Transfer files
  * scope, which stays so its sheet can say how to turn the scope on.
  */
@@ -23,6 +23,8 @@ export type LinkActionId =
   | 'open-system'
   | 'copy-link'
   | 'open-viewer'
+  | 'open-viewer-panel'
+  | 'open-folder-panel'
   | 'open-editor'
   | 'save-local'
   | 'copy-path'
@@ -47,6 +49,8 @@ export interface LinkSurface {
   preferredPage?: 'panel' | 'system';
   /** The file viewer and editor overlays are there (a desktop terminal on a desktop). */
   hasOverlays?: boolean;
+  /** A file or its folder can be shown as a panel beside the terminal (a desktop terminal on a desktop). */
+  hasPanels?: boolean;
   /** A file can be saved to this device. */
   canSave?: boolean;
   /** The file tree can show it (desktop). */
@@ -78,7 +82,10 @@ export function linkActions(link: MenuLink, s: LinkSurface): LinkAction[] {
   const out: LinkAction[] = [];
   if (s.surface === 'desktop' && s.hasOverlays) {
     out.push({ id: 'open-viewer', label: 'Open in viewer', primary: true });
+    // Beside the terminal, not over it: a video keeps playing while the user types (Shift+click).
+    if (s.hasPanels) out.push({ id: 'open-viewer-panel', label: 'Open in panel beside' });
     out.push({ id: 'open-editor', label: 'Open in editor' });
+    if (s.hasPanels) out.push({ id: 'open-folder-panel', label: 'Open its folder in panel' });
   }
   if (s.surface === 'phone') out.push({ id: 'save-local', label: 'Download to this phone' });
   else if (s.canSave) out.push({ id: 'save-local', label: 'Save to this computer' });

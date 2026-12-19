@@ -160,7 +160,7 @@ internal sealed class EventBridge : IDisposable
         {
             try
             {
-                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled });
+                _sender.Send("background:completed", new { processId = proc.Id, exitCode = proc.ExitCode, cancelled = proc.WasCancelled, outcome = proc.Outcome?.Wire() });
             }
             catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
         };
@@ -215,7 +215,9 @@ internal sealed class EventBridge : IDisposable
                         // tailored Failed state (timeout, auth failed, host unreachable...).
                         failureReason = e.FailureReason?.ToString().ToLowerInvariant(),
                         stage = e.Stage,
-                        stageMessage = e.StageMessage
+                        stageMessage = e.StageMessage,
+                        // What the host lacks and the command that fixes it (failureReason hostsetupneeded).
+                        setup = e.Setup?.ForClient()
                     });
                     EmitSmStateChanged(e);
                 }
@@ -227,6 +229,16 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.ConnectionStateChanged += onState,
                 () => manager.ConnectionStateChanged -= onState);
+
+            // What the host lacked is there: the window connects again, as Try again would.
+            EventHandler<string> onSetup = (_, key) =>
+            {
+                try { _sender.Send("connection:setupResolved", new { connectionKey = key }); }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:setupResolved for {key}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.HostSetupResolved += onSetup,
+                () => manager.HostSetupResolved -= onSetup);
 
             // A connection that kept an older session server (nobody approved replacing it). The
             // tab shows it until the key's next state change, with a "replace now" that sends
@@ -467,6 +479,18 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localHolder: {ex.Message}"); }
         };
         _tracker.Track(() => local.RefusedHolderChanged += onHolder, () => local.RefusedHolderChanged -= onHolder);
+
+        // This computer's server is being started, stopped answering, or is well again: LocalServerBar.svelte.
+        var start = local.ServerStart;
+        void SendServer()
+        {
+            try { _sender.Send("connection:localServer", Handlers.LocalHolderHandler.ServerPayload(local)); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:localServer: {ex.Message}"); }
+        }
+        EventHandler onStart = (_, _) => SendServer();
+        EventHandler<Pty.Transport.LocalSessionBridgeManager.Silent?> onAnswering = (_, _) => SendServer();
+        _tracker.Track(() => start.Changed += onStart, () => start.Changed -= onStart);
+        _tracker.Track(() => local.NotAnsweringChanged += onAnswering, () => local.NotAnsweringChanged -= onAnswering);
     }
 
     private void WireReplaceFlowEvents()

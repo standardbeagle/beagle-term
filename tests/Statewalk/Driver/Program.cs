@@ -1,0 +1,197 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.Statewalk;
+
+/// <summary>
+/// Drives the BeagleTerm daemon for statewalk. It hosts the daemon's own handlers in this process
+/// (<see cref="LeaseDriver"/>: FleetRpcHandler over a lease table; <see cref="OveruseDriver"/>: the over-use
+/// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
+/// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
+/// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db) and sends
+/// them the JSON-RPC requests <c>beaglectl</c> and the MCP tools send, each reset on a fresh test clock and a
+/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
+/// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
+/// </summary>
+static class Program
+{
+    static async Task<int> Main()
+    {
+        // Before any daemon type loads: its log, its instance and its path settings are this run's own, so
+        // nothing reads or writes the user's ~/.beagle-term or ~/.config/beagleterm.
+        var scratch = Directory.CreateTempSubdirectory("fleet-statewalk-").FullName;
+        Environment.SetEnvironmentVariable("BEAGLE_SERVER_LOG", Path.Combine(scratch, "server.log"));
+        Environment.SetEnvironmentVariable("BEAGLE_DEBUG_LOG_DIR", Path.Combine(scratch, "debug"));
+        Environment.SetEnvironmentVariable("BEAGLE_PATHS_FILE", Path.Combine(scratch, "no-paths.conf"));
+        Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", "statewalk");
+
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        IScenarioDriver? driver = null;
+        string? line;
+        try
+        {
+            while ((line = await input.ReadLineAsync()) != null)
+            {
+                if (line.Trim().Length == 0) continue;
+                Request? request;
+                try { request = JsonSerializer.Deserialize<Request>(line, Protocol.Json); }
+                catch (JsonException e)
+                {
+                    await output.WriteLineAsync(JsonSerializer.Serialize(Reply.Fault($"not a request: {e.Message}"), Protocol.Json));
+                    continue;
+                }
+                if (request == null) continue;
+                Reply reply;
+                try
+                {
+                    switch (request.Op)
+                    {
+                        case "hello":
+                            reply = request.Protocol == Protocol.Version
+                                ? new Reply { Result = "ok", Driver = "beagleterm-daemon", Adapters = ["rpc"], Capabilities = ["clock"] }
+                                : Reply.Fault($"this driver speaks protocol {Protocol.Version}, not {request.Protocol}");
+                            break;
+                        case "reset":
+                            driver?.Dispose();
+                            driver = request.Fixture switch
+                            {
+                                LeaseDriver.Fixture => new LeaseDriver(Path.Combine(scratch, "r" + Guid.NewGuid().ToString("N")[..8])),
+                                OveruseDriver.Fixture => new OveruseDriver(),
+                                MailboxDriver.Fixture => new MailboxDriver(),
+                                ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
+                                ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
+                                HookOrderDriver.Fixture => new HookOrderDriver(),
+                                OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
+                                DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
+                                TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
+                                LeaseExitDriver.Fixture => new LeaseExitDriver(),
+                                WaiterDriver.Fixture => new WaiterDriver(),
+                                EscalationDriver.Fixture => new EscalationDriver(),
+                                PollDriver.Fixture => new PollDriver(),
+                                _ => null,
+                            };
+                            reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
+                                : await driver.StartAsync() ?? Reply.Ok();
+                            break;
+                        case "perform":
+                        case "advance":
+                            reply = driver is null ? Reply.Fault("no reset yet") : await driver.PerformAsync(request);
+                            break;
+                        case "observe":
+                            reply = driver is null ? Reply.Fault("no reset yet") : await driver.ObserveAsync(request.Machine!, request.Instance!);
+                            break;
+                        case "bye":
+                            reply = Reply.Ok();
+                            break;
+                        default:
+                            reply = Reply.Fault($"unknown op '{request.Op}'");
+                            break;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine($"driver: {request.Op} failed: {e}");
+                    reply = Reply.Fault($"{request.Op}: {e.GetType().Name}: {e.Message}");
+                }
+                await output.WriteLineAsync(JsonSerializer.Serialize(reply with { Id = request.Id }, Protocol.Json));
+                if (request.Op == "bye") break;
+            }
+        }
+        finally
+        {
+            driver?.Dispose();
+            try { Directory.Delete(scratch, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        return 0;
+    }
+}
+
+interface IScenarioDriver : IDisposable
+{
+    /// <summary>Puts the hosted daemon in the fixture's state; a reply only when it could not.</summary>
+    Task<Reply?> StartAsync() => Task.FromResult<Reply?>(null);
+
+    Task<Reply> PerformAsync(Request request);
+    Task<Reply> ObserveAsync(string machine, string instance);
+}
+
+/// <summary>
+/// One connection to the hosted handler, as the daemon sees a client: a <see cref="ServerClient"/> whose
+/// replies are written to memory, from which <see cref="Rpc.CallAsync"/> picks the reply to its request.
+/// </summary>
+sealed class Peer
+{
+    private readonly MemoryStream _sink = new();
+    public ServerClient Client { get; }
+
+    /// <param name="clients">The daemon's client table to register in, for a handler that looks other clients up
+    /// (who holds a terminal, whether a caller is a window); null for one that does not.</param>
+    public Peer(System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null)
+    {
+        Client = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(new LockedStream(_sink), new UTF8Encoding(false)) { AutoFlush = true });
+        if (clients is null) return;
+        clients[Client.Id] = Client;
+        Client.Callers = new CallerDirectory(clients);
+    }
+
+    public JsonElement? Reply(int id)
+    {
+        byte[] bytes;
+        lock (_sink) bytes = _sink.ToArray();
+        foreach (var l in Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = JsonDocument.Parse(l).RootElement;
+            if (f.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt32() == id) return f.Clone();
+        }
+        return null;
+    }
+
+    private sealed class LockedStream(MemoryStream inner) : Stream
+    {
+        public override void Write(byte[] buffer, int offset, int count) { lock (inner) inner.Write(buffer, offset, count); }
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Write(buffer, offset, count); return Task.CompletedTask; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { lock (inner) inner.Write(buffer.Span); return ValueTask.CompletedTask; }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
+        public override bool CanRead => false; public override bool CanSeek => false; public override bool CanWrite => true;
+        public override long Length => 0; public override long Position { get => 0; set { } }
+        public override int Read(byte[] b, int o, int c) => 0;
+        public override long Seek(long o, SeekOrigin w) => 0;
+        public override void SetLength(long v) { }
+    }
+}
+
+static class Rpc
+{
+    private static int s_id;
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+
+    /// <summary>Sends one JSON-RPC request to the handler as <paramref name="peer"/> and returns its reply frame.</summary>
+    public static async Task<JsonElement> CallAsync(RpcHandlerBase handler, Peer peer, string method, JsonObject args)
+    {
+        var id = Interlocked.Increment(ref s_id);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, args))
+            ?? throw new InvalidOperationException($"{method}: not a request");
+        var handled = handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var deadline = DateTime.UtcNow + Bound;
+        while (true)
+        {
+            if (peer.Reply(id) is { } hit) { await handled.WaitAsync(Bound); return hit; }
+            if (handled.IsFaulted) await handled;
+            if (DateTime.UtcNow > deadline) throw new TimeoutException($"no reply to {method}");
+            await Task.Delay(5);
+        }
+    }
+
+    /// <summary>A refusal: the error's <c>data.reason</c>, which is the fleet RPCs' refusal code.</summary>
+    public static Reply? Refusal(JsonElement frame) =>
+        frame.TryGetProperty("error", out var e)
+            ? Reply.Refused(e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r) ? r.GetString() ?? "error" : "error",
+                e.TryGetProperty("message", out var m) ? m.GetString() : null)
+            : null;
+}

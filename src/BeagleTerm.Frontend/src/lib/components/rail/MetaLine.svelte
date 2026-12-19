@@ -34,18 +34,28 @@
 
   interface Props {
     phrases: MetaPhrase[];
-    /** A leading phrase that is markup rather than text — the host tag. Never cut. */
+    /** A leading phrase that is markup rather than text. Never cut. */
     lead?: Snippet;
+    /**
+     * A phrase after the state words that is markup rather than text — a desktop row's machine (Decision 3: `idle ·
+     * buildhost2`). Placed after `phrases.slice(0, tailAt)` and before the rest, so the phrases that may be dropped when the
+     * line is full (a branch, a path) go first and the machine stays.
+     */
+    tail?: Snippet;
+    /** Where `tail` goes among `phrases`; the end when absent. */
+    tailAt?: number;
   }
 
-  let { phrases, lead }: Props = $props();
+  let { phrases, lead, tail, tailAt }: Props = $props();
+  const cut = $derived(tailAt ?? phrases.length);
 </script>
 
-{#if lead || phrases.length > 0}
+{#if lead || tail || phrases.length > 0}
   <span class="m">
     <span class="sgw">
       {#if lead}<span class="sg keep">{@render lead()}</span>{/if}
       {#each phrases as p, i (p.key)}
+        {#if tail && i === cut}<span class="sg keep" class:d={i > 0 || !!lead} data-testid="meta-tail">{@render tail()}</span>{/if}
         {#if p.skeleton}
           <span class="sg skel" class:d={i > 0 || !!lead} aria-hidden="true" data-testid="meta-skeleton"><span class="bar"></span></span>
         {:else}
@@ -57,6 +67,7 @@
           >{p.text}</span>
         {/if}
       {/each}
+      {#if tail && cut >= phrases.length}<span class="sg keep" class:d={phrases.length > 0 || !!lead} data-testid="meta-tail">{@render tail()}</span>{/if}
     </span>
   </span>
 {/if}

@@ -1,0 +1,111 @@
+// An agent's hooks arriving out of order (ManagedProcess.ReportLifecycle / ReportHook, AgentWork). Each Claude Code
+// hook is its own `beaglectl activity hook` process with its own connection, and process.reportActivity is unordered
+// on the daemon (DispatchOrdering), so a hook can land after one the agent fired later: a PostToolUse whose beaglectl
+// was slow to dial, a PreToolUse of a parallel tool call, a hook Claude Code killed at its timeout after the request
+// had gone. Every hook says when it fired (`at`, the hook process's own clock — the same machine's as the daemon's),
+// and the daemon never lets an earlier hook overwrite a later one: an older lifecycle report is ignored, a tool's
+// start that lands after its end (or after the turn's end) does not start it, and nothing lands after SessionEnd.
+//
+// One turn, fixture: UserPromptSubmit delivered (working). Four hooks the agent fired in this order — PreToolUse of
+// tool x, PostToolUse of x, Stop, SessionEnd — each delivered once, in any order. Observed through
+// process.listActivity's state (Working, else Rest) and the daemon's own account of what runs (AgentWork).
+//
+// Safety: once Stop has landed (and SessionEnd has not), the terminal is at rest whatever lands after it
+// (`later-report-wins`); once SessionEnd has landed nothing of the agent's is working or running
+// (`gone-leaves-no-working-record`); a tool whose end has landed is not running (`no-tool-after-its-end`).
+// The unprotected variant (unprotected/activity-hook-order.kdl) stamps each hook when it lands, as the daemon did:
+// statewalk check finds deliverStop, deliverPostLate.
+model "activity-hook-order"
+fixture "claude-turn-hooks"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Working" initial=#true observe-as="Working" observe="process.listActivity state working"
+    state "Idle" observe-as="Rest" observe="state is not working; the Stop's report is in force"
+    state "Gone" terminal=#true observe-as="Gone" observe="state is not working, and no lifecycle report is in force"
+    instance "turn"
+}
+
+machine "Tool" {
+    state "Idle" initial=#true observe-as="NotRunning" observe="the daemon tracks no running tool"
+    state "Running" observe="the daemon tracks tool x as running"
+    state "Done" terminal=#true observe-as="NotRunning" observe="the daemon tracks no running tool (x ended)"
+    instance "x"
+}
+
+machine "Pre" {
+    state "Pending" initial=#true observe="(the hook has not landed)"
+    state "Delivered" terminal=#true observe="(the hook has landed)"
+    instance "pre"
+
+    action "deliverPre" environment=#true description="PreToolUse x (fired first) lands before anything after it" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "post is Pending and stop is Pending and end is Pending" bound=#true
+        effect instance="x" from="Idle" to="Running"
+    }
+    action "deliverPreLate" environment=#true description="PreToolUse x lands after a hook the agent fired later: it starts nothing" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "post is Delivered or stop is Delivered or end is Delivered" bound=#true
+    }
+}
+
+machine "Post" {
+    state "Pending" initial=#true observe="(the hook has not landed)"
+    state "Delivered" terminal=#true observe="(the hook has landed)"
+    instance "post"
+
+    action "deliverPost" environment=#true description="PostToolUse x lands before the Stop: x ends (or is marked ended, if its start is still to land)" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "stop is Pending and end is Pending" bound=#true
+        effect instance="x" from="Running" to="Done"
+        effect instance="x" from="Idle" to="Done"
+    }
+    action "deliverPostLate" environment=#true description="PostToolUse x lands after the Stop or SessionEnd it preceded: older than the report in force, ignored" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "stop is Delivered or end is Delivered" bound=#true
+    }
+}
+
+machine "Stop" {
+    state "Pending" initial=#true observe="(the hook has not landed)"
+    state "Delivered" terminal=#true observe="(the hook has landed)"
+    instance "stop"
+
+    action "deliverStop" environment=#true description="Stop lands: the turn is over and its tools are" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "end is Pending" bound=#true
+        effect instance="turn" from="Working" to="Idle"
+        effect instance="x" from="Running" to="Done"
+        effect instance="x" from="Idle" to="Done"
+    }
+    action "deliverStopLate" environment=#true description="Stop lands after SessionEnd: ignored" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        requires "end is Delivered" bound=#true
+    }
+}
+
+machine "End" {
+    state "Pending" initial=#true observe="(the hook has not landed)"
+    state "Delivered" terminal=#true observe="(the hook has landed)"
+    instance "end"
+
+    action "deliverEnd" environment=#true description="SessionEnd lands: the agent is gone, and so is everything it said" {
+        move from="Pending" to="Delivered"
+        roles "agent"
+        effect instance="turn" from="Working" to="Gone"
+        effect instance="turn" from="Idle" to="Gone"
+        effect instance="x" from="Running" to="Done"
+        effect instance="x" from="Idle" to="Done"
+    }
+}
+
+invariant "later-report-wins" "(stop is Delivered and end is Pending) => turn is Idle"
+invariant "gone-leaves-no-working-record" "end is Delivered => (turn is Gone and not (x is Running))"
+invariant "no-tool-after-its-end" "(post is Delivered or stop is Delivered or end is Delivered) => not (x is Running)"

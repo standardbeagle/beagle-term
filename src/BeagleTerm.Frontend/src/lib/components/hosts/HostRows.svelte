@@ -13,7 +13,7 @@
    */
   import type { Snippet } from 'svelte';
   import {
-    capText, coresLabel, groupAttention, indicators, measureText, memLabel, treeOpen, useOfShareText,
+    capText, coresLabel, diskFreeView, groupAttention, indicators, measureText, memLabel, treeOpen, useOfShareText,
     type HostGroupView, type HostRowView, type IndicatorView
   } from './host-rows';
   import { hostTreeStore, type HostTreePlace } from '$lib/stores/host-tree.svelte';
@@ -61,6 +61,13 @@
   {/each}
 {/snippet}
 
+{#snippet disk(r: HostRowView)}
+  {@const d = diskFreeView(r.volumes)}
+  {#if d}
+    <span class="disk level-{d.level}" data-testid="host-row-disk" data-level={d.level} title={d.title}>{d.text}</span>
+  {/if}
+{/snippet}
+
 <div class="host-tree" class:attention data-testid="host-group" data-host-group={group.name} data-open={open || undefined}
   data-attention={attention || undefined}>
   <div class="machine" data-testid="host-machine">
@@ -75,6 +82,7 @@
       data-testid="host-total" data-total-state={group.total.state}
       title={group.total.reason ?? group.total.source ?? ''}>{measureText(group.total, now)}</span>
     {#if capText(group)}<span class="muted cap">of {capText(group)}</span>{/if}
+    {#if single}{@render disk(single)}{/if}
     {@render icons(machineIcons)}
     {#if attention && !open}<span class="flag" data-testid="host-flag" title={attentionText()} aria-label={attentionText()} role="img">!</span>{/if}
     {#if onDetails}
@@ -101,6 +109,7 @@
             {#if r.share}<span class="muted" data-testid="host-row-share">share {Math.round(r.share.fraction * 100)}%</span>{/if}
             {#if r.booked}<span class="muted" data-testid="host-row-booked">{bookedText(r)}</span>{/if}
             {#if over}<span class="over-badge" data-testid="host-row-over">over its share ({r.over!.join(', ')})</span>{/if}
+            {@render disk(r)}
             {@render icons(indicators(r.alerts))}
           </div>
           {#if r.error}<p class="error" data-testid="host-row-error">{r.error}</p>{/if}
@@ -238,6 +247,21 @@
 
   .icon {
     font-weight: 700;
+  }
+
+  .disk {
+    color: var(--text-subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .disk.level-warning {
+    color: var(--intent-warning);
+    font-weight: 600;
+  }
+
+  .disk.level-error {
+    color: var(--tx-error);
+    font-weight: 600;
   }
 
   .icon.level-warning {

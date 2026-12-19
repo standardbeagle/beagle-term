@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,21 +41,24 @@ type windowVerb struct {
 }
 
 // windowPathFields hold a path on the caller's host; a relative one is made absolute before sending.
-var windowPathFields = map[string]bool{"path": true, "repo": true}
+var windowPathFields = map[string]bool{"path": true, "repo": true, "cwd": true}
 
 var windowFields = map[string]map[string]any{
-	"path":     str("A file on this host. A relative path is taken against the caller's working directory."),
-	"id":       str("The id a list or open call returned."),
-	"line":     num("Line to put the cursor on (1-based)."),
-	"column":   num("Column to put the cursor on (1-based)."),
-	"desktop":  str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
-	"text":     str("The editor's new contents (replaces the buffer; it is left unsaved)."),
-	"kind":     str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
-	"agent":    str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
-	"repo":     str("Repository directory on this host. Omit for the caller terminal's working directory."),
-	"process":  str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
-	"discard":  flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
-	"maxWidth": num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
+	"path":       str("A file on this host. A relative path is taken against the caller's working directory."),
+	"id":         str("The id a list or open call returned."),
+	"line":       num("Line to put the cursor on (1-based)."),
+	"column":     num("Column to put the cursor on (1-based)."),
+	"desktop":    str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
+	"text":       str("The editor's new contents (replaces the buffer; it is left unsaved)."),
+	"kind":       str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
+	"agent":      str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
+	"permission": str("For an acp chat, what it may do without asking: ask (the agent asks before each tool call), accept-edits (file edits approved, everything else asked), allow-all (every request approved, each recorded in the chat). allow-all from a terminal asks the user first in the BeagleTerm window (Allow/Deny on the calling terminal); declined or unanswered, the call fails with reason refused. Omit for the level remembered for this project and agent."),
+	"repo":       str("Repository directory on this host. Omit for the caller terminal's working directory."),
+	"cwd":        str("Directory on this host the agent starts in (acp, claude). Omit for the bound terminal's session directory."),
+	"process":    str("A terminal on the desktop to bind it to (the processId terminal_list prints). Omit for the caller's."),
+	"panel":      flag("Show it as a pane beside the caller's terminal instead of over the desktop: a video keeps playing while the user types, and a folder's files open in a pane beside it."),
+	"discard":    flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
+	"maxWidth":   num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
 }
 
 // windowFlagAliases are CLI spellings of a field (--max-width for maxWidth).
@@ -70,9 +74,9 @@ var windowVerbs = []windowVerb{
 	{domain: "editor", name: "save", desc: "Save an open editor's buffer to its file.", primary: "target", fields: []string{"id", "path"}, target: true},
 	{domain: "editor", name: "close", desc: "Close an editor. An editor with unsaved changes is refused (reason dirty): save it, or let the user close it.", primary: "target", fields: []string{"id", "path", "discard"}, target: true, destroy: true},
 
-	{domain: "viewer", name: "open", desc: "Open a file of this host in a viewer overlay (images, PDF, markdown, …). Returns its id.", primary: "path", fields: []string{"path", "desktop"}, require: []string{"path"}},
-	{domain: "viewer", name: "list", desc: "List the open viewers.", fields: []string{"desktop"}, ro: true},
-	{domain: "viewer", name: "close", desc: "Close a viewer.", primary: "target", fields: []string{"id", "path"}, target: true, destroy: true},
+	{domain: "viewer", name: "open", desc: "Open a file or folder of this host in a viewer overlay (images, video, PDF, markdown, …), or with panel as a pane beside the caller's terminal. Returns its id.", primary: "path", fields: []string{"path", "panel", "desktop"}, require: []string{"path"}},
+	{domain: "viewer", name: "list", desc: "List the open viewers, overlays and panels.", fields: []string{"desktop"}, ro: true},
+	{domain: "viewer", name: "close", desc: "Close a viewer (an overlay or a panel).", primary: "target", fields: []string{"id", "path"}, target: true, destroy: true},
 
 	{domain: "panel", name: "kinds", desc: "List the widget panel kinds the window can open (git status, log, branches …) and whether each needs a repository.", ro: true},
 	{domain: "panel", name: "open", desc: "Open a widget panel (e.g. a git view) on a desktop, bound to a repository of this host. Returns its id.", primary: "kind", fields: []string{"kind", "repo", "process", "desktop"}, require: []string{"kind"}},
@@ -81,7 +85,7 @@ var windowVerbs = []windowVerb{
 	{domain: "panel", name: "refresh", desc: "Have a widget panel re-read its repository.", primary: "id", fields: []string{"id"}, require: []string{"id"}},
 	{domain: "panel", name: "close", desc: "Close a widget panel.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
-	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "process", "desktop"}, require: []string{"kind"}},
+	{domain: "chat", name: "open", desc: "Open an agent chat overlay (acp or claude) on a desktop; agent picks the ACP agent, permission its approval level (ask | accept-edits | allow-all), cwd the directory it starts in. Returns its id.", primary: "kind", fields: []string{"kind", "agent", "permission", "cwd", "process", "desktop"}, require: []string{"kind"}},
 	{domain: "chat", name: "list", desc: "List the agent chat overlays with their kind, owner terminal and state (a legacy copilot chat is a read-only transcript).", fields: []string{"desktop"}, ro: true},
 	{domain: "chat", name: "close", desc: "Close an agent chat overlay.", primary: "id", fields: []string{"id"}, require: []string{"id"}, destroy: true},
 
@@ -134,14 +138,47 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 		accepted[f] = true
 	}
 	out := map[string]any{}
-	for k, val := range in {
+	var unknown []string
+	for k := range in {
 		if !accepted[k] {
-			continue
+			unknown = append(unknown, k)
 		}
+	}
+	if len(unknown) > 0 {
+		return nil, unknownArgsError(v.domain+" "+v.name, unknown, v.fields)
+	}
+	// Dropped as "not given", a blank one of these would act on the active desktop or the caller's repository.
+	if err := checkTargetIDs(in, []string{"id", "path", "process", "desktop", "repo"}); err != nil {
+		return nil, err
+	}
+	for k, val := range in {
 		if s, ok := val.(string); ok && s == "" && k != "text" { // empty text clears a buffer
 			continue
 		}
 		out[k] = val
+	}
+	// A flag is a boolean. An agent's MCP client may send one as a string (the ui tool's args schema is
+	// a bare object, so nothing tells it the type): `panel: "true"` reached the window, which reads only
+	// `true`, and opened an overlay where a panel was asked for. "true"/"false" become the boolean;
+	// anything else is refused rather than read as "no".
+	for k, val := range out {
+		if windowFields[k]["type"] != "boolean" {
+			continue
+		}
+		switch b := val.(type) {
+		case bool:
+		case string:
+			switch strings.ToLower(strings.TrimSpace(b)) {
+			case "true":
+				out[k] = true
+			case "false":
+				out[k] = false
+			default:
+				return nil, fmt.Errorf("%s must be true or false", k)
+			}
+		default:
+			return nil, fmt.Errorf("%s must be true or false", k)
+		}
 	}
 	for f := range windowPathFields {
 		p, ok := out[f].(string)
@@ -164,15 +201,44 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 	if v.domain == "chat" && v.name == "open" {
 		switch out["kind"] {
 		case "acp":
+			if p, ok := out["permission"]; ok {
+				switch p {
+				case "ask", "accept-edits", "allow-all":
+				default:
+					return nil, fmt.Errorf("permission must be ask, accept-edits or allow-all")
+				}
+			}
 		case "claude":
 			if _, ok := out["agent"]; ok {
 				return nil, fmt.Errorf("agent applies to an acp chat only")
+			}
+			if _, ok := out["permission"]; ok {
+				return nil, fmt.Errorf("permission applies to an acp chat only")
 			}
 		default:
 			return nil, fmt.Errorf("chat kind must be acp or claude")
 		}
 	}
 	return out, nil
+}
+
+// unknownArgsError refuses arguments a verb does not take. They used to be dropped without a word,
+// so a call this build does not understand still "worked" and did something else: `ui chat open
+// {kind:"acp", agent:"agy"}` sent to a beaglectl from before `agent` existed opened the default
+// agent, because the one argument that mattered never left this process. A refusal names what the
+// verb does take, and says when this binary was replaced by an upgrade since it started (an MCP
+// server outlives the install it was started from).
+func unknownArgsError(verb string, unknown, accepted []string) error {
+	sort.Strings(unknown)
+	takes := "no arguments"
+	if len(accepted) > 0 {
+		takes = strings.Join(accepted, ", ")
+	}
+	msg := fmt.Sprintf("%s does not take %s (it takes %s)", verb, strings.Join(unknown, ", "), takes)
+	if note := staleBinaryNote(); note != "" {
+		msg += ". " + note
+	}
+	return errors.New(msg)
 }
 
 // classifyTarget decides whether a bare CLI argument for an id-or-path verb names a file (sent as
@@ -344,6 +410,19 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 func windowUsage(domain string) string {
 	return fmt.Sprintf("Usage: beaglectl %s <%s> [value] [--field value] [--timeout s] [--host URI]",
 		domain, strings.Join(windowVerbNames(domain), "|"))
+}
+
+func init() {
+	for domain, words := range map[string]map[string]int{
+		"editor":  {"open": 1, "read": 1, "write": 1, "save": 1, "close": 1},
+		"viewer":  {"open": 1, "close": 1},
+		"panel":   {"open": 1, "read": 1, "refresh": 1, "close": 1},
+		"chat":    {"open": 1, "close": 1},
+		"overlay": {"focus": 1},
+		"dock":    {"move": 1},
+	} {
+		declareTargets(domain, words)
+	}
 }
 
 // cmdWindow implements `beaglectl <editor|viewer|panel|chat|overlay|dock> <verb> …`.

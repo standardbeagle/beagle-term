@@ -156,6 +156,104 @@ public sealed class ShutdownLiveUpgradeTests
         Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
     }
 
+    private static LedgerTerminal Chat(string id, string state)
+        => new(LedgerKinds.ChatId(LedgerKinds.Acp, id), state, LedgerKinds.Acp, null) { Kind = LedgerKinds.Acp };
+
+    /// <summary>
+    /// The hub, 2026-12-13: every terminal moved, an ACP chat was mid-turn, and the live plan proceeded at once
+    /// ("nothing-running", "0 working") — the agent died with the old daemon. An ACP agent never moves, so a busy chat
+    /// holds a live plan as a terminal that cannot move does: counted as working, waited for until the deadline.
+    /// </summary>
+    [Fact]
+    public async Task ALivePlan_WhereEveryTerminalMoves_IsHeldByAWorkingChat_UntilItsDeadline()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var host = new Host();
+        var planner = new ShutdownPlanner(host, time, startTimer: false);
+        host.Set("a", ActivityClassifier.Working);
+        host.CanMove("a");
+        host.Other.Add(Chat("c5ac", ActivityClassifier.Working));
+
+        var r = await planner.AnnounceAsync(Replace(live: true, untilIdle: false));
+
+        Assert.Equal(ShutdownPlanner.StatePending, r.Plan.State);
+        Assert.Equal(1, r.Plan.Working);
+        Assert.Equal(1, r.Plan.BusyChats);
+        Assert.Equal(1, r.Plan.Moving);
+        Assert.Contains(r.Plan.Terminals, t => t.ProcessId == LedgerKinds.ChatId(LedgerKinds.Acp, "c5ac"));
+        // A chat has no mailbox: nothing is mailed to it.
+        Assert.DoesNotContain(host.Mail, m => m.Id.StartsWith("acp:", StringComparison.Ordinal));
+
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        time.Advance(TimeSpan.FromSeconds(31));
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        Assert.Equal("deadline", planner.Current()!.Trigger);
+    }
+
+    [Fact]
+    public async Task AnUntilIdleLivePlan_WaitsForABusyChat_AndProceedsWhenItIsIdle()
+    {
+        var (planner, host) = Make();
+        host.Set("a", ActivityClassifier.Working);
+        host.CanMove("a");
+        host.Other.Add(Chat("c1", ActivityClassifier.NeedsInput));   // a permission prompt up
+
+        var r = await planner.AnnounceAsync(Replace(live: true));
+        Assert.Equal(ShutdownPlanner.StatePending, r.Plan.State);
+        Assert.Equal(1, r.Plan.NeedsInput);
+
+        host.Other.Clear();
+        host.Other.Add(Chat("c1", ActivityClassifier.Working));      // answered: back to work
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StatePending, planner.Current()!.State);
+
+        host.Other.Clear();
+        host.Other.Add(Chat("c1", ActivityClassifier.Idle));         // the turn ended
+        await planner.TickAsync();
+        Assert.Equal(ShutdownPlanner.StateProceeding, planner.Current()!.State);
+        Assert.Equal("idle", planner.Current()!.Trigger);
+    }
+
+    [Fact]
+    public async Task AnIdleChat_DoesNotHoldALivePlan()
+    {
+        // Cutting an idle chat loses nothing its resume does not bring back: a live upgrade stays instant.
+        var (planner, host) = Make();
+        host.Set("a", ActivityClassifier.Working);
+        host.CanMove("a");
+        host.Other.Add(Chat("c1", ActivityClassifier.Idle));
+
+        var r = await planner.AnnounceAsync(Replace(live: true));
+
+        Assert.Equal(ShutdownPlanner.StateProceeding, r.Plan.State);
+        Assert.Equal("nothing-running", r.Plan.Trigger);
+    }
+
+    [Fact]
+    public void Preview_CountsABusyChat_AsTheWorkItIs_SoTheQuestionRecommendsLater()
+    {
+        var (planner, host) = Make();
+        host.Set("a", ActivityClassifier.Idle);
+        host.CanMove("a");
+        host.Other.Add(Chat("c1", ActivityClassifier.Working));
+
+        var preview = planner.Preview(liveUpgrade: true);
+
+        // Sorted with the chats, not counted as a terminal: Total is what else is cut, and it must be 0 for the
+        // upgrade to wait for the chat by itself rather than ask (LiveUpgradePolicy.Defers).
+        Assert.Equal(1, preview.ChatClasses!.Value.Defers);
+        Assert.Equal(0, preview.Total);
+        Assert.True(preview.Defer);
+        Assert.False(preview.Quiet);
+        Assert.False(preview.NoImpact);
+        Assert.Contains("\"recommendLater\":true", Json(preview.Wire()));
+        var chat = Assert.Single(preview.Cuts, c => c.Kind == "chat");
+        Assert.Equal(1, chat.Working);
+    }
+
     [Fact]
     public async Task ALivePlan_WhereEverythingMoves_ProceedsAtOnce()
     {

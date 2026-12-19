@@ -526,6 +526,21 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
     }
 
     [Fact]
+    public async Task SmComplete_CarriesTheDaemonsOutcome_PassedAndAThrownErrorAsAVerdict()
+    {
+        var ok = await SmExecAndWait("'fine'");
+        var passed = ok.Complete.GetProperty("outcome");
+        Assert.Equal("passed", passed.GetProperty("outcome").GetString());
+        Assert.False(passed.GetProperty("alerts").GetBoolean());
+
+        // The user's own PowerShell error is the command's verdict: a finding, never the terminal's failure.
+        var thrown = await SmExecAndWait("throw 'boom'");
+        var verdict = thrown.Complete.GetProperty("outcome");
+        Assert.Equal("failed-verdict", verdict.GetProperty("outcome").GetString());
+        Assert.False(verdict.GetProperty("alerts").GetBoolean());
+    }
+
+    [Fact]
     public async Task SmExec_StreamsSmObjectNotifications()
     {
         var result = await SmExecAndWait("Get-Item /");

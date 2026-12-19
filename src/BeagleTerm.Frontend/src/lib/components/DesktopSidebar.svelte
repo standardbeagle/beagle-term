@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { newDesktop } from '$lib/stores/new-desktop.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
-  import { sessionStore } from '$lib/stores/session.svelte';
+  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
@@ -19,7 +21,6 @@
   import { appFilterSources } from '$lib/stores/rail-filter-sources';
   import ConnectionStrip from './rail/ConnectionStrip.svelte';
   import InboxLens from './rail/InboxLens.svelte';
-  import PulseBar from './rail/PulseBar.svelte';
   import ProjectsLens from './rail/ProjectsLens.svelte';
   import BacklogLens from './rail/BacklogLens.svelte';
   import FleetLens from './fleet/FleetLens.svelte';
@@ -35,9 +36,14 @@
   import ConnectionPicker from './ConnectionPicker.svelte';
   import ConnectionEditor from './ConnectionEditor.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
-  import { confirmShutdownDesktop } from '$lib/utils/desktop-shutdown';
+  import type { ConnectionProfile } from '$lib/types';
+  import { desktopShutdowns } from '$lib/stores/desktop-shutdowns.svelte';
   import { buildDesktopMenu } from '$lib/utils/desktop-menu';
-  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { connectionStore, processConnectionKey } from '$lib/stores/connection.svelte';
+  import { sameComputer } from '$lib/utils/host-name';
+  import { countsForHome, homeKeyOfSource } from '$lib/utils/desktop-home';
+  import { desktopHomeHostKey } from '$lib/stores/desktop-home';
+  import type { Desktop } from '$lib/types/desktop';
   import {
     RAIL_COLLAPSED_WIDTH as COLLAPSED_WIDTH,
     RAIL_DEFAULT_WIDTH as DEFAULT_WIDTH,
@@ -61,9 +67,11 @@
     onLeaveRail?: () => void;
     /** "Search everything in Go to…" from the filter's no-match state. */
     onGoto?: (query: string) => void;
+    /** The app menu's button (≡), first in the header, collapsed or not. The window owns its acts. */
+    menuButton?: Snippet;
   }
 
-  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto }: Props = $props();
+  let { onAttachSession, onNewProcess, onFocusWork, onLeaveRail, onGoto, menuButton }: Props = $props();
   let tree: DesktopTree | undefined = $state();
   let inboxLens: InboxLens | undefined = $state();
   let projectsLens: ProjectsLens | undefined = $state();
@@ -207,13 +215,40 @@
   let prefsLoaded = $state(false);
 
   let contextMenu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  /** The row the open menu is for: the press or the key that opened it left the keyboard there. */
+  let menuOpener: HTMLElement | null = null;
+
+  function openContextMenu(menu: { x: number; y: number; items: ContextMenuItem[] }) {
+    menuOpener = document.activeElement as HTMLElement | null;
+    contextMenu = menu;
+  }
+
+  /**
+   * The keyboard goes back to the row the menu was opened on, unless the item already sent it
+   * somewhere: it was on the menu, which is gone, and was left on nothing. A focus the item asked
+   * for and that has yet to land (center-focus.svelte.ts) still lands.
+   */
+  function closeContextMenu() {
+    const back = menuOpener;
+    menuOpener = null;
+    const lost = () => {
+      const at = document.activeElement;
+      return !at || at === document.body || !!at.closest('.context-menu');
+    };
+    const giveBack = () => { if (lost() && back?.isConnected) back.focus({ preventScroll: true }); };
+    giveBack();
+    contextMenu = null;
+    // Docking can move the row in the list, and a moved element loses the focus.
+    void tick().then(giveBack);
+  }
   let renamingDesktopId = $state<string | null>(null);
   let pickerOpen = $state(false);
   let editorOpen = $state(false);
+  /** A new profile to start Manage Connections on: the host the picker's "Save as profile…" named. */
+  let editorDraft = $state<Partial<ConnectionProfile> | null>(null);
   let newBtnEl: HTMLButtonElement | undefined = $state();
   let lens = $state('sessions');
 
-  const hasProfiles = $derived(sessionStore.profiles.length > 0);
 
   // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
   const hostActs = hostReconnect();
@@ -249,18 +284,41 @@
     });
   }
 
+  /**
+   * "+ New" always opens the picker: its Host box is where someone with no saved profile — and no
+   * ~/.ssh/config — connects to a host by name or address. It used to create a local desktop at
+   * once whenever no profile was saved, so exactly those people never saw a way to connect.
+   * Enter on the empty box targets this computer in the current console.
+   */
+  // The rail's + makes a desktop at once and asks only for its name (docs/features/cli.md, Decision 7). The connection
+  // picker it opened is reached from the console's target dialog (Connect to another machine…).
   function handleNewClick() {
-    if (hasProfiles) {
-      pickerOpen = !pickerOpen;
-    } else {
-      desktopStore.createDesktop();
-    }
+    newDesktop.create();
   }
+  // The console's target dialog (Connect to another machine…) opens this picker, anchored here.
+  $effect(() => {
+    consoleUi.setConnectOther(() => { pickerOpen = true; });
+    consoleUi.setDiagnose((uri) => { doctorUri = uri; });
+    return () => { consoleUi.setConnectOther(null); consoleUi.setDiagnose(null); };
+  });
 
   // Any connected session manager — local included, despite the name (today's behaviour). A plain
   // boolean: it was a derived FUNCTION, which works only for as long as every reader remembers
   // to call it.
   const hasConnectedRemotes = $derived(sessionManagerStore.getConnectedSessionManagerIds().length > 0);
+
+  /** The machines a desktop's terminals run on, each once, as `Home machine:` choices (Decision 3). */
+  function homeChoicesOf(desktop: Desktop): { key: string; label: string; current: boolean }[] {
+    const homeKey = desktopHomeHostKey(desktop);
+    const out: { key: string; label: string; current: boolean; conn: string }[] = [];
+    for (const p of desktop.processes) {
+      if (!countsForHome(p)) continue;
+      const conn = processConnectionKey(p);
+      if (out.some((c) => sameComputer(c.conn, conn))) continue;
+      out.push({ key: homeKeyOfSource(p.source), label: hostLabelOf(conn), current: !!homeKey && sameComputer(homeKey, conn), conn });
+    }
+    return out.map(({ conn: _conn, ...c }) => c);
+  }
 
   function handleDesktopContextMenu(e: MouseEvent, desktopId: string) {
     e.preventDefault();
@@ -277,22 +335,21 @@
           key: h.key,
           label: hostLabelOf(h.key, h.label),
           state: connectionStore.getConnectionState(h.key)?.state
-        }))
+        })),
+        homeChoices: homeChoicesOf(desktop)
       },
       {
         confirm: (message) => confirm(message),
         rename: (id) => { renamingDesktopId = id; },
         create: (name) => { desktopStore.createDesktop(name); },
         close: (id) => desktopStore.closeDesktop(id),
-        shutdown: (id) => void confirmShutdownDesktop(
-          { id, name: desktop.name, processCount: desktop.processes.length },
-          { confirm: (m) => confirm(m), shutdown: (d, force) => desktopStore.shutdownDesktop(d, force) }
-        ),
+        shutdown: (id) => void desktopShutdowns.one({ id, name: desktop.name }),
         reorder: (from, to) => desktopStore.reorderDesktops(from, to),
         attachSession: (id) => {
           desktopStore.setActiveDesktop(id);
           onAttachSession?.();
         },
+        setHomeHost: (id, key) => desktopStore.setHomeHost(id, key),
         disconnectHost: (key, label) => performHostAct('disconnect', key, { label, confirm: (m) => confirm(m) }),
         ...(onNewProcess ? {
           newProcess: (id: string) => {
@@ -303,8 +360,10 @@
       }
     );
     if (!items) return;
+    const row = () => document.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(`desktop:${desktopId}`)}"]`);
+    const mail = messagesMenuItem(desktop.processes.flatMap(terminalIdsOf), desktop.name, row);
 
-    contextMenu = { x: e.clientX, y: e.clientY, items };
+    openContextMenu({ x: e.clientX, y: e.clientY, items: [...mail, ...items] });
   }
 
   onMount(() => {
@@ -425,6 +484,7 @@
 >
   <div class="sidebar-content">
     <div class="sidebar-header">
+      {@render menuButton?.()}
       {#if !collapsed}
         <LensTabs lenses={LENSES} selected={lens} onSelect={selectLens} />
       {/if}
@@ -433,8 +493,8 @@
         class="sidebar-btn new-btn tab-new"
         bind:this={newBtnEl}
         onclick={handleNewClick}
-        aria-label={hasProfiles ? 'New desktop or connection' : 'New desktop'}
-        title={hasProfiles ? 'New desktop or connection' : 'New desktop (Ctrl+T)'}
+        aria-label="New desktop or connection"
+        title="New desktop or connection"
       ><RailIcon name="plus" size={14} /></button>
     </div>
     {#if railStore.filterOpen && !collapsed}
@@ -449,9 +509,8 @@
     {#if !collapsed && !introSeen}
       <p class="lens-intro" data-testid="rail-lens-intro">Your desktops live here. Inbox collects what needs you.</p>
     {/if}
-    {#if !collapsed && lens !== 'inbox' && !results}
-      <PulseBar onNext={() => void goNextNeeding()} />
-    {/if}
+    <!-- No "needs you" banner here (core-state UI, Decision 7): the Inbox tab's badge and the status bar's one count
+         carry it, and the Inbox lens is its home. Ctrl+Alt+J still goes to the next (goNextNeeding). -->
     <div class="panel-wrap">
     <!--
       Pinned top-right of the list, outside the scroller (§5.2): it sits over the first section
@@ -525,7 +584,7 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
-            onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+            onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
         </div>
       {/if}
@@ -554,7 +613,7 @@
         onDesktopMenu={handleDesktopContextMenu}
         {onFocusWork}
         onLeave={onLeaveRail}
-        onMenu={(x, y, items) => { contextMenu = { x, y, items }; }}
+        onMenu={(x, y, items) => openContextMenu({ x, y, items })}
         onDiagnose={(uri) => { doctorUri = uri; }}
         onFilter={() => void openFilter()}
       />
@@ -609,6 +668,7 @@
         type="button"
         class="sidebar-btn collapse-btn"
         onclick={toggleCollapse}
+        data-testid="rail-collapse"
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       ><RailIcon name={collapsed ? 'expand' : 'collapse'} /></button>
@@ -629,7 +689,7 @@
     items={contextMenu.items}
     x={contextMenu.x}
     y={contextMenu.y}
-    onClose={() => { contextMenu = null; }}
+    onClose={closeContextMenu}
   />
 {/if}
 
@@ -656,12 +716,13 @@
     anchorRect={newBtnEl.getBoundingClientRect()}
     {collapsed}
     onClose={() => { pickerOpen = false; }}
-    onManageConnections={() => { editorOpen = true; }}
+    onManageConnections={(draft) => { editorDraft = draft ?? null; editorOpen = true; }}
+    onDiagnose={(uri) => { doctorUri = uri; }}
   />
 {/if}
 
 {#if editorOpen}
-  <ConnectionEditor onClose={() => { editorOpen = false; }} />
+  <ConnectionEditor draft={editorDraft} onClose={() => { editorOpen = false; editorDraft = null; }} />
 {/if}
 
 <style>
@@ -701,6 +762,8 @@
   }
 
   .sidebar.collapsed .sidebar-header {
+    /* 48px holds one button across: the menu stacks over New. */
+    flex-direction: column;
     justify-content: center;
     padding: 8px 0 6px;
   }

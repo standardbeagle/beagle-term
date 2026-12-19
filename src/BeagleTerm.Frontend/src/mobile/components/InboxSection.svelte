@@ -270,9 +270,10 @@
   {/if}
   {#if clearError}<p class="error" role="alert">{clearError}</p>{/if}
   {#if shown.length}
-    <ul class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}>
+    <!-- A feed is a div of articles, not a list (ARIA in HTML: role=feed is not allowed on <ul>). -->
+    <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}>
       {#each shown as row (row.key)}
-        <li role={paged ? 'none' : undefined}>
+        <svelte:element this={paged ? 'div' : 'li'}>
           {#if paged && round}
             <InboxItem {store} {row} focused={row.key === focusKey}
               current={row.key === round.current} skipped={round.isSkipped(row.key)}
@@ -282,9 +283,9 @@
           {:else}
             <InboxItem {store} {row} focused={row.key === focusKey} />
           {/if}
-        </li>
+        </svelte:element>
       {/each}
-    </ul>
+    </svelte:element>
   {:else if paged && round?.caughtUp}
     <p class="empty caught-up" role="status" data-testid="mobile-caught-up">&#x2713; All caught up</p>
   {:else if empty}

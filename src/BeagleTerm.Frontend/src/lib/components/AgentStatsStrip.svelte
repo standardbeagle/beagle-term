@@ -5,7 +5,7 @@
    * component for the chat's header row and the dock card (`compact`), reading the session's
    * shared AgentStats, so the two can never show different numbers.
    */
-  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { activityClock, minuteClock } from '$lib/stores/activity-clock.svelte';
   import { statItems, statsNeedClock, type AgentStats } from '$lib/stores/agent-stats.svelte';
 
   interface Props {
@@ -14,14 +14,21 @@
   }
   let { stats, compact = false }: Props = $props();
 
-  // The clocks move while a stretch is open, and a quota's "resets in" moves always — hold the
-  // shared clock only while something on the strip would change with it.
+  // The seconds move only while a stretch is open (working, or waiting on the user): then the 1s clock. Otherwise
+  // what moves on its own — a quota's "resets in", how long the chat has been open — says minutes, so the minute
+  // clock. An idle panel used to hold the 1s clock for its quota and re-render every second it was open.
+  const ticking = $derived(statsNeedClock(stats));
   $effect(() => {
-    if (!statsNeedClock(stats) && stats.quotas.every((q) => q.resetsAt === undefined)) return;
+    if (!ticking) return;
     return activityClock.acquire();
   });
+  $effect(() => {
+    if (ticking) return;
+    return minuteClock.acquire();
+  });
 
-  const items = $derived(statItems(stats.snapshot(activityClock.now), activityClock.now, compact));
+  const now = $derived(ticking ? activityClock.now : minuteClock.now);
+  const items = $derived(statItems(stats.snapshot(now), now, compact, !ticking));
 </script>
 
 {#if items.length > 0}

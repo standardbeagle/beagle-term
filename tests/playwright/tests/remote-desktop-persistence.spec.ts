@@ -30,13 +30,15 @@ import {
   getDefaultWslDistro,
   checkSshFixture,
   checkWorkspaceServer,
+  foregroundHostLabel,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, countAttachments } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
-const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
+// The foreground's machine, as its pane header names it: the status bar stopped naming the foreground's host (b27f1beb).
+const connLabel = (page: Page) => foregroundHostLabel(page);
 const activeDesktop = (page: Page) => page.locator('.desktop-content:not(.hidden)');
 
 /** Add a desktop bound to `connectionUri` and wait for its prompt. */
@@ -90,8 +92,9 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await runCommand(page, 'Write-Output "ssh-desktop-marker"');
 
       await expect(tabs(page)).toHaveCount(2);
-      // Both desktops are in the backend's layout (was a 1s "debounced save" sleep).
-      await waitForLayoutPersisted(page, (desktops) => desktops.filter((d) => !d.detachedAt).length >= 2);
+      // Both desktops are in the backend's layout (was a 1s "debounced save" sleep). The SSH desktop is its host's
+      // (addDesktop makes it there): it is listed when the SSH host is named.
+      await waitForLayoutPersisted(page, (desktops) => desktops.filter((d) => !d.detachedAt).length >= 2, undefined, [SSH_URI]);
 
       await reloadIntoRestore(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 60_000 });

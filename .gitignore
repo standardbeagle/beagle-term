@@ -94,3 +94,6 @@ releases/
 
 # Per-installation E2E shard weights (scripts/update-e2e-durations.ps1)
 tests/playwright/e2e-durations.json
+
+# statewalk runs (tests/Statewalk/fleet/run.sh)
+.statewalk/

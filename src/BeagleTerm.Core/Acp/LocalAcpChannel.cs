@@ -1,4 +1,5 @@
 using BeagleTerm.Agents;
+using BeagleTerm.Agents.Turns;
 using BeagleTerm.Sessions;
 
 namespace BeagleTerm.Acp;
@@ -32,6 +33,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private readonly AcpService _service;
     private readonly Func<SessionScope, CancellationToken, Task<string?>>? _resolveCwd;
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _tracker = new();
+    /// <summary>The work fold of each chat's running turn (design §4.6) — the same reducer the daemon runs.</summary>
+    private readonly AcpTurnTracker _turns;
     private int _disposed;
 
     public event Action<AcpChannelEvent>? Event;
@@ -52,6 +55,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     {
         _service = service;
         _resolveCwd = resolveCwd;
+
+        // Before the subscriptions below: the final fold is then emitted ahead of acp:idle.
+        _turns = new AcpTurnTracker(service);
+        Action<string, ChatTurnFoldSnapshot> onTurnFold = OnTurnFold;
+        _tracker.Track(() => _turns.Changed += onTurnFold, () => _turns.Changed -= onTurnFold);
 
         // Through the tracker, not bare `+=`: AcpService outlives this channel (the handler
         // rebuilds channels on reconnect), so an unpaired subscription would double-forward
@@ -74,8 +82,12 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.ToolExecutionCompleted -= OnToolComplete);
         _tracker.Track(() => _service.PermissionRequested += OnPermission,
                        () => _service.PermissionRequested -= OnPermission);
+        _tracker.Track(() => _service.PermissionAutoAnswered += OnAutoApproved,
+                       () => _service.PermissionAutoAnswered -= OnAutoApproved);
         _tracker.Track(() => _service.SessionExited += OnExited,
                        () => _service.SessionExited -= OnExited);
+        _tracker.Track(() => _service.SignInRequired += OnSignInRequired,
+                       () => _service.SignInRequired -= OnSignInRequired);
         _tracker.Track(() => _service.ConfigOptionsReceived += OnConfigOptions,
                        () => _service.ConfigOptionsReceived -= OnConfigOptions);
         _tracker.Track(() => _service.SessionUpdateReceived += OnSessionUpdate,
@@ -130,9 +142,17 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                 ?? throw new InvalidOperationException(
                     $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
 
+            // No daemon here to decide or remember a level: this channel serves the window itself, so it takes what
+            // the window asked for — an explicit level, then a typed allow-all flag, then the user's default.
+            var permission = AcpPermissionPolicy.Parse(request.Permission)
+                ?? (AcpService.ResolveAgent(request.Command).AllowAll ? AcpPermissionLevel.AllowAll : (AcpPermissionLevel?)null)
+                ?? AcpPermissionPolicy.Parse(request.DefaultPermission) ?? AcpPermissionLevel.Ask;
+            // No host keeps a record here, so neither a resume nor a chat a caller opened is taken as the user's Allow all.
+            if (AcpPermissionPolicy.UserOnly(permission) && (request.OpenedByCaller || !string.IsNullOrEmpty(request.ResumeAgentSessionId)))
+                permission = AcpPermissionLevel.Ask;
             await _service.CreateSessionAsync(
                 request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,
-                resumeAgentSessionId: request.ResumeAgentSessionId)
+                resumeAgentSessionId: request.ResumeAgentSessionId, permission: permission)
                 .ConfigureAwait(false);
         }
         catch
@@ -199,6 +219,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             pendingPermissionIds = _service.PendingPermissionRequestIds(sessionId),
             // B11: the snapshot an attach is baselined on.
             turnState = _service.TurnState(sessionId)?.ToWire(),
+            // The running turn's work fold (§4.6).
+            turnFold = _turns.Current(sessionId)?.ToWire(),
         }, sessionId);
         return Task.CompletedTask;
     }
@@ -223,6 +245,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             && !_exited.TryRemove(sessionId, out _))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
         _correlationIds.TryRemove(sessionId, out _);
+        _turns.Forget(sessionId);
     }
 
     /// <summary>
@@ -278,14 +301,15 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
-        CancellationToken ct = default)
+        CancellationToken ct = default, AcpQuestionAnswer? answer = null)
     {
         // The service says whether the click answered anything. Ignoring that reported success for
         // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
         // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
         // handler refuses the same way, so both channels fail alike.
-        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled))
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled, answer))
             throw new AcpUserFacingException(PermissionNotWaitingError);
+        _turns.NoteUserAnswered(sessionId);
         return Task.CompletedTask;
     }
 
@@ -317,7 +341,11 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     {
         // Consume the correlation id: it binds exactly one acp:created to one open chat.
         _correlationIds.TryRemove(sessionId, out var correlationId);
-        var created = new AcpChannelEvent("acp:created", new { sessionId, correlationId }, sessionId);
+        var created = new AcpChannelEvent("acp:created", new
+        {
+            sessionId, correlationId,
+            permission = _service.PermissionOf(sessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
+        }, sessionId);
 
         // Created, then what the handshake said, in order — under the gate, so nothing raised
         // meanwhile on another thread can slip between them (see _held).
@@ -331,7 +359,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     }
 
     private void OnDelta(string sessionId, string content)
-        => Emit("acp:delta", new { sessionId, content }, sessionId);
+        => Emit("acp:delta", new { sessionId, content, segKey = _turns.SegmentKeyOf(sessionId) }, sessionId);
+
+    private void OnTurnFold(string sessionId, ChatTurnFoldSnapshot fold)
+        => Emit("acp:turnFold", new { sessionId, fold = fold.ToWire() }, sessionId);
 
     private void OnReasoning(string sessionId, string content)
         => Emit("acp:reasoning", new { sessionId, content }, sessionId);
@@ -357,6 +388,9 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private void OnPermission(string sessionId, string requestJson)
         => Emit("acp:permissionRequest", new { sessionId, request = requestJson }, sessionId);
 
+    private void OnAutoApproved(string sessionId, AcpAutoApproval approval)
+        => Emit("acp:permissionAutoApproved", approval.Wire(sessionId), sessionId);
+
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.
     private void OnExited(string sessionId)
@@ -364,6 +398,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         RememberExited(sessionId);
         Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
     }
+
+    // D9: held like the rest until acp:created, so the chat has bound the session it names.
+    private void OnSignInRequired(string sessionId, AcpSignInRequired signIn)
+        => Emit("acp:signedOut", signIn.ToWire(sessionId), sessionId);
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => Emit("acp:configOptions", new { sessionId, options }, sessionId);
@@ -380,6 +418,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _tracker.Dispose();
+        _turns.Dispose();
         _correlationIds.Clear();
         lock (_exitedGate)
         {

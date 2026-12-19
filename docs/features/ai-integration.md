@@ -33,6 +33,12 @@ BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI mu
 and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
 that host, not on the Windows GUI machine.
 
+**Always allow.** When Claude asks to use a tool and its CLI suggests a rule for it (the rule its
+terminal UI offers as "don't ask again"), the permission prompt shows **Always allow**. It grants
+that rule only until this Claude session ends. BeagleTerm never writes it to
+`.claude/settings.local.json`, which is where the CLI's own suggestion would save it. The CLI's
+suggested mode change is left to the permission-mode picker.
+
 ### ACP agents (`/acp`)
 
 ```powershell
@@ -63,14 +69,74 @@ agent this project last started on this host is already selected, so **Enter** s
 Type to filter, use **Up**/**Down** to choose, **Esc** to cancel. The host that runs the session
 remembers each project's last agent (`acp-agents.db` in its data directory), so every window and
 `beaglectl` on that host see the same choice; a project with no history preselects opencode.
-`/acp <name>` skips the picker. If the host has `BEAGLE_ACP_COMMAND` set, bare `/acp` starts that
+`/acp --cwd <dir>` with no agent opens the picker for that directory's project and starts the
+chosen agent there. `/acp <name>` skips the picker. If the host has `BEAGLE_ACP_COMMAND` set, bare `/acp` starts that
 command without asking. `beaglectl chat open --kind acp` without `--agent` starts the same agent
 the picker would preselect.
+
+Claude is not an `/acp` agent. It runs through its own CLI only: the `/claude` chat, or `claude`
+in a terminal. `/acp claude`, `/acp claude-agent-acp` and `/acp claude-code-acp` (by name, path,
+or through `npx`) are refused with that message: Claude's ACP adapters bundle a second, older copy
+of Claude Code and measured about 2.6x the memory and 4x the idle CPU of the CLI. A chat recorded
+before this that ran Claude through an adapter still reopens read-only from its transcript, and
+its **Continue in /claude** button resumes the same conversation (`claude --resume`) in a
+`/claude` chat.
 
 If a built-in agent is not installed on the host that runs the session, the chat says how to
 install it and sign in. For Copilot CLI that is `npm install -g @github/copilot` (or
 `winget install GitHub.Copilot`, or `brew install --cask copilot-cli`), then running `copilot`
 once and signing in with `/login`.
+
+### Model, mode and approval settings
+
+The chat header shows the settings the agent itself reports over ACP, with the agent's own names
+and values. BeagleTerm keeps no list of models; it shows whatever the agent offers on that host.
+Agents that report nothing get no controls. What each built-in agent offered when it was last
+checked (2026-12-12):
+
+| Agent | Settings in the header |
+|-------|------------------------|
+| Copilot CLI | Model, Mode (Agent / Plan / Autopilot), Reasoning effort, Allow all (off / auto / on) |
+| Antigravity | Model, Thinking level, Mode (Default / Accept edits / Plan) |
+| opencode | Model, Effort, Mode (build / plan) |
+| Codex | Mode (read-only / workspace-write / agent / full access), Collaboration mode (default / plan), Model, Reasoning effort, Fast mode (a toggle) |
+
+"Always allow for this session" is the agent's own choice too. When the agent offers it on a
+permission prompt, it appears as a button on that prompt. Otherwise the agent's approval setting
+above does the same job: Copilot's Allow all, Antigravity's Accept edits, or Codex's full access.
+BeagleTerm never adds a grant the agent did not offer.
+
+The header follows the agent: a mode the agent changes on its own (its `/plan` command, for
+example) shows the new value. An agent that reports its mode or model only through the older ACP
+`modes` and `models` blocks gets the same controls, changed with `session/set_mode` and
+`session/set_model`.
+
+### Questions, compaction and usage
+
+**Questions.** An agent can ask you something in the middle of a turn: Codex in plan mode and
+Antigravity's ask-question tool both do. The question appears where a permission prompt does, as a
+form built from what the agent asks for (choices, text, numbers, yes/no), or as a link to open with
+its host shown. Answer, Decline and Cancel go back to the agent as ACP's accept, decline and
+cancel. Stop answers an open question with cancel. opencode has no question tool over ACP.
+
+**Compaction.** A Compact button appears in the chat header when the agent offers its own
+`/compact` command (Claude, Codex, Copilot CLI and Antigravity do; opencode does not), and sends
+that command. BeagleTerm never compacts or summarizes on its own. While the agent compacts, the
+chat shows one line that says so, and that line is updated when it finishes or fails. Claude
+reports this on its own; ACP agents send it as `compaction_update`.
+
+**Usage.** The stats strip shows what the agent reports and leaves out what it does not. It never
+shows a zero for a number nobody reported. Context fill and cost come from ACP `usage_update`.
+Token counts come from each turn's result, which opencode, Codex and Antigravity include. Copilot
+CLI reports context fill but no token counts, so it shows none. Only opencode reports a cost.
+
+### One-shot commands
+
+Every agent chat, `/claude` and `/acp` with any agent, understands six commands that BeagleTerm
+expands into a prompt: `/summarize`, `/explain`, `/fix`, `/translate`, `/rewrite` and `/extract`,
+each followed by the text to work on (`/translate to Python: ...`). The chat shows what you typed
+and the agent gets the full request. They appear in the slash menu beside the agent's own
+commands. If the agent has its own command with the same name, the agent's command is used instead.
 
 ### Sessions survive the GUI
 

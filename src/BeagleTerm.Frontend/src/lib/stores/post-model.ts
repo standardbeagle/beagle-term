@@ -261,6 +261,19 @@ export interface PostAnswerInput {
 /** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
 export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 
+/**
+ * Whether a post still needs the user, read or not: a question or call to act that nobody has answered, pressed,
+ * dismissed or withdrawn. Every fact in it is the daemon's (`answerable`, `resolved`, `pressed`, `state`).
+ */
+export const needsUser = (p: Post): boolean =>
+  inQueue(p) && p.state === 'open' && p.resolved === null && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+
+/**
+ * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
+ * still needing the user. Reading one takes it off them and deletes nothing: the rest are "Earlier".
+ */
+export const isCurrent = (p: Post): boolean => inQueue(p) && (p.readAt === null || needsUser(p));
+
 /** Whether a post asks the user something: a question, a reply box, or a surface waiting on an answer. */
 export const asks = (p: Post): boolean => p.question !== null || p.surface !== null || p.round !== null || p.replyable;
 

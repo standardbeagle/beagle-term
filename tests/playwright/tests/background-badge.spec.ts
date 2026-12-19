@@ -43,7 +43,7 @@ test('a backgrounded command that succeeds shows a tick when it ends', async ({ 
   // its turn. Showing that output is a later phase's.
 });
 
-test('a backgrounded command that fails shows its exit code, on a desktop the user left and came back to', async ({ localPage: page }) => {
+test('a backgrounded command that fails shows its exit code as a finding, on a desktop the user left and came back to', async ({ localPage: page }) => {
   const block = await runInBackground(page, "Start-Sleep -Seconds 5; Write-Error 'bg-boom'");
 
   // Away on another desktop while it ends: the ending is the store's, not the mounted block's.
@@ -51,9 +51,13 @@ test('a backgrounded command that fails shows its exit code, on a desktop the us
   await page.waitForTimeout(6_000);
   await tabs(page).nth(0).click();
 
-  const failed = block.locator('.badge.exit-code');
+  // The command ran and gave its result: the daemon calls that a verdict (failed-verdict), a finding shown
+  // plainly with its code, never the red ✗ reserved for the machinery's own faults.
+  const failed = block.locator('.badge.exit-finding');
   await expect(failed).toBeVisible({ timeout: 20_000 });
-  await expect(failed).toHaveText(/^✗ [1-9]\d*$/);
+  await expect(failed).toHaveText(/^exit [1-9]\d*$/);
+  await expect(failed).toHaveAttribute('data-tone', 'finding');
+  await expect(block.locator('.badge.exit-code')).toHaveCount(0);
   await expect(block.locator('.badge.backgrounded')).toHaveCount(0);
   await expect(block.locator('.badge.success')).toHaveCount(0);
 });

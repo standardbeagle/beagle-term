@@ -111,6 +111,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | Identity | process id, session-manager id, command, args, name, start time, launch cwd |
 | `BEAGLE_PROCESS_TOKEN`, `PROGRAM_QUESTION_TOKEN` | the token strings, re-registered under the same process id (`ProcessTokens.Restore`), so a `beaglectl` already running in the terminal still proves who it is |
 | tmux pane | number, window, title, cwd (`PaneRegistry.Restore`, which also moves the allocator past them) |
+| Where the terminal is | what its shell last reported (`OSC 7` / `OSC 9;9`: `reportedCwd`, `reportedCwdHost`) — the only fact that follows a PowerShell's `Set-Location`; the adopter asks the foreground of an adopted master exactly as before (`PtyScreenOwners.For`), so the Claude a shell started elsewhere is still placed where it runs. Without them an adopted terminal fell back to its shell's own directory: the wrong project on the terminal list, the wrong start for a split beside it (`process.spawn {cwdOf}`), and the wrong directory for a restart to resume a conversation in |
 | What the program said about itself | status line, progress, OSC 1337 user variables, badges, OSC 7501 status records (oldest first) and whether a real report muted the aliases (`HandedProgramState`; restored after the screen, since a reset in the snapshot clears records). The window title rides the screen snapshot (OSC 0) |
 | Tags, report-to link, end-with-parent | as recorded (`ProcessRpcHandler` maps) |
 | Ledger and operation fields | `runOnce`, `relaunchSpec`, `relaunchAttempt`, `priorOperationIds`, `endsWithParent`; the operation record is begun again under the same id |
@@ -274,6 +275,23 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   `beagleterm.server.upgraded` (`HostNotices.UpgradedWithCuts`, an outcome naming each kind — no decision
   is left at the host: each pane that held one offers Restart). The successor posts nothing. A failure
   keeps its own error path (the older-server notice, the question).
+- **Chats are sorted, not counted** (docs/design/agent-chat-improvements.md §6.2, D3). In a live preview the
+  daemon classes every chat it would cut — ACP chats and `/claude` pipes processes that do not move — with
+  one rule, `LiveUpgradePolicy.ClassifyChat`: *moves* (not cut), *defers* (working or waiting on the user),
+  *resumes* (idle, with a resume identity: a `/claude` whose `session_id` is recorded, an ACP agent that
+  advertised `loadSession`), *asks* (idle, would start a fresh conversation). It stamps `chatClasses`, and a
+  `/claude` chat leaves `total` (a terminal that restarts) for `chats`. *Resumes* is no impact. When working
+  chats are ALL that stands in the way the preview also stamps `defer`, and the upgrade waits instead of
+  asking: `AutoLiveUpgrade` starts the daemon's until-idle live plan with `askAfterSeconds`
+  (`LiveUpgradePolicy.DeferAskAfter`, 30 min), the tag reads "upgrade pending" with "Upgrade now"
+  (`connection:replaceServer {when: now}`, which tells the waiting plan to proceed), and when it may go the
+  preview is read again — something new that would be a question (a chat that would start over, a terminal
+  that cannot move) makes it one. An until-idle plan waits out working ACP chats as well as terminals (a
+  replace "when idle" used to cut them mid-turn), and says `overdue` once it has waited as long as its
+  requester asked; the deferred upgrade then takes the plan back and asks. At the cut the ledger restates
+  each chat as it is then (`ShutdownLedger.Restate`) — chats are never told to park, so a turn that ended
+  during the wait is not "continued" — and an idle resumable chat's decision says `ready`: the window
+  resumes it by itself with no continuation prompt (`shouldAutoResume`).
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless
   auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.
@@ -529,10 +547,8 @@ had consumed.
 ### 10.4 What a daemon stop does now
 
 A stop without a handover disposes its connections, which `close`s their host sessions: the
-terminals end as they did. A crashed daemon leaves its sessions unheld in the host; the next fresh
-daemon (not an adopter) ends them at start (`SweepOrphansAsync`), because nothing could show or
-stop them. Adopting them after a crash instead is possible (the host has the bytes) but needs the
-crashed daemon's records, which only a ledger would have: later.
+terminals end as they did. A crashed daemon leaves its sessions unheld in the host, and the next
+fresh daemon takes them over (§10.7).
 
 ### 10.5 The installer
 
@@ -589,6 +605,79 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 
 Designed and built in §11: each PowerShell session's runspace lives in a runspace host process of
 its own, which an upgrade does not replace. The options that were rejected, and why, are in §11.1.
+
+### 10.7 A daemon that crashed
+
+A crash is the live upgrade nobody could run: the terminals are in the host, unheld, and what the
+next daemon needs to serve them went with the one that crashed. So a daemon writes it down while
+nothing is wrong (`SessionServer.CrashRecovery.cs`).
+
+- **The note.** Beside each of its `process.*` terminals a daemon leaves a `CrashNote` in the PTY
+  host (`note {session, note}`, host feature `note`): the handover's own `HandedProcess` and
+  `HandedManager`, the screen, and the host offset that screen is exact for. The host keeps it in
+  memory and never reads it, so it lives exactly as long as the terminal and reaches no disk (it
+  carries the terminal's tokens). Only the holder can write it.
+- **When it is written.** Once a second, for a terminal whose description changed. The screen is
+  serialized again only after 256 KB of output: the host keeps 1 MB, so screen plus replay is
+  the terminal. While the daemon holds secrets, any new output makes it due, because the replay is
+  the raw output and the next daemon may not hold those values yet.
+- **Taking over.** A fresh daemon binds the socket, then asks the host for unheld sessions, before
+  it accepts a client (the socket first, so of two daemons started at once only the one that serves
+  takes them). It attaches each noted session from its offset, replays onto the screen what the
+  crashed daemon had already been sent (nobody is notified of it again), and adopts them through
+  `AdoptHandover`. Clients see an upgrade: the same ids, and a lineage naming the daemon that went.
+  The daemon waits for the host before it serves: up to 3 min while the host gives nothing up (the window says it is starting), and one more
+  try when only some terminals did not answer. Serving without them showed empty terminals for programs that ran.
+- **A host that has not noticed the crash yet** still says the dead daemon holds the terminal: it lets go when
+  it reads the end of that daemon's pipe, which can be after it has answered the next one. So a fresh daemon
+  asks again for up to 5 s while another client holds anything. What is still held then belongs to a daemon
+  that lives, and is left to it.
+- **What is still ended:** a session with no note this build can read (a host from before notes, a
+  later note format).
+- **A terminal that takes its daemon with it** cannot do so every second: after three daemons in a row
+  went down inside a minute of taking it over (`CrashNote.Attempts`) it is taken over without its saved
+  screen, which may be the cause. It is never ended for the count, which cannot tell it from a terminal
+  whose daemons were killed for starting slowly.
+- **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
+  `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
+  (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
+  (`process.recovered`), and the window attaches them by itself.
+- **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
+  in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
+  No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
+- **The host answers however many terminals it has.** Each quiet one keeps a pool thread on Windows, and the
+  pool starts with one per core: with more terminals than cores, requests went unanswered for 10 to 30 s.
+  A host that was already running keeps its old limit until it ends.
+- **Two daemons never share the terminals.** One that was stuck and wakes up finds the socket served and
+  exits without touching the host. Finding the socket dead, removing it and binding are one step under
+  `<socket>.bind`, and a probe nobody refuses counts as alive (`LocalSocketGuard`).
+- **A socket file removed under a running daemon is bound again** (`SessionServer.CheckEndpointAsync`, every
+  5 s). On a tablet the whole `%TEMP%\beagle-term-<user>` directory went under a running daemon: its
+  listener stayed open on a path that no longer existed, the next window found "no socket" and started a
+  second daemon, which bound the path. The first kept a Claude terminal nobody could reach; the two
+  rewrote the discovery entry over each other every few seconds; and the next install's `--live-first`
+  named the first (the entry) but reached the second (the socket), upgraded that one with `moved=0`, and
+  reported the first as left running. Now: the daemon re-binds a missing socket; a window, and a starting
+  daemon, wait for a recorded live daemon to do so before starting another; `FindAll` takes the socket's
+  answer over the entry and reports the daemon the entry named as `Unreachable` (`--stop-local` prints
+  `BEAGLE_UNREACHABLE pid=… servedBy=…` and exits 5 — it is never upgraded, stopped or killed in the
+  serving daemon's name); a daemon that finds another answering on its path is **displaced**: it stops
+  claiming the entry, deletes none of the other's files on exit, ends at once if it runs no terminal, and
+  otherwise keeps them and says so. Stopped, it leaves them in the host with their notes, and the serving
+  daemon takes them over: one that saw them held elsewhere watches for their release, and a live upgrade's
+  successor (which never looked at the host at start) looks once 30 s after it serves.
+  Note that .NET's `Socket.Dispose` deletes the file its Unix endpoint was bound to, whoever's it is by then:
+  a listener abandoned on a path someone else now holds is closed through its handle and never disposed
+  (`AbandonListener`), and a displaced daemon of an older build that is stopped gracefully deletes the
+  serving daemon's socket on its way out (the serving daemon binds it again within 5 s).
+- **The window never kills a starting daemon** (`LocalServerStart`). An attempt that stops waiting leaves
+  it, and the next one waits for the same process. `LocalServerBar` shows how long it has been starting
+  and after a minute offers the user another.
+- **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
+  upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
+- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+  Their transcripts come back as before (§4), read-only, with Resume.
+- `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
 
 ## 11. PowerShell sessions: the runspace host
 

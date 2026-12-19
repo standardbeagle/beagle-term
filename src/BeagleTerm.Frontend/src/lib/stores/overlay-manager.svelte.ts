@@ -9,12 +9,15 @@ import { telemetryStore } from './telemetry.svelte';
 import { getContext, setContext, tick } from 'svelte';
 import {
   AGENT_CHAT_KINDS, agentChatLabel, createDesktopOverlayState,
-  type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState
+  type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState,
+  type ViewerHost
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
+import { viewerSourceOf } from './viewer-host-lookup';
 import { centerFocus } from './center-focus.svelte';
-import { send } from './messages';
+import { on, send } from './messages';
+import { hostKeyOfSessionManager } from './host-recovery.svelte';
 import { sendLayoutCommand } from './layout-commands';
 import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
@@ -49,12 +52,25 @@ export interface PtyRequestEvent {
   host?: string;
   psSessionId?: string;
   sessionManagerId?: string;
+  /** A directory on the session's host the agent starts in (`/acp --cwd`, `/claude --cwd`), resolved by that host. */
+  cwd?: string;
+  /**
+   * An `/acp` chat's requested permission level (`chat open --permission`), and whether `chat open` opened it
+   * with no Allow from the user (`openedByCaller`: never started at Allow all). The host decides.
+   */
+  permission?: string;
+  openedByCaller?: boolean;
   /**
    * The desktop process the new chat belongs to, when the caller knows it (a legacy Copilot chat's
    * "Start an ACP chat" opens beside itself, under its own owner). Otherwise it is resolved from
    * `sessionManagerId`, then the desktop's foreground process.
    */
   ownerProcessId?: string | null;
+  /**
+   * A `/claude` chat that resumes a conversation: the whole command line the daemon built for it (stream-json flags,
+   * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
+   */
+  resumeArgv?: string[];
 }
 
 /** Null session used when no desktop is active (brief initialization window). */
@@ -62,11 +78,13 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
+  recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
+  turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
   // the present would claim an agent had just produced something. Nothing reads it before a real
@@ -128,6 +146,12 @@ export interface OverlayManager {
     overlay: DesktopOverlayState, filePath: string,
     opts?: {
       ownerProcessId?: string | null; returnFocus?: Element | null;
+      /**
+       * The host the file is on, when the caller knows it (the viewer it was opened from, the host
+       * an agent's call came from). Absent: the owner's host. Null for a remote file is never "this
+       * machine" while either is known.
+       */
+      host?: ViewerHost | null;
       /** Opened from inside the viewer (its folder view, a document's link): closing goes back to what it showed. */
       fromViewer?: boolean;
       /** False when nobody at the keyboard asked (a restore, an agent): the viewer does not take focus. */
@@ -222,6 +246,18 @@ export function overlaysToRelease(
   return out;
 }
 
+/** The open chats on a host that show a live agent no other path re-verifies: ACP ones (see the caller). */
+export function chatsToRecheck(
+  open: readonly AgentChatSlot[], connectionKey: string, hostOf: (sessionManagerId: string | undefined) => string | undefined
+): AgentChatSlot[] {
+  return open.filter((slot) => {
+    if (slot.kind !== 'acp' || !slot.session.isConnected) return false;
+    const sm = slot.session.init?.sessionManagerId;
+    // A manager the page no longer knows was retired with the daemon that had it: this computer's unless named.
+    return (hostOf(typeof sm === 'string' ? sm : undefined) ?? 'local') === connectionKey;
+  });
+}
+
 /**
  * Reopen one surviving agent chat in its own slot. Returns the slot, or null when the restore
  * was not applied.
@@ -241,7 +277,16 @@ export function applyAgentRestore(
 ): AgentChatSlot | null {
   const kind = restore.kind as AgentChatKind;
   if (!AGENT_CHAT_KINDS.includes(kind)) return null;
-  if (overlay.findChat(kind, restore.sessionId)) return null;
+  const open = overlay.findChat(kind, restore.sessionId);
+  if (open) {
+    // Already open — but a reconnect's re-verify can find its agent only as a RECOVERED transcript: the daemon was
+    // replaced (a live upgrade hands over terminals, never an ACP agent) or restarted while this page held the chat.
+    // Nothing else tells the open chat, so it kept showing a live agent — with a permission prompt still up that every
+    // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
+    // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
+    if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    return null;
+  }
 
   const opts = { ownerProcessId: restore.ownerProcessId ?? null };
   if (kind === 'acp') {
@@ -381,6 +426,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? overlay.editorContent : undefined;
     recordOverlay(desktopId, 'editor', path, draft);
   }));
+
+  /**
+   * A host's daemon was replaced while this page stayed up (a crash, a restart, a live upgrade). Its agents went with it
+   * (an upgrade hands over terminals, never an ACP agent), and an open chat has no other way to hear of it: it kept
+   * showing "Ready" over nothing. Each chat on that host asks the new daemon; one whose agent is there after all only
+   * re-attaches. /claude chats are processes and get their verdict from the process store's reconcile.
+   */
+  $effect(() => {
+    const unsubs = ['connection:daemonRestarted', 'connection:daemonUpgraded'].map((event) =>
+      on<{ connectionKey?: string }>(event, (payload) => {
+        if (!payload?.connectionKey) return;
+        const open = [...overlayStates.values()].flatMap((o) => [...o.allChats()]);
+        for (const slot of chatsToRecheck(open, payload.connectionKey, hostKeyOfSessionManager)) slot.session.requestRecheck();
+      }));
+    return () => unsubs.forEach((u) => u());
+  });
 
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;
@@ -560,7 +621,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+            ...(event.cwd ? { cwd: event.cwd } : {}),
+            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -568,7 +631,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         slot = overlay.openChat('acp', {
           command: event.command,
           initialPrompt: event.initialPrompt,
-          sessionManagerId: event.sessionManagerId
+          sessionManagerId: event.sessionManagerId,
+          ...(event.cwd ? { cwd: event.cwd } : {}),
+          ...(event.permission ? { permission: event.permission } : {}),
+          ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
       linkNewChat(desktop?.id, overlay, slot);
@@ -647,7 +713,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         // showViewer, not openViewer: the viewer's own focus return (the row it was first opened
         // from) was kept while the editor was up, and must not be overwritten now
         overlay.viewerBack = returnsTo.slice(0, -1);
-        showViewer(overlay, back.path, back.ownerProcessId);
+        showViewer(overlay, back.path, back.ownerProcessId, back.host);
       }
       return;
     }
@@ -660,11 +726,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const back = overlay.viewerBack.at(-1);
     if (back) {
       overlay.viewerBack = overlay.viewerBack.slice(0, -1);
-      showViewer(overlay, back.path, back.ownerProcessId);
+      showViewer(overlay, back.path, back.ownerProcessId, back.host);
       return;
     }
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
+    overlay.viewerHost = null;
     overlay.viewerCache = null;
     overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
@@ -680,6 +747,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.viewerBack = [];
     overlay.viewerFilePath = null;
     overlay.viewerOwnerProcessId = null;
+    overlay.viewerHost = null;
     overlay.viewerCache = null;
     overlay.viewerBinding += 1;
     const desktopId = desktopIdFor(overlay);
@@ -714,10 +782,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // From a viewer's folder view: the viewer gives way to the editor and comes back when it closes.
     if (opts.fromViewer && overlay.viewerFilePath !== null) {
       // the viewer's focus return is KEPT: the viewer comes back when the editor closes
-      const back = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+      const back = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost }];
       overlay.viewerBack = [];
       overlay.viewerFilePath = null;
       overlay.viewerOwnerProcessId = null;
+      overlay.viewerHost = null;
       overlay.viewerCache = null;
       overlay.viewerBinding += 1;
       const vd = desktopIdFor(overlay);
@@ -784,7 +853,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    */
   function openViewer(
     overlay: DesktopOverlayState, filePath: string,
-    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; fromViewer?: boolean; focus?: boolean } = {}
+    opts: { ownerProcessId?: string | null; returnFocus?: Element | null; host?: ViewerHost | null; fromViewer?: boolean; focus?: boolean } = {}
   ): void {
     noteFocusReturn(overlay, 'viewer', overlay.viewerFilePath !== null, opts.returnFocus);
     centerFocus.noteOpen(desktopIdFor(overlay), 'viewer', opts.focus !== false);
@@ -795,19 +864,32 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
     if (overlay.viewerFilePath === null) overlay.viewerBack = [];
     else if (opts.fromViewer && (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId)) {
-      overlay.viewerBack = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId }];
+      overlay.viewerBack = [...overlay.viewerBack, { path: overlay.viewerFilePath, ownerProcessId: overlay.viewerOwnerProcessId, host: overlay.viewerHost }];
     } else if (!opts.fromViewer) overlay.viewerBack = [];
-    showViewer(overlay, filePath, ownerProcessId);
+    showViewer(overlay, filePath, ownerProcessId, opts.host);
   }
 
   /** Point the open viewer at a file, keeping its focus return and back stack as they are. */
-  function showViewer(overlay: DesktopOverlayState, filePath: string, ownerProcessId: string | null): void {
+  function showViewer(
+    overlay: DesktopOverlayState, filePath: string, ownerProcessId: string | null, host?: ViewerHost | null
+  ): void {
     const desktopId = desktopIdFor(overlay);
+    // The file's host: the one the caller named, else the owner's (on any desktop: a terminal moves),
+    // else — the same owner as now — the host already known. What the viewer reads through when its
+    // owner is gone or has not connected (viewer-owner.ts), never this machine for a remote file.
+    const owner = ownerProcessId
+      ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === ownerProcessId)
+      : undefined;
+    const named = host?.uri && host.kind !== 'local' ? { kind: host.kind, uri: host.uri } : undefined;
+    const fromOwner = viewerSourceOf(owner);
+    const nextHost = named ?? (fromOwner?.uri ? { kind: fromOwner.kind, uri: fromOwner.uri } : undefined)
+      ?? (ownerProcessId && ownerProcessId === overlay.viewerOwnerProcessId ? overlay.viewerHost : null);
     if (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId) {
       overlay.viewerCache = null;
       // A save from the viewer being torn down for this is about the previous file.
       overlay.viewerBinding += 1;
     }
+    overlay.viewerHost = nextHost ?? null;
     overlay.viewerOwnerProcessId = ownerProcessId;
     overlay.viewerFilePath = filePath;
     if (desktopId) recordOverlay(desktopId, 'viewer', filePath);

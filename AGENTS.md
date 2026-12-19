@@ -14,6 +14,7 @@ port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 ```bash
 tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
+tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
 tman ls                    # what is running       tman clean    # reap orphans
 
@@ -120,7 +121,18 @@ separates **stopped** from **failed**: exit 2 means the infrastructure ended the
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
 again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
-`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
+`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset; `BEAGLE_E2E_TIER=windows|linux` keeps only that tier of `tests/playwright/e2e-platforms.json`.
+
+**Every spec says where it runs: `tests/playwright/e2e-platforms.json`.** `linux` specs (platform-neutral UI
+and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the
+Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
+Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
+`scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
+per machine. Give a new spec an entry. One without an entry runs on Windows only, and Fast Checks
+(`node tests/playwright/scripts/check-e2e-platforms.mjs`) warns about it and about an entry whose spec is
+gone. It fails a malformed value or a `linux` spec that drives WSL. The first two used to fail, which turned
+main red after merges (#309, #320): a PR whose checks ran on an older base was green, then red beside the next.
+dev-setup's `bt-e2e --where auto` splits a run by this file.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
@@ -493,6 +505,25 @@ default never sees it; nothing suppresses it by variable (its count is `fullscre
 `~/.claude.json`, three launches or "Not now"), and we write no config, so `classic` may still see it. So a claude block has no xterm scrollbar by design: its
 history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes it to scrollback).
 
+## CI
+
+**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
+runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
+(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
+**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
+changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
+`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
+naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
+Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
+run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
+`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
+success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
+Adding any other label to a `merge-ready` PR re-runs them.
+
+**A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
+wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
+there, with no later step and no log, waited out its limit: no test hung. Bound the work with step limits.
+
 ## Architecture
 
 **Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,
@@ -565,6 +596,30 @@ whatever runs in the GUI dies with it. So `ConnectionKey != "local"` is not a st
 it is a lifetime switch — it is what made a local `/acp` die on reload while the identical WSL
 one lived. `AcpMessageHandler.ResolveChannel` takes the bridge whenever the session has a context;
 `LocalAcpChannel` in the GUI is the no-bridge fallback, not the local path.
+
+**An `/acp` chat's permission level is the daemon's, and Allow all is the user's.** Ask / Accept edits / Allow all
+(`AcpPermissionPolicy`, `AcpPermissionAuthority`) are applied by the daemon answering `session/request_permission`
+with the agent's allow-ONCE option, each journaled as `acp.permissionAutoApproved` — never by launching the agent with
+its own skip flag, which would send no requests and leave no record. A typed flag (`AcpAgentDefinition.AllowAllFlags`)
+is taken off the launch line and becomes the level. No level ever selects an agent's own
+bypass mode (it would stop asking), and only a window may put an agent in one (`acp.setConfigOption`). Only a window sets Allow all; a chat that `chat open` opened
+without the user's Allow says `openedByCaller` and never starts there, whether the level was asked for, typed in
+`agent`, remembered or the default. A resume continues at the conversation's own recorded level and never raises it.
+
+**"BeagleTerm reviews" is a filter on requests, never a sandbox, and it only ever says allow or ask.**
+`BeagleTerm.Core/Review/ActionReviewer` is free of ACP types (`AcpReviewAdapter` is the one place that knows them), so
+`/claude` and the phone can use it. Its rules, and the reasons they must hold: an allow list everywhere — a program,
+option, variable or request field it does not know is a question; the COMMAND is the only evidence — a title, a
+description or an agent's own review mark (agy's `autoReview`) is never read, so nothing an agent or a web page writes
+can move a verdict towards allow; a POSIX line is read by the bash parser AND a strict scanner, and a disagreement is a
+question; paths are walked through links the way the kernel does. A project command (`npm test`) is allowed only while
+the files that DEFINE what it runs match the last commit. `fs/*` calls BeagleTerm itself serves are reviewed too,
+because no request announces them. Accept edits uses the same paths: it answers only for ordinary files of the project,
+because an agent in its own accept-edits mode asks about exactly the others. agy does not (it changes CI files and creates a
+`.bashrc` unasked), so Accept edits keeps it in its Default mode, where it asks, and BeagleTerm's answer does the whole job
+(`AcpAgentDefinition.OwnAcceptEditsGoesTooFar`; a new agent like it sets that flag, never a second list of files). A standing answer is made from the request the daemon holds, covers exactly it, and
+only the desktop window may add or remove one. Every way round a rule gets a row in `ActionReviewerTests` and the list
+in `docs/features/acp-review.md` is checked against the code.
 
 **`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
 plain stdio pipes, and nothing in the app uses them: `/acp` goes through `AcpRpcHandler`, and
@@ -670,6 +725,39 @@ interface, and ask it there.
 `ServerDeployment.IsDotNetCompatible` is the **sole** judge — never re-decide it elsewhere.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
 points for directory selection and the local hash.
+
+**A host is deployed to as it comes.** .NET ends every process on a host without ICU, and a stock
+Ubuntu 26.04 has none, so the daemon start and the staged server's check ask for one in `sh`
+(`HostIcu`) and, without it, start the server in invariant-globalization mode
+(`GlobalizationFallback`). The daemon takes those variables out of its own environment before any
+child exists, and gives them back only to itself started again (a live upgrade's successor, a runspace
+host): a new place that starts the session server must call `GlobalizationFallback.ApplyTo`. The
+relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `beaglectl`'s) always run without cultures.
+
+`HostPreflight` is the one place that asks what a host has: one script and one judge for SSH and WSL,
+run under the deploy lock before anything is uploaded, after a start that failed, by the doctor, and
+(read-only) by an attach-only connect that found no server. Its remarks hold the inventory of every
+library and tool and what happens without each; a script that starts to use a new tool adds it there or
+has a path without it. A host that cannot run the server fails with `HostSetupNeeded`, carrying a typed
+`HostSetupProblem`: `HostSetup` composes the words and owns the command for each distribution, and the
+host's own output goes to the log whole (`HostSetup.Diagnose` reads a crash the preflight did not
+foresee). The window says "needs setup", never "unreachable"; "Install it for me" opens a visible
+terminal after showing the command, and nothing else ever runs `sudo`. `HostSetupWatch` then asks the
+host again with an attach-only connect, which uploads nothing, and the window reconnects once it can.
+A Windows computer is told apart by the FIRST command of a connection (`HostPreflight.WindowsQuestion`, one line
+cmd, PowerShell and `sh` all accept): cmd runs the pieces of a POSIX script sent to it, and a Windows sshd answers
+later commands of a connection with the first one's result. Never put an exec before it. It is never watched:
+the window offers `ssh` in a terminal of this computer and PowerShell remoting instead.
+What a host merely goes without (ICU, CA certificates, time zones) is a row in the doctor.
+
+PowerShell remoting answers in the same vocabulary. `PsRemoteConnector.ExplainAsync` asks after a
+failed open: over SSH an ordinary exec (`PsRemoteSshProbe`: is PowerShell installed, does it start,
+does sshd refuse the subsystem), over WinRM the error code and the port (`PsRemoteWinRm`). The SDK
+says only that its ssh process ended, so never classify an SSH failure from its text alone. The
+command that edits sshd_config copies it, checks it with `sshd -t` before the restart and puts the
+copy back when either fails; keep that order. A WinRM command is only ever shown, with the computer it
+runs on and what it opens. `scripts/test-installer-containers.sh` deploys the real payload to stock
+images.
 
 **Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
 `ManagedProcess` (`process.*`) — hold a `PtyScreen` fed from the same chunks as their output ring,
@@ -925,6 +1013,16 @@ stateless must return null so it is not queued behind an unrelated stream. Raisi
 deadline only moves the cliff either way. If you add a long-running RPC, the heartbeat already
 covers it; if you add a *new wire*, carry the heartbeat across it.
 
+**A Windows shell on a WSL host is a command name the daemon resolves** (`windows:pwsh`,
+`WindowsShellHost`; docs/features/windows-shells.md). The name is what a tile, an attachment and a restart
+keep, so every start finds the program, checks its rights and maps the folder again; never record the
+resolved path. Three rules, each measured: it starts through the distro init's `/run/WSL/1_interop`, never
+an inherited `WSL_INTEROP` (a program started through a `wsl.exe`'s own socket dies with that `wsl.exe`, so
+closing the window killed the shell); it is refused at High integrity (interop runs programs as whoever
+started the distro, and a distro started by a highest-privileges task makes every one an administrator's
+with no prompt); and `WSLENV` is cut to what the daemon itself was started with, because it is the only way
+a token or secret could cross.
+
 **The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
 (`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the
 majority of traffic, which is requests expecting exactly one answer. Every feature used to
@@ -1015,6 +1113,30 @@ never created through `sm.connect`, and a stopped manager remains indexed if tra
 rejected, so the caller can retry. Bridge acquisition can still start a missing daemon under the
 transport's existing bootstrap policy.
 
+**A shutdown's question is made of fresh facts, and forgetting names its records.** The window asks
+`desktop:shutdownPreview` first (`DesktopWorkFacts`, read from the desktop's owner), never its own
+listing, and sends back what it showed (`seen`), so a desktop that gained work is kept. A host that
+cannot be reached is named in the question that offers "Forget it anyway": at once when the connection
+state already says it is down, else after the connect failed. That answer is `forget: [recordId]` →
+`abandoned` on `desktop.shutdown`: only those records may be left, and everything else is still ended.
+`force` stops nothing, which is why the window no longer sends it: one dead host used to leave the
+desktop's reachable terminals running with nothing pointing at them. The words and the sequence are
+`utils/desktop-shutdown.ts` for every place that offers it; a group is cleared out with one question
+and never forgets anything.
+
+**A record is this host's only when `OwnHostProof` proves it**: an instance id of this data directory's
+daemons (`daemon-instances.json`), a transcript kept here under the record's key, or this host's own
+interface address with this user on ssh's port. A host NAME never proves it, and a wrong yes forgets
+another host's work. A desktop closed before a daemon replacement used to be refused forever. What is
+left unproven, or is on another host, the daemon hands to an open window when a CLI or agent asked
+(`ShutdownThroughWindowAsync`): the window stops it there and asks the daemon for the same shutdown. A
+window's own request is never handed back, and nothing is forgotten on a CLI's behalf.
+
+**A host's listing follows its daemon** (`hostDesktopsStore.applyChange`, from `desktop-sync`), and this
+window's own shutdown, close and rename apply to it at once (`stores/desktop-edits.ts`). A desktop that
+was shut down stays gone for the life of the page (`isGone`): a listing asked for before the shutdown can
+answer after it. A new copy of a host's desktops subscribes there.
+
 **A manager stop ends what its caller names, never what it does not** (`SessionManagerStopRule`, the
 one owner — `sm.stop` and `sm.disconnect` both ask it). One manager can hold terminals several
 desktops and windows show (a tmux pane runs in its leader's session, a docked or moved terminal in
@@ -1047,6 +1169,13 @@ restore asks for a tab (`GetLayoutAsync(null, makeATabIfNone: true)`) only after
 host has an attached desktop, and the frontend replaces its own last tab when it goes, by its own
 shutdown (`forgetDesktop`) or another client's (`remote.dropTab`).
 
+**A reload restores the tabs other hosts own, from the hosts the backend is connected to.** The page's
+boot sends `desktop:restore {}`: it cannot name the hosts that own its tabs before it has them. So the
+backend adds every host it holds a live, subscribed bridge to (`IDesktopBackend.ConnectedHosts`, the
+`_live` set in `DaemonDesktopBackend`, which drops a bridge on `Closed` or `Disconnected`). Before
+that, a reload dropped the tab of an SSH host's desktop whenever no restored tab connected to that host.
+Only live hosts are asked: listing a host that is down connects it, or waits out the list budget.
+
 **Every desktop write is announced, and a window applies only what others did.** The daemon publishes
 each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision minted inside the
 `desktop:layout` chain, the op, the origin, the full resulting rows) to clients that sent
@@ -1072,6 +1201,17 @@ was not subscribed stayed in its rows, and so in the directory it republished, f
 
 Dock placement is the daemon's too
 (`desktop.setPlacement`, `placement_json`); `dock.docked` is migrated once and kept.
+
+**What a dock draws is the window's, and never changes where a terminal is** (`DockView`, `drawnColumns` in
+`dock-columns.ts`). Columns and who sits in them are the desktop's, on its daemon. Over them a window has one view for
+every desktop — minis and icons, minis only, icons only; the last two draw every docked terminal in one column — and, per
+desktop, the columns closed with their ×. A closed column takes no room; the status bar counts what it holds, says when
+one needs the user, and shows it all again. Choosing a view shows everything too, so a view never leaves a terminal out.
+The bar over the columns is the dock's own (view, strip, hide); a column's head speaks only for that column, and with
+one column on screen the bar speaks for both. The Background column takes no room while it is empty. It appears and
+leaves only once its work has been there, or gone, for `BACKGROUND_SETTLE_MS`: a terminal between full screen and the
+CLI flow is background work for a moment, and a column that followed every such moment reflowed the desktop. Hidden, it
+is counted with the rest.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
 inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also
@@ -1120,6 +1260,16 @@ Priority within `resolveActivityState` is load-bearing: `disconnected` outranks 
 blocked-on-user outranks busy — a turn is still technically open while a permission prompt is up,
 and reporting that as "working" is what let prompts sit unanswered behind a spinner. `stalled` is
 measured from the last OUTPUT, never from when the request began (deadlines are on silence).
+
+**For a terminal, `stalled` is the daemon's word, never a window's timer** (`ActivityQuiet`,
+`process.activity {quiet: {since, why}}`). The window used to time `lastOutputAt`, but that value is as of
+the last frame, and frames are sent on change, so a Claude whose spinner never stopped read "no output for
+a while" 20 s after it said "working". Silence is the last thing asked. A working terminal is never quiet
+while its agent's hooks say a tool call or subagent runs (`AgentWork`: `PreToolUse` … `PostToolUse` /
+`PostToolUseFailure` by `tool_use_id`, `SubagentStart` … `SubagentStop`), a hook was heard recently, it
+is suspended, its turn rests on background work, or a process under it uses CPU (the shared `/proc`
+snapshot). Only then is it quiet, and it says what it checked. A command block's own silence is never a
+stall. Only an agent chat, whose session lives in the page, still times itself.
 `demandsAttention` takes `idleAwaitsUser` rather than assuming: an idle AGENT is waiting for your
 next prompt, an idle widget panel is just a panel.
 
@@ -1147,6 +1297,27 @@ needs-input, `working` to working, and `idle`/`done`/`error` to idle. `OSC 9;4` 
 `BeagleStatus=` are aliases that produce the same records. `ProgramStatusActivity` is the ONE place
 that ranks records, an RPC report and the screen classifier. Never add a second place to read a
 program's self-report; add an alias that maps onto the records instead.
+
+**A record must not outlive its work.** Programs do not always close what they open: Claude Code
+opens an OSC 7501 child record per background shell and subagent and never clears one, and a Claude
+terminal showed "working" for days on ten long-finished shells. The record set therefore has guards
+the spec does not require (docs/features/program-status.md, "Stale-state guards"): the agent under a
+shell quitting drops its transient records; the Stop hook's `background_tasks`, now relayed with
+ids, closes the agent's records of tasks that ended (`ProgramStatusSet.CloseEndedTasks`); and a
+`working` record nobody renewed for 12h expires (`ExpireStaleWorking`; `blocked` never does). And
+once the Stop hook has ended a turn with background work reported, the agent's own `working` is read
+as that background (`phase: background`), not as a busy turn: it was what let a reply sit unsent
+behind a spinner. A mailbox ping the agent titled itself from is never a terminal's name
+(`MailboxPing.IsPingTitle`, `TerminalNaming.CleanTitle`); the name keeps the title from before it.
+
+**A model may guess a terminal's state, but never decides it.** The optional state summarizer
+(`StateSummary/`, docs/features/state-summarizer.md) asks a cheap model (`claude -p --model
+claude-haiku-5-5`, the user's own CLI; a held `ANTHROPIC_API_KEY` is its credential, `--bare`) to read a
+redacted screen when a terminal's own word is missing or stale, after the screen changed and went quiet,
+rate-limited per terminal and per hour. The guess rides beside the verdict as `inferred` and is never
+the verdict: it is sent only while nothing the program said is newer, and attention, the Inbox and
+auto-continue never read it. No CLI on the host, or `BEAGLE_STATE_SUMMARIZER=off`, and it is off. Test
+servers never enable it (`EnableStateSummarizer` is production-only, like the spare host).
 
 **The agent chats are one shell, so the state lives in the shell.** `/acp` and `/claude` are two
 protocols behind `AiChat.svelte` (as is the read-only legacy Copilot transcript), which owns the ring
@@ -1462,6 +1633,12 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    process environment, so a same-uid reader of `/proc/<pid>/environ` can take it, and the window
    claim itself is unverified — the threat this closes is one terminal's agent naming another, not
    a hostile process of the same user.
+   **An `/acp` chat is a caller too.** It has no terminal, but BeagleTerm's MCP server acts for it
+   (docs/features/acp-mcp-servers.md), so `AgentChatCallers` mints a token for `acp-<sessionId>`. The
+   prefix is load-bearing: `ProcessTokens.Issue` is idempotent per id, so a client-chosen session id
+   equal to a terminal's would otherwise be handed that terminal's token. The token goes only into the
+   `beagleterm` server's entry in `session/new` and is revoked when the chat ends. Never log
+   `mcpServers` values; `AcpMcpServers.Describe` names servers only.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).
@@ -1518,6 +1695,16 @@ needs a fleet hook, build the generic extension point instead.
   chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
   `import()` only (`lazy-components.ts`, `markdown-renderer.svelte.ts`); main was 2.3 MB when
   they were static. `startup-bundle.test.ts` fails on a static import that would pull one back.
+- **No disk I/O on a hot path or under a lock other work needs.** When another process saturated the
+  disk the window froze: the daemon's `ServerLog` flushed every line on the caller's thread inside one
+  process-wide lock, so one slow flush held every request that logged. Both logs are now a bounded
+  queue drained by one writer (drops counted in a `[LogQueue] N line(s) dropped` line; `ServerLog.Flush`
+  is bounded at exit and on a crash), `TerminalNameMemory` saves behind the activity tick, and the GUI's
+  `ui:pref:*` / `profile:*` / `history:*` run on a `SerialChain` off the transport read thread.
+  `SlowDiskTests` pins it with a stream that blocks until released — a reply must arrive while the
+  write is still stuck. New store writes follow the same shape: update memory, persist from a writer.
+  Debug logs keep the newest 10 runs plus a week (64 MB ceiling), so `[UiProbe]` stalls from a few
+  days ago survive a day of restarts; `server.log` rotates at 5 MB with one `.1` backup.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).

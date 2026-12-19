@@ -63,6 +63,7 @@ import {
   type TurnFacts
 } from '$lib/utils/rail-nodes';
 import type { DaemonActivity } from './process-activity.svelte';
+import type { Quiet } from '$lib/utils/activity-state';
 import { railSources } from './rail-sources';
 
 /** A chat slot as the graph reads it; `AgentChatSlot` satisfies it. */
@@ -84,6 +85,8 @@ export interface ChatSlotLike {
 export interface ActivityLike {
   state: DaemonActivity;
   since: number;
+  /** Working but gone quiet, as the daemon decided it; absent otherwise. */
+  quiet?: Quiet | null;
 }
 
 export interface FailureLike {

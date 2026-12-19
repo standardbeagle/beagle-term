@@ -36,7 +36,13 @@ internal static class ProfileWire
     public static JsonObject Of(ConnectionProfile profile)
     {
         var node = JsonSerializer.SerializeToNode(profile, Json)!.AsObject();
-        if (ConnectionKeyOf(profile) is { } key) node["connectionKey"] = key;
+        TransportConfig? config;
+        try { config = TransportConfigProfileFactory.FromProfile(profile); }
+        catch (ArgumentException) { config = null; }
+        if (config?.ConnectionKey is { } key) node["connectionKey"] = key;
+        // What a desktop on the profile's host is opened by (a pinned profile's "New desktop"): the
+        // connect's own URI, never one the page spells.
+        if (config?.ConnectionKey is not null && config.Uri is { } uri) node["uri"] = uri;
         return node;
     }
 

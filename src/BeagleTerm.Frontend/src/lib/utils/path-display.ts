@@ -71,3 +71,58 @@ export function collapseHome(
 export function isCaseInsensitivePlatform(platform: string | undefined | null): boolean {
   return !!platform && platform.toLowerCase().startsWith('win');
 }
+
+/**
+ * A place's directory as every surface shows it (header, rail, place card, prompt): the host's home as `~`, and when
+ * it does not fit in `maxCh` characters, the middle elided — never the end, which is the most specific part.
+ *
+ *  1. Collapse the home (`collapseHome`, by the host's case rules).
+ *  2. The whole path, when it fits.
+ *  3. The head (`~`, `/`, a drive) and the longest run of whole trailing segments that fits: `~/…/beagleterm/skills`.
+ *  4. Down to the last segment alone: `C:\…\client-site`.
+ *  5. The last segment elided inside, keeping its first 6 and last 8 characters: `~/…/a-very…ent-name`.
+ *  6. Below that, the last segment's last 8 characters: `…ent-name`.
+ *
+ * `maxCh` undefined: nothing is elided. Display only — never compare or store the result.
+ */
+export function formatPlacePath(
+  path: string | undefined | null,
+  home: string | undefined | null,
+  platform: string | undefined | null,
+  maxCh?: number,
+): string {
+  if (!path) return '';
+  const full = collapseHome(path, home, isCaseInsensitivePlatform(platform)) || path;
+  if (maxCh === undefined || full.length <= maxCh) return full;
+  const sep = full.includes('\\') && !full.includes('/') ? '\\' : '/';
+  let head = '';
+  let rest = full;
+  const drive = /^[A-Za-z]:[\\/]/.exec(full);
+  if (full === '~' || full.startsWith('~/') || full.startsWith('~\\')) { head = '~' + sep; rest = full.slice(2); }
+  else if (drive) { head = drive[0]; rest = full.slice(drive[0].length); }
+  else if (full.startsWith('/') || full.startsWith('\\')) { head = sep; rest = full.slice(1); }
+  const segments = rest.split(/[\\/]/).filter(Boolean);
+  if (segments.length === 0) return full;
+  const lead = head + '…' + sep;
+  for (let k = segments.length - 1; k >= 1; k--) {
+    const candidate = lead + segments.slice(-k).join(sep);
+    if (candidate.length <= maxCh) return candidate;
+  }
+  const last = segments[segments.length - 1];
+  if (last.length > 15) {
+    const inside = lead + last.slice(0, 6) + '…' + last.slice(-8);
+    if (inside.length <= maxCh) return inside;
+  }
+  return '…' + last.slice(-8);
+}
+
+/**
+ * Text elided in its middle to at most `maxCh` characters, keeping its distinguishing end: a branch
+ * (`fix/in…onnect`), a name. The whole text when it fits.
+ */
+export function middleElide(text: string, maxCh: number): string {
+  if (text.length <= maxCh || maxCh < 3) return text;
+  const tail = Math.ceil((maxCh - 1) / 2);
+  const head = maxCh - 1 - tail;
+  return text.slice(0, head) + '…' + text.slice(text.length - tail);
+}

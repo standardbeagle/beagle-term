@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer.Checks;
 
 /// <summary>What a check is: one build, test or lint invocation.</summary>
@@ -20,6 +22,38 @@ internal static class CheckStates
 
     public static bool IsValid(string? state) => state is Running or Passed or Failed or Cancelled;
     public static bool IsTerminal(string? state) => state is Passed or Failed or Cancelled;
+}
+
+/// <summary>A check run's outcome in the shared vocabulary (<see cref="RunOutcome"/>).</summary>
+internal static class CheckOutcomes
+{
+    /// <summary>
+    /// The outcome of a check run (build, test or lint) the daemon recognised or was told about. A run whose state is
+    /// <c>failed</c> delivered a verdict unless its exit says the machinery failed; a run with failed tests or error
+    /// diagnostics is a verdict whatever odd exit it had. Null while it runs.
+    /// </summary>
+    public static RunOutcome? For(string state, int? exitCode, string? tool, int failedTests = 0, int errors = 0)
+    {
+        switch (state)
+        {
+            case CheckStates.Running: return null;
+            case CheckStates.Passed: return RunOutcome.Ok;
+            case CheckStates.Cancelled:
+                return exitCode is { } x && RunOutcome.FromExit(x, tool) is { Outcome: RunOutcome.Cancelled or RunOutcome.InfraFailed } byExit
+                    ? byExit
+                    : new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner);
+        }
+        // failed
+        if (exitCode is null) return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : errors > 0 ? "errors" : "failed");
+        var o = RunOutcome.FromExit(exitCode, tool);
+        if (o.Outcome == RunOutcome.Passed) return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : errors > 0 ? "errors" : "failed");
+        // A verdict whose findings are known says what they were rather than the bare exit; an odd exit beside
+        // failed tests or errors is still the code's verdict.
+        if (o.Outcome is RunOutcome.FailedVerdict or RunOutcome.Unknown && (failedTests > 0 || errors > 0))
+            return new(RunOutcome.FailedVerdict, failedTests > 0 ? "tests-failed" : "errors");
+        return o;
+    }
+
 }
 
 /// <summary>How a run's facts were learned, strongest last.</summary>
@@ -149,6 +183,12 @@ internal sealed class CheckRun
 
     public long? DurationMs => EndedAt is { } end ? (long)Math.Max(0, (end - StartedAt).TotalMilliseconds) : null;
 
+    /// <summary>
+    /// How it ended in the shared vocabulary (<see cref="CheckOutcomes.For"/>), null while it runs. A <c>failed</c>
+    /// run is a verdict — a finding about the code, not a failure of the terminal — unless the machinery failed.
+    /// </summary>
+    public RunOutcome? Outcome => CheckOutcomes.For(State, ExitCode, Tool, Counts.Failed, Counts.Errors);
+
     public CheckRun Copy() => new()
     {
         Id = Id, Kind = Kind, Tool = Tool, Command = Command, Argv = Argv, Cwd = Cwd, RepoRoot = RepoRoot,
@@ -174,6 +214,8 @@ internal sealed class CheckRun
         endedAt = EndedAt,
         state = State,
         exitCode = ExitCode,
+        // { outcome, cause, cancelledBy, alerts }: what the panel and the chip render, never re-decided from state.
+        outcome = Outcome?.Wire(),
         counts = new { errors = Counts.Errors, warnings = Counts.Warnings, passed = Counts.Passed, failed = Counts.Failed, skipped = Counts.Skipped },
         diagnostics = Diagnostics.Select(d => new { file = d.File, line = d.Line, col = d.Col, severity = d.Severity, code = d.Code, message = d.Message }).ToArray(),
         failedTests = FailedTests.Select(t => new { name = t.Name, message = t.Message, file = t.File, line = t.Line }).ToArray(),

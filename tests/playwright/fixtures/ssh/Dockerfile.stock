@@ -1,0 +1,19 @@
+# A host exactly as its distribution ships it, plus sshd: no .NET, no ICU, no PowerShell, and no
+# session server. What a user's new server looks like the first time BeagleTerm connects to it
+# (a stock Ubuntu 26.04 has every library the server needs but ICU). Install nothing else here.
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && rm -rf /var/lib/apt/lists/* \
+    && ! ls /usr/lib/*/libicuuc.so* 2>/dev/null
+
+RUN useradd -m -s /bin/bash testuser && mkdir -p /run/sshd /home/testuser/.ssh
+COPY test_key.pub /home/testuser/.ssh/authorized_keys
+COPY ssh_host_ed25519_key ssh_host_ed25519_key.pub /etc/ssh/
+RUN chown -R testuser:testuser /home/testuser/.ssh && chmod 700 /home/testuser/.ssh \
+    && chmod 600 /home/testuser/.ssh/authorized_keys /etc/ssh/ssh_host_ed25519_key \
+    && rm -f /etc/ssh/ssh_host_rsa_key* /etc/ssh/ssh_host_ecdsa_key* \
+    && printf 'HostKey /etc/ssh/ssh_host_ed25519_key\nPasswordAuthentication no\n' > /etc/ssh/sshd_config.d/fixture.conf
+
+EXPOSE 22
+ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e"]

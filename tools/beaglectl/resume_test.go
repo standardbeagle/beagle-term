@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -288,5 +289,52 @@ func TestClaudeHookNeverWritesToStdout(t *testing.T) {
 	}
 	if len(tty) != 1 || !strings.HasPrefix(tty[0], "\x1b]7577;") {
 		t.Fatalf("terminal got %q", tty)
+	}
+}
+
+func TestOwnerTerminalIsClaudesOwnPtyNeverDevTty(t *testing.T) {
+	links := map[string]string{
+		"/proc/20/fd/0": "socket:[123]",
+		"/proc/20/fd/1": "/dev/pts/7",
+		"/proc/20/fd/2": "/dev/pts/7",
+		"/proc/30/fd/0": "/dev/tty",
+		"/proc/30/fd/1": "pipe:[9]",
+		"/proc/40/fd/2": "/dev/tty3",
+	}
+	readlink := func(p string) (string, error) {
+		if v, ok := links[p]; ok {
+			return v, nil
+		}
+		return "", os.ErrNotExist
+	}
+	for pid, want := range map[int]string{20: "/dev/pts/7", 30: "", 40: "/dev/tty3", 50: "", 1: "", 0: ""} {
+		if got := ownerTerminal(pid, readlink); got != want {
+			t.Errorf("ownerTerminal(%d) = %q, want %q", pid, got, want)
+		}
+	}
+}
+
+// Claude Code 2.1.3xx starts hooks with no controlling terminal: /dev/tty fails, and the report must still reach
+// the terminal claude runs on, or no PTY claude is ever resumable.
+func TestClaudeHookFallsBackToClaudesTerminalWithoutAControllingTerminal(t *testing.T) {
+	inR, inW, _ := os.Pipe()
+	inW.WriteString(`{"session_id":"` + hookSession + `","cwd":"/tmp"}`)
+	inW.Close()
+	oldIn := os.Stdin
+	os.Stdin = inR
+	defer func() { os.Stdin = oldIn }()
+	t.Setenv(osc7577TokenEnv, "tok-0123456789abcdefghij")
+	oldTTY, oldOwner := writeTTY, writeOwnerTTY
+	defer func() { writeTTY, writeOwnerTTY = oldTTY, oldOwner }()
+	writeTTY = func(string) error { return errors.New("open /dev/tty: no such device or address") }
+	var owner []string
+	var startedFrom int
+	writeOwnerTTY = func(s string, start int) error { owner = append(owner, s); startedFrom = start; return nil }
+	cmdResume([]string{"claude-hook"})
+	if len(owner) != 1 || !strings.HasPrefix(owner[0], "\x1b]7577;") {
+		t.Fatalf("claude's terminal got %q", owner)
+	}
+	if startedFrom != os.Getppid() {
+		t.Fatalf("looked for claude from %d, want the hook's parent %d", startedFrom, os.Getppid())
 	}
 }

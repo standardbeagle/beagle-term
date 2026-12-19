@@ -62,7 +62,7 @@ describe('what a card shows of the records', () => {
 
   it('a state label for each state, naming a blocked kind and a percentage', () => {
     expect(stateLabel(rec({ state: 'blocked', kind: 'auth' }))).toBe('needs sign-in');
-    expect(stateLabel(rec({ state: 'blocked' }))).toBe('needs input');
+    expect(stateLabel(rec({ state: 'blocked' }))).toBe('needs you');
     expect(stateLabel(rec({ state: 'working', progress: 30 }))).toBe('30%');
     expect(stateLabel(rec({ state: 'working' }))).toBe('working');
     expect(stateLabel(rec({ state: 'error' }))).toBe('failed');

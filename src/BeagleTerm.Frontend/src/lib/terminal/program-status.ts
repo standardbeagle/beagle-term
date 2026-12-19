@@ -114,7 +114,7 @@ const KIND_LABEL: Record<ProgramStatusKind, string> = { permission: 'permission'
 /** A short word for the state, as a task line's mark reads it out. */
 export function stateLabel(r: ProgramStatusRecord): string {
   switch (r.state) {
-    case 'blocked': return r.kind ? `needs ${KIND_LABEL[r.kind]}` : 'needs input';
+    case 'blocked': return r.kind ? `needs ${KIND_LABEL[r.kind]}` : 'needs you';
     case 'working': return r.progress !== undefined ? `${r.progress}%` : 'working';
     case 'done': return 'done';
     case 'error': return 'failed';

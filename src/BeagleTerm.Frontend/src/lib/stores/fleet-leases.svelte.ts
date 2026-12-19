@@ -8,6 +8,7 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
+import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 
 export interface FleetLease {
@@ -57,7 +58,7 @@ export function leaseReleaseQuestion(l: FleetLease): string {
 function createFleetLeaseStore() {
   let leases = $state<FleetLease[]>([]);
   let polling = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopPoll: (() => void) | undefined;
   let stopEvents: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
 
@@ -74,7 +75,7 @@ function createFleetLeaseStore() {
   }
 
   function onVisible() {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    if (pageVisibility.isVisible()) void refresh();
   }
 
   /**
@@ -93,20 +94,18 @@ function createFleetLeaseStore() {
   function start(): () => void {
     if (polling++ === 0) {
       void refresh();
-      timer = setInterval(onVisible, FLEET_POLL_MS);
+      stopPoll = whileVisible(onVisible, FLEET_POLL_MS);
       stopEvents = on('fleet:changed', () => void refresh());
-      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
     }
     let stopped = false;
     return () => {
       if (stopped) return;
       stopped = true;
       if (--polling === 0) {
-        clearInterval(timer);
-        timer = undefined;
+        stopPoll?.();
+        stopPoll = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       }
     };
   }

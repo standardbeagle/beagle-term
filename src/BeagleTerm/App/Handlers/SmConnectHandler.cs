@@ -145,9 +145,15 @@ internal sealed class SmConnectHandler : IMessageHandler
         // is `u@h:22` here. Re-deriving it from the URI meant a tile's connecting and failed
         // states were reported under a key nothing on the page matched, so the tile said nothing.
         var connectingKey = transportConfig?.ConnectionKey;
+        // And the host's label (an SSH-config alias for an address typed by hand): a host whose
+        // connect fails has never answered sm:connected, so this is the only time the page hears
+        // the name the user knows it by — without it the host reads as its address or its system
+        // name for as long as it is down.
+        var connectingLabel = transportConfig?.HostLabel;
         if (connectingKey is not null)
             scope = scope.WithErrorContext("connectionKey", connectingKey)
-                .WithErrorContext("connectionUri", connectionUri);
+                .WithErrorContext("connectionUri", connectionUri)
+                .WithErrorContext("hostLabel", connectingLabel);
         void SendConnecting(string stage, string? message) => _sender.Send("sm:connecting",
             new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -156,6 +162,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 ["message"] = message,
                 ["connectionKey"] = connectingKey,
                 ["connectionUri"] = connectionUri,
+                ["hostLabel"] = connectingLabel,
             });
 
         // Get the appropriate bridge for the connection.
@@ -201,7 +208,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // the host: the generic text read "Session bridge not available: The request was
                 // cancelled or timed out", which named neither the host nor what was being done,
                 // while connection:stateChanged carried the precise cause for the same failure.
-                scope.Error(ex is OperationCanceledException
+                scope.WithErrorContext("setup", (ex as ConnectionFailedException)?.Setup?.ForClient()).Error(ex is OperationCanceledException
                     ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
                     // A composed sentence (a classified connection failure, the local server's start failure)
                     // already says which component failed and what to do; a prefix only buries it.
@@ -338,7 +345,10 @@ internal sealed class SmConnectHandler : IMessageHandler
                     .Error(response.Error?.Message ?? "sm.connect refused");
                 return;
             }
-            scope.Error(response.Error?.Message ?? "sm.connect failed");
+            // What the host needs (psremote): the daemon composed it, the window shows the command and Try again.
+            var setup = response.Error?.Data is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty("setup", out var s)
+                && s.ValueKind == JsonValueKind.Object ? s.Clone() : (JsonElement?)null;
+            scope.WithErrorContext("setup", setup).Error(response.Error?.Message ?? "sm.connect failed");
             return;
         }
 

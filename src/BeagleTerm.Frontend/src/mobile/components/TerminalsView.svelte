@@ -120,7 +120,7 @@
           {#if !collapsed[section.id]}
             {#each section.cards as card (card.processId)}
               <div class="slot" animate:flip={{ duration: moveMs }}>
-                <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
+                <TerminalCard {card} now={store.now} look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} onmessages={(id) => store.showMessages(id)} />
               </div>
             {/each}
           {/if}
@@ -154,7 +154,7 @@
             {/if}
           </h3>
           {#each g.cards as card (card.processId)}
-            <TerminalCard {card} now={store.now} hideHost look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} />
+            <TerminalCard {card} now={store.now} hideHost look={store.look(card.processId)} preview={store.preview(card.processId)} onopen={(id) => store.open(id)} onmessages={(id) => store.showMessages(id)} />
           {/each}
           {#if !g.cards.length}
             <button type="button" class="new" disabled={starting !== null || !host.reachable} onclick={() => void start(g)}

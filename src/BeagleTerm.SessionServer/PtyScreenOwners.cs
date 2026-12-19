@@ -45,6 +45,19 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
         if (!OperatingSystem.IsLinux()) return null;
         if (connection is CommandTerminal terminal)
             return new PtyScreenOwners(terminal.ForegroundGroup, terminal.Pid);
+        // A terminal a live upgrade handed over holds the same master: its foreground is asked exactly as before the
+        // upgrade. Without this an adopted terminal had none, and its directory fell back to its shell's own — the
+        // Claude a shell started in another directory was placed (and restarted) where the shell was.
+        if (connection is LiveUpgrade.AdoptedPtyConnection adopted)
+        {
+            return new PtyScreenOwners(() =>
+            {
+                var group = -1;
+                try { adopted.WithMaster(fd => (group = tcgetpgrp(fd)) > 0); }
+                catch (ObjectDisposedException) { }
+                return group;
+            }, adopted.Pid);
+        }
         if (PortaDescriptor.Of(connection) is { } descriptor)
         {
             return new PtyScreenOwners(() =>
@@ -56,6 +69,13 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
             }, connection.Pid);
         }
         return null;
+    }
+
+    /// <summary>The foreground process group's id, which is its leader's pid (<c>tcgetpgrp</c>), or null.</summary>
+    internal int? Leader()
+    {
+        var group = _foregroundGroup();
+        return group > 0 ? group : null;
     }
 
     public ScreenOwner? Current()

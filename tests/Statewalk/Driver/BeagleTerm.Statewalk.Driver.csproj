@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The statewalk driver for the daemon's lifecycle models (tests/Statewalk/models): the fleet manager's leases
+    and over-use incidents, the mailbox, and program status records. It hosts the daemon's own handlers
+    in-process, each scenario on a fresh test clock and a temp directory, and speaks statewalk's driver protocol
+    v1 (JSON lines on stdin/stdout) itself, so the repository needs no package from outside nuget.org. It never
+    opens a socket and never reaches a running daemon. See tests/Statewalk/README.md; testwalk.kdl's `models`
+    tier builds and runs it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- A test tool outside the solution: it pins its one package instead of keeping a lock file. -->
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <!--
+    Built only as -c Statewalk (testwalk.kdl's models tier): that configuration is the one in which the daemon compiles
+    its pause points (StatewalkSeams), which the concurrency models' drivers park its threads at. The configuration
+    flows to every project this one references, so the seamed daemon builds into its own bin/Statewalk and
+    obj/Statewalk, never where a Release build or a package is made.
+  -->
+  <Target Name="StatewalkConfigurationOnly" BeforeTargets="PrepareForBuild" Condition="'$(Configuration)' != 'Statewalk'">
+    <Error Text="Build the statewalk driver with -c Statewalk: its concurrency drivers use the daemon's pause points, which only that configuration compiles." />
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj" />
+  </ItemGroup>
+
+</Project>

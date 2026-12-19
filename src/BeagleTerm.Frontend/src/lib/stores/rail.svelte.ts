@@ -12,6 +12,7 @@ import { flushSync } from 'svelte';
 import { connectRailGraph, createRailGraph, type RailGraph, type RailGraphSources } from './rail-graph.svelte';
 import { railSources } from './rail-sources';
 import { desktopStore } from './desktop.svelte';
+import { onDesktopEdit } from './desktop-edits';
 import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore, processConnectionKey } from './connection.svelte';
 import { taskStore } from './tasks.svelte';
@@ -22,7 +23,8 @@ import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { ChatSlotLike } from './rail-graph.svelte';
-import { closeToastText } from '$lib/utils/rail-nodes';
+import { closeToastText, type Quiet } from '$lib/utils/rail-nodes';
+import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { createActivityClock } from './activity-clock.svelte';
 import { createAnnouncer } from '$lib/utils/rail-announcer';
 
@@ -33,24 +35,22 @@ import { createAnnouncer } from '$lib/utils/rail-announcer';
 export const railClock = createActivityClock(30_000);
 
 /**
- * When a leaf last produced output, read by the leaf itself (§2.4: "the leaf row computes stalled
- * from its last output time and the shared clock"). It is deliberately not a node field: output
- * time changes on every chunk, and a graph that carried it would rebuild for each one. A terminal
- * or process reads its telemetry cell; an agent reads its chat session's `lastActivityAt`, the
- * same value its tab ring uses. Null when nothing says.
+ * Whether a leaf has gone quiet (§2.4: stalled is drawn, not stored). A terminal or process says what its daemon decided
+ * (`process:activity {quiet}`, ActivityQuiet.cs) — the daemon reads the agent's hooks, its background work and the
+ * process tree before it calls silence a stall, and a window cannot: the output time it holds is as of the last frame.
+ * An agent chat is the one thing whose session lives in this page, so it is judged here from its own `lastActivityAt`,
+ * the same value its tab ring uses. Null when it is not quiet.
  */
-export function lastOutputOf(node: RailNode): number | null {
+export function quietOf(node: RailNode, now: number): Quiet | null {
   if (node.kind === 'agent') {
     const slot = railSources.slotsOf(node.desktopId).find((s) => s.id === node.slotId);
-    return slot ? slot.session.lastActivityAt : null;
+    if (!slot) return null;
+    const at = slot.session.lastActivityAt;
+    return now - at > STALL_AFTER_MS ? { since: at } : null;
   }
   if (node.kind === 'process' || node.kind === 'terminal') {
     const cell = node.activityId ? processActivity.telemetryCell(node.activityId) : undefined;
-    // An agent waiting on its own background work is silent by design: silence is not a stall there.
-    if (cell?.phase === 'background') return null;
-    const at = cell?.lastOutputAt;
-    const ms = at ? Date.parse(at) : NaN;
-    return Number.isFinite(ms) ? ms : null;
+    return cell?.quiet ?? null;
   }
   return null;
 }
@@ -134,6 +134,8 @@ function createRailStore() {
   let toastSeq = 0;
   /** The last rail act that Ctrl+Z can take back. */
   let lastUndo: (() => void) | null = null;
+  /** The desktop the last close named, while Undo can still reopen it. */
+  let lastClosed: { id: string; undo: () => void } | null = null;
   /** Keys whose "does nothing here" notice was already given this session (§5.1). */
   const announcedKeys = new Set<string>();
   /** Where Ctrl+Shift+B returns to when it leaves the rail. Not state: nothing renders it. */
@@ -189,7 +191,16 @@ function createRailStore() {
       void desktopStore.reattachDesktop(note.id);
     };
     lastUndo = undo;
+    lastClosed = { id: note.id, undo };
     showToast({ kind: 'close', text: closeToastText(note.name, note.summary), undo });
+    flushSync();
+  });
+  // Shut down since: there is nothing left to bring back.
+  onDesktopEdit((edit) => {
+    if (edit.kind !== 'gone' || edit.id !== lastClosed?.id) return;
+    if (toast?.undo === lastClosed.undo) dismissToast();
+    if (lastUndo === lastClosed.undo) lastUndo = null;
+    lastClosed = null;
     flushSync();
   });
 

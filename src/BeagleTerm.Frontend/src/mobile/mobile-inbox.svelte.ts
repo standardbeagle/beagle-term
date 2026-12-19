@@ -26,8 +26,10 @@ import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
+import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { keysToBase64, refusalText } from './screen-model';
+import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
@@ -90,6 +92,8 @@ export interface RemoteHost {
   computerName: string | null;
   state: 'connecting' | 'online' | 'offline';
   why: string | null;
+  /** With `needs-setup`: what the host lacks and the command that fixes it, composed by the web host. */
+  setup?: string | null;
 }
 
 /** What the phone says about a host it cannot show, by the web host's word for why. */
@@ -97,6 +101,7 @@ export const OFFLINE_WORDS: Record<string, string> = {
   'not-running': 'is not running BeagleTerm right now. Open BeagleTerm on your computer to connect.',
   'sign-in': 'needs you to sign in. Open BeagleTerm on your computer to connect.',
   'too-old': 'runs an older BeagleTerm. Open BeagleTerm on your computer to update it.',
+  'needs-setup': 'needs setup before BeagleTerm can run there.',
   unreachable: 'cannot be reached right now. Open BeagleTerm on your computer to connect.'
 };
 
@@ -112,7 +117,7 @@ function parseRemoteHosts(raw: unknown): RemoteHost[] {
     const key = str(r.connectionKey);
     if (!id || !key || key === LOCAL_HOST) continue;
     const state = r.state === 'online' || r.state === 'offline' ? r.state : 'connecting';
-    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why) });
+    out.push({ sessionManagerId: id, connectionKey: key, hostLabel: str(r.hostLabel), computerName: str(r.computerName), state, why: str(r.why), ...(str(r.setup) ? { setup: str(r.setup) } : {}) });
   }
   return out;
 }
@@ -201,6 +206,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let places = $state<Record<string, TerminalPlace>>({});
   /** The terminal open in the terminal view (W5), by process id; null = the inbox. */
   let opened = $state<string | null>(null);
+  /** The terminal whose unread messages are on screen. */
+  let messagesFor = $state<string | null>(null);
   /** The opened terminal as it was when opened: a terminal that leaves the listing (it ended) keeps its view. */
   let openedAs: TerminalActivity | null = null;
   let placesTimer: ReturnType<typeof setTimeout> | null = null;
@@ -736,6 +743,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const route = terminalRoute(r.activity);
         const outcome = await transport.request('process:settle-outcome', {
           processId: r.activity.processId,
+          // The outcome this phone showed: a turn that ended since is news, and is not settled with it.
+          ...(r.activity.outcome ? { at: r.activity.outcome.at } : {}),
           ...(route ? { sessionManagerId: route } : {})
         });
         if (stoppedStore) return;
@@ -758,7 +767,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         hostKey: h.connectionKey,
         label: h.hostLabel,
         reachable: false,
-        reason: OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
+        reason: h.why === 'needs-setup' && h.setup ? `needs setup: ${h.setup}` : OFFLINE_WORDS[h.why ?? 'unreachable'] ?? OFFLINE_WORDS.unreachable
       });
     }
     for (const [routing, reason] of Object.entries(stopped)) {
@@ -1054,13 +1063,32 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (!outcome.ok) return { view: null, error: outcome.error.message };
       return summaryOf(outcome.value, project.hostKey, project.key);
     },
+    /** What waits unread for one terminal's agent, to show (`process:messages`, the observe scope). Takes nothing. */
+    async loadMessages(a: Pick<TerminalActivity, 'processId' | 'via'>): Promise<{ ok: true; messages: WaitingMessage[] } | { ok: false; error: string }> {
+      const outcome = await transport.request<{ messages?: unknown }>('process:messages', { processId: a.processId, ...(a.via ? { sessionManagerId: a.via } : {}) });
+      return outcome.ok ? { ok: true, messages: readMessages(outcome.value.messages) } : { ok: false, error: outcome.error.message };
+    },
+    /** The terminal whose unread messages the sheet shows, as it is now; null when it is closed (or the terminal ended). */
+    get messagesFor(): TerminalActivity | null {
+      return messagesFor ? activity[messagesFor] ?? null : null;
+    },
+    showMessages(processId: string | null): void {
+      messagesFor = processId;
+    },
+    /** The Windows shells a project's host can open now (`shell:list`); none on a host that is not WSL, or that cannot say. */
+    async windowsShells(project: Pick<HostProject, 'via'>): Promise<WindowsShell[]> {
+      const outcome = await transport.request<ShellListing>('shell:list', project.via ? { sessionManagerId: project.via } : {});
+      return outcome.ok ? (outcome.value.windows?.shells ?? []).filter((s) => s.available) : [];
+    },
     /**
      * "New terminal here": the user's shell in the project's folder on its host, started by that host's daemon
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
+     * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>): Promise<string | null> {
+    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
       const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
         project: project.key,
+        ...(shell ? { shell } : {}),
         ...(project.via ? { sessionManagerId: project.via } : {})
       });
       if (stoppedStore) return null;
@@ -1100,7 +1128,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
-     * prompt: `msg:send`, held until the agent is ready, exactly as the terminal view's compose box sends it.
+     * prompt: `msg:send`, typed now (a busy agent's TUI queues it itself), exactly as the terminal view's compose box sends it.
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
@@ -1113,7 +1141,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       );
       if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
       const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' || r.status === 'queued' ? null : refusalText(r.reason, undefined));
+      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {

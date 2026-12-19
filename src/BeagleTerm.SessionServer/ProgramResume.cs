@@ -53,6 +53,22 @@ internal sealed record ResumeCommand(IReadOnlyList<string> Argv, string? Cwd)
         _ => false,
     };
 
+    /// <summary>
+    /// The record a restart acts on now. An ACP record of a Claude chat that ran through one of Claude's ACP adapters
+    /// (which BeagleTerm no longer starts, <see cref="BeagleTerm.Acp.AcpAgentRegistry.IsClaude"/>) becomes the
+    /// <c>/claude</c> chat that resumes the same conversation: the adapter's session id IS Claude Code's, so
+    /// <c>claude --resume &lt;id&gt;</c> in the chat's directory continues it. Any other record is itself. One that
+    /// cannot be carried over (an id that is not Claude's UUID) is kept as it was; its restart says why it is refused.
+    /// </summary>
+    public ResumeCommand ForCurrentLaunch()
+    {
+        if (Kind != ResumeKinds.Acp || string.IsNullOrWhiteSpace(Command) || string.IsNullOrEmpty(AgentSessionId)
+            || !BeagleTerm.Acp.AcpService.LaunchesClaude(Command))
+            return this;
+        var argv = ClaudeTerminalToChat.ChatArgv(["claude"], AgentSessionId);
+        return argv is null ? this : new ResumeCommand(argv, Cwd) { Synthesized = true };
+    }
+
     public bool SameAs(ResumeCommand? other) =>
         other is not null && Kind == other.Kind && Cwd == other.Cwd && AgentSessionId == other.AgentSessionId
         && Command == other.Command && Model == other.Model && Synthesized == other.Synthesized
@@ -286,6 +302,16 @@ internal sealed class ProgramResumeTracker : IDisposable
     public ResumeCommand? Current
     {
         get { lock (_lock) return Choice()?.Command ?? _synthesized; }
+    }
+
+    /// <summary>
+    /// The process whose own report is the current record (OSC 7577: verified a descendant of this terminal, of this
+    /// uid), or null when the record was synthesised or there is none. What ending "the program that named this
+    /// conversation" signals — never a pid read from anywhere else.
+    /// </summary>
+    public ProcIdentity? CurrentOwner
+    {
+        get { lock (_lock) return Choice()?.Owner; }
     }
 
     /// <summary>
@@ -588,7 +614,7 @@ internal static class ProgramResumeStore
                 Model = header.Model,
                 Synthesized = header.Synthesized == true,
             };
-            return record.IsValid ? record : null;
+            return record.IsValid ? record.ForCurrentLaunch() : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
