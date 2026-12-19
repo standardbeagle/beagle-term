@@ -10,8 +10,12 @@
    *   exit     hollow rounded square       done     check
    *   running  ring + breathing dot (alive, but the daemon cannot say it is busy: a dev server, htop)
    *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
+   *   idle     a small closed faint ring (an agent at its prompt: nothing owed either way)
+   *   shell    the `›_` prompt glyph (a shell at its prompt)
+   *   pending  a 4 px dot (nothing reported yet)
    */
-  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen';
+  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen'
+    | 'idle' | 'shell' | 'pending';
 </script>
 
 <script lang="ts">
@@ -81,6 +85,13 @@
     <path class="on-stroke" d="M3.9 3.9l4.2 4.2M8.1 3.9 3.9 8.1" fill="none" stroke-width="1.7" stroke-linecap="round" />
   {:else if state === 'exit'}
     <rect x="1.5" y="1.5" width="9" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+  {:else if state === 'idle'}
+    <circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1" />
+  {:else if state === 'shell'}
+    <path d="M1.8 3.6 4.6 6 1.8 8.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M6 9.2h4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+  {:else if state === 'pending'}
+    <circle cx="6" cy="6" r="2" fill="currentColor" />
   {:else if state === 'done'}
     <path d="M2.25 6.5 4.9 9.1 9.9 3.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
   {:else}
@@ -104,6 +115,9 @@
   .orb[data-s='fail'] { color: var(--st-error); }
   .orb[data-s='done'] { color: var(--st-done); }
   .orb[data-s='unseen'] { color: var(--accent); }
+  .orb[data-s='idle'],
+  .orb[data-s='shell'],
+  .orb[data-s='pending'] { color: var(--fg-faint, var(--text-subtle)); }
 
   .on-fill { fill: var(--on-attention); }
   .on-stroke { stroke: var(--on-attention); }

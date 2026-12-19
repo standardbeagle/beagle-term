@@ -244,7 +244,7 @@ test.describe('fake tmux: windows are desktops, and panes tile', () => {
       }
 
       // Each split pane carries its title in its header.
-      const titles = await page.locator(`${active} [data-testid="pane-title"]`).allInnerTexts();
+      const titles = await page.locator(`${active} [data-testid="pane-title"] [data-testid="pane-name"]`).allInnerTexts();
       for (const h of hosts) expect(titles.map((t) => t.trim())).toContain(h);
 
       // Tiled: a 3x2 grid — the boxes cover the area without overlapping.

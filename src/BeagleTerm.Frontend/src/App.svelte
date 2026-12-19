@@ -3,6 +3,7 @@
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
   import { startProcessPlaces } from '$lib/stores/process-places.svelte';
+  import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -790,6 +791,8 @@
     const stopProcessLook = startProcessLook();
     // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
     const stopProcessPlaces = startProcessPlaces();
+    // Touch or pointer by the last input (input-mode.svelte.ts): the tile headers' hit areas follow it.
+    const stopInputMode = startInputMode();
     // Reading an ended turn settles it where it is kept, the daemon, so it does not return on the next reload.
     turnOutcomes.setSettler((o) => {
       // `at` names the outcome read: a turn that ended since is not settled with it.
@@ -980,6 +983,7 @@
       stopLiveUpgrades();
       stopProcessLook();
       stopProcessPlaces();
+      stopInputMode();
       sessionStore.cleanup();
       sessionManagerStore.cleanup();
       smProcessStore.cleanup();
