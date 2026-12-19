@@ -1,6 +1,6 @@
 # Watching a terminal's screen (`term watch`)
 
-`beaglectl term watch <id> --json` streams one terminal's screen as it changes: a snapshot, then
+`bctl term watch <id> --json` streams one terminal's screen as it changes: a snapshot, then
 deltas of the rows that changed, the cursor, the size and the alternate screen, then changes of
 activity state, then the exit. It lets a tool follow an agent's terminal (its activity monitor,
 alert scanner, output tap) without owning that agent's PTY.

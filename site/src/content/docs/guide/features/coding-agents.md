@@ -57,7 +57,7 @@ See [Persistence](../persistence/) for what survives a disconnect versus a serve
 
 You do not have to use a chat slash command to get status tracking. When you start a bare agent CLI in any terminal, the session server looks for `claude`, `codex`, `gemini`, `opencode`, `copilot`, `kimi`, `goose`, `aider`, `amp`, `crush`, `cursor-agent`, `qwen`, or `agy` among the shell's child processes (including when hosted by a Node or Python launcher).
 
-- BeagleTerm infers `working` or `ready` for every recognised agent from how recently it wrote output. `beaglectl` and hooks call `ready` by its wire name, `idle`.
+- BeagleTerm infers `working` or `ready` for every recognised agent from how recently it wrote output. `bctl` and hooks call `ready` by its wire name, `idle`.
 - Claude Code, Codex CLI, and Gemini CLI also report `needs-input` when an approval prompt or question dialog is on screen.
 - Self-reports from hooks or `OSC 7501` take precedence over screen detection.
 - Process-list detection runs on Windows and Linux hosts. On a macOS client's local sessions, detection falls back to self-reports.
@@ -65,10 +65,10 @@ You do not have to use a chat slash command to get status tracking. When you sta
 To make Claude Code, Codex CLI, or Gemini CLI report state directly through hooks:
 
 ```bash
-beaglectl hooks print claude              # inspect the config (claude, codex, or gemini)
-beaglectl hooks install claude --dry-run  # preview merged settings
-beaglectl hooks install claude            # merge into settings and save a .beagle-bak-* backup
-beaglectl activity report --state working # set a terminal's state by hand
+bctl hooks print claude              # inspect the config (claude, codex, or gemini)
+bctl hooks install claude --dry-run  # preview merged settings
+bctl hooks install claude            # merge into settings and save a .beagle-bak-* backup
+bctl activity report --state working # set a terminal's state by hand
 ```
 
 For the full escape-sequence and hook specification, see [Telling BeagleTerm what your CLI is doing](../../../docs/guides/ai-cli-hooks/).
@@ -87,7 +87,7 @@ BeagleTerm hosts agents you bring. It does not ship an AI model, sell model acce
 
 ## The agent plugin
 
-To let a coding agent read terminals, split panes, post question cards to your Inbox, open browser panels, or run background operations, use the `beagleterm` plugin and `beaglectl mcp` server. Inside a BeagleTerm terminal, Claude Code loads it with no install step.
+To let a coding agent read terminals, split panes, post question cards to your Inbox, open browser panels, or run background operations, use the `beagleterm` plugin and `bctl mcp` server. Inside a BeagleTerm terminal, Claude Code loads it with no install step.
 
 - [Agent plugin and MCP server](../../agents/plugin/): install it elsewhere for Claude Code, Codex, opencode, Gemini CLI, or Copilot CLI.
 - [MCP tools](../../reference/mcp-tools/): the full tool list.
@@ -95,4 +95,4 @@ To let a coding agent read terminals, split panes, post question cards to your I
 
 ## Script the running window
 
-For a hook or script that drives the open window without MCP, a few `beaglectl` commands (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`) talk to the running window through a local control socket. See [how beaglectl finds the server and the window](../../reference/beaglectl/#where-it-is-installed-and-how-it-finds-the-server) and [Environment variables](../../reference/environment/) for the socket variables.
+For a hook or script that drives the open window without MCP, a few `bctl` commands (`exec`, `var`, `list`, `status`, `widget <id>`, `report`, `send`, and `term split` without `--template`) talk to the running window through a local control socket. See [how bctl finds the server and the window](../../reference/bctl/#where-it-is-installed-and-how-it-finds-the-server) and [Environment variables](../../reference/environment/) for the socket variables.

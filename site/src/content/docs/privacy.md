@@ -42,7 +42,7 @@ You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPD
 
 ## Problem reports stay on your machine
 
-When you run `/report`, `beaglectl report`, or choose **Report a problem…** (the **≡** menu, or **Settings → General**), BeagleTerm builds a preview of the diagnostics in the window and saves `report.md` and `state.json` into a `reports/` folder inside the app's data directory (keeping the newest 20 reports).
+When you run `/report`, `bctl report`, or choose **Report a problem…** (the **≡** menu, or **Settings → General**), BeagleTerm builds a preview of the diagnostics in the window and saves `report.md` and `state.json` into a `reports/` folder inside the app's data directory (keeping the newest 20 reports).
 
 - **Hide my user name, home folder, host name, tokens, e-mail and IP addresses** is checked by default.
 - BeagleTerm never uploads a problem report. Nothing leaves your machine unless you attach the saved files to a GitHub issue or email them yourself.

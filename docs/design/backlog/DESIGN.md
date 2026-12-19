@@ -16,7 +16,7 @@ Where things live follows the tmux model and "core owns decisions":
   (`SessionServer/Backlog/`). It holds the queue in its own database, decides the order, admits items,
   starts the terminals and follows them to their end. The queue survives a GUI restart, a reload, a VPN
   drop, a daemon restart and an upgrade.
-- **Clients pass facts.** The window, `beaglectl backlog …` and the MCP `backlog_*` tools send a project
+- **Clients pass facts.** The window, `bctl backlog …` and the MCP `backlog_*` tools send a project
   reference, a prompt, an agent name and a priority. They draw what the daemon answers. No client
   computes an order, a cwd, an argv or a "why is it waiting".
 - **The fleet is a provider, not the core.** Room on the machine is answered through a generic capacity
@@ -37,7 +37,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `rank` | The user's order within a priority band (§3). |
 | `estimate` | Optional `{cores, memMb}`. The core never reads it; a capacity provider may. |
 | `desktop` | Optional desktop reference. The started terminal is placed there (`desktop.placeRequested`). |
-| `source` | `{kind, ref, url}`: `window`, `beaglectl`, `mcp`, `client`, or an adapter's kind (§8). |
+| `source` | `{kind, ref, url}`: `window`, `bctl`, `mcp`, `client`, or an adapter's kind (§8). |
 | `state` | `queued` → `starting` → `running` → `finished`, or `failed`. |
 | `reason` | Why the last start failed, or how a run ended (`interrupted: …`). |
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
@@ -303,7 +303,7 @@ status changes. The GUI relays them as `backlog:listSources` / `backlog:addSourc
 
 **Surfaces.** The Backlog tab shows each host's Sources (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
-row's meta line says the lease. `beaglectl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
+row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
 / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
 priority, reorder and removal apply to imported items as to any other.
 
@@ -444,7 +444,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `SmHandler` forwards `backlog:changed`, `backlog:removed` and `backlog:state` host-wide, with
 `sessionManagerId` injected.
 
-**`beaglectl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
+**`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
 The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_pause`,
 `backlog_resume`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
@@ -471,7 +471,7 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
    holds uncommitted or unpushed work, in which case it is kept and the item says why.
 7. **Ended items:** the last 200 are kept, with Retry, plus "Clear finished" (`backlog.clear`,
-   `beaglectl backlog clear`, `backlog_clear`, the lens button).
+   `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)
    only through the web host or a relay.

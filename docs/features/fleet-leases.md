@@ -14,7 +14,7 @@ What every machine's tman runs, and the agent slots BeagleTerm takes, are in
 | Resource list on disk | `FleetResourceFile`, at `BeagleTermPaths.FleetResourcesPath` (`<data dir>/fleet-resources.json`, per instance) |
 | Window relay of a remote daemon's request | `src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Fleet.cs` |
 | Dock section | `FleetMessageHandler` (`fleet:status`, `fleet:release`), `stores/fleet-leases.svelte.ts`, `DockSidebar.svelte` |
-| CLI, MCP tools, skill | `tools/beaglectl/fleet.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/skills/beagleterm-fleet` |
+| CLI, MCP tools, skill | `tools/bctl/fleet.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/skills/beagleterm-fleet` |
 
 ## One owner: the inventory's hub, else the daemon beside the window
 
@@ -83,7 +83,7 @@ A holder is a process its daemon PROVED, never a name:
 - nobody renews it within its TTL (default 2 min, 30 s - 12 h; swept every 15 s);
 - the user releases it from the dock (`force: "user"`, only from a window, after a confirm).
 
-- its waiter leaves: `beaglectl fleet lease` sends `whileConnected: true` with its request and its
+- its waiter leaves: `bctl fleet lease` sends `whileConnected: true` with its request and its
   waiting renews, which ties a **queued** lease to that connection; when the connection closes (the
   command was killed) the lease expires `WaiterGoneGrace` (20 s) later unless a renew arrives from
   another connection (a redial). A daemon that forwards keeps the tie itself and forwards a release

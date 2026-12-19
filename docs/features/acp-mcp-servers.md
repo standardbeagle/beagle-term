@@ -9,12 +9,12 @@ tools nor any the user chose.
 The daemon on the host that runs the agent decides (`AcpMcpOffer`). The window passes what the user set in
 **Settings → Agent tools** with each `acp.create` as `mcp: {beagleterm, servers}`, and decides nothing.
 
-1. **BeagleTerm's own server, `beagleterm`.** Offered by default as stdio: `beaglectl mcp` from the install the
+1. **BeagleTerm's own server, `beagleterm`.** Offered by default as stdio: `bctl mcp` from the install the
    daemon runs from, with `BEAGLE_PROCESS_ID`, `BEAGLE_PROCESS_TOKEN`, `BEAGLE_DAEMON_SOCKET` and the instance name.
    It is off when:
    - the daemon's environment has `BEAGLE_AGENT_PLUGIN=off`, the same switch terminals use;
    - the Settings switch is off (`mcp.beagleterm: false`);
-   - the install has no `beaglectl`.
+   - the install has no `bctl`.
 2. **The user's servers.** Only the ones listed in Settings. The daemon does not read Claude Code's
    configuration or the agent's own configuration. Two reasons:
    - Agents already load the MCP servers in their own configuration. Sending those again would start each one
@@ -82,7 +82,7 @@ environment value or a header (`AcpMcpServers.Describe`). `acp.created` and the 
 - `AcpMcpHandlerTests`: the mock agent records `mcpServers`. Covers token minting, revocation on close and on
   exit, the filter, and a secret that never reaches the log, the wire or the transcript.
 - `AgentChatCallerMessagingTests`: what the chat's token can do on `msg.*`.
-- `tests/playwright/tests/acp-mcp-tools.spec.ts`: the mock agent starts the offered `beaglectl mcp` and posts a
+- `tests/playwright/tests/acp-mcp-tools.spec.ts`: the mock agent starts the offered `bctl mcp` and posts a
   notice through it. The notice reaches the window from the chat.
 
 The mock's probes are `/mcp`, `/mcp-tools` and `/mcp-notice <title>`. Its `--mcp-caps=http` option makes it

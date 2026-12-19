@@ -2,7 +2,7 @@
 
 "Who started this?" for any process on any host BeagleTerm can see: the terminal, its agent, its project, its
 pane and desktop, and how that was found. The fleet panel shows it on every run and hold ("started by story ·
-claude %6"); `beaglectl provenance`, the `provenance_of` MCP tool and the over-use check ask it.
+claude %6"); `bctl provenance`, the `provenance_of` MCP tool and the over-use check ask it.
 
 ## Stamped at the source
 
@@ -70,7 +70,7 @@ machine inventory), marked `relayed` so it is never forwarded again.
 - `provenance.of {host?, pid? | run?}` → `{method, originHost, processId, paneAddress, name, agent,
   project {key, name}, desktop {id, name}, hostKey, chain [{host, pid, comm, via, detail}], note}`. `run` is a
   tman run id (or a unique prefix of 6+).
-- `beaglectl provenance <host> <pid|run-id> [--json]` (`.` is this host); MCP `provenance_of {host, pid | run_id}`.
+- `bctl provenance <host> <pid|run-id> [--json]` (`.` is this host); MCP `provenance_of {host, pid | run_id}`.
 - Fleet snapshot: `origin {method, host, processId, pane, agent, project, name, hostKey}` on every run and hold
   (`Fleet/FleetOrigins.cs`: each tman run traced once in the background, ≤ 3 at a time; an unknown is retried after
   10 minutes, 3 tries; a BeagleTerm hold is its holder).

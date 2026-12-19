@@ -14,7 +14,7 @@ GitHub's `releases/latest` link skips prereleases, so while every release is a b
 
 ## Windows
 
-Requires Windows 11 x64. Both packages contain the same build, including `beaglectl`, the optional `beagle-web` phone host, and the agent plugin. The installer is not Authenticode-signed yet, so SmartScreen warns the first time you run it; see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
+Requires Windows 11 x64. Both packages contain the same build, including `bctl`, the optional `beagle-web` phone host, and the agent plugin. The installer is not Authenticode-signed yet, so SmartScreen warns the first time you run it; see [Why Windows SmartScreen warns](#why-windows-smartscreen-warns).
 
 | Asset | What it does |
 | --- | --- |
@@ -27,7 +27,7 @@ Both update themselves from the signed release feed; see [Auto-update](../guide/
 
 ## Linux x64
 
-Download [`BeagleTerm-linux-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-linux-x64.tar.gz). The archive includes `beaglectl`, `beagle-web`, and the agent plugin.
+Download [`BeagleTerm-linux-x64.tar.gz`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-linux-x64.tar.gz). The archive includes `bctl`, `beagle-web`, and the agent plugin.
 
 ### Prerequisites
 
@@ -72,9 +72,9 @@ macOS builds are an unsigned, unnotarized preview and have not been tested on a 
 
 When a release publishes macOS archives (`BeagleTerm-osx-arm64.tar.gz` for Apple silicon, `BeagleTerm-osx-x64.tar.gz` for Intel), they appear on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). They require the .NET 10 runtime and run from a terminal, with no `.app` bundle, DMG, or self-update yet. Until a release includes macOS archives, you can [build from source](../guide/install/#build-from-source).
 
-## beaglectl on its own
+## bctl on its own
 
-`beaglectl` ships inside the app and on every WSL or SSH host BeagleTerm deploys to, and BeagleTerm puts it on the `PATH` of its own terminals. Install it on its own only on a machine without the app.
+`bctl` ships inside the app and on every WSL or SSH host BeagleTerm deploys to, and BeagleTerm puts it on the `PATH` of its own terminals. Install it on its own only on a machine without the app.
 
 On Linux or macOS:
 
@@ -83,6 +83,8 @@ curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/downl
 ```
 
 The script downloads the binary for your OS and architecture, checks it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to install elsewhere. Keep `BEAGLECTL_VERSION` set: the script in `v1.2.0-beta.1` defaults to `releases/latest`, which returns 404 while every release is a beta.
+
+Releases up to v1.2.0-beta.1 name the tool `beaglectl`; later releases ship it as `bctl` (`install-bctl.sh`, `bctl-<os>-<arch>`), with a `beaglectl` link for scripts that still use the old name.
 
 Individual binaries for `v1.2.0-beta.1`:
 
@@ -97,14 +99,14 @@ Individual binaries for `v1.2.0-beta.1`:
 With Go 1.22 or later:
 
 ```bash
-go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest
+go install github.com/standardbeagle/beagle-term/tools/bctl@latest
 ```
 
 `@latest` builds the newest commit on the default branch, not a release tag.
 
 ## Verify the download
 
-Every release includes [`SHA256SUMS`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/SHA256SUMS) covering all archives, installers, and `beaglectl` binaries.
+Every release includes [`SHA256SUMS`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/SHA256SUMS) covering all archives, installers, and `bctl` binaries.
 
 Place `SHA256SUMS` beside the file you downloaded. On Linux, run:
 

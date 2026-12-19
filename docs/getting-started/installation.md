@@ -18,7 +18,7 @@ irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/in
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh   # Linux, macOS
 ```
 
-`scripts/install.ps1` runs the Velopack `Setup.exe` silently and puts `beaglectl` on the user `PATH`;
+`scripts/install.ps1` runs the Velopack `Setup.exe` silently and puts `bctl` on the user `PATH`;
 `scripts/install.sh` unpacks the release archive (`BeagleTerm-<rid>.tar.gz`) into `~/.local/opt/BeagleTerm`
 with launchers, a menu entry and a `PATH` line. Both pick the newest release (prereleases included),
 verify `SHA256SUMS`, ask nothing and upgrade on a re-run. `scripts/tests/install.test.sh` tests

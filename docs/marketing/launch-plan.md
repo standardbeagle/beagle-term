@@ -85,7 +85,7 @@ The README gets one silent autoplaying hero loop and four click-to-play clips. E
 | live-upgrade | `upgrade/` (#109) | Engineering article, r/commandline | 30 s | Upgrade the server; the shell keeps its pid, htop and a counter never stop. Labelled "Linux" |
 | nested-screens | `nested/` (#109) | Engineering article | 40 s | Agent screen, shell, vim; reload restores each layer |
 | project-view | `project/` (#109) | Projects feature page | 40 s | Agent work and wait time, test history, prompts linked to files and runs |
-| tour | `tour/` (#109) | YouTube overview, Product Hunt gallery | 60 s | Objects, htop inline, Sixel surviving reload, beaglectl driving the window |
+| tour | `tour/` (#109) | YouTube overview, Product Hunt gallery | 60 s | Objects, htop inline, Sixel surviving reload, bctl driving the window |
 | ps-objects, ps-forms, ps-assist, ps-xray, ps-strata, windows-extras | `powershell/*` (#115) | PowerShell feature pages, r/PowerShell, YouTube | 30-40 s each | As titled |
 | latest, latest-tail | `latest*/` (#109) | Release notes and changelog only | as is | UI changes in this release |
 | **install-quickstart** (new, after one-line installers land) | new `install/` | Download page, YouTube | 60 s | One-line install on a clean Windows VM, SmartScreen shown honestly if still unsigned, first session |
@@ -333,7 +333,7 @@ Checked on 2026-12-12 against each list's own repository:
 | List | Status | Rule that matters |
 | --- | --- | --- |
 | [hesreallyhim/awesome-claude-code](https://github.com/hesreallyhim/awesome-claude-code) | active | Needs 100+ stars and a human-filed web issue form; no PRs, no `gh` |
-| [punkpeye/awesome-mcp-servers](https://github.com/punkpeye/awesome-mcp-servers) | active | PR must link a glama.ai listing of the MCP server (`beaglectl mcp`) |
+| [punkpeye/awesome-mcp-servers](https://github.com/punkpeye/awesome-mcp-servers) | active | PR must link a glama.ai listing of the MCP server (`bctl mcp`) |
 | [sirredbeard/awesome-wsl](https://github.com/sirredbeard/awesome-wsl) | active | Check its CONTRIBUTING before the PR |
 | [rothgar/awesome-tmux](https://github.com/rothgar/awesome-tmux) | active | Fits the tmux-command compatibility |
 | [e2b-dev/awesome-ai-agents](https://github.com/e2b-dev/awesome-ai-agents) | active | Agent tooling section |
@@ -359,7 +359,7 @@ Publish vs tmux and Zellij, vs Warp, and vs Claude Code desktop and Remote Contr
 - Fix the three stale claims before any launch post.
 - Put `rel=canonical` (or `noindex`) on the GitHub Pages devdocs where they duplicate the guide, so the two do not compete.
 - Add `lastUpdated`, a sitemap, `llms.txt`, and 301 redirects for every guide URL the Astro rebuild moves.
-- Quote error messages verbatim in docs, and give every slash command and `beaglectl` verb its own anchor.
+- Quote error messages verbatim in docs, and give every slash command and `bctl` verb its own anchor.
 - Keep the limitations page prominent and dated. "Does X support Y" searches land there.
 
 ## 30-day launch calendar

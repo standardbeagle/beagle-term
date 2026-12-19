@@ -57,7 +57,7 @@ Use `/wsl` and `/workspace`, not `/ssh`. `/ssh user@host` opens a plain SSH term
 
 You have two ways to run Claude Code here.
 
-At the shell prompt, type `claude` as you normally would. BeagleTerm recognises it among the shell's child processes and shows its state on the tab and in the dock: working, idle, or needs-input when an approval prompt is on screen. `beaglectl hooks install claude` adds hooks that report those states directly, and it backs up your settings first.
+At the shell prompt, type `claude` as you normally would. BeagleTerm recognises it among the shell's child processes and shows its state on the tab and in the dock: working, idle, or needs-input when an approval prompt is on screen. `bctl hooks install claude` adds hooks that report those states directly, and it backs up your settings first.
 
 Or type `/claude` followed by a prompt. That opens Claude Code in BeagleTerm's chat view, driven over its streaming JSON protocol, with its permission prompts shown in the chat.
 
