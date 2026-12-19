@@ -1126,6 +1126,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             ActivityNudge?.Invoke();
         }
 
+        // The agent's own task list as progress (bctl's TodoWrite count): counts only, from the terminal itself.
+        if (request.GetParam("steps") is { ValueKind: JsonValueKind.Object } steps
+            && steps.TryGetProperty("done", out var doneEl) && doneEl.TryGetInt32(out var stepsDone)
+            && steps.TryGetProperty("total", out var totalEl) && totalEl.TryGetInt32(out var stepsTotal)
+            && CallerIdentity.Of(client, request).ProcessId == processId)
+        {
+            managed.ReportSteps(stepsDone, stepsTotal);
+            ActivityNudge?.Invoke();
+        }
+
         if (badgeChange is not null)
         {
             // A badge is the terminal's own word in the window's chrome, and a click on it is delivered to

@@ -82,3 +82,24 @@ describe('active', () => {
     expect(readWhy(why)?.ageStyle).toBe('active');
   });
 });
+
+describe('estimates', () => {
+  it('words the daemon\'s estimate at now, and drops a spent one', async () => {
+    const { estimateText } = await import('./activity-why');
+    expect(estimateText({ kind: 'starts', at: NOW + 15 * 60_000 }, NOW)).toBe('next run starts in ~15m');
+    expect(estimateText({ kind: 'ends', at: NOW + 6 * 60_000 }, NOW)).toBe('runs done in ~6m');
+    expect(estimateText({ kind: 'ends', at: NOW + 3_000 }, NOW)).toBe('runs done in a moment');
+    expect(estimateText({ kind: 'ends', at: NOW - 1 }, NOW)).toBeUndefined();
+    expect(estimateText(undefined, NOW)).toBeUndefined();
+  });
+
+  it('puts it in the line before the age', () => {
+    const why: ActivityWhy = {
+      level: 'waiting', rank: 2, headline: 'Working', detail: 'waiting on 1 fleet run queued on build-a (#4 in line)',
+      ageStyle: 'trailing', ageFrom: NOW - 60_000, estimate: { kind: 'starts', at: NOW + 15 * 60_000, basis: 'p90 of 32 runs' }
+    };
+    expect(whyText(why, NOW)).toBe('Working · waiting on 1 fleet run queued on build-a (#4 in line) · next run starts in ~15m · last activity 1m ago');
+    expect(readWhy({ ...why, estimate: { kind: 'starts', at: NOW + 1, basis: 'p90 of 32 runs' } })?.estimate).toEqual({ kind: 'starts', at: NOW + 1, basis: 'p90 of 32 runs' });
+    expect(readWhy({ ...why, estimate: { kind: 'soon', at: 5 } })?.estimate).toBeUndefined();
+  });
+});

@@ -87,7 +87,9 @@ async function queueFakeRun(page: Page, processId: string): Promise<void> {
       machines: [], hosts: [], agents: [],
       allocations: [{
         id: 'r-why-e2e', machine: 'build-a', kind: 'test', state: 'waiting', name: 'tman gate', group: 'test',
-        position: 4, waitReason: 'memory full', origin: { method: 'label', processId: pid }
+        position: 4, waitReason: 'memory full', origin: { method: 'label', processId: pid },
+        // Its history says it starts in about a quarter of an hour (the daemon's FleetEstimates, injected here).
+        estimatedStartAt: Date.now() + 15 * 60_000 + 30_000, predictedWallSeconds: 660, predictedRuns: 32
       }]
     } as never);
   }, processId);
@@ -123,6 +125,7 @@ test('a working agent waiting on a queued fleet run says so, in the hover and th
   const why = page.getByTestId('dock-hover-why');
   await expect(why).toBeVisible({ timeout: 2_000 });
   await expect(why).toContainText(`Working · ${expected}`);
+  await expect(why).toContainText(/next run starts in ~1\dm/);
   await expect(why).toHaveAttribute('data-level', 'waiting');
 
   // The Agents list in the Fleet panel: the same words, and the run with its place in line.
@@ -134,6 +137,8 @@ test('a working agent waiting on a queued fleet run says so, in the hover and th
   const agentRow = page.locator(`[data-testid="agent-row"][data-process-id="${pid}"]`);
   await expect(agentRow).toBeVisible({ timeout: 10_000 });
   await expect(agentRow.getByTestId('agent-row-why')).toContainText(expected);
-  await expect(agentRow.getByTestId('agent-row-run')).toHaveText('tman gate — queued on build-a · #4 in line · memory full');
+  await expect(agentRow.getByTestId('agent-row-run')).toContainText('tman gate — queued on build-a · #4 in line · memory full · starts in ~1');
+  // The estimate the daemon put in the line, as its own column.
+  await expect(agentRow.getByTestId('agent-row-estimate')).toContainText(/next run starts in ~1\dm/);
   await page.getByRole('button', { name: 'Close fleet panel' }).click();
 });

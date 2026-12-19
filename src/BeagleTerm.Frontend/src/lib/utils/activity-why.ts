@@ -23,6 +23,18 @@ export interface ActivityWhy {
   ageFrom?: number;
   /** Past this many ms of age, the silence itself is the sign it may be stuck (0: it is already). Absent: never. */
   quietAfterMs?: number;
+  /**
+   * When what it waits on is expected to move, from the reporter's history (the daemon picks which): the soonest
+   * queued run's start, or the last running run's end, and what that rests on. Absent where there is no basis.
+   */
+  estimate?: WhyEstimate;
+}
+
+export interface WhyEstimate {
+  kind: 'starts' | 'ends';
+  /** Epoch ms. */
+  at: number;
+  basis?: string;
 }
 
 const LEVELS = new Set<WhyLevel>(['needs-you', 'stuck', 'waiting', 'working', 'idle', 'unknown']);
@@ -46,6 +58,11 @@ export function readWhy(raw: unknown): ActivityWhy | undefined {
   const ageFrom = finite(r.ageFrom);
   const quietAfterMs = finite(r.quietAfterMs);
   const ageStyle = r.ageStyle === 'headline' || r.ageStyle === 'trailing' || r.ageStyle === 'active' ? r.ageStyle : undefined;
+  const e = r.estimate as Record<string, unknown> | null | undefined;
+  const estimateAt = e && typeof e === 'object' ? finite(e.at) : undefined;
+  const estimate: WhyEstimate | undefined = e && estimateAt !== undefined && (e.kind === 'starts' || e.kind === 'ends')
+    ? { kind: e.kind, at: estimateAt, ...(text(e.basis) ? { basis: text(e.basis) } : {}) }
+    : undefined;
   return {
     level: r.level as WhyLevel,
     rank: finite(r.rank) ?? 5,
@@ -53,7 +70,8 @@ export function readWhy(raw: unknown): ActivityWhy | undefined {
     ...(detail ? { detail } : {}),
     ...(ageStyle ? { ageStyle } : {}),
     ...(ageFrom !== undefined ? { ageFrom } : {}),
-    ...(quietAfterMs !== undefined && quietAfterMs >= 0 ? { quietAfterMs } : {})
+    ...(quietAfterMs !== undefined && quietAfterMs >= 0 ? { quietAfterMs } : {}),
+    ...(estimate ? { estimate } : {})
   };
 }
 
@@ -61,7 +79,8 @@ export function sameWhy(a: ActivityWhy | undefined, b: ActivityWhy | undefined):
   if (a === b) return true;
   if (!a || !b) return false;
   return a.level === b.level && a.rank === b.rank && a.headline === b.headline && a.detail === b.detail
-    && a.ageStyle === b.ageStyle && a.ageFrom === b.ageFrom && a.quietAfterMs === b.quietAfterMs;
+    && a.ageStyle === b.ageStyle && a.ageFrom === b.ageFrom && a.quietAfterMs === b.quietAfterMs
+    && a.estimate?.kind === b.estimate?.kind && a.estimate?.at === b.estimate?.at && a.estimate?.basis === b.estimate?.basis;
 }
 
 export const AGE_NOW = 'now';
@@ -94,6 +113,17 @@ export function whyAgeAlarming(why: ActivityWhy | undefined, now: number): boole
   return why.quietAfterMs !== undefined && why.ageFrom !== undefined && now - why.ageFrom >= why.quietAfterMs;
 }
 
+/**
+ * "next run starts in ~15m" / "runs done in ~6m", as the daemon's `EstimateText` renders it; undefined once the time
+ * has passed (a spent estimate says nothing) or when there is none.
+ */
+export function estimateText(estimate: WhyEstimate | undefined, now: number): string | undefined {
+  if (!estimate || estimate.at <= now) return undefined;
+  const age = formatAge(estimate.at - now);
+  const left = age === AGE_NOW ? 'a moment' : `~${age}`;
+  return estimate.kind === 'starts' ? `next run starts in ${left}` : `runs done in ${left}`;
+}
+
 /** The one-line answer, as `ActivityWhy.Why.Text` renders it: "Working · 2 subagents running · last activity 40s ago". */
 export function whyText(why: ActivityWhy, now: number): string {
   let head = why.headline;
@@ -104,5 +134,5 @@ export function whyText(why: ActivityWhy, now: number): string {
     else if (why.ageStyle === 'trailing') tail = age === AGE_NOW ? 'active now' : `last activity ${age} ago`;
     else if (why.ageStyle === 'active') tail = 'active now';
   }
-  return [head, why.detail, tail].filter((p): p is string => !!p).join(' · ');
+  return [head, why.detail, estimateText(why.estimate, now), tail].filter((p): p is string => !!p).join(' · ');
 }

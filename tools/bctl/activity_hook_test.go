@@ -278,3 +278,17 @@ func TestActivityHook_RelaysTheAgentsCwd(t *testing.T) {
 		t.Fatalf("a relative cwd was sent: %v", f.params)
 	}
 }
+
+func TestTodoSteps_CountsTheListAndSendsNoText(t *testing.T) {
+	h := hookPayload{ToolName: "TodoWrite", ToolInput: json.RawMessage(`{"todos":[{"content":"secret plan","status":"completed"},{"content":"b","status":"in_progress"},{"content":"c","status":"pending"}]}`)}
+	done, total, ok := todoSteps(h)
+	if !ok || done != 1 || total != 3 {
+		t.Fatalf("todoSteps = %d, %d, %v; want 1, 3, true", done, total, ok)
+	}
+	if _, _, ok := todoSteps(hookPayload{ToolName: "Bash", ToolInput: h.ToolInput}); ok {
+		t.Fatal("a tool other than TodoWrite counted as a task list")
+	}
+	if _, _, ok := todoSteps(hookPayload{ToolName: "TodoWrite", ToolInput: json.RawMessage(`{"todos":[]}`)}); ok {
+		t.Fatal("an empty list counted")
+	}
+}
