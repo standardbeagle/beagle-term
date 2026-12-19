@@ -112,6 +112,34 @@
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
   /**
+   * The last command run on this session failed — decided by the daemon (`CommandFailureVerdict`) and held on the
+   * session manager until the session's next command starts. The bar only draws it: an icon with a label, the theme's
+   * warning tint, and a line saying what failed — most specifically "cd failed: still in <folder>", so a `cd` typo
+   * cannot go unseen before the next command (an agent, a build) starts in the wrong project. The line takes the user
+   * to the failed block.
+   */
+  const lastFailure = $derived(promptSm?.lastFailure);
+  const lastFailureText = $derived.by(() => {
+    const f = lastFailure;
+    if (!f) return '';
+    if (f.kind === 'folder-change') {
+      const where = collapseHome(f.cwd, promptHome,
+        isCaseInsensitivePlatform(promptSm?.env?.platform ?? promptEnv?.platform)) ?? f.cwd;
+      return `${f.command} failed: still in ${where}`;
+    }
+    // The wire carries no command text; the block this page shows for the execution names it.
+    const typed = desktopStore.executionsForDesktop(desktopId ?? '').find((e) => e.id === f.executionId)?.command ?? '';
+    const name = typed.trim().split(/\s+/)[0]?.slice(0, 40) || 'Command';
+    return f.exitCode !== 0 ? `${name} failed (exit ${f.exitCode})` : `${name} reported an error`;
+  });
+  function showFailedBlock() {
+    const id = lastFailure?.executionId;
+    if (!id) return;
+    const block = document.querySelector<HTMLElement>(
+      `.desktop-content:not(.hidden) [data-execution-id="${id.replace(/["\\]/g, '\\$&')}"]`);
+    block?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  /**
    * Where the program running in front of this shell works (Decision 5): the newest live terminal started at its
    * prompt, by the one accessor. When it is somewhere else, the prompt says `shell` — the next typed command runs
    * HERE, and the running program is THERE (its header says where). The prompt is the shell's, never a third copy of
@@ -1180,7 +1208,20 @@
   />
 {/if}
 
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+  {#if lastFailure}
+    <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
+    <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
+      title={lastFailure.kind === 'folder-change' ? lastFailure.cwd : 'Show the failed command'}
+      onclick={showFailedBlock}>
+      <svg class="failed-icon" role="img" aria-label="Warning" viewBox="0 0 16 16" width="14" height="14">
+        <path d="M8 1.5 15 14.5H1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+        <path d="M8 6v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        <circle cx="8" cy="12.25" r="0.9" fill="currentColor" />
+      </svg>
+      <span class="failed-text" role="status">{lastFailureText}</span>
+    </button>
+  {/if}
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
       bind:this={targetRef}
@@ -1560,6 +1601,41 @@
     position: relative;
   }
   .command-input:focus-within { border-color: var(--border-focus); }
+  /* The last command failed (the daemon's verdict): the bar is tinted with the theme's warning pair and carries a line
+     of its own above the prompt, so the next command is not typed believing the last one worked (or that a cd moved
+     the shell). The text stays in --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon
+     and border carry the hue. */
+  .command-input.command-failed {
+    flex-wrap: wrap;
+    background-color: var(--intent-warning-bg);
+    border-color: var(--intent-warning);
+  }
+  .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
+  .failed-line {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.85em;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+  }
+  .failed-line:hover .failed-text { text-decoration: underline; }
+  .failed-line:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 2px; }
+  .failed-icon { flex-shrink: 0; color: var(--intent-warning); }
+  .failed-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
   /* At the top of the frame (Settings → input position) the same inset, its margins mirrored. */
   .command-input.at-top { margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-xs); }
 
