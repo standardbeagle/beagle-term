@@ -1,8 +1,8 @@
 /**
- * What a tile header says (core-state UI, Decision 2): the state orb and the state word on the left, the place on the
- * right — `project ⎇ branch`, the directory, the machine. Pure; components feed it the stores' facts.
+ * What a tile header says (core-state UI, Decision 2): the state orb and its word, and the machine label. The title
+ * itself — project, branch, machine, directory, name, in the user's order — is `formatTileTitle` (tile-title.ts).
+ * Pure; components feed it the stores' facts.
  */
-import { baseName, middleElide } from './path-display';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 
 /** The facts a tile's state is read from. */
@@ -66,28 +66,6 @@ export function tileState(f: TileStateFacts): TileState {
   return { orb: 'pending', word: null, label: 'not reported yet', tone: null };
 }
 
-/**
- * The right group's `project ⎇ branch` (slot 5): the project label is left out when the name already ends with it
- * (`Claude Code · agnt`) or when the directory's last folder is the project's (the path says it); a long branch is
- * middle-elided, keeping its distinguishing end, with the whole branch in `branchTitle`.
- */
-export function headerProject(
-  f: { name: string | null | undefined; project: string | null | undefined; branch: string | null | undefined; cwd: string | null | undefined },
-  maxBranch = 24
-): { project: string | null; branch: string | null; branchTitle: string | null } {
-  const name = (f.name ?? '').trim().toLowerCase();
-  const project = f.project?.trim() || null;
-  const lower = project?.toLowerCase();
-  const nameSays = !!lower && (name === lower || name.endsWith(` ${lower}`) || name.endsWith(`·${lower}`) || name.endsWith(`/${lower}`));
-  const cwdSays = !!lower && !!f.cwd && baseName(f.cwd).toLowerCase() === lower;
-  const branch = f.branch?.trim() || null;
-  return {
-    project: nameSays || cwdSays ? null : project,
-    branch: branch ? middleElide(branch, maxBranch) : null,
-    branchTitle: branch && branch.length > maxBranch ? branch : null
-  };
-}
-
 /** The machine slot (slot 7): plain muted text on the desktop's home machine, a bordered chip elsewhere. */
 export interface MachineLabel {
   text: string;
@@ -105,17 +83,6 @@ export function machineLabel(f: { host: string; hostTitle?: string | null; home:
   }
   const chip = !f.home || f.home !== f.host;
   return { text: f.host, chip, title: f.hostTitle || f.host };
-}
-
-/**
- * The header's accessible name (Accessibility, Decision 2): `{name}, {state}, in {project} {branch}, {cwd}, on {host}`.
- */
-export function headerAriaLabel(f: {
-  name: string; state: string; project?: string | null; branch?: string | null; cwd?: string | null; host?: string | null;
-}): string {
-  const where = [f.project, f.branch].filter(Boolean).join(' ');
-  return [f.name, f.state, where ? `in ${where}` : null, f.cwd || null, f.host ? `on ${f.host}` : null]
-    .filter(Boolean).join(', ');
 }
 
 /** A pane's state (the dock card's rule, `ActivityState`) as a header says it: shells at their prompt draw `›_`. */

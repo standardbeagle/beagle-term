@@ -16,6 +16,7 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { viewerPanels } from './viewer-panels';
+import { viewerSourceForHostKey } from './viewer-host-lookup';
 import { openHttpPanel } from './http-panel';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
@@ -47,7 +48,8 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
       closeEditor: (o) => overlays.closeEditor(real(o)),
       updateEditorBuffer: (o, content, dirty) => overlays.updateEditorBuffer(real(o), content, dirty),
       editorController: (o) => overlays.editorController(real(o)),
-      openViewer: (o, path, opts) => overlays.openViewer(real(o), path, opts),
+      openViewer: (o, path, { hostKey, ...opts }) =>
+        overlays.openViewer(real(o), path, { ...opts, host: viewerSourceForHostKey(hostKey) ?? null }),
       closeViewer: (o, opts) => overlays.closeViewer(real(o), opts),
       handlePtyRequest: (o, event, opts) => overlays.handlePtyRequest(real(o), event, opts)
     },
@@ -67,7 +69,8 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
     },
     browsers: { panelsFor: (desktopId) => browserPanelStore.panelsFor(desktopId) },
     viewerPanels: {
-      open: (desktopId, path, opts) => viewerPanels.open(desktopId, path, opts),
+      open: (desktopId, path, { hostKey, ...opts }) =>
+        viewerPanels.open(desktopId, path, { ...opts, host: viewerSourceForHostKey(hostKey) ?? null }),
       close: (desktopId, processId) => desktopStore.killProcess(desktopId, processId)
     },
     dock: {

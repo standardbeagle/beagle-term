@@ -20,6 +20,8 @@
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { viewerHostLabel } from '$lib/stores/viewer-host-lookup';
+  import type { SourceKind } from '$lib/types/desktop';
   // TreeViewer (and the yaml parser behind it) loads when a tree file is first viewed.
   import { loadTreeViewer, loadMarkdownViewer } from '$lib/components/lazy-components';
   import { describeLoadError } from '$lib/utils/lazy-module';
@@ -32,6 +34,11 @@
      * The parent keys this component on (owner, path), so neither changes under a live instance.
      */
     sessionId?: string | null;
+    /**
+     * The host the file is on as the viewer's binding records it (`viewerHost`), for naming where a
+     * file was looked for. The session above is what it reads through.
+     */
+    host?: { kind: SourceKind; uri: string } | null;
     cache: ViewerCache | null;
     /**
      * Which opening of the viewer this instance shows (`DesktopOverlayState.viewerBinding`), read
@@ -70,14 +77,18 @@
      * no scrim, Escape is the terminal's, it never takes the keyboard, and Close ends the panel.
      */
     panel?: boolean;
-    /** A folder panel: where a file's View from its listing goes (a panel beside it). */
+    /**
+     * A folder's listing: where a file's View goes — a panel beside it for a folder panel, this
+     * viewer for the overlay — bound as this viewer is (owner and host). Absent, the row's own
+     * action re-derives an owner from the listing's session.
+     */
     onOpenFromFolder?: (path: string) => void;
     /** The overlay's "Open in panel": show this path beside the terminal instead, by absolute path. */
     onPanel?: (path: string) => void;
   }
 
   let {
-    filePath, sessionId = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
+    filePath, sessionId = null, host = null, binding = 0, cache, onCacheChange, onClose, topmost = true, onResolvedPath, onOpenUrl,
     onOpenFile, onEdit, panel = false, onOpenFromFolder, onPanel,
   }: Props = $props();
   // Fixed for the instance's life: a panel never becomes an overlay.
@@ -175,6 +186,11 @@
     error?: string;
   }
 
+  /** "Not found on <host>", or the host's own reason with where it was looked for. */
+  function notFoundText(reason: string | undefined, where: string): string {
+    return !reason || /^file not found\.?$/i.test(reason.trim()) ? `Not found on ${where}` : `${reason} (on ${where})`;
+  }
+
   /** Shows `path` as a folder listing when the host says it is one. False when it is not, or the listing failed. */
   async function openFolder(owner: string, path: string, signal: AbortSignal): Promise<boolean> {
     const stat = await fileTreeStore.stat(owner, path).catch(() => null);
@@ -211,9 +227,14 @@
 
         isLoading = false;
         if (!outcome.ok) {
+          // A not-found is answered as `view:info {exists: false, error}`, which the request layer
+          // reads as a failed request: it still says WHERE it looked (notFoundText).
+          const said = outcome.error.payload as ViewInfo | undefined;
           error = outcome.error.code === 'timeout'
             ? 'Timeout resolving file type'
-            : outcome.error.message;
+            : said && typeof said === 'object' && said.exists === false
+              ? notFoundText(said.error ?? outcome.error.message, viewerHostLabel(owner, untrack(() => host)))
+              : outcome.error.message;
           flushSync();
           return;
         }
@@ -238,7 +259,9 @@
           // filetree:list, on the owner's session), and a folder is shown as its `ls` listing.
           if (owner && await openFolder(owner, path, lifetime.signal)) return;
           if (lifetime.signal.aborted) return;
-          error = payload.error || 'File not found';
+          // Says WHERE it looked: a remote file read on the wrong host is otherwise indistinguishable
+          // from a missing one ("File not found" on a path the folder beside it lists).
+          error = notFoundText(payload.error, viewerHostLabel(owner, untrack(() => host)));
           flushSync();
           return;
         }
@@ -392,13 +415,13 @@
         {:else}
           <div class="folder-body">
             <FileListing objects={folderRows} sessionManagerId={sessionId ?? undefined} viewKey="viewer-folder:{resolvedPath}" inViewer
-              onView={asPanel ? onOpenFromFolder : undefined} />
+              onView={onOpenFromFolder} />
           </div>
         {/if}
       </div>
     {:else if error}
       <div class="error-state">
-        <span class="error-message">{error}</span>
+        <span class="error-message" data-testid="viewer-error">{error}</span>
         <button type="button" class="close-btn" onclick={handleClose}>Close</button>
       </div>
     {:else if resolvedViewer === 'tree'}

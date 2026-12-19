@@ -45,13 +45,14 @@ const TERMINAL_LABEL = 'claude (continued from chat)';
  */
 const terminalPane = (p: Page) => {
   const panes = p.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]');
-  return panes.filter({ has: p.locator(`[data-testid="pane-name"][title^="${TERMINAL_LABEL}"]`) })
+  // The header's title tooltip starts with the command as run (the title itself is the tile-title template's).
+  return panes.filter({ has: p.locator(`[data-testid="tile-title"][title^="${TERMINAL_LABEL}"]`) })
     .or(panes.filter({ hasText: TERMINAL_LABEL }));
 };
 /** The handover's terminal block itself — never whichever xterm comes first on the desktop. */
 const terminalBlock = (p: Page) =>
   terminalPane(p).locator('.execution-block').filter({
-    has: p.locator(`.command-header [data-testid="pane-name"][title^="${TERMINAL_LABEL}"]`)
+    has: p.locator(`.command-header [data-testid="tile-title"][title^="${TERMINAL_LABEL}"]`)
   });
 
 /**
