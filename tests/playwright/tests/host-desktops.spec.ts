@@ -28,13 +28,15 @@ import {
   getDefaultWslDistro,
   checkSshFixture,
   checkWorkspaceServer,
+  foregroundHostLabel,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
-const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
+// The foreground's machine, as its pane header names it: the status bar stopped naming the foreground's host (b27f1beb).
+const connLabel = (page: Page) => foregroundHostLabel(page);
 /** A host's desktops not open here ("On <host>"). */
 const hostSection = (page: Page, hostFragment: string) =>
   page.locator(`[data-testid="not-open-host"][data-connection-key*="${hostFragment}"]`);
