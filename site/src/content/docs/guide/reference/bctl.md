@@ -8,6 +8,8 @@ head:
 
 `bctl` (pronounced *beagle control*, or *B control*) is the command-line client for BeagleTerm's session server and desktop window. It was called `beaglectl` before; that name still runs `bctl` for now and goes away in a later release. This page lists the bctl commands by task.
 
+In BeagleTerm's own interactive shell, `bc` is short for `bctl` on a host that has no `bc` program of its own (Windows, usually). Where the POSIX calculator is installed, as on most Linux hosts, `bc` stays the calculator. Scripts never see the short name; write `bctl` in them.
+
 - **Window closed:** commands that talk to the session server, such as listing and reading terminals or running operations, still work, and reach WSL and SSH hosts with [`--host`](#targeting-another-host---host).
 - **Window open:** commands that act on the desktop window, such as opening an editor or browser panel, need it.
 
