@@ -17,10 +17,21 @@
    * usual), and a THROB is only ever "look at me". Work used to throb as well, so a dock of busy
    * agents all pulsed and the one that needed the user could not be told from the rest.
    *
-   * When the light stops, the ring becomes a solid border in the new state's colour, at once: the arc
-   * is removed (never frozen mid-turn, never faded), and nothing animates afterwards. On an icon or a
-   * card the resting states draw that border at full strength; a pane-sized host (`still`) keeps
-   * them quiet, since the border there runs round a whole terminal.
+   * When the state changes, the ring becomes a solid border in the new state's colour, at once: the arc
+   * is removed (never faded), and nothing animates afterwards. On an icon or a card the resting states
+   * draw that border at full strength; a pane-sized host (`still`) keeps them quiet, since the border
+   * there runs round a whole terminal.
+   *
+   * Within working, the light turns only while the terminal's activity flows (`flow`, the daemon's word —
+   * activity-flow.svelte.ts): it holds still, lit, where it stopped 4 s after the last output or tool call
+   * (a paused animation draws no frames) and turns on from there when output comes again. A host that
+   * cannot say (`flow` undefined) keeps the light turning under the animation budget.
+   *
+   * How the light is drawn is the cost: a host with an opaque body
+   * (`body`) gets the arc BEHIND its content, covered by a copy of its own background inset 2 px, so only
+   * the rim shows — clipped by a rounded `overflow: hidden`, which Chromium does in the shader. A host
+   * without one keeps the arc cut to the rim by a CSS mask, which makes Chromium draw that ring offscreen
+   * every frame it turns (measured: 20 masked rings ~100% of a core, 20 unmasked ~15%, at 30 fps ~9%).
    */
   import type { ActivityState } from '$lib/utils/activity-state';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
@@ -56,14 +67,32 @@
      * (an unanswered question), `brief` three times and then rests (it failed, or was lost).
      */
     alert?: 'hold' | 'brief';
+    /**
+     * Whether the terminal's activity flows (activity-flow.svelte.ts): the working light turns while true and holds
+     * still, lit where it stopped, while false — exempt from the animation budget, since this rule bounds it. Undefined
+     * where nothing can say: the light turns, and the budget stops it.
+     */
+    flow?: boolean;
+    /**
+     * The host has an opaque body: its background colour is `--ring-body` (kept in step with its hover and state
+     * colours) and it is its own stacking context (`isolation: isolate`). The working light is then drawn behind the
+     * host's content with no mask (see above).
+     */
+    body?: boolean;
   }
 
-  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert }: Props = $props();
+  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert, flow, body = false }: Props = $props();
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
+  /** The turning light, in the unmasked build: working, on a card or icon with an opaque body. */
+  const light = $derived(body && state === 'working' && !still && !alert);
+  const flowAttr = $derived(flow === undefined ? undefined : flow ? 'on' : 'off');
 </script>
 
-<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
+{#if light}
+  <div class="ring-light" data-flow={flowAttr} data-animate={flow === undefined ? undefined : ''} aria-hidden="true"></div>
+{/if}
+<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-animate={!light && flow !== undefined && state === 'working' ? '' : undefined} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
 {#if announce}
   <span class="sr-only" role="status">{text}</span>
 {/if}
@@ -100,18 +129,22 @@
     --ring-color: color-mix(in srgb, var(--accent-blue) 55%, transparent);
   }
 
-  /* The running light: a conic arc on a square twice the ring's width, turned with a transform and cut to
-     the 2px edge by the ring's own mask, so it follows a wide card as well as a square icon. A transform is
-     the compositor's to animate: the arc used to turn by animating a @property angle inside the gradient,
-     which re-rastered every working ring on the main thread 60 times a second for as long as any agent
-     worked. */
-  .state-ring[data-state='working']:not([data-still]) {
-    padding: 2px;
+  /* The running light, unmasked: the same conic arc on a square twice the ring's width, turned with a transform,
+     drawn BEHIND the host's content (z-index -1 in the host's own stacking context) and covered by the ::after —
+     a copy of the host's background, painted into the content box, so it is inset 2 px with the inner corner
+     radius — leaving only the rim. The layer's own background is the working tint the ring's box-shadow draws
+     elsewhere, under the arc as before. No mask, so no offscreen pass per ring per frame. */
+  .ring-light {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
     overflow: hidden;
-    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    z-index: -1;
+    background: color-mix(in srgb, var(--accent-blue) 30%, transparent);
   }
 
-  .state-ring[data-state='working']:not([data-still])::before {
+  .ring-light::before {
     content: '';
     position: absolute;
     left: 50%;
@@ -120,7 +153,54 @@
     aspect-ratio: 1;
     background: conic-gradient(transparent 0 55%, var(--accent-blue) 92%, transparent);
     transform: translate(-50%, -50%);
-    animation: ring-spin 1.6s linear infinite;
+    /* 30 frames a second on Chromium (steps), smooth elsewhere: global.css --ring-turn-timing. */
+    animation: ring-spin 1.6s var(--ring-turn-timing, linear) infinite;
+  }
+
+  .ring-light::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    border-radius: inherit;
+    padding: 2px;
+    background-color: var(--ring-body, var(--bg-primary));
+    background-clip: content-box;
+  }
+
+  /* Lit by the light: the ring's own working tint would be drawn twice. */
+  .state-ring[data-lit] {
+    box-shadow: none;
+  }
+
+  /* Not flowing: the light holds where it is, lit. A paused animation draws no frames; flowing again turns it on
+     from that angle, never from the start. */
+  .ring-light[data-flow='off']::before,
+  .state-ring[data-flow='off']::before {
+    animation-play-state: paused;
+  }
+
+  /* The running light where the host has no opaque body: the arc cut to the 2px edge by the ring's own mask, so it
+     follows a wide card as well as a square icon. It costs an offscreen pass per ring per frame (see the script), so
+     it is for hosts that cannot give a body. A transform is the compositor's to animate: the arc used to turn by
+     animating a @property angle inside the gradient, which re-rastered every working ring on the main thread 60
+     times a second for as long as any agent worked. */
+  .state-ring[data-state='working']:not([data-still]):not([data-lit]) {
+    padding: 2px;
+    overflow: hidden;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  }
+
+  .state-ring[data-state='working']:not([data-still]):not([data-lit])::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 200%;
+    aspect-ratio: 1;
+    background: conic-gradient(transparent 0 55%, var(--accent-blue) 92%, transparent);
+    transform: translate(-50%, -50%);
+    animation: ring-spin 1.6s var(--ring-turn-timing, linear) infinite;
   }
 
   /* Amber, not red: silence is a symptom, not a diagnosis. The thing may be thinking hard. */
@@ -183,13 +263,15 @@
   @media (prefers-reduced-motion: reduce) {
     /* No light to run, so no arc either: a still arc is a spinner frozen mid-turn. Working is the solid
        working-colour border a stopped spinner leaves everywhere else. */
-    .state-ring[data-state='working']::before {
+    .state-ring[data-state='working']::before,
+    .ring-light {
       display: none;
     }
     .state-ring[data-state='working']:not([data-still]):not([data-alert]) {
       padding: 0;
       mask: none;
       --ring-color: var(--accent-blue);
+      box-shadow: inset 0 0 0 2px var(--ring-color);
     }
     .state-ring[data-alert],
     .state-ring[data-state='needs-input'] {

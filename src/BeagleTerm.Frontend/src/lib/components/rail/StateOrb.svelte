@@ -134,7 +134,7 @@
   }
 
   .orb.flow .spin {
-    animation: orb-spin 1.1s linear infinite;
+    animation: orb-spin 1.1s var(--orb-turn-timing, linear) infinite;
   }
 
   .breathe {

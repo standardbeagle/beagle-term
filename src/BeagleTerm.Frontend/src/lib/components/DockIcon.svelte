@@ -29,7 +29,7 @@
   import { unreadWords } from '$lib/utils/unread-messages';
   import CountMark from './marks/CountMark.svelte';
   import MarkIcon from './marks/MarkIcon.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processListName, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processListName, processRingFlow, processRingState } from '$lib/stores/process-identity';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -63,6 +63,8 @@
   const name = $derived(processListName(process, chat));
   const identity = $derived(processIdentity(process, chat));
   const ringState = $derived(processRingState(process, { chat, executing }));
+  /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
+  const ringFlow = $derived(processRingFlow(process, ringState));
   const activityId = $derived(process.daemonProcessId ?? process.id);
   const daemon = $derived(processActivity.get(activityId));
   const interrupted = $derived(interruptions.forOwner(process.id));
@@ -171,13 +173,13 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} alert={ringAlert} still={inBackground} announce={false} tooltip={false} />
+    <StateRing state={ringState} alert={ringAlert} still={inBackground} flow={ringFlow} body announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
     <span class="icon-orb" data-testid="dock-icon-orb" data-orb={orb} aria-hidden="true">
-      <StateOrb state={orb} flow={orb === 'working'} size={12} />
+      <StateOrb state={orb} flow={orb === 'working' && (ringFlow ?? true)} size={12} />
     </span>
     <button
       type="button"
@@ -243,19 +245,22 @@
 
   .icon-face {
     position: relative; /* StateRing anchors to this */
+    /* The ring's light is drawn behind the content, under a copy of this background (StateRing `body`). */
+    isolation: isolate;
+    --ring-body: var(--bg-primary);
     width: 52px;
     height: 52px;
     border-radius: 14px;
     display: grid;
     place-items: center;
-    background: var(--bg-primary);
+    background: var(--ring-body);
     border: 1px solid var(--border-color);
   }
 
   .dock-icon.foreground .icon-face { border-color: var(--accent, #4a9eff); }
 
   .dock-icon.agent .icon-face {
-    background: color-mix(in srgb, var(--agent-color) 22%, var(--bg-primary));
+    --ring-body: color-mix(in srgb, var(--agent-color) 22%, var(--bg-primary));
     border-color: color-mix(in srgb, var(--agent-color) 60%, transparent);
   }
 

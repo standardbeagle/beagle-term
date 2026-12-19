@@ -38,6 +38,7 @@
   import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { activityFlow } from '$lib/stores/activity-flow.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -268,6 +269,10 @@
   // The daemon's name when it says more than the command line (the rule the history header has always used), else the
   // command as typed: a block is found by what was run.
   const tileName = $derived(daemonName?.name ?? execution.command);
+  /** Whether a working orb turns: while the terminal's activity flows, as its daemon says (activity-flow.svelte.ts). */
+  const tileFlow = $derived(
+    tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
+  );
   const tileFacts = $derived.by(() => {
     if (!tileMode) return null;
     const activity = processActivity.get(ptyProcessId);
@@ -542,7 +547,8 @@
         mail={mail}
         status={tileStatus}
         hover={tileHover}
-        trailing={tileTrailing} />
+        trailing={tileTrailing}
+        flow={tileFlow} />
     {:else}
     <button
       type="button"

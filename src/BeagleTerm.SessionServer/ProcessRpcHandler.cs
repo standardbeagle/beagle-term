@@ -871,6 +871,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // Gone quiet while working, as the daemon decides it (ActivityQuiet): when the last sign of life was and what
             // was checked. Null when it is not quiet. A window never decides this from lastOutputAt.
             quiet = ActivityQuiet.Wire(managed.QuietOf(verdict, ActivityClock.GetUtcNow().UtcDateTime)),
+            // Its activity is flowing (ActivityFlow): the working ring turns. Pushed on change as process.flow.
+            flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
             @readonly = ReadonlyFlag(managed),

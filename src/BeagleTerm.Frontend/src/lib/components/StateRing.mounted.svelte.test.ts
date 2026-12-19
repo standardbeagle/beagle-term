@@ -70,7 +70,7 @@ describe('StateRing motion: a running light is work, a throb is an alarm', () =>
     const throbbing = [...css.matchAll(/([^{}]+)\{[^{}]*animation: ring-attention/g)].map((m) => m[1].trim());
     expect(throbbing).toEqual([".state-ring[data-state='needs-input']", '.state-ring[data-alert]']);
     const spinning = [...css.matchAll(/([^{}]+)\{[^{}]*animation: ring-spin/g)].map((m) => m[1].trim());
-    expect(spinning).toEqual([".state-ring[data-state='working']:not([data-still])::before"]);
+    expect(spinning).toEqual(['.ring-light::before', ".state-ring[data-state='working']:not([data-still]):not([data-lit])::before"]);
   });
 
   it('costs nothing between frames at idle: the pulse ends, and the spin is a transform', async () => {
@@ -125,13 +125,92 @@ describe('StateRing: when the light stops, a solid border in the state colour', 
     const c = await css();
     expect(c).not.toMatch(/transition:/);
     const arcs = [...c.matchAll(/([^{}]+)\{[^{}]*conic-gradient/g)].map((m) => m[1].trim());
-    expect(arcs).toEqual([".state-ring[data-state='working']:not([data-still])::before"]);
+    expect(arcs).toEqual(['.ring-light::before', ".state-ring[data-state='working']:not([data-still]):not([data-lit])::before"]);
   });
 
   it('under reduced motion shows no frozen arc: working is a solid border too', async () => {
     const c = await css();
     const media = c.slice(c.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(media).toMatch(/\.state-ring\[data-state='working'\]::before\s*\{\s*display:\s*none;/);
+    expect(media).toMatch(/\.state-ring\[data-state='working'\]::before,\s*\.ring-light\s*\{\s*display:\s*none;/);
     expect(media).toMatch(/\.state-ring\[data-state='working'\]:not\(\[data-still\]\):not\(\[data-alert\]\)\s*\{[^}]*mask:\s*none;[^}]*--ring-color:\s*var\(--accent-blue\);/);
+  });
+});
+
+describe('StateRing light: unmasked behind an opaque body, turning only while activity flows', () => {
+  async function css(): Promise<string> {
+    const { readFileSync } = await import('node:fs');
+    return readFileSync('src/lib/components/StateRing.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
+  }
+
+  function remount() {
+    if (mounted) unmount(mounted);
+    mounted = null;
+    host?.remove();
+  }
+
+  it('draws the light behind the content for a host with a body, and marks the ring as lit', async () => {
+    const el = await ring({ state: 'working', body: true });
+    const light = host!.querySelector<HTMLElement>('.ring-light');
+    expect(light).not.toBeNull();
+    expect(el.hasAttribute('data-lit')).toBe(true);
+    // The light comes first, so it is under the ring in the host.
+    expect(host!.firstElementChild).toBe(light);
+  });
+
+  it('draws no light without a body, when still, under an alert, or in any other state', async () => {
+    for (const props of [{ state: 'working' }, { state: 'working', body: true, still: true },
+      { state: 'working', body: true, alert: 'hold' }, { state: 'ready', body: true }, { state: 'needs-input', body: true }]) {
+      const el = await ring(props);
+      expect(host!.querySelector('.ring-light'), JSON.stringify(props)).toBeNull();
+      expect(el.hasAttribute('data-lit')).toBe(false);
+      remount();
+    }
+  });
+
+  it('holds the light still while not flowing, exempt from the animation budget', async () => {
+    await ring({ state: 'working', body: true, flow: false });
+    const light = host!.querySelector<HTMLElement>('.ring-light')!;
+    expect(light.dataset.flow).toBe('off');
+    expect(light.hasAttribute('data-animate')).toBe(true);
+  });
+
+  it('turns from where it stopped when flow comes back, on the same element', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    const props = $state({ state: 'working', body: true, flow: false });
+    mounted = mount(StateRing, { target: host, props } as never) as Record<string, unknown>;
+    await tick();
+    const light = host.querySelector<HTMLElement>('.ring-light')!;
+    props.flow = true;
+    await tick();
+    expect(host.querySelector('.ring-light')).toBe(light);
+    expect(light.dataset.flow).toBe('on');
+  });
+
+  it('leaves a host that cannot say to the budget: no flow, no exemption', async () => {
+    await ring({ state: 'working', body: true });
+    const light = host!.querySelector<HTMLElement>('.ring-light')!;
+    expect(light.hasAttribute('data-flow')).toBe(false);
+    expect(light.hasAttribute('data-animate')).toBe(false);
+  });
+
+  it('gives the masked ring the same flow rule', async () => {
+    const el = await ring({ state: 'working', flow: false });
+    expect(el.dataset.flow).toBe('off');
+    expect(el.hasAttribute('data-animate')).toBe(true);
+  });
+
+  it('pauses rather than removes the turn, has no mask, and covers all but a 2 px rim with the host colour', async () => {
+    const c = await css();
+    expect(c).toMatch(/\.ring-light\[data-flow='off'\]::before,\s*\.state-ring\[data-flow='off'\]::before\s*\{\s*animation-play-state:\s*paused;/);
+    const lightRules = [...c.matchAll(/(\.ring-light[^{}]*)\{([^{}]*)\}/g)].map((m) => m[2]).join('');
+    expect(lightRules).not.toMatch(/mask/);
+    expect(lightRules).toMatch(/z-index:\s*-1/);
+    expect(lightRules).toMatch(/overflow:\s*hidden/);
+    expect(lightRules).toMatch(/padding:\s*2px;[^}]*background-color:\s*var\(--ring-body/);
+    expect(lightRules).toMatch(/background-clip:\s*content-box/);
+    // 30 fps on Chromium, smooth elsewhere: the timing is the root's (global.css), never a fixed steps().
+    expect(c).toMatch(/animation: ring-spin 1\.6s var\(--ring-turn-timing, linear\) infinite/);
+    expect(c).not.toMatch(/steps\(/);
   });
 });

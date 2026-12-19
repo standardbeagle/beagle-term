@@ -17,6 +17,7 @@ import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 import { daemonTerminalName, processTitle } from '$lib/stores/process-title';
 import { processActivity } from '$lib/stores/process-activity.svelte';
+import { activityFlow } from '$lib/stores/activity-flow.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { processPreview } from '$lib/stores/process-preview.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -276,6 +277,19 @@ export function processRingState(process: DesktopProcess, f: { chat?: AgentChatS
     suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
     executing: f.executing
   });
+}
+
+/**
+ * Whether a working ring turns (`StateRing`'s `flow`): the daemon's flow for a terminal it says is working
+ * (`activity-flow.svelte.ts` — turning while output or tool calls arrive, still 4 s after the last), or undefined where
+ * the daemon's flow does not speak for the ring — a chat, a console command, an older daemon — which keeps the old ring
+ * (turning, under the animation budget).
+ */
+export function processRingFlow(process: DesktopProcess, state: ActivityState): boolean | undefined {
+  if (state !== 'working' || !activityFlow.heard) return undefined;
+  const id = activityIdOf(process);
+  if (processActivity.get(id)?.state !== 'working') return undefined;
+  return activityFlow.has(id);
 }
 
 /**

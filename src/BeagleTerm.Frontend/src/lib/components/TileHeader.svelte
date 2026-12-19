@@ -42,11 +42,16 @@
     hover?: Snippet;
     /** `⋯` and `✕`, always drawn. */
     trailing?: Snippet;
+    /**
+     * Whether a working orb turns: the daemon's flow (`processRingFlow`) where the caller has it, else undefined —
+     * a working orb turns, as it always did.
+     */
+    flow?: boolean;
   }
 
   let {
     title, nameTitle, headerState, glyph, place = null, machine = null,
-    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing
+    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, flow
   }: Props = $props();
 
   let cwdSlot: { showCard(): void } | undefined = $state();
@@ -99,7 +104,7 @@
 <!-- The host draws the row itself (`.tile-row`, global.css): its focus, drag and keyboard handling are its own. -->
 <div class="th-left">
   <span class="orb-slot" title={headerState.word ?? headerState.label} aria-hidden="true">
-    {#if glyph}<span class="glyph">{glyph}</span>{:else}<StateOrb state={headerState.orb} flow={headerState.orb === 'working'} size={14} />{/if}
+    {#if glyph}<span class="glyph">{glyph}</span>{:else}<StateOrb state={headerState.orb} flow={headerState.orb === 'working' && (flow ?? true)} size={14} />{/if}
   </span>
   <span class="th-title" data-testid="tile-title" title={nameTitle}>
     <span class="th-lead">

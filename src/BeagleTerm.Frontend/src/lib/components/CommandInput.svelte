@@ -9,7 +9,8 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
-  import { getPlaceholder } from '$lib/utils/placeholder';
+  import { getPlaceholder, withConnectElapsed } from '$lib/utils/placeholder';
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
@@ -1198,6 +1199,23 @@
   const connectFailure = $derived(
     restoreStatus.connectFailure(desktopStore.activeForegroundProcess?.id ?? '')
   );
+
+  // How long the foreground session has been connecting: the placeholder says "Connecting to build… 4s". One timer, only
+  // while connecting and only while the window can be seen.
+  const connecting = $derived(!desktopStore.isSessionReady && !!desktopStore.connectionStatus);
+  let connectingSince = $state<number | null>(null);
+  let connectingNow = $state(0);
+  $effect(() => {
+    if (!connecting) {
+      connectingSince = null;
+      return;
+    }
+    const since = untrack(() => connectingSince) ?? Date.now();
+    connectingSince = since;
+    connectingNow = Date.now();
+    return whileVisible(() => { connectingNow = Date.now(); }, 1000);
+  });
+  const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
 </script>
 
 {#if connectFailure?.setup}
@@ -1273,7 +1291,7 @@
     <span class="prompt" aria-hidden="true">❯</span>
   {:else if !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
-      <span class="connecting-dot"></span>
+      <span class="connecting-spinner" aria-hidden="true"></span>
     </span>
   {:else}
     {#if shellDiffers}
@@ -1326,11 +1344,11 @@
         }, 150);
       }}
       disabled={!desktopStore.isSessionReady}
-      placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
+      placeholder={connecting ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs) : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"
-      class:connecting={!desktopStore.isSessionReady && desktopStore.connectionStatus}
+      class:connecting
     ></textarea>
   </div>
 
@@ -1855,10 +1873,10 @@
     color: var(--fg-muted);
   }
 
+  /* Connecting is the terminal's own business: muted, still text with the elapsed time (withConnectElapsed), never the
+     accent colour or a pulse — orange and throbbing are reserved for "you must act". */
   .input.connecting::placeholder {
-    color: var(--accent-blue);
-    opacity: 0.9;
-    animation: connecting-text 2s ease-in-out infinite;
+    color: var(--fg-muted);
   }
 
   .input:disabled {
@@ -1866,37 +1884,29 @@
     cursor: wait;
   }
 
-  /* Connecting prompt animation */
   .connecting-prompt {
     display: flex;
     align-items: center;
     padding-top: var(--spacing-xs);
   }
 
-  .connecting-dot {
-    width: 8px;
-    height: 8px;
+  /* One small spinner in the line, in the muted colour. A transform, so the compositor turns it; the animation budget
+     stops it after its first seconds (the elapsed time keeps saying the connect is still going). */
+  .connecting-spinner {
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    background-color: var(--accent-blue);
-    animation: connecting-pulse 1.5s ease-in-out infinite;
+    border: 1.5px solid color-mix(in srgb, var(--fg-muted) 35%, transparent);
+    border-top-color: var(--fg-muted);
+    animation: connecting-turn 0.9s linear infinite;
   }
 
-  @keyframes connecting-pulse {
-    0%, 100% {
-      opacity: 0.4;
-      transform: scale(0.85);
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-blue) 40%, transparent);
-    }
-    50% {
-      opacity: 1;
-      transform: scale(1);
-      box-shadow: 0 0 6px 2px color-mix(in srgb, var(--accent-blue) 30%, transparent);
-    }
+  @keyframes connecting-turn {
+    to { transform: rotate(360deg); }
   }
 
-  @keyframes connecting-text {
-    0%, 100% { opacity: 0.6; }
-    50% { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) {
+    .connecting-spinner { animation: none; }
   }
 
   .completion-dropdown {

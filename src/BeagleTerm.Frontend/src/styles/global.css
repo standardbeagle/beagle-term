@@ -6,6 +6,12 @@
   animation-play-state: paused !important;
 }
 
+/* A turning ring's timing (StateRing, StateOrb). Chromium produces exactly 30 frames a second for a compositor
+   transform stepped 48 times in its 1.6 s turn, half the frames for a look nobody can tell apart; WebKit repaints a
+   stepped transform on every step, so it keeps the smooth turn. data-engine: lib/utils/motion-engine.ts. */
+:root { --ring-turn-timing: linear; --orb-turn-timing: linear; }
+:root[data-engine='chromium'] { --ring-turn-timing: steps(48); --orb-turn-timing: steps(33); }
+
 :root {
   /* === Intent slots (fallback = dark; theme store overrides at runtime) ===
      The runtime theme store (src/lib/theme/theme.svelte.ts) sets every slot on

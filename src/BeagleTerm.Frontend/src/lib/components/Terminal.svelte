@@ -7,6 +7,7 @@
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { processRingFlow } from '$lib/stores/process-identity';
   import { hasLivePty } from '$lib/stores/desktop-executions';
   import { handles, leaves, neighbor, rects, splitSizesAt, type Direction, type PaneHandle } from '$lib/utils/pane-layout';
   import { autoSizeLayout, paneModes, type PaneMode } from '$lib/utils/pane-sizing';
@@ -2547,6 +2548,7 @@ import type { Execution } from '$lib/types';
     {/snippet}
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
       {@const h = paneHeaderOf(processId)}
+      {@const paneProcess = processById.get(processId)}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div class="pane-title tile-row pane-reveal-host" class:focused class:lone class:needs={h?.state.tone === 'needs'}
         data-testid={lone ? 'lone-pane-title' : 'pane-title'}
@@ -2555,7 +2557,8 @@ import type { Execution } from '$lib/types';
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
         >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
           glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
-          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} />{/if}</div>
+          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing}
+          flow={paneProcess ? processRingFlow(paneProcess, h.state.orb === 'working' ? 'working' : 'ready') : undefined} />{/if}</div>
       {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
       {#snippet paneHover()}
         {#if desktopId && splitsFromTitle(processId)}
