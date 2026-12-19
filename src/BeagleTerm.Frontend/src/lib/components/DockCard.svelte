@@ -26,7 +26,7 @@
   import AgentStatsStrip from './AgentStatsStrip.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
   import CountMark from './marks/CountMark.svelte';
@@ -348,7 +348,7 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} announce={false} tooltip={false} />
+  <StateRing state={ringState} still={ringState === 'working' && processInBackground(process)} announce={false} tooltip={false} />
   {#if collapsed}
     <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
       onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>

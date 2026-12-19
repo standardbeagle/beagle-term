@@ -70,14 +70,22 @@ internal sealed class AgentWork
     /// <summary>Whether SubagentStart announced this id (it may have ended since: its late hooks are still a subagent's).</summary>
     public bool WasAnnounced(string id) => _announced.Contains(id);
 
+    /// <summary>
+    /// Records <paramref name="id"/> as a subagent's without anything starting: the agent named it as one some other
+    /// way than its SubagentStart (its Stop's <c>background_tasks</c> lists it as a running subagent), or a live upgrade
+    /// handed it over. A hook carrying that agent_id is then never read as the terminal's own turn.
+    /// </summary>
+    public void Announce(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || !_announced.Add(id)) return;
+        _announcedOrder.Enqueue(id);
+        while (_announcedOrder.Count > MaxTombstones) _announced.Remove(_announcedOrder.Dequeue());
+    }
+
     public void SubagentStarted(string? id, string? type, DateTime at)
     {
         Heard(at);
-        if (!string.IsNullOrEmpty(id) && _announced.Add(id))
-        {
-            _announcedOrder.Enqueue(id);
-            while (_announcedOrder.Count > MaxTombstones) _announced.Remove(_announcedOrder.Dequeue());
-        }
+        Announce(id);
         if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id) || at < _goneAt) return;
         if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
         _subagents[id] = (Describe(type, "a subagent"), at);
@@ -132,14 +140,29 @@ internal sealed class AgentWork
     internal IReadOnlyList<(string Id, string What, DateTime Since)> SubagentsForHandover() =>
         _subagents.Select(kv => (kv.Key, kv.Value.What, kv.Value.Since)).ToList();
 
+    /// <summary>Every subagent id announced, oldest first (bounded): what a live upgrade hands over so the adopter still
+    /// knows whose hooks are a subagent's.</summary>
+    internal IReadOnlyList<string> AnnouncedForHandover() => _announcedOrder.ToList();
+
+    /// <param name="announced">The donor's announced subagent ids (<see cref="AnnouncedForHandover"/>). Without them every
+    /// subagent started before the upgrade was a stranger to the adopter: its tool calls were taken for the main agent's
+    /// (ProcessRpcHandler's <c>agentState</c>), and a terminal whose turn had ended with background agents running read
+    /// as a live turn — no longer "working · background" — for as long as they ran.</param>
     internal void Restore(IEnumerable<(string Id, string What, DateTime Since)>? tools,
-        IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null)
+        IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null,
+        IEnumerable<string>? announced = null)
     {
         if (turnEndedAt is { } t0 && t0 > _turnEndedAt) _turnEndedAt = t0;
+        foreach (var id in (announced ?? []).TakeLast(MaxTombstones)) Announce(id);
         foreach (var (id, what, since) in (tools ?? []).Take(MaxTracked))
             if (!string.IsNullOrEmpty(id)) _tools[id] = (Describe(what, "a tool"), since);
         foreach (var (id, what, since) in (subagents ?? []).Take(MaxTracked))
-            if (!string.IsNullOrEmpty(id)) _subagents[id] = (Describe(what, "a subagent"), since);
+        {
+            if (string.IsNullOrEmpty(id)) continue;
+            // A running subagent is an announced one, whatever an older donor sent.
+            Announce(id);
+            _subagents[id] = (Describe(what, "a subagent"), since);
+        }
         if (lastHeard is { } h) Heard(h);
     }
 
