@@ -383,6 +383,7 @@
   class:recovered={!!execution.recovered}
   class:needs-you={needsYou}
   data-execution-id={execution.id}
+  data-command={execution.command}
   data-session-manager-id={execution.sessionManagerId || undefined}
 >
   <!--
