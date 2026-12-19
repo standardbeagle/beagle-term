@@ -210,6 +210,82 @@ public sealed class ServeDetectorTests : IDisposable
     }
 
     [Fact]
+    public void Cargo_ABinaryCrateOnAWebServer_RunsWithCargoRun_ButNotAWorkspaceOrALibrary()
+    {
+        var axum = Folder("axum", ("Cargo.toml", "[package]\nname='api'\n[dependencies]\naxum = \"0.7\"\ntokio = { version = \"1\" }\n"), ("src/main.rs", "fn main(){}"));
+        var actix = Folder("actix", ("Cargo.toml", "[package]\nname='a'\n[dependencies]\nactix-web = \"4\"\n"), ("src/main.rs", "fn main(){}"));
+        var lib = Folder("axum-lib", ("Cargo.toml", "[package]\nname='l'\n[dependencies]\naxum = \"0.7\"\n"), ("src/lib.rs", ""));
+        var workspace = Folder("ws", ("Cargo.toml", "[workspace]\nmembers=['api']\n[workspace.dependencies]\naxum = \"0.7\"\n"), ("src/main.rs", ""));
+        var dioxus = Folder("dx", ("Cargo.toml", "[package]\nname='d'\n[dependencies]\ndioxus = \"0.6\"\n"), ("Dioxus.toml", ""), ("src/main.rs", ""));
+        var mention = Folder("mention", ("Cargo.toml", "[package]\nname='m'\ndescription = \"not axum = really\"\n"), ("src/main.rs", ""));
+
+        var run = Assert.Single(ServeDetector.Detect(axum, Host()).Commands);
+        Assert.Equal(("cargo run", "run (axum)", true), (run.Display, run.Label, run.ServeLike));
+        Assert.Equal("run (actix-web)", Assert.Single(ServeDetector.Detect(actix, Host()).Commands).Label);
+        Assert.Empty(ServeDetector.Detect(lib, Host()).Commands);
+        Assert.Empty(ServeDetector.Detect(workspace, Host()).Commands);
+        Assert.Empty(ServeDetector.Detect(mention, Host()).Commands);
+        Assert.Equal("dx serve", Assert.Single(ServeDetector.Detect(dioxus, Host()).Commands).Display);
+    }
+
+    [Fact]
+    public void FastApi_FromPyproject_RunsUvicornOnTheAppObject_ThroughUvWhenTheProjectUsesIt()
+    {
+        const string pep621 = "[project]\nname='api'\ndependencies = [\"fastapi[standard]>=0.110\", \"pydantic\"]\n";
+        var plain = Folder("fastapi", ("pyproject.toml", pep621), ("main.py", "from fastapi import FastAPI\n\napp = FastAPI()\n"));
+        var uv = Folder("fastapi-uv", ("pyproject.toml", pep621), ("uv.lock", ""), ("main.py", "api: FastAPI = FastAPI(title='x')\n"));
+
+        var c = Assert.Single(ServeDetector.Detect(plain, Host()).Commands);
+        Assert.Equal(("uvicorn:main:app", "python3 -m uvicorn main:app --reload", "main.py", true), (c.Id, c.Display, c.Source, c.ServeLike));
+        Assert.Equal("uv run uvicorn main:api --reload", Assert.Single(ServeDetector.Detect(uv, Host()).Commands).Display);
+        var windows = new ServeHost(true, p => p == "py", () => 1);
+        Assert.Equal("py -3 -m uvicorn main:app --reload", Assert.Single(ServeDetector.Detect(plain, windows).Commands).Display);
+    }
+
+    [Fact]
+    public void Flask_FromPoetryDependencies_RunsFlaskOnTheAppObject()
+    {
+        var dir = Folder("flask", ("pyproject.toml", "[tool.poetry.dependencies]\npython = \"^3.12\"\nFlask = \"^3.0\"\n"),
+            ("poetry.lock", ""), ("app.py", "from flask import Flask\napp = Flask(__name__)\n"));
+        Assert.Equal("poetry run flask --app app:app run --debug", Assert.Single(ServeDetector.Detect(dir, Host()).Commands).Display);
+    }
+
+    [Fact]
+    public void PythonWeb_IsNotGuessed_WithoutBothTheDependencyAndAModuleLevelAppObject()
+    {
+        // A factory (no module-level object), a package layout, a framework only mentioned, or an app object of a
+        // framework the project does not depend on: nothing is offered.
+        var factory = Folder("factory", ("pyproject.toml", "[project]\ndependencies=['flask']\n"), ("app.py", "def create_app():\n    app = Flask(__name__)\n    return app\n"));
+        var package = Folder("pkg", ("pyproject.toml", "[project]\ndependencies=['fastapi']\n"), ("src/api/main.py", "app = FastAPI()\n"));
+        var mentioned = Folder("mention", ("pyproject.toml", "[project]\ndescription='a fastapi tutorial'\n"), ("main.py", "app = FastAPI()\n"));
+        var other = Folder("other", ("pyproject.toml", "[project]\ndependencies=['flask']\n"), ("main.py", "app = FastAPI()\n"));
+        foreach (var dir in new[] { factory, package, mentioned, other })
+            Assert.Empty(ServeDetector.Detect(dir, Host()).Commands);
+    }
+
+    [Fact]
+    public void PythonWeb_AModuleThatIsALink_IsNotFollowed()
+    {
+        var outside = Folder("outside", ("main.py", "app = FastAPI()\n"));
+        var dir = Folder("linked", ("pyproject.toml", "[project]\ndependencies=['fastapi']\n"));
+        try { File.CreateSymbolicLink(Path.Combine(dir, "main.py"), Path.Combine(outside, "main.py")); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // no symlink privilege (Windows)
+        var r = ServeDetector.Detect(dir, Host());
+        Assert.Empty(r.Commands);
+        Assert.Contains(r.Notes, n => n.Contains("main.py is a link", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("dependencies = [\"fastapi>=0.1\"]", true)]
+    [InlineData("dependencies = ['fastapi']", true)]
+    [InlineData("dependencies = [\"fastapi ; python_version>'3.8'\"]", true)]
+    [InlineData("fastapi = \"^0.110\"", true)]
+    [InlineData("dependencies = [\"fastapi-users>=1\"]", false)]
+    [InlineData("description = \"built on fastapi\"", false)]
+    public void DeclaresPythonDependency_MatchesARequirement_NotAMention(string toml, bool expected) =>
+        Assert.Equal(expected, ServeDetector.DeclaresPythonDependency(toml, "fastapi"));
+
+    [Fact]
     public void Cargo_OnlyWhenUnmistakable()
     {
         var leptos = Folder("leptos", ("Cargo.toml", "[package]\nname='x'\n[package.metadata.leptos]\nsite-root='target/site'\n"));
