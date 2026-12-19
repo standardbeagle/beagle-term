@@ -184,10 +184,10 @@ test.describe('output above a terminal stays reachable', () => {
     await page.keyboard.press('PageUp');
     await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop), { message: 'PageUp does not scroll the pane' }).toBeLessThan(top - 100);
 
-    // The keyboard alone, from inside the terminal: out of it, into the history, up. Back to the end first, by a wheel
-    // over the card's own header — over the terminal under it the wheel is the program's (the inset card, #449), and
-    // with the console's strip below the list the pane is that much shorter, so its middle is the terminal.
-    await wheelOver(page, agentBlock(page).locator('[data-block-header]'), 20_000);
+    // The keyboard alone, from inside the terminal: out of it, into the history, up. Back to the end first — setup, not
+    // the subject: with the console's strip below the list the pane's middle is the terminal, whose wheel is the
+    // program's (the inset card, #449).
+    await scroller(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
     await expect.poll(() => offView(agentBlock(page))).toBeLessThanOrEqual(2);
     await agentBlock(page).locator('.xterm').first().click();
     await page.keyboard.press('Control+Shift+Tab');
