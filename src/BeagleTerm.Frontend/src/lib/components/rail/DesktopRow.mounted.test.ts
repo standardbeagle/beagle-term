@@ -56,7 +56,7 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
 
 /** What the tile's corner draws: the orb's shape, or null when quiet. */
 const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
-const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
+const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, failed: 0, lost: 0, disconnected: 0, unverified: 0, ...over });
 const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
 
 describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
@@ -170,6 +170,42 @@ describe('a desktop row says where it runs', () => {
     expect(phrases.map((p) => p.textContent)).toEqual(['idle', 'main', '~/src']);
     expect(phrases[0].classList).not.toContain('d');
     expect(phrases[1].classList).toContain('d');
+  });
+});
+
+// The user's rule: "the summary text should never bury the project name in sessions". It leads; counts and the host follow.
+describe('a desktop row leads with the project its terminals work in', () => {
+  const desktop = { id: 'd1', name: 'buildhost2', processes: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] };
+  const line = (row: HTMLElement) => [...row.querySelectorAll('.m .sg')].map((p) => p.textContent?.trim());
+
+  it('puts the project first, then the counts, then the host', async () => {
+    const row = await rowFor({
+      desktop,
+      project: { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project' },
+      aggregate: agg({ total: 3, working: 3 }),
+      host: { label: 'devbox', title: 'ssh devbox', state: 'connected' }
+    });
+    expect(line(row)).toEqual(['agnt +1', '3 working', 'devbox']);
+    expect(row.querySelector('.m .sg')!.getAttribute('title')).toBe('agnt, beagle-term');
+    expect(row.getAttribute('aria-label')).toBe('buildhost2, agnt +1, 3 working, devbox, Enter to open, Delete to close');
+  });
+
+  it('keeps the project ahead of a home machine and a one-terminal desktop\'s branch, and drops the path it already names', async () => {
+    const row = await rowFor({
+      project: { text: 'beagle-term', title: 'beagle-term', kind: 'project' },
+      home: { label: 'buildhost2', title: 'buildhost2 · this computer' }, gitBranch: 'main', cwd: '~/work/beagle-term'
+    });
+    expect(line(row)).toEqual(['beagle-term', 'idle', 'buildhost2', 'main']);
+  });
+
+  it('says a lost terminal as lost, in the error tone', async () => {
+    const row = await rowFor({ aggregate: agg({ total: 1, lost: 1 }) });
+    expect(line(row)).toEqual(['1 lost']);
+    expect(row.querySelector('.m .sg')!.classList).toContain('err');
+  });
+
+  it('has no lead when nothing names a project or folder', async () => {
+    expect(line(await rowFor({ desktop, aggregate: agg({ total: 3, working: 1 }) }))).toEqual(['1 working']);
   });
 });
 

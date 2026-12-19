@@ -41,6 +41,7 @@
   } from '$lib/utils/desktop-aggregate';
   import { monogram } from '$lib/utils/monogram';
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
+  import type { ProjectLead } from '$lib/utils/desktop-project-lead';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
   import UpgradeNow from './UpgradeNow.svelte';
@@ -85,6 +86,11 @@
     tabStop?: boolean;
     /** The desktop's children, counted (rail graph). */
     aggregate?: NodeAggregate;
+    /**
+     * The project its terminals work in (desktop-project-lead.ts): the first thing the meta line says, before the counts
+     * and the host — "the summary text should never bury the project name". Absent when nothing names one.
+     */
+    project?: ProjectLead;
     /**
      * Status badges its one terminal's program set (`key=value`, activity-badges.ts), while that
      * terminal has no row of its own below to carry them: shown under the name, pressable on mousedown like the row's other buttons. Never attention — no class, no badge.
@@ -131,6 +137,7 @@
     renameRequested = false,
     tabStop = false,
     aggregate = EMPTY_AGGREGATE,
+    project,
     badges = [],
     mailIds = [],
     expanded = false,
@@ -182,16 +189,21 @@
 
   /** Several terminals: the line is about all of them, never one of them's branch and path. */
   const several = $derived(processCount > 1);
+  /** The phrases before the host: the project, then the counts. */
+  const leadCount = $derived((project ? 1 : 0) + counts.length);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    // State first, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
-    // longer read the same. One terminal's desktop adds its branch and path after it.
+    // The project leads, never buried behind the counts or the host: `agnt · 3 working · buildhost2`.
+    if (project) out.push({ key: 'project', text: project.text, title: project.title, elide: true });
+    // Then state, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
+    // longer read the same. One terminal's desktop adds its branch and path after the host.
     for (const text of counts) {
-      out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / failed$/.test(text) ? 'err' : undefined });
+      out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / (failed|lost)$/.test(text) ? 'err' : undefined });
     }
     if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
-    if (cwd) out.push({ key: 'path', text: cwd, title: cwd, elide: true });
+    // The path only when the project does not already say where (a folder lead is that path's own label).
+    if (cwd && !project) out.push({ key: 'path', text: cwd, title: cwd, elide: true });
     return out;
   });
 
@@ -207,9 +219,9 @@
       // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
       // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
       // desktops differ.
-      ...phrases.slice(0, counts.length).map((p) => p.text),
+      ...phrases.slice(0, leadCount).map((p) => p.text),
       host ? host.label : home ? home.label : null,
-      ...phrases.slice(counts.length).map((p) => p.text),
+      ...phrases.slice(leadCount).map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...badges.map(badgeText),
       mail ? unreadWords(mail) : null,
@@ -341,7 +353,7 @@
         {@render mailMark()}
       </span>
       <MetaLine {phrases} lead={!host && localUpgrade ? hostLead : undefined}
-        tail={host || home ? hostTail : undefined} tailAt={counts.length} />
+        tail={host || home ? hostTail : undefined} tailAt={leadCount} />
       {#if badges.length > 0}
         <ActivityBadges {badges} inert />
       {/if}
