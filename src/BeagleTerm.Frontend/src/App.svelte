@@ -118,6 +118,7 @@
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
+  import { newDesktop } from '$lib/stores/new-desktop.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
@@ -452,18 +453,11 @@
    * computer with its default shell, and a prompt asks only for a name. No machine question: the user retargets
    * from the CLI afterwards.
    */
-  let namePrompt = $state<{ desktopId: string; defaultName: string } | null>(null);
   function newDesktopNow(): void {
-    const id = desktopStore.createDesktop();
-    desktopStore.createPowerShellProcess(id);
-    const name = desktopStore.desktops.find((d) => d.id === id)?.name ?? 'Desktop';
-    namePrompt = { desktopId: id, defaultName: name };
+    newDesktop.create();
   }
   function finishNamePrompt(name: string | null): void {
-    const asked = namePrompt;
-    namePrompt = null;
-    if (!asked) return;
-    if (name && name !== asked.defaultName) desktopStore.renameDesktop(asked.desktopId, name);
+    if (!newDesktop.finish(name)) return;
     // The keyboard goes to the new CLI's entry either way: a skipped prompt costs one key.
     void tick().then(() => terminalRef?.focusInput());
   }
@@ -496,6 +490,9 @@
         if (!terminalRef?.jumpToLive?.()) {
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
+        break;
+      case 'console:move':
+        if (!terminalRef?.openMoveMenu?.()) notificationStore.showToast('Nothing to move', 'Focus a running terminal in the console, then press Ctrl+Alt+M.', 'info');
         break;
       case 'console:undo-move':
         if (!consoleMoves.undoLast()) notificationStore.showToast('Nothing to undo', 'The last move can be undone for 10 seconds.', 'info');
@@ -680,7 +677,22 @@
       if (did) {
         autoSessionDone = true;
         if (!autoSessionUri) {
-          desktopStore.createPowerShellProcess(did);
+          // One console per desktop (docs/features/cli.md): a desktop that has its console uses it instead of growing
+          // a second shell beside it. Only a desktop with no console gets one.
+          // With `?auto-session` the layout is not restored (no reconnects), so the console is connected here.
+          const cli = cliOf(desktopStore.desktops.find((d) => d.id === did));
+          if (!cli) {
+            desktopStore.createPowerShellProcess(did);
+          } else {
+            // The front stays where the page left it (a reload keeps the tab the user had in front); the console is
+            // only connected, so it is ready whenever it is in front.
+            if (!cli.sessionManagerId) {
+              void desktopStore.rebindProcess(cli.id).then((sm) => {
+                // It could not be connected: a fresh console shell, as a desktop without one gets.
+                if (!sm) desktopStore.createPowerShellProcess(did);
+              });
+            }
+          }
         } else {
           // Derive the kind from the URI's own scheme through the shared helper, rather than
           // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so
@@ -1333,8 +1345,8 @@
       onClose={() => { showProcessPicker = false; }}
     />
   {/if}
-  {#if namePrompt}
-    <NewDesktopPrompt defaultName={namePrompt.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
+  {#if newDesktop.asking}
+    <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
       onDone={finishNamePrompt} />
   {/if}
   {#if showConnectionPopup && !isEmptyDesktop}

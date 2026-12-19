@@ -6,7 +6,7 @@ import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
   closeAllSessions,
-  newTabButton,
+  openConnectionPicker,
   textarea,
   runCommand,
   executionOutput,
@@ -26,8 +26,7 @@ const hostBox = (page: Page) => page.locator('[data-testid="host-box"]');
 const resolved = (page: Page) => page.locator('[data-testid="host-resolved"]');
 
 async function openPicker(page: Page): Promise<void> {
-  await newTabButton(page).click();
-  await expect(page.locator('.picker-popover')).toBeVisible({ timeout: 5_000 });
+  await openConnectionPicker(page);
   await expect(hostBox(page)).toBeFocused();
 }
 

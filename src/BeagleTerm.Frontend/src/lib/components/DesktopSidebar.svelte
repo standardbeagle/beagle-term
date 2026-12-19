@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { newDesktop } from '$lib/stores/new-desktop.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { notices } from '$lib/stores/posts.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -284,9 +286,16 @@
    * once whenever no profile was saved, so exactly those people never saw a way to connect.
    * Enter on the empty box still opens a local terminal.
    */
+  // The rail's + makes a desktop at once and asks only for its name (docs/features/cli.md, Decision 7). The connection
+  // picker it opened is reached from the console's target dialog (Connect to another machine…).
   function handleNewClick() {
-    pickerOpen = !pickerOpen;
+    newDesktop.create();
   }
+  // The console's target dialog (Connect to another machine…) opens this picker, anchored here.
+  $effect(() => {
+    consoleUi.setConnectOther(() => { pickerOpen = true; });
+    return () => consoleUi.setConnectOther(null);
+  });
 
   // Any connected session manager — local included, despite the name (today's behaviour). A plain
   // boolean: it was a derived FUNCTION, which works only for as long as every reader remembers

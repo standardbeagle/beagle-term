@@ -202,13 +202,26 @@ export const newTabButton = (page: Page): Locator =>
  * about the picker itself.
  */
 export async function clickNewDesktop(page: Page): Promise<void> {
+  // One console per desktop (docs/features/cli.md): "+" makes the desktop at once and asks only for its name; Esc
+  // keeps the default name.
   await newTabButton(page).click();
-  const popover = page.locator(".picker-popover");
-  if (await popover.isVisible({ timeout: 1_500 }).catch(() => false)) {
-    await popover.locator(".picker-item", { hasText: "Local Terminal" }).first().click();
-    await expect(popover).toHaveCount(0, { timeout: 5_000 });
+  const prompt = page.getByTestId("new-desktop-prompt");
+  if (await prompt.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    await page.keyboard.press("Escape");
+    await expect(prompt).toHaveCount(0, { timeout: 5_000 });
   }
 }
+
+/**
+ * The connection picker (Host box, saved profiles, Manage Connections…). The rail's "+" makes a desktop now; the
+ * picker is reached from the console's target dialog, "Connect to another machine…".
+ */
+export async function openConnectionPicker(page: Page): Promise<void> {
+  await page.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click();
+  await page.getByTestId("console-target-dialog").getByRole("gridcell", { name: "Connect to another machine…" }).click();
+  await expect(page.locator(".picker-popover")).toBeVisible({ timeout: 5_000 });
+}
+
 
 /**
  * Opens a new desktop and connects it, for a local session (no uri) or a connection uri.
@@ -225,7 +238,16 @@ export async function addDesktop(page: Page, connectionUri?: string, readyTimeou
   const remoteUri = connectionUri ? remoteUriIn(connectionUri) : null;
   if (remoteUri) widenForRemoteConnect(readyTimeoutMs);
   const before = await tabs(page).count();
-  await clickNewDesktop(page);
+  if (remoteUri) {
+    // A desktop owned by that host, made the programmatic way ("New desktop on …"): the rail's "+" makes a desktop
+    // on this computer now, and a machine typed in its picker joins the current console instead.
+    await page.evaluate(async (uri) => {
+      const m = (await import("/src/lib/stores/host-desktops.svelte.ts" as string)) as { hostDesktopsStore: { createOn(uri: string): string } };
+      m.hostDesktopsStore.createOn(uri);
+    }, remoteUri);
+  } else {
+    await clickNewDesktop(page);
+  }
 
   await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
   await tabs(page).nth(before).click();

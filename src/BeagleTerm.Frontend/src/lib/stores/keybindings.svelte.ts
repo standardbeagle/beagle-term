@@ -56,6 +56,7 @@ export type KeybindingAction =
   | 'shelf:jump'
   | 'console:target'
   | 'console:undo-move'
+  | 'console:move'
   | `console:machine-${number}`
   | 'pane:split'
   | 'desktop:kill-all'
@@ -225,6 +226,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   { keys: 'Ctrl+Alt+G', action: 'goto:open', description: 'Go to any terminal (filter by state, search)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+J', action: 'goto:blocked', description: 'Go to the next thing that needs you', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+Q', action: 'questions:open', description: 'Questions: open the ones waiting on you, or put the keyboard in the notice column', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+M', action: 'console:move', description: 'Move the focused terminal out of the console (or back)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+Z', action: 'console:undo-move', description: 'Undo the last move out of the console (for 10 s)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+H', action: 'console:target', description: 'Change the machine or shell the next command runs on', context: 'global', tier: 3 },
   ...Array.from({ length: 9 }, (_, i) => ({

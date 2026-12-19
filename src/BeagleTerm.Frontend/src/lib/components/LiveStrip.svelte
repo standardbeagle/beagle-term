@@ -27,10 +27,20 @@
     /** Activating a chip brings the item into view wherever it lives. */
     onGoTo: (target: { executionId?: string; daemonProcessId?: string }) => void;
     liveSessionOf: (executionId: string) => string | undefined;
+    /** Stop a running row (the full list's Stop; guarded for an interactive terminal). */
+    onStop?: (executionId: string) => void;
     touch?: boolean;
   }
 
-  let { live, stubs, machines, liveOnly, onToggleFilter, onGoTo, liveSessionOf, touch = false }: Props = $props();
+  let { live, stubs, machines, liveOnly, onToggleFilter, onGoTo, liveSessionOf, onStop, touch = false }: Props = $props();
+
+  // The full live list: every item with its state, machine and place, Go and Stop. Opened by the count.
+  let listOpen = $state(false);
+  let confirmStop = $state<string | null>(null);
+  export function openLiveList(): void { listOpen = true; }
+  function isInteractive(executionId: string): boolean {
+    return live.some((e) => e.id === executionId && e.outputs.some((o) => o.type === 'pty'));
+  }
 
   let width = $state(800);
   let stripEl = $state<HTMLDivElement | undefined>(undefined);
@@ -165,8 +175,32 @@
       <span class="bar">│</span>
       <button type="button" aria-pressed={liveOnly} data-testid="filter-live" onclick={() => !liveOnly && onToggleFilter()}>Live</button>
     </span>
-    <span class="count" data-testid="strip-count">{countText(layout)}</span>
+    <button type="button" class="count" data-testid="strip-count" aria-expanded={listOpen} onclick={() => (listOpen = !listOpen)}>{countText(layout)}</button>
   </div>
+  {#if listOpen}
+    <div class="live-list" role="listbox" aria-label="Everything live in this console" data-testid="live-list">
+      {#each items as item (item.key)}
+        {@const t = targets.get(item.key)}
+        <div class="live-row" role="option" aria-selected="false">
+          <span class={`orb ${item.state}`} aria-hidden="true"></span>
+          <span class="name">{names.get(item.key) ?? item.name}</span>
+          <span class="state">{ACTIVITY_STATE_LABEL[item.state] ?? item.state}</span>
+          <span class="machine">{item.machineLabel}</span>
+          <span class="where">{item.place ?? 'here'}</span>
+          <button type="button" onclick={() => { listOpen = false; go(item.key); }}>Go</button>
+          {#if t?.executionId && onStop}
+            {#if confirmStop === t.executionId}
+              <span>Stop {item.name}?</span>
+              <button type="button" onclick={() => { onStop(t.executionId!); confirmStop = null; }}>Stop</button>
+              <button type="button" onclick={() => (confirmStop = null)}>Keep</button>
+            {:else}
+              <button type="button" onclick={() => (isInteractive(t.executionId!) ? (confirmStop = t.executionId!) : onStop(t.executionId!))}>Stop</button>
+            {/if}
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -268,5 +302,37 @@
   }
   .count {
     white-space: nowrap;
+    background: transparent;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+  }
+  .live-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    max-height: 40vh;
+    overflow: auto;
+    border-top: 1px solid var(--border, #3c4043);
+    font-size: 12px;
+  }
+  .live-row {
+    display: grid;
+    grid-template-columns: 14px 1fr auto auto auto auto auto auto auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 0 var(--spacing-md, 12px);
+  }
+  .touch .live-row {
+    min-height: 44px;
+  }
+  .live-row button {
+    background: transparent;
+    border: 1px solid var(--border, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
   }
 </style>
