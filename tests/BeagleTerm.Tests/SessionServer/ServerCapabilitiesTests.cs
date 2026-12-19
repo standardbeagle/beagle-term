@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// <c>server.capabilities</c> answers from the daemon's own dispatch table: every method it serves and
 /// every feature a handler declared beside the method that implements it — never a list kept apart
-/// from the code, which is what lets <c>beaglectl capabilities</c> report it without drifting.
+/// from the code, which is what lets <c>bctl capabilities</c> report it without drifting.
 /// </summary>
 public sealed class ServerCapabilitiesTests
 {

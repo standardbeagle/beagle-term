@@ -5,7 +5,7 @@ using BeagleTerm.Acp;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// The permission level a <c>window.call chat open</c> may carry (<c>beaglectl chat open --permission</c>, the MCP
+/// The permission level a <c>window.call chat open</c> may carry (<c>bctl chat open --permission</c>, the MCP
 /// <c>ui</c> tool's <c>chat.open</c>). This daemon is the caller's host and has proved who the caller is, so it decides
 /// here, before the window is asked; the window only opens the chat at the level it is handed.
 ///

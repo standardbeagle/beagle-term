@@ -35,7 +35,7 @@ internal sealed class HttpClientMessageHandler : IMessageHandler
     /// <param name="routes">
     /// The session-manager routes. A panel is bound to the session manager of the terminal it was
     /// opened beside, and a desktop PTY tile's manager is registered there (by <c>sm:connect</c>) but
-    /// has no PowerShell session context: without this a panel opened by <c>beaglectl http</c> from a
+    /// has no PowerShell session context: without this a panel opened by <c>bctl http</c> from a
     /// tile answered every Send with "not connected". Only a KNOWN manager is routed; an unknown id
     /// is still refused rather than sent from the local host.
     /// </param>

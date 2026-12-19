@@ -7,7 +7,7 @@ function Get-BeagleSecret {
     With no name, lists what this host holds (names and aliases, never values). With a name -
     the secret's own name or any of its aliases - returns its value as a SecureString, or
     as text with -AsPlainText. Output shown in BeagleTerm is masked as <secret:NAME> either way.
-    To run a program with keys in its environment, use: beaglectl secret run NAME -- program
+    To run a program with keys in its environment, use: bctl secret run NAME -- program
 
     .EXAMPLE
     $headers = @{ Authorization = "Bearer $(Get-BeagleSecret GITHUB_TOKEN -AsPlainText)" }

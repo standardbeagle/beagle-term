@@ -2,7 +2,7 @@
  * What the user has typed into each interview, kept outside the component: a desktop switch
  * destroys the surface's component (`.claude/rules/no-dom-state.md`), and a half-answered round must
  * come back as it was left. Keyed by the surface (`surfaceKey`); a new round starts clean, the same
- * round's data again (beaglectl's "thinking" repaint, a re-list after a reconnect) keeps everything.
+ * round's data again (bctl's "thinking" repaint, a re-list after a reconnect) keeps everything.
  *
  * Nothing here is the conversation itself — that is the surface's data on the daemon. This is the
  * draft of one answer, which nobody else needs.

@@ -23,7 +23,7 @@
  * backgrounded agent chats are sections of this rail.
  *
  * WHERE a process sits (docked or a pane) is the owning daemon's now: each dock and undock is
- * written as the process's placement (`desktop:setPlacement`), so `beaglectl desktop dock` works
+ * written as the process's placement (`desktop:setPlacement`), so `bctl desktop dock` works
  * from any host and every window agrees. Rows that carry a placement (restore, desktop.changed)
  * are applied with `applyPlacement`; a row placed before this existed carries none and leaves the
  * window's own record alone. That record (`dock.docked`) is moved to the daemon ONCE

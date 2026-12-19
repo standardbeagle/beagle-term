@@ -101,7 +101,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
 
         var snapshot = await Task.Run(Snapshot, ct).ConfigureAwait(false);
         var readings = Read(live, snapshot);
-        // A first look has no rate to give: take the baseline now and look again shortly, as `beaglectl top --once` does.
+        // A first look has no rate to give: take the baseline now and look again shortly, as `bctl top --once` does.
         if (snapshot is not null && _sampler.NeedsBaseline(live.Where(t => t.Pid is > 0).Select(t => t.ProcessId)))
         {
             foreach (var (id, r) in readings) if (r is not null) _sampler.Rate(id, r.CpuTime);

@@ -258,7 +258,7 @@ internal sealed partial class ProcessRpcHandler
     /// <item>Anything else — another desktop's terminal, another session's panes, a pane named with
     /// no caller at all — only when the caller holds it, or names its holder in <c>force</c>, which is
     /// <see cref="OwnershipGuard"/>'s rule for <c>process.kill</c>. An unheld pane outside the session
-    /// is refused too: it is somebody's headless work, and <c>beaglectl term kill</c> is the
+    /// is refused too: it is somebody's headless work, and <c>bctl term kill</c> is the
     /// deliberate way to end a terminal by id.</item>
     /// </list>
     /// </summary>

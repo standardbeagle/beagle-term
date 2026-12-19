@@ -13,8 +13,8 @@ namespace BeagleTerm.Tests.Surfaces;
 
 /// <summary>
 /// <c>surface.*</c> — a program posting surfaces, a GUI watching them, and the user's answer going
-/// back. The rig is one terminal process (the emitter), a GUI connection (<c>Gui</c>) and a beaglectl
-/// connection (<c>Cli</c>) that posts on the emitter's behalf, the way <c>beaglectl mcp</c> does.
+/// back. The rig is one terminal process (the emitter), a GUI connection (<c>Gui</c>) and a bctl
+/// connection (<c>Cli</c>) that posts on the emitter's behalf, the way <c>bctl mcp</c> does.
 /// </summary>
 public partial class SurfaceRpcTests
 {
@@ -93,7 +93,7 @@ public partial class SurfaceRpcTests
 
     /// <summary>
     /// Sends <paramref name="args"/> from <paramref name="peer"/>. The Cli carries the agent's process
-    /// token, as beaglectl in the agent's terminal does; the Gui (a declared window) and the Stranger
+    /// token, as bctl in the agent's terminal does; the Gui (a declared window) and the Stranger
     /// (an old or outside client) carry none.
     /// </summary>
     private static async Task<JsonElement> CallAsync(Rig rig, Peer peer, string method, object args)

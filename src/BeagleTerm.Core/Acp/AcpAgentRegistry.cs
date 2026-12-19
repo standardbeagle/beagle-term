@@ -22,14 +22,14 @@ public sealed record AcpAgentDefinition(
     /// <summary>
     /// Variables set on the agent's process at launch (<see cref="AcpConnection.Launch"/>), over what the daemon
     /// inherited. Empty for every built-in today. This is the hook for per-agent launch environment — the terminal's
-    /// environment, its process token, the beaglectl MCP server — which the daemon fills here rather than in a
+    /// environment, its process token, the bctl MCP server — which the daemon fills here rather than in a
     /// component or a second table.
     /// </summary>
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
     /// The agent's own configuration already registers BeagleTerm's MCP server, so the daemon does not pass
-    /// <c>beaglectl mcp</c> in <c>mcpServers</c> (design D7; <c>AcpMcpOffer</c> on the daemon). A flag, not a probe:
+    /// <c>bctl mcp</c> in <c>mcpServers</c> (design D7; <c>AcpMcpOffer</c> on the daemon). A flag, not a probe:
     /// every CLI keeps its MCP configuration somewhere else, in several scopes, and some do not document where. False
     /// for every built-in — they get the server from the chat, with the chat's identity.
     /// </summary>

@@ -11,9 +11,9 @@ public sealed record MessageRouterOptions
     public static MessageRouterOptions DesktopWindow { get; } = new();
 
     /// <summary>
-    /// Whether this router owns the GUI control socket (beaglectl's <c>BEAGLE_CONTROL_SOCKET</c>). Only the
+    /// Whether this router owns the GUI control socket (bctl's <c>BEAGLE_CONTROL_SOCKET</c>). Only the
     /// window does: starting one unlinks and rebinds the per-instance socket path, and disposing one deletes
-    /// that path and the discovery file — either would take beaglectl away from the running window. With this
+    /// that path and the discovery file — either would take bctl away from the running window. With this
     /// false no <c>ControlSocket</c> is created at all, so nothing can bind, unlink or delete it.
     /// </summary>
     public bool ControlSocket { get; init; } = true;

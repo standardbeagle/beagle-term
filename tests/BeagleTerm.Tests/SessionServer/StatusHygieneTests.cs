@@ -120,7 +120,7 @@ public class StatusHygieneTests
     }
 
     [Theory]
-    [InlineData("[beagleterm] 1 unread message from beagleterm (m1): read it with message_read (or beaglectl msg recv)")]
+    [InlineData("[beagleterm] 1 unread message from beagleterm (m1): read it with message_read (or bctl msg recv)")]
     [InlineData("beagleterm] 2 unread messages from %9 claude, %4 lead (m1, m3): read them with message_read")]
     [InlineData("✳ [beagleterm] 1 unread message from %9 claude (m7): read it with message_read")]
     public void AMailboxNotice_IsNeverATerminalsName(string title)
@@ -147,7 +147,7 @@ public class StatusHygieneTests
     [Fact]
     public void ThePingLineItself_IsRecognisedAsANotice()
     {
-        var line = "[beagleterm] 1 unread message from %9 claude (m1): read it with message_read (or beaglectl msg recv)";
+        var line = "[beagleterm] 1 unread message from %9 claude (m1): read it with message_read (or bctl msg recv)";
         Assert.True(MailboxPing.IsPingTitle(line));
     }
 }

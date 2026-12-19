@@ -10,7 +10,7 @@ internal sealed record WebHostInfo(int Pid, int Port, string Url);
 /// <summary>
 /// The desktop window's view of this instance's web host (<c>beagle-web</c>): is one running (its
 /// <c>web.json</c>, with a live pid), start one, and talk to it over <c>web.sock</c>. Starting is the user's
-/// act in Settings; the host then runs on its own (it outlives the window, like <c>beaglectl web start</c>).
+/// act in Settings; the host then runs on its own (it outlives the window, like <c>bctl web start</c>).
 /// </summary>
 internal sealed class WebHostControl
 {

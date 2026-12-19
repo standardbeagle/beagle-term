@@ -125,10 +125,13 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     if (-not (Test-Path (Join-Path $Path "session-server/$variant.hash"))) {
         $problems += "missing session-server/$variant.hash"
     }
-    # beaglectl in each host payload: a terminal on a WSL/SSH host finds it because the daemon
-    # puts its own directory on PATH. Absent, the documented `beaglectl` command is "not found" there.
-    if (-not (Test-Path (Join-Path $Path "session-server/$variant/beaglectl"))) {
-        $problems += "session-server/$variant missing beaglectl"
+    # bctl in each host payload: a terminal on a WSL/SSH host finds it because the daemon
+    # puts its own directory on PATH. Absent, the documented `bctl` command is "not found" there.
+    # The beaglectl shim beside it keeps callers of the old name working while they move to bctl.
+    foreach ($tool in @('bctl', 'beaglectl')) {
+        if (-not (Test-Path (Join-Path $Path "session-server/$variant/$tool"))) {
+            $problems += "session-server/$variant missing $tool"
+        }
     }
     # ...and its tmux shim. Absent, nothing breaks loudly: terminals are simply not tmux panes,
     # and an agent that splits panes falls back to running its teammates out of sight.
@@ -139,22 +142,25 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
         $problems += "session-server/$variant missing program-ask"
     }
     # ...and the agent plugin the daemon names in CLAUDE_CODE_PLUGIN_DIRS. Absent, an agent on the
-    # host simply does not see BeagleTerm's skills until the user runs `beaglectl plugin install`.
+    # host simply does not see BeagleTerm's skills until the user runs `bctl plugin install`.
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/.claude-plugin/plugin.json"))) {
         $problems += "session-server/$variant missing agent-plugin/beagleterm"
     }
     # Its hooks are how a Claude terminal on that host reports activity and turns (the project view's
     # prompts) with no setup: a plugin without them is skills only, and nothing says so.
     $hooks = Join-Path $Path "session-server/$variant/agent-plugin/beagleterm/hooks/hooks.json"
-    if (-not (Test-Path $hooks) -or -not (Select-String -Path $hooks -SimpleMatch 'beaglectl turn hook stop' -Quiet)) {
+    if (-not (Test-Path $hooks) -or -not (Select-String -Path $hooks -SimpleMatch 'bctl turn hook stop' -Quiet)) {
         $problems += "session-server/$variant agent-plugin has no turn hooks (hooks/hooks.json)"
     }
 }
 
 # The command-line tool beside the app. The local daemon runs from this directory and puts it
 # on the PATH of the terminals it spawns, so this is the whole "install".
-$ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
+$ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'bctl.exe' } else { 'bctl' }))
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
+# ...and the shim for its old name, which runs that bctl.
+$legacyCtl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
+if (-not (Test-Path $legacyCtl)) { $problems += "missing $(Split-Path $legacyCtl -Leaf) (the shim for bctl's old name)" }
 $shim = Join-Path $Path ($(if ($Rid -like 'win-*') { 'tmux-shim/tmux.exe' } else { 'tmux-shim/tmux' }))
 if (-not (Test-Path $shim)) { $problems += "missing tmux-shim/$(Split-Path $shim -Leaf)" }
 $ask = Join-Path $Path ($(if ($Rid -like 'win-*') { 'program-ask.exe' } else { 'program-ask' }))
@@ -163,7 +169,7 @@ if (-not (Test-Path (Join-Path $Path 'agent-plugin/beagleterm/.claude-plugin/plu
     $problems += 'missing agent-plugin/beagleterm'
 }
 $localHooks = Join-Path $Path 'agent-plugin/beagleterm/hooks/hooks.json'
-if (-not (Test-Path $localHooks) -or -not (Select-String -Path $localHooks -SimpleMatch 'beaglectl turn hook stop' -Quiet)) {
+if (-not (Test-Path $localHooks) -or -not (Select-String -Path $localHooks -SimpleMatch 'bctl turn hook stop' -Quiet)) {
     $problems += 'agent-plugin has no turn hooks (hooks/hooks.json)'
 }
 
@@ -296,7 +302,14 @@ if ($SkipSmoke) {
 if (-not $SkipSmoke -and $canRun -and (Test-Path $ctl)) {
     $ctlVersion = (& $ctl version 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $ctlVersion -notmatch '^\d+\.\d+\.\d+') {
-        $problems += "packaged beaglectl does not run (version: exit $LASTEXITCODE): $ctlVersion"
+        $problems += "packaged bctl does not run (version: exit $LASTEXITCODE): $ctlVersion"
+    }
+    # The shim must reach the same bctl: it prints that bctl's version.
+    if (Test-Path $legacyCtl) {
+        $shimVersion = (& $legacyCtl version 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $shimVersion -ne $ctlVersion) {
+            $problems += "packaged beaglectl shim does not run bctl (version: exit $LASTEXITCODE): '$shimVersion', bctl says '$ctlVersion'"
+        }
     }
 }
 

@@ -52,7 +52,7 @@ export interface Surface {
    */
   review?: SurfaceReview;
   /**
-   * A published widget (`beaglectl widget publish`, `surface.publish`): its data was validated and
+   * A published widget (`bctl widget publish`, `surface.publish`): its data was validated and
    * rebuilt by the daemon — a table's rows are `{id?, status?, cells}` — and it stays, ended, after its
    * publisher exits. Republishing the same name replaces it in place.
    */

@@ -49,7 +49,7 @@ async function openPanel(page: Page, url: string): Promise<string> {
   }, url);
 }
 
-/** Runs a page command the way `beaglectl browser <cmd>` does. */
+/** Runs a page command the way `bctl browser <cmd>` does. */
 async function drive(page: Page, panelId: string, cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
   return page.evaluate(async ({ id, c, a }) => {
     const bp = (await import('/src/lib/stores/browser-panels.svelte.ts' as string)) as {

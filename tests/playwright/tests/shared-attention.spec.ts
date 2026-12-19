@@ -4,7 +4,7 @@
  *
  * Three clients against one backend: two desktop windows (separate browser contexts, so two pages with their own
  * stores — what a second BeagleTerm window is) and a phone (an iPhone 13 viewport on the mobile shell, as in
- * mobile-inbox.spec.ts). The asker is a pwsh tile in window A running beaglectl with the tile's own identity
+ * mobile-inbox.spec.ts). The asker is a pwsh tile in window A running bctl with the tile's own identity
  * (`surface ask`, which waits on the answer); a second tile is the terminal a consent is asked about.
  *
  *   1. A question answered in window A: gone from window B and from the phone's Needs you.
@@ -25,7 +25,7 @@ import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
@@ -181,7 +181,7 @@ test.describe('shared attention', () => {
   test('a question or consent answered on one client clears on every other', async ({ page, browser, baseURL }, testInfo) => {
     const token = randomUUID().slice(0, 8);
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-attention-e2e-${token}-`));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
 
     await closeAllSessions();
@@ -232,7 +232,7 @@ test.describe('shared attention', () => {
         .toHaveCount(0, { timeout: CLEARS_WITHIN });
       await expect(phoneRow(phone, 'done', q1)).toBeVisible({ timeout: 5_000 });
       await expect(phoneRow(phone, 'done', q1).getByTestId('mobile-answered')).toContainText('Approve');
-      await expect.poll(() => readText(out1), { timeout: 60_000, message: 'the answer never reached beaglectl' }).toBe('approve');
+      await expect.poll(() => readText(out1), { timeout: 60_000, message: 'the answer never reached bctl' }).toBe('approve');
 
       // ---- 2. answered on the phone ----------------------------------------------------------------
       const q2 = `sa2-${token}`;

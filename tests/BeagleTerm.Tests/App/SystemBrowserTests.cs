@@ -10,12 +10,15 @@ namespace BeagleTerm.Tests.App;
 public class SystemBrowserTests
 {
     [Theory]
+    [InlineData("/home/u/.beagle-term/bctl")]
+    [InlineData("/opt/beagle-term/bctl")]
+    [InlineData("C:\\Users\\u\\AppData\\Local\\beagle-term\\bctl.exe")]
+    [InlineData("firefox:/home/u/.beagle-term-dev/bctl")]
+    [InlineData("/home/u/.beagle-term/bctl open")]
+    // The shim for bctl's old name, which a terminal started before the rename still has as $BROWSER.
     [InlineData("/home/u/.beagle-term/beaglectl")]
-    [InlineData("/opt/beagle-term/beaglectl")]
     [InlineData("C:\\Users\\u\\AppData\\Local\\beagle-term\\beaglectl.exe")]
-    [InlineData("firefox:/home/u/.beagle-term-dev/beaglectl")]
-    [InlineData("/home/u/.beagle-term/beaglectl open")]
-    public void LeadsBackHere_SpotsBeaglectlAsTheBrowser(string browser)
+    public void LeadsBackHere_SpotsBctlAsTheBrowser(string browser)
         => Assert.True(SystemBrowser.LeadsBackHere(browser));
 
     [Theory]

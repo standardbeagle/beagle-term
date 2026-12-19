@@ -12,7 +12,7 @@ namespace BeagleTerm.Statewalk;
 /// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
 /// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db) and sends
-/// them the JSON-RPC requests <c>beaglectl</c> and the MCP tools send, each reset on a fresh test clock and a
+/// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
 /// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
 /// </summary>

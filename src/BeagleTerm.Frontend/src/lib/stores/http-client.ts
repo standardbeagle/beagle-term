@@ -3,7 +3,7 @@
  * session the panel is bound to (`sessionManagerId`), so a request from a WSL or SSH panel goes out
  * from that host and its collections and environments are that host's files.
  *
- * Nothing here decides anything about a request. What curl/wget arguments parse to (`beaglectl
+ * Nothing here decides anything about a request. What curl/wget arguments parse to (`bctl
  * http`, the panel's import), how a request is formatted back to curl, variable and secret
  * resolution, which credentials are blanked when a definition is persisted — all of that is the
  * daemon's (`HttpCommandLine`, `CurlFormatter`, `HttpVariables`, `HttpCredentials`). A curl the user
@@ -350,7 +350,7 @@ export function restoredData(args: Record<string, unknown> | null | undefined): 
 // --- the panel client --------------------------------------------------------------------------
 
 /**
- * A response handed to a panel as it opens (`beaglectl http --send`), so it opens showing it. Keyed
+ * A response handed to a panel as it opens (`bctl http --send`), so it opens showing it. Keyed
  * by the panel's unique `repoPath` and taken once, by that panel's first restore call. A
  * reload has no seed, so a restored panel shows its request and no response: nothing is re-sent.
  */

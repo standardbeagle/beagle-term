@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// <c>server.capabilities</c> — what this daemon is and what it can do, so a client
-/// (<c>beaglectl capabilities</c>, agnt) picks its features up front instead of learning them from
+/// (<c>bctl capabilities</c>, agnt) picks its features up front instead of learning them from
 /// failed calls.
 ///
 /// <para>
@@ -19,7 +19,7 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// <c>window</c> is whether a BeagleTerm window is subscribed to this daemon right now — the same
 /// test <c>window.call</c> makes before it hands a request on, so <c>true</c> means a window verb
-/// (<c>beaglectl editor</c>, <c>browser</c>, <c>open --panel</c>) has somewhere to go.
+/// (<c>bctl editor</c>, <c>browser</c>, <c>open --panel</c>) has somewhere to go.
 /// </para>
 /// </summary>
 internal static class ServerCapabilities

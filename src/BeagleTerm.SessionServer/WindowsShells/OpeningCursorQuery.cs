@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer.WindowsShells;
 /// <para>
 /// Interop starts the program only once it has an answer inside the screen. Measured: with none, and with a row or
 /// column past the edge, the shell never starts and never says why. So a window cannot be what answers: a shell
-/// opened from the phone, a split or <c>beaglectl op start</c> may have no window, and one that attached later
+/// opened from the phone, a split or <c>bctl op start</c> may have no window, and one that attached later
 /// would answer a question already settled. The terminal is new, so the answer is always the first cell.
 /// </para>
 /// </summary>

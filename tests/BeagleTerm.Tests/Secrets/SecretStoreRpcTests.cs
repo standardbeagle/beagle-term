@@ -11,7 +11,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Secrets;
 
 /// <summary>
-/// <c>secret.store</c> (<c>beaglectl secret set</c> / <c>import</c>). With a vault it stores; without
+/// <c>secret.store</c> (<c>bctl secret set</c> / <c>import</c>). With a vault it stores; without
 /// one it is only a request: the window is told the names, never the values, and nothing is stored
 /// until a window takes the values and says it stored them.
 /// </summary>

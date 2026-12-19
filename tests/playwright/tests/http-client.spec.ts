@@ -3,20 +3,20 @@
  *
  * - a `curl` typed at the prompt runs the REAL program (the server sees curl's own User-Agent, and
  *   no HTTP widget appears);
- * - `beaglectl http …` run in a terminal of the page opens the HTTP request panel beside it, filled
+ * - `bctl http …` run in a terminal of the page opens the HTTP request panel beside it, filled
  *   in and NOT sent; an edited header goes out on Send;
  * - the persisted panel has its typed Authorization blanked, and a reload brings the panel back
  *   asking for it again, WITHOUT re-sending;
- * - `beaglectl http --send --json` sends and opens nothing.
+ * - `bctl http --send --json` sends and opens nothing.
  *
  * The unit layers pin each seam: the importer (HttpCommandLineTests), the http.request RPC with a
  * fake window (HttpClientRpcHandlerTests), redaction (HttpCredentialsTests), the window verb
- * (window-command-handlers.test.ts), the CLI's flag split (tools/beaglectl/http_test.go), and that a
+ * (window-command-handlers.test.ts), the CLI's flag split (tools/bctl/http_test.go), and that a
  * typed curl has no HTTP path (TypedCurlRunsTheRealProgramTests). Only this proves the whole path:
  * a real terminal's token reaches its daemon, the daemon parses and asks THIS window, and a reload
  * restores what was persisted.
  *
- * beaglectl is the daemon's tmux shim under another name (the full CLI, built from this tree), as in
+ * bctl is the daemon's tmux shim under another name (the full CLI, built from this tree), as in
  * process-messaging.spec.ts. The server is this spec's own, on 127.0.0.1, and counts its hits: "not
  * sent" is a number. A second desktop exists throughout and must show no panel
  * (`.claude/rules/test-multi-desktop.md`).
@@ -93,7 +93,7 @@ test.describe('http client', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  test('typed curl runs curl; beaglectl http opens the panel unsent; reload keeps it, blanks the token, re-sends nothing', async ({ page }) => {
+  test('typed curl runs curl; bctl http opens the panel unsent; reload keeps it, blanks the token, re-sends nothing', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/echo`;
     const token = randomUUID().slice(0, 8);
     await installBackendSocketSeam(page);
@@ -115,10 +115,10 @@ test.describe('http client', () => {
     expect(last.ua ?? '').toMatch(/^curl\//);
     await expect(anyHttpWidget(page)).toHaveCount(0);
 
-    // ---- a terminal with beaglectl ------------------------------------------------------------
+    // ---- a terminal with bctl ------------------------------------------------------------
     const initial = await processTabs(page).count();
     const script = Buffer.from(
-      `$bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+      `$bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
       + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
       + `Write-Output ('ready-' + '${token}')`,
       'utf16le').toString('base64');
@@ -126,13 +126,13 @@ test.describe('http client', () => {
     await textarea(page).press('Enter');
     await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the tile did not open' })
       .toBeGreaterThan(Math.max(initial, 1));
-    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never copied beaglectl' })
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never copied bctl' })
       .toContain(`ready-${token}`);
     const term = terminals(page).first();
 
-    // ---- beaglectl http: the panel opens beside the terminal, filled in, not sent ------------
+    // ---- bctl http: the panel opens beside the terminal, filled in, not sent ------------
     await typeIn(page, term, `& $bc http -H 'X-Probe: one' -H 'Authorization: Bearer typed-${token}' ${url}; "http=$LASTEXITCODE"`);
-    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http failed' }).toMatch(/http=0/);
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'bctl http failed' }).toMatch(/http=0/);
     const panel = panelWidget(page);
     await expect(panel).toHaveCount(1, { timeout: 15_000 });
     await expect(panel.getByTestId('http-url')).toHaveValue(url);
@@ -152,7 +152,7 @@ test.describe('http client', () => {
 
     // ---- --send --json sends from the terminal's host and opens nothing ---------------------
     await typeIn(page, term, `& $bc http --send --json -H 'X-Probe: json' ${url} | Out-Null; "sent=$LASTEXITCODE"`);
-    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'beaglectl http --send --json failed' }).toMatch(/sent=0/);
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'bctl http --send --json failed' }).toMatch(/sent=0/);
     expect(hits).toBe(3);
     expect(last.probe).toBe('json');
     await expect(panelWidget(page)).toHaveCount(1);

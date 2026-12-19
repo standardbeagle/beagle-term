@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// What a program in a terminal says to the app around it, in-band: the OSC sequences it writes to
 /// its own tty. In-band is the point — it works over SSH/WSL/local with nothing installed on the
-/// host, which a hook that has to reach the daemon socket (<c>beaglectl</c>) cannot promise.
+/// host, which a hook that has to reach the daemon socket (<c>bctl</c>) cannot promise.
 ///
 /// <para>
 /// Standard sequences first, so programs that already speak them work unmodified:

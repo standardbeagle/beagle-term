@@ -4,19 +4,19 @@
 #
 # What it answers: at this moment, is anything else booked on this host besides the test run?
 # Two sources, in order:
-#   beaglectl  the BeagleTerm fleet scheduler's allocation view (`beaglectl fleet top --json`), when a
-#              beaglectl in reach answers and lists this machine. Allocations of `tman` source carry
+#   bctl  the BeagleTerm fleet scheduler's allocation view (`bctl fleet top --json`), when a
+#              bctl in reach answers and lists this machine. Allocations of `tman` source carry
 #              the tman run id, so the run's own booking ($env:TMAN_RUN_ID) is told apart.
 #   tman       the host's own admission view (`tman queue --json`): what each queue admitted, what
 #              it booked, and the load no admitted run accounts for (unattributed).
 # Neither -> source "none", every other field null. The caller then cannot call a moment "clean".
 #
 # Returned hashtable (flat, merged into each sample):
-#   source             "beaglectl" | "tman" | "none"
+#   source             "bctl" | "tman" | "none"
 #   budgetCores        core budget of the host's queues
 #   otherAdmitted      admitted runs/holds on this host that are not this run
 #   otherBookedCores   cores those book
-#   unattributedCores  host load no admitted run accounts for (tman only; null from beaglectl)
+#   unattributedCores  host load no admitted run accounts for (tman only; null from bctl)
 #   exclusive          this run holds its queue exclusively (`tman run --exclusive`)
 
 function Invoke-FleetJson([string]$exe, [string[]]$argv, [int]$timeoutMs = 5000) {
@@ -51,7 +51,7 @@ function Get-FleetLoad {
     if ($env:BEAGLE_TEST_FLEET -eq 'off') { return $none }
 
     # BeagleTerm's scheduler: the fleet-wide picture, filtered to this machine.
-    $snap = Invoke-FleetJson 'beaglectl' @('fleet', 'top', '--json')
+    $snap = Invoke-FleetJson 'bctl' @('fleet', 'top', '--json')
     if ($snap -and $snap.machines) {
         $me = [Environment]::MachineName
         $m = $snap.machines | Where-Object { $_.name -ieq $me -or $_.host -ieq $me -or ($_.host -split '\.')[0] -ieq $me } | Select-Object -First 1
@@ -60,7 +60,7 @@ function Get-FleetLoad {
             $others = @($mine | Where-Object { -not (Test-OwnEntry $_.id @() $OwnPids) })
             $ownExclusive = @($mine | Where-Object { (Test-OwnEntry $_.id @() $OwnPids) -and $_.exclusive }).Count -gt 0
             return @{
-                source = 'beaglectl'
+                source = 'bctl'
                 budgetCores = ($m.queues | ForEach-Object { $_.budget.cores } | Measure-Object -Sum).Sum
                 otherAdmitted = $others.Count
                 otherBookedCores = [math]::Round((($others | ForEach-Object { if ($_.cores) { $_.cores } else { 0 } }) | Measure-Object -Sum).Sum, 2)

@@ -24,7 +24,7 @@
 
 {#snippet browserDesc()}
   Where a page opens when a program opens one (<code>$BROWSER</code>, a dev server's <code>--open</code>,
-  <code>beaglectl open</code>) or you click a link. The <strong>system browser</strong> has your sign-ins and
+  <code>bctl open</code>) or you click a link. The <strong>system browser</strong> has your sign-ins and
   passkeys; the <strong>BeagleTerm browser</strong> opens a panel on the desktop, with a button to hand the page on.
 {/snippet}
 

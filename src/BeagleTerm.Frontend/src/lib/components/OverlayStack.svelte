@@ -184,7 +184,7 @@
 
   // A layer opening hides the terminal layer (visibility: hidden), which blurs whatever the user
   // was typing in there — the command input, a terminal. Whoever opened it (an agent's
-  // `beaglectl editor open` included), the keyboard must not fall to the body, where keys are lost,
+  // `bctl editor open` included), the keyboard must not fall to the body, where keys are lost,
   // nor into the editor, where they would edit the file: it goes to the covering layer's root,
   // which takes no text. Closing the layer returns focus to the input (focus-return.ts). A layer
   // the user opened then focuses its own content (claimOpen), from there.

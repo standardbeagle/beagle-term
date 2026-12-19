@@ -49,7 +49,7 @@ cat > "$OUT/scoop/beagleterm.json" <<JSON
             "hash": "$(sum "$portable")"
         }
     },
-    "bin": "current\\\\beaglectl.exe",
+    "bin": ["current\\\\bctl.exe", "current\\\\beaglectl.exe"],
     "shortcuts": [
         ["BeagleTerm.exe", "BeagleTerm"]
     ],
@@ -101,7 +101,9 @@ class Beagleterm < Formula
     # The archive is one self-contained app directory: keep it whole, put launchers on PATH.
     libexec.install Dir["*"]
     (bin/"beagleterm").write_exec_script libexec/"BeagleTerm"
-    bin.install_symlink libexec/"beaglectl"
+    bin.install_symlink libexec/"bctl"
+    # The tool's old name: a shim that runs bctl, for scripts not yet moved over.
+    bin.install_symlink libexec/"beaglectl" if (libexec/"beaglectl").exist?
   end
 
   def caveats
@@ -112,7 +114,7 @@ class Beagleterm < Formula
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/beaglectl version")
+    assert_match version.to_s, shell_output("#{bin}/bctl version")
   end
 end
 RUBY

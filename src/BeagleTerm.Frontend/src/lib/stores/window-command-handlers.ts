@@ -70,7 +70,7 @@ export interface WindowCommandDeps {
     refresh(desktopId: string, panelId: string): 'ok' | 'not-found' | 'frozen' | 'not-refillable';
     close(desktopId: string, panelId: string): void;
     /**
-     * An HTTP request panel, pre-filled from a definition the daemon parsed (`beaglectl http`). Null
+     * An HTTP request panel, pre-filled from a definition the daemon parsed (`bctl http`). Null
      * when the definition cannot be kept (no URL, too large).
      */
     openHttp(desktopId: string, sessionManagerId: string, request: unknown, response: unknown, ownerProcessId: string):
@@ -461,7 +461,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       return { id: p.id, closed: true };
     },
     /**
-     * `beaglectl http` / MCP `http_request`: the daemon of the caller's host parsed the request and
+     * `bctl http` / MCP `http_request`: the daemon of the caller's host parsed the request and
      * asks for it to be shown beside the caller. The panel renders what it is given; it parses nothing.
      */
     http(args, ctx) {
@@ -516,7 +516,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const slot = overlay.allChats().find((s) => !before.has(s.id));
       if (!slot) throw new WindowCommandError('failed', 'the chat did not open');
       // Say which agent started, so a caller can see its choice arrived: an `agent` lost on the way
-      // (an older beaglectl dropped arguments it did not know) used to open the default agent with
+      // (an older bctl dropped arguments it did not know) used to open the default agent with
       // nothing in the reply to tell the two apart.
       return { id: slot.id, kind, desktop: desktop.id, ...(type === 'acp' ? { agent: command ?? 'default' } : {}) };
     },

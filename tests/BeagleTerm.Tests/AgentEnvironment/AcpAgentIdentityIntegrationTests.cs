@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.AgentEnvironment;
 
 /// <summary>
 /// Design D7 end to end, through a real daemon and a real (mock) agent process: the agent's own environment
-/// carries the same identity as the <c>beaglectl mcp</c> entry it was offered (<c>AcpMcpOffer</c>), a
+/// carries the same identity as the <c>bctl mcp</c> entry it was offered (<c>AcpMcpOffer</c>), a
 /// <c>notice.post</c> made with that token is attributed to the chat, the token never reaches the chat or the
 /// daemon log, and closing the chat (or the agent exiting) revokes it.
 /// </summary>
@@ -27,8 +27,8 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        // A beaglectl for the daemon to name; the agent never runs it, it only reports what it was handed.
-        File.WriteAllText(Path.Combine(_tools, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        // A bctl for the daemon to name; the agent never runs it, it only reports what it was handed.
+        File.WriteAllText(Path.Combine(_tools, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
         _server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         Handler.McpToolDirectory = _tools;
         // Not the test host's own BEAGLE_AGENT_PLUGIN: the offer is under test, not the developer's switch.
@@ -69,7 +69,7 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         Assert.Equal("", env.GetProperty("claudeCode").GetString());
         var server = Assert.Single(env.GetProperty("mcpServers").EnumerateArray());
         Assert.Equal("beagleterm", server.GetProperty("name").GetString());
-        Assert.Equal(Path.Combine(_tools, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"),
+        Assert.Equal(Path.Combine(_tools, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"),
             server.GetProperty("command").GetString());
         Assert.Equal("mcp", Assert.Single(server.GetProperty("args").EnumerateArray()).GetString());
         Assert.Contains(ProcessTokens.EnvVar, server.GetProperty("envNames").EnumerateArray().Select(e => e.GetString()));
@@ -81,7 +81,7 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
         Assert.Contains(listed.GetProperty("result").GetProperty("sessions").EnumerateArray(),
             s => s.GetProperty("sessionId").GetString() == "d7-chat" && s.GetProperty("processId").GetString() == processId);
 
-        // beaglectl mcp's notice_post, as the agent's MCP server sends it: the token proves the chat.
+        // bctl mcp's notice_post, as the agent's MCP server sends it: the token proves the chat.
         var posted = await _client.RequestAsync("notice.post", new { callerToken = token, scope = "host", title = "D7 works" });
         Assert.False(posted.TryGetProperty("error", out var postError), postError.ToString());
         var from = posted.GetProperty("result").GetProperty("notice").GetProperty("from");

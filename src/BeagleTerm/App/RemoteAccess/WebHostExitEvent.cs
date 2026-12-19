@@ -12,7 +12,7 @@ namespace BeagleTerm.App.RemoteAccess;
 /// <para>
 /// <c>Local\</c> is per session; the same object is reachable from another of the user's sessions as
 /// <c>Session\&lt;id&gt;\beagle-web.&lt;pid&gt;.Exit</c> (a deploy over ssh runs in session 0). Mirrored by
-/// tools/beaglectl/web_windows.go (<c>webExitEventName</c>) and scripts/windows-appdir-processes.ps1
+/// tools/bctl/web_windows.go (<c>webExitEventName</c>) and scripts/windows-appdir-processes.ps1
 /// (<c>Get-WebExitEventName</c>): change the three together.
 /// </para>
 /// </summary>

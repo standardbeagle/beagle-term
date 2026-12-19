@@ -119,7 +119,7 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
         Assert.True(deleted.GetProperty("result").GetProperty("deleted").GetBoolean());
     }
 
-    // ---- http.request: beaglectl http / MCP http_request ----------------------------------------
+    // ---- http.request: bctl http / MCP http_request ----------------------------------------
 
     [Fact]
     public async Task Request_Send_ParsesArgvAndAnswers_WithoutAWindow()

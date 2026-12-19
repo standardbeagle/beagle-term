@@ -264,7 +264,7 @@
   // it takes the keyboard. The request lives on the session, so it also reaches a chat that is
   // mounting right now — and it is taken ONCE, so a remount (an agent's layout change moving the
   // chat between panes) does not pull the keyboard back. A chat nobody asked for (restored, or
-  // opened by an agent through `beaglectl chat open`) never asks. Dropped when the user has put
+  // opened by an agent through `bctl chat open`) never asks. Dropped when the user has put
   // focus somewhere else of their own since the request (center-focus focusMovedSince).
   $effect(() => {
     if (session.focusRequest === 0) return;

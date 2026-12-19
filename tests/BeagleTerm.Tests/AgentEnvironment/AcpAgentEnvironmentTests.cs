@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.AgentEnvironment;
 /// <summary>
 /// What an ACP agent is given at launch (D7): the terminal environment without <c>auto</c> secrets, and the chat's
 /// identity (<see cref="AgentChatCallers"/>, minted by the MCP offer) laid over it, with a printed token masked. The
-/// offer itself (<c>beaglectl mcp</c>, its switches) is <c>AcpMcpOfferTests</c>'; here only the registry's
+/// offer itself (<c>bctl mcp</c>, its switches) is <c>AcpMcpOfferTests</c>'; here only the registry's
 /// <see cref="AcpAgentDefinition.SkipBeagleMcp"/>.
 /// </summary>
 public sealed class AcpAgentEnvironmentTests : IDisposable
@@ -29,9 +29,9 @@ public sealed class AcpAgentEnvironmentTests : IDisposable
         try { Directory.Delete(_noTools, recursive: true); } catch (IOException) { }
     }
 
-    private string WithBeaglectl()
+    private string WithBctl()
     {
-        File.WriteAllText(Path.Combine(_toolDir, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        File.WriteAllText(Path.Combine(_toolDir, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
         return _toolDir;
     }
 
@@ -106,7 +106,7 @@ public sealed class AcpAgentEnvironmentTests : IDisposable
     {
         var secrets = new SecretLeaseCache();
         secrets.Lease([new SecretLease("DEV_KEY", [], "auto-canary-value", SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: true);
-        var tools = WithBeaglectl();
+        var tools = WithBctl();
 
         var launch = Build(BegunChat(out _), toolDir: tools, parent: Parent(("USER_VAR", "kept")), secrets: secrets);
         var env = launch.Process!;
@@ -203,7 +203,7 @@ public sealed class AcpAgentEnvironmentTests : IDisposable
     [Fact]
     public void Offer_LeavesBeagleTermOut_WhenTheRegistrySaysTheAgentRegistersItItself()
     {
-        var tools = WithBeaglectl();
+        var tools = WithBctl();
         var flagged = AcpAgentRegistry.Find("opencode")! with { SkipBeagleMcp = true };
         var minted = 0;
 

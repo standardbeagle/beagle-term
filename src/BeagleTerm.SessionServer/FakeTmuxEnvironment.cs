@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer;
 /// Claude Code's agent teams (and other tmux-aware agents) decide "I am in tmux" from <c>$TMUX</c>,
 /// find their own pane from <c>$TMUX_PANE</c>, and then run <c>tmux split-window</c>,
 /// <c>send-keys</c>, <c>capture-pane</c>, <c>list-panes</c>, <c>kill-pane</c> and
-/// <c>display-message -p</c>. The payload ships <c>beaglectl</c> a second time as
+/// <c>display-message -p</c>. The payload ships <c>bctl</c> a second time as
 /// <c>tmux-shim/tmux</c>; under that name it answers those commands from the daemon's
 /// <c>pane.*</c> RPCs (<see cref="PaneRegistry"/>), and a new pane comes up as a tile in the window.
 /// </para>

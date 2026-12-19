@@ -171,7 +171,7 @@ describe('desktop-level PTY restore', () => {
     expect(sent('desktop:removeProcess')).toHaveLength(0);
   });
 
-  // A panel opened beside a tile (`beaglectl http`, a git panel) is owned by the tile; it is restored
+  // A panel opened beside a tile (`bctl http`, a git panel) is owned by the tile; it is restored
   // frozen until the tile's session is up, and must thaw onto that session — it used to stay frozen.
   it('re-points and thaws a widget panel the tile owns once its session is up', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });

@@ -418,7 +418,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
                 rev,
                 desktops,
                 // Desktops other hosts own, as a window last told this daemon (desktop.directory):
-                // what `beaglectl desktop list --all-hosts` shows, and whom to name when an edit
+                // what `bctl desktop list --all-hosts` shows, and whom to name when an edit
                 // cannot be forwarded. Empty when no window ever said. Never one of this daemon's
                 // own: a window that reaches this host under two names (a default distro and its
                 // name, an IP and a host name) reports its desktops back to it as another host's.
@@ -486,7 +486,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// <c>desktop.shutdown { id, expected?, stopped?, abandoned?, force? }</c> — ends the desktop's recorded work
-    /// on this host, then forgets its rows. The GUI, <c>beaglectl desktop shutdown</c> and the MCP
+    /// on this host, then forgets its rows. The GUI, <c>bctl desktop shutdown</c> and the MCP
     /// tool all end here; none of them decides what is stopped.
     ///
     /// <para>

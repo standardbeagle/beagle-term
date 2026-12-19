@@ -3,7 +3,7 @@
  *
  * A desktop belongs to its host's daemon, and the daemon now announces every write to it as
  * `desktop.changed` — a revision, the op, who made it, and the full resulting rows. The backend
- * relays each one here as `desktop:changed` with the host it came from. So a `beaglectl desktop new
+ * relays each one here as `desktop:changed` with the host it came from. So a `bctl desktop new
  * fleet` typed on an SSH host puts a tab in this window, a `desktop dock` from a script moves the
  * card, and a second window sees this one's edits.
  *
@@ -18,7 +18,7 @@
  *   consecutive. A skipped revision (a slow window's queue overflowed) or a restarted daemon is
  *   answered by asking that host for its desktops again (`desktop:list`) and reconciling.
  * - **Do not take the window over.** A desktop another client made opens as a tab without being
- *   activated. A focus request (`beaglectl desktop focus`) switches tab only when the window already
+ *   activated. A focus request (`bctl desktop focus`) switches tab only when the window already
  *   has focus; otherwise the tab is lit (attention), so a script never steals the keyboard.
  *
  * Kept out of desktop.svelte.ts (god-objects rule): it talks to the desktop store only through
@@ -98,7 +98,7 @@ export interface SplitRequested extends Resolved {
 }
 
 /**
- * `beaglectl term create --readonly --desktop D` (docs/features/readonly-terminals.md): a terminal the
+ * `bctl term create --readonly --desktop D` (docs/features/readonly-terminals.md): a terminal the
  * daemon just made, no desktop shows yet, to be shown on `desktop`. The process facts come with it, as the
  * dock's Unplaced entry carries them, because no desktop row names the process yet.
  */
@@ -379,7 +379,7 @@ export function startDesktopSync(): () => void {
     windowHasFocus: () => typeof document !== 'undefined' && document.hasFocus(),
     remote: {
       ...desktopStore.remote,
-      // `beaglectl desktop focus` / "show me": the one remote act that may move the keyboard
+      // `bctl desktop focus` / "show me": the one remote act that may move the keyboard
       // (docs/features/focus.md §c), and only while the window already has focus (above).
       focus: (desktopId: string, processId?: string) => {
         desktopStore.remote.focus(desktopId, processId);

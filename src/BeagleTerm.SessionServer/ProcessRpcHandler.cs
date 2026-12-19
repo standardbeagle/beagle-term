@@ -193,10 +193,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// processId -> (parent, command line) for processes spawned with <see cref="ReportToEnvVar"/>.
-    /// Only an agent's own hook ever read that variable (<c>beaglectl activity report</c>), so an
+    /// Only an agent's own hook ever read that variable (<c>bctl activity report</c>), so an
     /// operation that was a build or a test run — `op start --report-to self -- tman gate` — told its
     /// parent nothing when it finished, which is the one thing the flag promised. The daemon sees every
-    /// exit and outlives the beaglectl that started it, so the report is made here.
+    /// exit and outlives the bctl that started it, so the report is made here.
     /// </summary>
     private readonly ConcurrentDictionary<string, (string Parent, string Command)> _reportTo = new();
 
@@ -490,7 +490,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         // Named secrets this host holds (docs/design/secrets/SPEC.md §5.3), resolved HERE from the
-        // daemon's own leases so a value never crosses the wire on its way to a child: `beaglectl op
+        // daemon's own leases so a value never crosses the wire on its way to a child: `bctl op
         // start --secret`, `run_command {secrets}`. A name this host does not hold refuses the spawn —
         // starting without the key the command asked for would fail later and less clearly.
         if (request.GetParam("secrets") is { ValueKind: JsonValueKind.Array } secretsEl)
@@ -554,7 +554,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
         // A parent the daemon chose (the spawner itself) is named in the child's environment too, so its
-        // own `beaglectl activity report` hook tells the same parent.
+        // own `bctl activity report` hook tells the same parent.
         if (link.ReportTo is { } parentRef && (extraEnv is null || !extraEnv.ContainsKey(ReportToEnvVar)))
             (extraEnv ??= new Dictionary<string, string>())[ReportToEnvVar] = parentRef;
 
@@ -849,7 +849,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             processId = m.Id,
             sessionManagerId = m.SessionManagerId,
             // The OS process on the daemon's host, so a tool there can read its resources
-            // (beaglectl top). Meaningless to a caller on another machine.
+            // (bctl top). Meaningless to a caller on another machine.
             pid = m.Pid,
             command = m.Command,
             // What every surface calls it (TerminalNaming): the user's name, the agent's session title, "<agent> · <project>",
@@ -1039,7 +1039,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var progressState = request.GetStringParam("progressState");
         var hasNotify = request.GetParam("notify") is { ValueKind: JsonValueKind.Object };
         var background = request.GetParam("background") is { ValueKind: JsonValueKind.Object } bg ? bg : (JsonElement?)null;
-        // `event`: which of the agent's hooks fired (beaglectl activity hook), with the tool call or subagent it names —
+        // `event`: which of the agent's hooks fired (bctl activity hook), with the tool call or subagent it names —
         // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
         // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
         var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
@@ -1073,7 +1073,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from beaglectl's activity hook) reporting for a
+        // A Claude Code hook (`lifecycle: "hook:…"`, or `hook: "claude"` from bctl's activity hook) reporting for a
         // terminal whose agent is not Claude is a Claude that agent started: its turn and its background are not the
         // terminal's (ClaudeHookScope). Nothing of the report lands.
         var claudeHook = AgentLifecycle.SourceOf(request.GetStringParam("lifecycle")) is not null
@@ -1087,7 +1087,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // hook's; it outranks the polled foreground directory only when it came after that directory last changed.
         if (request.GetStringParam("cwd") is { } agentCwd) managed.NoteAgentCwd(agentCwd, DateTime.UtcNow);
 
-        // `agentState`: the lifecycle a hook that fired with an agent_id would report (beaglectl cannot tell whose it is).
+        // `agentState`: the lifecycle a hook that fired with an agent_id would report (bctl cannot tell whose it is).
         // A subagent's tool calls are not the terminal's turn; a `claude --agent x` session puts an agent_id on every hook
         // of its own. The daemon knows which ids SubagentStart announced (ManagedProcess.IsSubagent): any other is the
         // terminal's agent, and its report is the terminal's (#8 of the review).
@@ -1162,7 +1162,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var evidence = request.GetStringParam("evidence");
             if (evidence is { Length: > ManagedProcess.MaxReportedEvidenceChars })
                 evidence = evidence[..ManagedProcess.MaxReportedEvidenceChars];
-            // `lifecycle: "hook:<event>"`: the agent's own hook (beaglectl activity hook), which holds until its next
+            // `lifecycle: "hook:<event>"`: the agent's own hook (bctl activity hook), which holds until its next
             // report (AgentLifecycle). Like background work it decides whether the agent is done, so only the terminal
             // itself, proven by its token, may say it.
             if (AgentLifecycle.SourceOf(lifecycleParam) is { } lifecycle)
@@ -1254,7 +1254,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// A program on this host asked to open a web page — <c>beaglectl open</c>, which the daemon puts
+    /// A program on this host asked to open a web page — <c>bctl open</c>, which the daemon puts
     /// in every terminal's <c>$BROWSER</c>, so <c>xdg-open</c>, a dev server's <c>--open</c> and a
     /// CLI's login flow all arrive here. The address is handed to the window that holds the terminal
     /// it came from (<c>process.urlRequested</c>), with the terminal's session manager so the window

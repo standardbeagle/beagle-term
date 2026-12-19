@@ -3,8 +3,8 @@
 #
 #   scripts/installer-smoke.sh <assets-dir> [<expected-version>]
 #
-# <assets-dir> holds the release assets: BeagleTerm-<rid>.tar.gz, beaglectl-<os>-<arch>,
-# install.sh, install-beaglectl.sh and SHA256SUMS (a published release's, or a release dry run's artifacts).
+# <assets-dir> holds the release assets: BeagleTerm-<rid>.tar.gz, bctl-<os>-<arch>,
+# install.sh, install-bctl.sh and SHA256SUMS (a published release's, or a release dry run's artifacts).
 # The app is installed with install.sh, the README's one-liner. A self-contained archive needs no .NET
 # (SMOKE_NO_DOTNET=1 fails the run if one is on PATH, so a pass proves it); a framework-dependent one
 # gets the runtime from install.sh itself. Linux still needs WebKitGTK 4.1 and a display, which
@@ -14,14 +14,14 @@
 #
 # Checks, each a failure if it does not hold:
 #   1. the archive matches SHA256SUMS; install.sh (run twice: install, then upgrade) puts it in
-#      ~/.local/opt/BeagleTerm with its launcher, beaglectl link and menu entry
-#   2. the packaged beaglectl runs (`beaglectl version`)
+#      ~/.local/opt/BeagleTerm with its launcher, bctl link (and beaglectl, its old name) and menu entry
+#   2. the packaged bctl runs (`bctl version`), and so does the beaglectl shim beside it
 #   3. the app starts and stays up
-#   4. its local session server comes up (`beaglectl capabilities --json`: daemon reachable)
+#   4. its local session server comes up (`bctl capabilities --json`: daemon reachable)
 #   5. a PowerShell command runs through it: typed into the window's prompt as a user would, which
-#      opens a local PowerShell session, then `beaglectl exec` (-> the window -> the session server)
-#   6. the standalone beaglectl installs with install-beaglectl.sh and runs, and the host's raw
-#      beaglectl-<os>-<arch> runs
+#      opens a local PowerShell session, then `bctl exec` (-> the window -> the session server)
+#   6. the standalone bctl installs with install-bctl.sh and runs, and the host's raw
+#      bctl-<os>-<arch> runs
 #
 # SMOKE_QUARANTINE=1 (macOS) also records, on a scratch copy marked as a browser download, what
 # Gatekeeper does with the unsigned archive (evidence in gatekeeper.txt; install.sh clears the flag).
@@ -83,10 +83,10 @@ if [ "${SMOKE_QUARANTINE:-}" = "1" ] && [ "$goos" = darwin ]; then
         echo "quarantine on BeagleTerm after unpacking: $(xattr -p com.apple.quarantine "$qdir/BeagleTerm/BeagleTerm" 2>&1 || echo none)"
         echo "spctl --assess BeagleTerm: $(spctl --assess --type execute -vv "$qdir/BeagleTerm/BeagleTerm" 2>&1 || true)"
         echo "codesign -dv BeagleTerm: $(codesign -dv "$qdir/BeagleTerm/BeagleTerm" 2>&1 | tr '\n' ' ' || true)"
-        if limit 20 "$qdir/BeagleTerm/beaglectl" version >/dev/null 2>&1; then
-            echo "quarantined beaglectl: ran"
+        if limit 20 "$qdir/BeagleTerm/bctl" version >/dev/null 2>&1; then
+            echo "quarantined bctl: ran"
         else
-            echo "quarantined beaglectl: BLOCKED (exit $?)"
+            echo "quarantined bctl: BLOCKED (exit $?)"
         fi
     } 2>&1 | tee "$OUT/gatekeeper.txt"
     rm -rf "$qdir"
@@ -103,7 +103,8 @@ done
 cat "$OUT/install-2.log"
 [ -x "$APP/BeagleTerm" ] || fail "$APP/BeagleTerm missing or not executable after install.sh"
 [ -x "$HOME/.local/bin/beagleterm" ] || fail "install.sh wrote no ~/.local/bin/beagleterm launcher"
-[ -L "$HOME/.local/bin/beaglectl" ] || fail "install.sh linked no ~/.local/bin/beaglectl"
+[ -L "$HOME/.local/bin/bctl" ] || fail "install.sh linked no ~/.local/bin/bctl"
+[ -L "$HOME/.local/bin/beaglectl" ] || fail "install.sh linked no ~/.local/bin/beaglectl (bctl's old name)"
 if [ "$goos" = linux ]; then
     [ -f "$HOME/.local/share/applications/beagleterm.desktop" ] || fail "install.sh wrote no .desktop entry"
 else
@@ -135,11 +136,13 @@ if [ -f "$APP/libcoreclr.so" ] || [ -f "$APP/libcoreclr.dylib" ]; then
     if [ "${SMOKE_NO_DOTNET:-}" = 1 ] && command -v dotnet >/dev/null 2>&1; then fail "SMOKE_NO_DOTNET set but dotnet is on PATH: the test would not prove the archive needs none"; fi
 fi
 
-step "2. packaged beaglectl"
-ctl="$APP/beaglectl"
-v="$(limit 30 "$ctl" version)" || fail "packaged beaglectl does not run"
-echo "beaglectl version: $v"
-if [ -n "$EXPECT" ] && [ "$v" != "$EXPECT" ]; then fail "packaged beaglectl is $v, expected $EXPECT"; fi
+step "2. packaged bctl"
+ctl="$APP/bctl"
+v="$(limit 30 "$ctl" version)" || fail "packaged bctl does not run"
+echo "bctl version: $v"
+if [ -n "$EXPECT" ] && [ "$v" != "$EXPECT" ]; then fail "packaged bctl is $v, expected $EXPECT"; fi
+sv="$(limit 30 "$HOME/.local/bin/beaglectl" version 2>/dev/null)" || fail "the beaglectl shim does not run"
+[ "$sv" = "$v" ] || fail "the beaglectl shim printed $sv, bctl is $v"
 
 step "3. start the app"
 echo "dotnet: $(command -v dotnet || echo 'NOT ON PATH')"
@@ -206,24 +209,24 @@ for _ in $(seq 1 45); do
     fi
     sleep 2
 done
-[ -n "$ok" ] || { shot exec-failed; cat "$OUT/exec.json" "$OUT/exec.err" >&2 || true; fail "beaglectl exec did not run PowerShell"; }
+[ -n "$ok" ] || { shot exec-failed; cat "$OUT/exec.json" "$OUT/exec.err" >&2 || true; fail "bctl exec did not run PowerShell"; }
 cat "$OUT/exec.json"
 
 shot screen
 
-step "6. standalone beaglectl"
-[ -f "$ASSETS/beaglectl-$goos-$goarch" ] || fail "no beaglectl-$goos-$goarch"
+step "6. standalone bctl"
+[ -f "$ASSETS/bctl-$goos-$goarch" ] || fail "no bctl-$goos-$goarch"
 # A copy: a downloaded file (and an Actions artifact) arrives without its execute bit.
-raw="$(mktemp -d)/beaglectl-$goos-$goarch"
-cp "$ASSETS/beaglectl-$goos-$goarch" "$raw"
+raw="$(mktemp -d)/bctl-$goos-$goarch"
+cp "$ASSETS/bctl-$goos-$goarch" "$raw"
 chmod +x "$raw"
-rv="$(limit 30 "$raw" version)" || fail "beaglectl-$goos-$goarch does not run"
-echo "beaglectl-$goos-$goarch version: $rv"
+rv="$(limit 30 "$raw" version)" || fail "bctl-$goos-$goarch does not run"
+echo "bctl-$goos-$goarch version: $rv"
 bin="$(mktemp -d)"
-BEAGLECTL_BASE_URL="file://$ASSETS" BEAGLECTL_INSTALL_DIR="$bin" sh "$ASSETS/install-beaglectl.sh"
-iv="$(limit 30 "$bin/beaglectl" version)" || fail "the installed beaglectl does not run"
-[ "$iv" = "$rv" ] || fail "install-beaglectl.sh installed $iv, the release binary is $rv"
-if [ -n "$EXPECT" ] && [ "$rv" != "$EXPECT" ]; then fail "standalone beaglectl is $rv, expected $EXPECT"; fi
+BCTL_BASE_URL="file://$ASSETS" BCTL_INSTALL_DIR="$bin" sh "$ASSETS/install-bctl.sh"
+iv="$(limit 30 "$bin/bctl" version)" || fail "the installed bctl does not run"
+[ "$iv" = "$rv" ] || fail "install-bctl.sh installed $iv, the release binary is $rv"
+if [ -n "$EXPECT" ] && [ "$rv" != "$EXPECT" ]; then fail "standalone bctl is $rv, expected $EXPECT"; fi
 
 echo
 echo "SMOKE PASSED ($rid)"

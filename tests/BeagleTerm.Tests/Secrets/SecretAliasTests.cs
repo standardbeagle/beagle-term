@@ -74,7 +74,7 @@ public sealed class SecretAliasTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task RunWithSecrets_GetsTheNameAndEveryAlias_ForWhatBeaglectlSets()
+    public async Task RunWithSecrets_GetsTheNameAndEveryAlias_ForWhatBctlSets()
     {
         var cache = new SecretLeaseCache();
         var handler = new SecretRpcHandler(null, cache);
@@ -84,7 +84,7 @@ public sealed class SecretAliasTests : IAsyncDisposable
         var value = Assert.Single(reply.GetProperty("values").EnumerateArray().ToList());
         Assert.Equal("ANTHROPIC_API_KEY", value.GetProperty("name").GetString());
         Assert.Equal(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"], value.GetProperty("variables").EnumerateArray().Select(e => e.GetString()));
-        // A beaglectl from before aliases sets envName only: it is the variable it always set.
+        // A bctl from before aliases sets envName only: it is the variable it always set.
         Assert.Equal("CLAUDE_API_KEY", value.GetProperty("envName").GetString());
     }
 
@@ -396,7 +396,7 @@ public sealed class SecretAliasTests : IAsyncDisposable
         {
             secrets = new object[]
             {
-                new { name = "GH", value = Canary, envName = "GH_TOKEN" },                              // an old beaglectl's --env
+                new { name = "GH", value = Canary, envName = "GH_TOKEN" },                              // an old bctl's --env
                 new { name = "CLAUDE", value = Other, aliases = new[] { "CLAUDE_API_KEY", "CLAUDE" } }, // its own name is dropped
             },
         });

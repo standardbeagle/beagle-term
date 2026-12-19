@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer;
 /// {badges, clearBadges}</c> (proven by its token, in <see cref="HandleReportActivity"/>), the window shows
 /// them on the process's dock card and desktop row, and a press on one that carries an action comes
 /// back here as <c>process.pressBadge</c>, which emits <c>process.badgeClicked</c> about the process for
-/// it to wait on (<c>beaglectl events watch</c>, <c>events_watch</c>).
+/// it to wait on (<c>bctl events watch</c>, <c>events_watch</c>).
 ///
 /// <para>
 /// Only the user's window may press a badge: a terminal pressing another's (or its own) would be an agent

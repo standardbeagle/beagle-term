@@ -216,7 +216,7 @@
     <p>
       <strong>Every new terminal</strong>: a terminal started on an allowed host has the secret as an environment
       variable — on this computer, in WSL and over SSH. <strong>Only when asked</strong>: nothing is in the
-      environment; a program gets it with <code>beaglectl secret run NAME -- command</code>.
+      environment; a program gets it with <code>bctl secret run NAME -- command</code>.
     </p>
     <p>
       Nothing is written on a remote host: it holds the value in memory for 12 hours at most and renews it while
@@ -338,7 +338,7 @@
         onChange={(v) => (d.delivery = v)}
         options={[
           { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Simplest; any program in that terminal can read it.' },
-          { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with beaglectl secret run. Better for keys that can change production.' },
+          { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with bctl secret run. Better for keys that can change production.' },
         ]}
       />
     {/snippet}

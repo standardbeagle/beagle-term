@@ -166,7 +166,7 @@ if ($webLaunches) {
                     Select-Object -First 1
             }
             if ($web) { Write-Host "Started the web host add-on (pid $($web.ProcessId), session $($web.SessionId)): BeagleTerm.exe $a" }
-            else { Write-Warning "The web host add-on did not start within 15s: BeagleTerm.exe $a. Start it with 'beaglectl web start'."; $left += $a }
+            else { Write-Warning "The web host add-on did not start within 15s: BeagleTerm.exe $a. Start it with 'bctl web start'."; $left += $a }
         }
     }
     else {

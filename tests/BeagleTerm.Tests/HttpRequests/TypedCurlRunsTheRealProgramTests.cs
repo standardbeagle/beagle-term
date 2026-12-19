@@ -6,7 +6,7 @@ namespace BeagleTerm.Tests.HttpRequests;
 
 /// <summary>
 /// A <c>curl</c> or <c>wget</c> the user types runs the real program, in every mode, exactly as it did
-/// before the HTTP client existed. The client is reached only on purpose (<c>beaglectl http</c>, the MCP
+/// before the HTTP client existed. The client is reached only on purpose (<c>bctl http</c>, the MCP
 /// <c>http_request</c> tool, the panel itself), never by rewriting, routing or shadowing a typed line.
 ///
 /// <para>
@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.HttpRequests;
 /// what the transpiler makes of a curl/wget line is what runs, so these lines must come back from it
 /// either untouched (null: run as typed) or as an invocation of the same program with the same
 /// arguments. And nothing outside the HTTP capability may know the importer or the runner exists, so
-/// no execution path (<c>sm.exec</c>, PTY routing, <c>beaglectl exec</c>, the transpiler) can divert
+/// no execution path (<c>sm.exec</c>, PTY routing, <c>bctl exec</c>, the transpiler) can divert
 /// a typed line into one. <c>TypedCurlRealProgramIntegrationTests</c> proves the end-to-end half.
 /// </para>
 /// </summary>

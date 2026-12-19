@@ -1,5 +1,5 @@
 /**
- * Commands `beaglectl window …` sends to the running window over the control socket
+ * Commands `bctl window …` sends to the running window over the control socket
  * (`window:command`). The names and the split are GUI state, not the daemon's, so they have to be
  * applied here. Pure over small deps so the routing is testable without the stores.
  */
@@ -18,7 +18,7 @@ export interface WindowCommandDeps {
   splitWith: (desktopId: string, processId: string) => void;
   closeSplit: (desktopId: string) => void;
   openReport: () => void;
-  /** Opens Send feedback with the CLI's text filled in (`beaglectl feedback <text>`). Optional for callers with no window. */
+  /** Opens Send feedback with the CLI's text filled in (`bctl feedback <text>`). Optional for callers with no window. */
   openFeedback?: (text: string) => void;
 }
 

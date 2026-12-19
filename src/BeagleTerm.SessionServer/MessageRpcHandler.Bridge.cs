@@ -92,7 +92,7 @@ internal sealed partial class MessageRpcHandler
         Register("msg.status", RpcWork.Plumbing, HandleStatus);
         Register("msg.forwardResult", RpcWork.Plumbing, HandleForwardResult);
         Register("msg.registerInbox", RpcWork.Plumbing, HandleRegisterInbox);
-        // `self` / `pid:N` / `label`, msg.status and render "agent": what `beaglectl msg deliver` needs.
+        // `self` / `pid:N` / `label`, msg.status and render "agent": what `bctl msg deliver` needs.
         Feature("msg.deliver");
         // host/target addresses, relayed through the window.
         Feature("msg.remote");

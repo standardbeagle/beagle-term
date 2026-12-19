@@ -3,11 +3,11 @@
  * does to panes (Claude Code's agent teams: split-window, send-keys, capture-pane, kill-pane) is
  * done to tiles in the window.
  *
- * The daemon ships beaglectl a second time as `tmux-shim/tmux[.exe]` and every terminal it spawns
+ * The daemon ships bctl a second time as `tmux-shim/tmux[.exe]` and every terminal it spawns
  * gets TMUX / TMUX_PANE and that directory first on PATH (FakeTmuxEnvironment). Under the name
- * `tmux` beaglectl answers from the daemon's `pane.*` RPCs, and the daemon tells the window holding
+ * `tmux` bctl answers from the daemon's `pane.*` RPCs, and the daemon tells the window holding
  * the source terminal, which shows the new pane as a tile (stores/tmux-panes.ts). The unit layers
- * each pin one seam — the shim's argv handling (tools/beaglectl/tmux_test.go), the registry and the
+ * each pin one seam — the shim's argv handling (tools/bctl/tmux_test.go), the registry and the
  * RPCs (PaneRpcTests), the tile placement (tmux-panes.test.ts); only this proves the shim is on a
  * real terminal's PATH and that the tile lands on the right desktop and is live.
  *

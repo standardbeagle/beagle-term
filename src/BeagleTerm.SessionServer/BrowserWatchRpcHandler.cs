@@ -22,7 +22,7 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// <b>Who may watch</b> is who may read a panel's console and network: any authenticated client, through
-/// the same window call as <c>beaglectl browser console</c>. The caller is who its token proves; its
+/// the same window call as <c>bctl browser console</c>. The caller is who its token proves; its
 /// process id goes to the window as the call's caller and nothing it claims is read.
 /// </para>
 ///

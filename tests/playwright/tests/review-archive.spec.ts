@@ -1,13 +1,13 @@
 /**
  * Review panels through the real window (docs/features/surfaces.md, Reviews): a program in a tile
- * asks (`beaglectl surface ask`, which posts a panel and waits on it), the daemon marks it pending,
+ * asks (`bctl surface ask`, which posts a panel and waits on it), the daemon marks it pending,
  * and the window lists it in the Inbox's "To review" and in the Projects lens's Reviews. The user
  * opens it from the list and answers; the answer reaches the waiting command unchanged, the panel
  * leaves the active list and the strip, and the daemon files it in its archive — which a reload
  * reads back from the daemon (`surface.archiveList`), not from the page. The archived entry opens
  * read-only with what was asked and what was answered.
  *
- * beaglectl is built from source and run INSIDE a `/tile pwsh`, with the tile's own identity (as in
+ * bctl is built from source and run INSIDE a `/tile pwsh`, with the tile's own identity (as in
  * interview.spec.ts). A second desktop exists throughout and must not draw the panel
  * (`.claude/rules/test-multi-desktop.md`).
  */
@@ -23,7 +23,7 @@ import { e2eTmpdir } from '../fixtures/temp';
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 async function typeIn(page: Page, term: Locator, line: string): Promise<void> {
@@ -58,7 +58,7 @@ test.describe('review panels', () => {
     const token = randomUUID().slice(0, 8);
     const id = `rv-${token}`;
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-review-e2e-${token}-`));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     const out = join(dir, 'answer.txt');
 
@@ -72,7 +72,7 @@ test.describe('review panels', () => {
     await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 10_000 });
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-    // ---- the asking program: a pwsh tile running beaglectl with the tile's own identity ----------
+    // ---- the asking program: a pwsh tile running bctl with the tile's own identity ----------
     const initial = await processTabs(page).count();
     const script = Buffer.from(`$bc = ${psQuote(bc)}; Write-Output 'asker-${token}'`, 'utf16le').toString('base64');
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -114,7 +114,7 @@ test.describe('review panels', () => {
 
     // ---- answered: the command gets exactly what it always got ---------------------------------
     await card.getByRole('button', { name: 'Approve' }).click();
-    await expect.poll(() => readText(out), { timeout: 60_000, message: 'the answer never reached beaglectl' }).toBe('approve');
+    await expect.poll(() => readText(out), { timeout: 60_000, message: 'the answer never reached bctl' }).toBe('approve');
 
     // ---- off the active list and the strip; into the archive -----------------------------------
     await expect(pending).toHaveCount(0, { timeout: 15_000 });

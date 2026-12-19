@@ -3,10 +3,10 @@ name: Installer smoke
 # Installs the release on clean GitHub-hosted machines with the one-liners the README and the install
 # guide (site/src/content/docs/guide/install.md) give users, then proves each one works:
 # scripts/installer-smoke.sh installs with install.sh on machines with NO .NET, starts the app, waits for
-# its local session server, runs a PowerShell command through it with `beaglectl exec`, and runs the
-# standalone beaglectl and its installer. Windows runs install.ps1 in Windows PowerShell 5.1 and in
-# PowerShell 7 (silent Velopack install, then an upgrade over it), checks beaglectl on the user PATH, and
-# checks the standalone beaglectl-windows-amd64.exe.
+# its local session server, runs a PowerShell command through it with `bctl exec`, and runs the
+# standalone bctl and its installer. Windows runs install.ps1 in Windows PowerShell 5.1 and in
+# PowerShell 7 (silent Velopack install, then an upgrade over it), checks bctl on the user PATH, and
+# checks the standalone bctl-windows-amd64.exe.
 #
 # Give it ONE of:
 #   tag     a published release on standardbeagle/beagle-term-releases (downloaded like a user would)
@@ -66,7 +66,7 @@ jobs:
           tag: ${{ inputs.tag }}
           run_id: ${{ inputs.run_id }}
           version: ${{ inputs.version }}
-          files: BeagleTerm-linux-x64.tar.gz beaglectl-linux-amd64 install.sh install-beaglectl.sh SHA256SUMS
+          files: BeagleTerm-linux-x64.tar.gz bctl-linux-amd64 install.sh install-bctl.sh SHA256SUMS
 
       # The hosted image ships .NET SDKs; a user's machine may have none. Remove them: the archive is
       # self-contained, and SMOKE_NO_DOTNET makes the smoke fail if any dotnet is still found.
@@ -128,7 +128,7 @@ jobs:
           tag: ${{ inputs.tag }}
           run_id: ${{ inputs.run_id }}
           version: ${{ inputs.version }}
-          files: BeagleTerm-${{ steps.arch.outputs.rid }}.tar.gz beaglectl-${{ steps.arch.outputs.go }} install.sh install-beaglectl.sh SHA256SUMS
+          files: BeagleTerm-${{ steps.arch.outputs.rid }}.tar.gz bctl-${{ steps.arch.outputs.go }} install.sh install-bctl.sh SHA256SUMS
 
       - name: Remove the image's .NET
         run: |
@@ -158,7 +158,7 @@ jobs:
           path: ${{ runner.temp }}/smoke-out
           if-no-files-found: ignore
 
-  beaglectl-windows:
+  bctl-windows:
     if: github.repository == 'standardbeagle/beagle-term'
     runs-on: windows-latest
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
@@ -175,7 +175,7 @@ jobs:
           tag: ${{ inputs.tag }}
           run_id: ${{ inputs.run_id }}
           version: ${{ inputs.version }}
-          files: beaglectl-windows-amd64.exe install.ps1 SHA256SUMS
+          files: bctl-windows-amd64.exe install.ps1 SHA256SUMS
 
       # The README's Windows one-liner (`irm .../install.ps1 | iex`), with this run's install.ps1, first in
       # Windows PowerShell 5.1 and then again in PowerShell 7 (the second run is an upgrade over the first).
@@ -203,30 +203,35 @@ jobs:
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';') -notcontains $current) { throw "install.ps1 did not put $current on the user PATH: $userPath" }
           $env:Path = "$userPath;$env:Path"
-          $v = (& beaglectl version | Out-String).Trim()
-          "beaglectl on PATH: $v ($((Get-Command beaglectl).Source))"
-          if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed beaglectl is $v, expected $env:EXPECT" }
+          # bctl, and beaglectl (its old name, a shim that runs it). A dry run installs the newest published
+          # release, which may predate the rename and carry beaglectl only; a tag's own build must have both.
+          $tools = if ($env:EXPECT -or (Get-Command bctl -ErrorAction SilentlyContinue)) { 'bctl', 'beaglectl' } else { 'beaglectl' }
+          foreach ($tool in $tools) {
+            $v = (& $tool version | Out-String).Trim()
+            "$tool on PATH: $v ($((Get-Command $tool).Source))"
+            if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed $tool is $v, expected $env:EXPECT" }
+          }
           # Signed or unsigned as a whole: once Azure Trusted Signing is on (docs/release/signing.md), an
           # executable that is not validly signed fails the run; an unsigned build is recorded, not judged.
-          $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
+          $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
             $p = Join-Path $current $f
             if (Test-Path $p) { $s = Get-AuthenticodeSignature $p; "$f signature: $($s.Status) $($s.SignerCertificate.Subject)" | Out-Host; $s }
           }
           $valid = @($sigs | Where-Object Status -eq 'Valid')
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
-      - name: beaglectl-windows-amd64.exe
+      - name: bctl-windows-amd64.exe
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           EXPECT: ${{ steps.assets.outputs.version }}
         run: |
-          $exe = Join-Path $env:ASSETS 'beaglectl-windows-amd64.exe'
-          $want = (Get-Content (Join-Path $env:ASSETS 'SHA256SUMS') | Where-Object { $_ -match '\sbeaglectl-windows-amd64\.exe$' }) -split '\s+' | Select-Object -First 1
+          $exe = Join-Path $env:ASSETS 'bctl-windows-amd64.exe'
+          $want = (Get-Content (Join-Path $env:ASSETS 'SHA256SUMS') | Where-Object { $_ -match '\sbctl-windows-amd64\.exe$' }) -split '\s+' | Select-Object -First 1
           $got = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
-          if (-not $want -or $got -ne $want) { throw "beaglectl-windows-amd64.exe does not match SHA256SUMS ($got vs $want)" }
+          if (-not $want -or $got -ne $want) { throw "bctl-windows-amd64.exe does not match SHA256SUMS ($got vs $want)" }
           $v = (& $exe version | Out-String).Trim()
-          if ($LASTEXITCODE -ne 0) { throw "beaglectl-windows-amd64.exe exited $LASTEXITCODE" }
-          if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "beaglectl-windows-amd64.exe is $v, expected $env:EXPECT" }
-          "beaglectl-windows-amd64.exe signature: $((Get-AuthenticodeSignature $exe).Status)"
-          "beaglectl-windows-amd64.exe version: $v"
+          if ($LASTEXITCODE -ne 0) { throw "bctl-windows-amd64.exe exited $LASTEXITCODE" }
+          if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "bctl-windows-amd64.exe is $v, expected $env:EXPECT" }
+          "bctl-windows-amd64.exe signature: $((Get-AuthenticodeSignature $exe).Status)"
+          "bctl-windows-amd64.exe version: $v"

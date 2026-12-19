@@ -3,7 +3,7 @@ using Microsoft.Win32;
 namespace BeagleTerm.App.RemoteAccess;
 
 /// <summary>
-/// The web host's start-at-log-in entries (<c>beaglectl web start --at-login</c>, tools/beaglectl/web_autostart*.go):
+/// The web host's start-at-log-in entries (<c>bctl web start --at-login</c>, tools/bctl/web_autostart*.go):
 /// values in the user's own Run key, <c>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</c>, named
 /// <c>BeagleTermWeb</c> for the default instance and <c>BeagleTermWeb-&lt;instance&gt;</c> for a named one. HKCU
 /// needs no elevation, and the uninstaller removes them (<see cref="RemoveAll"/>, Velopack's before-uninstall
@@ -14,7 +14,7 @@ internal static class WebAutostart
     public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string ValueName = "BeagleTermWeb";
 
-    /// <summary>The Run value name for an instance. Mirrors beaglectl's <c>webAutostartName</c>.</summary>
+    /// <summary>The Run value name for an instance. Mirrors bctl's <c>webAutostartName</c>.</summary>
     public static string NameFor(string instance) =>
         string.IsNullOrEmpty(instance) || instance == "default" ? ValueName : $"{ValueName}-{instance}";
 

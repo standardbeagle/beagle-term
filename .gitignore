@@ -59,7 +59,8 @@ site/.astro/
 site/node_modules/
 
 # Misc build tools
-tools/beaglectl/beaglectl
+tools/bctl/bctl
+tools/bctl/beaglectl
 *.exe
 
 # MSBuild temp (Git Bash TEMP=/tmp workaround)

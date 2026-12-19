@@ -66,40 +66,49 @@ function Get-PayloadHash {
     return $hash.Trim()
 }
 
-# Builds the beaglectl command-line tool (tools/beaglectl, Go) for one target. Static
+# Builds the bctl command-line tool (tools/bctl, Go) for one target. Static
 # (CGO off) so the Linux build runs on any host the session server is deployed to, with no libc
 # or runtime to match. The version is stamped from -Version, like the .NET assemblies.
-function Build-Beaglectl {
-    param([Parameter(Mandatory)][string]$Goos, [Parameter(Mandatory)][string]$Output)
+# -Package ./cmd/beaglectl builds the compatibility shim for the old name instead.
+function Build-Bctl {
+    param([Parameter(Mandatory)][string]$Goos, [Parameter(Mandatory)][string]$Output, [string]$Package = '.')
 
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-        throw "Go is required to build beaglectl (tools/beaglectl), and 'go' is not on PATH. Refusing to ship a package without it."
+        throw "Go is required to build bctl (tools/bctl), and 'go' is not on PATH. Refusing to ship a package without it."
     }
     $ldflags = '-s -w'
     if ($Version) { $ldflags += " -X main.version=$Version" }
     $oldGoos, $oldGoarch, $oldCgo = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
     try {
         $env:GOOS = $Goos; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
-        Push-Location (Join-Path $repo 'tools\beaglectl')
+        Push-Location (Join-Path $repo 'tools\bctl')
         try {
-            & go build -trimpath -ldflags $ldflags -o $Output .
-            if ($LASTEXITCODE -ne 0) { throw "go build failed for beaglectl ($Goos, exit $LASTEXITCODE)" }
+            & go build -trimpath -ldflags $ldflags -o $Output $Package
+            if ($LASTEXITCODE -ne 0) { throw "go build failed for bctl $Package ($Goos, exit $LASTEXITCODE)" }
         } finally { Pop-Location }
     } finally {
         $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $oldGoos, $oldGoarch, $oldCgo
     }
 }
 
-# Copies beaglectl's agent plugin (tools/beaglectl/agent-plugin: a Claude Code marketplace holding
+# Builds bctl and, beside it, the beaglectl shim (tools/bctl/cmd/beaglectl: runs that bctl, for
+# callers that still use the old name) into -Directory. -Exe is '.exe' for Windows.
+function Build-BctlAndShim {
+    param([Parameter(Mandatory)][string]$Goos, [Parameter(Mandatory)][string]$Directory, [string]$Exe = '')
+    Build-Bctl -Goos $Goos -Output (Join-Path $Directory "bctl$Exe")
+    Build-Bctl -Goos $Goos -Output (Join-Path $Directory "beaglectl$Exe") -Package './cmd/beaglectl'
+}
+
+# Copies bctl's agent plugin (tools/bctl/agent-plugin: a Claude Code marketplace holding
 # the beagleterm plugin) into <Destination>\agent-plugin. The daemon names its beagleterm\ in every
-# terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment); beaglectl embeds the same files.
+# terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment); bctl embeds the same files.
 function Copy-AgentPlugin {
     param([Parameter(Mandatory)][string]$Destination)
     $target = Join-Path $Destination 'agent-plugin'
     if (Test-Path $target) { Remove-Item -Recurse -Force $target }
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     # -Force so the dot-directories (.claude-plugin) come along.
-    Get-ChildItem -Force (Join-Path $repo 'tools\beaglectl\agent-plugin') |
+    Get-ChildItem -Force (Join-Path $repo 'tools\bctl\agent-plugin') |
         Copy-Item -Destination $target -Recurse -Force
 }
 
@@ -202,18 +211,18 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
         }
     }
 
-    # beaglectl rides in every host payload, so a terminal on a WSL/SSH host can run it: the
+    # bctl rides in every host payload, so a terminal on a WSL/SSH host can run it: the
     # daemon puts its own directory on the PATH of the terminals it spawns (PtyEnvironment).
     # Built BEFORE the hash below, which covers every file in the directory.
-    Write-Host "==> Building beaglectl (linux) into session-server/$variant" -ForegroundColor Cyan
-    Build-Beaglectl -Goos 'linux' -Output (Join-Path $dst 'beaglectl')
+    Write-Host "==> Building bctl (linux) into session-server/$variant" -ForegroundColor Cyan
+    Build-BctlAndShim -Goos 'linux' -Directory $dst
     # ...and again as tmux-shim/tmux: started under that name it answers tmux's commands from the
     # daemon's pane.* RPCs, and the daemon puts the directory FIRST on a terminal's PATH
     # (FakeTmuxEnvironment). A copy, not a symlink: the archive and the hash stay plain files.
     New-Item -ItemType Directory -Force -Path (Join-Path $dst 'tmux-shim') | Out-Null
-    Copy-Item -Force (Join-Path $dst 'beaglectl') (Join-Path $dst 'tmux-shim\tmux')
+    Copy-Item -Force (Join-Path $dst 'bctl') (Join-Path $dst 'tmux-shim\tmux')
     # ...and as program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK).
-    Copy-Item -Force (Join-Path $dst 'beaglectl') (Join-Path $dst 'program-ask')
+    Copy-Item -Force (Join-Path $dst 'bctl') (Join-Path $dst 'program-ask')
     # ...and its agent plugin, which the daemon names in CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment).
     Copy-AgentPlugin -Destination $dst
     Copy-Notice -Destination $dst
@@ -293,15 +302,15 @@ if (-not $NoWeb) {
     Write-Host "    $webCopied file(s) added for the web host add-on" -ForegroundColor Gray
 }
 
-# --- beaglectl, beside the app ------------------------------------------------------
+# --- bctl, beside the app --------------------------------------------------------------
 # The local daemon runs from this directory and puts it on the PATH of every terminal it spawns
 # (PtyEnvironment.AppendToolDirectory), so the tool is found with no PATH edit and no install step.
-Write-Host "==> Building beaglectl (windows)" -ForegroundColor Cyan
-Build-Beaglectl -Goos 'windows' -Output (Join-Path $publishDir 'beaglectl.exe')
+Write-Host "==> Building bctl (windows)" -ForegroundColor Cyan
+Build-BctlAndShim -Goos 'windows' -Directory $publishDir -Exe '.exe'
 # The local daemon's tmux shim (FakeTmuxEnvironment): the same binary under the name tmux.exe.
 New-Item -ItemType Directory -Force -Path (Join-Path $publishDir 'tmux-shim') | Out-Null
-Copy-Item -Force (Join-Path $publishDir 'beaglectl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')
-Copy-Item -Force (Join-Path $publishDir 'beaglectl.exe') (Join-Path $publishDir 'program-ask.exe')
+Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'tmux-shim\tmux.exe')
+Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'program-ask.exe')
 Copy-AgentPlugin -Destination $publishDir
 Copy-Notice -Destination $publishDir
 

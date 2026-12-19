@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// <b>Allow all and Review are the user's to set, and only the user's</b> (<see cref="AcpPermissionPolicy.UserOnly"/>): at either, commands run with nobody looking. A window (the desktop window, or the web host relaying a
-/// paired phone, whose device scopes it has already checked) is the user. Any other client — <c>beaglectl</c>, an MCP
+/// paired phone, whose device scopes it has already checked) is the user. Any other client — <c>bctl</c>, an MCP
 /// server, an agent — is refused Allow all here, whatever it names: the one road for a non-window caller is
 /// <c>chat open --permission allow-all</c>, where the daemon puts the question to the user in the window
 /// (<see cref="WindowCallRpcHandler"/>, <see cref="UserConsent"/>) before the window opens the chat at that level.

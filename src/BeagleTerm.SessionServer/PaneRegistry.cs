@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Tmux pane numbers for the daemon's terminals — what the fake <c>tmux</c> (beaglectl under that
+/// Tmux pane numbers for the daemon's terminals — what the fake <c>tmux</c> (bctl under that
 /// name, see <see cref="FakeTmuxEnvironment"/>) answers <c>%N</c> and <c>@N</c> with.
 ///
 /// <para>

@@ -34,7 +34,7 @@
   {#if project.turns.length === 0}
     <p class="empty">
       No prompts recorded. Agents report them through the BeagleTerm agent plugin's hooks
-      (<code>beaglectl turn hook</code>); turns are kept in memory for a week.
+      (<code>bctl turn hook</code>); turns are kept in memory for a week.
     </p>
   {:else}
     {#if !project.promptsShown}

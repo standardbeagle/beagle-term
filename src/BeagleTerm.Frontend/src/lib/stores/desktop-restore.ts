@@ -672,7 +672,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Prefer a process that will actually connect; an unverifiable PTY tile is foreground
         // only when it is all the desktop has.
         // Never a docked one while an undocked one can take it: a front docked with no window open
-        // (`beaglectl desktop dock`) is still the recorded front. A chat or a page is not put in front
+        // (`bctl desktop dock`) is still the recorded front. A chat or a page is not put in front
         // here (see above); it is noted, and takes the front when it is up.
         // The rows' own placement: the dock store hears of it after this render.
         const placedAs = new Map<string, string | undefined>((d.processes ?? []).map((p: any) => [p.id, p.placement?.kind]));
@@ -2595,7 +2595,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       flushSync();
       // Widget panels and tasks owned by this tile were restored frozen (no session yet): re-point
       // and thaw them, as a PowerShell tab's reconnect and a warm rebind do. Without it a panel
-      // opened beside a tile (`beaglectl http`) came back frozen and empty after every reload.
+      // opened beside a tile (`bctl http`) came back frozen and empty after every reload.
       drawSafely(() => widgetPanelStore.bindSession(desktopId, processId, sessionManagerId));
       drawSafely(() => taskStore.bindOwner(desktopId, processId, sessionManagerId));
       drawSafely(() => flushSync());

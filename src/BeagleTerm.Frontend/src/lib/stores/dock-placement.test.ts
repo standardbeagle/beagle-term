@@ -300,7 +300,7 @@ describe('docking: every way in, every kind, with others already docked', () => 
     ['dockProcess (Ctrl+Shift+D, /detach)', (id) => desktopStore.dockProcess('d1', id)],
     ['a header\'s Dock', (id) => paneActions.toggleDock('d1', id)],
     ['dockStore directly (a window call, a column move)', (id) => dockStore.moveToColumn('d1', id, dockStore.columnsFor('d1')[0].id)],
-    ['another window or beaglectl', (id) => daemon.byAnotherClient(id, 'drawer')]
+    ['another window or bctl', (id) => daemon.byAnotherClient(id, 'drawer')]
   ];
 
   for (const [way, dock] of WAYS) {
@@ -352,7 +352,7 @@ describe('undocking: only the one asked for leaves the dock', () => {
     ['a card (bring to front)', (id) => desktopStore.foregroundProcess('d1', id)],
     ['a header\'s Undock', (id) => paneActions.toggleDock('d1', id)],
     ['Show beside (a pane)', (id) => desktopStore.tileProcess('d1', id)],
-    ['another window or beaglectl', (id) => daemon.byAnotherClient(id, 'pane')]
+    ['another window or bctl', (id) => daemon.byAnotherClient(id, 'pane')]
   ];
 
   for (const [way, undock] of WAYS) {
@@ -610,7 +610,7 @@ describe('a reload', () => {
   it('a front docked while no window was open gives way to an undocked process', async () => {
     await everyKind();
     expect(front()).toBe('S1');
-    daemon.setPlacement('S1', 'drawer'); // `beaglectl desktop dock`, with nobody to hand the front on
+    daemon.setPlacement('S1', 'drawer'); // `bctl desktop dock`, with nobody to hand the front on
     await reload();
     reconcile();
     expect(dockStore.dockedFor('d1')).toEqual(['S1']);

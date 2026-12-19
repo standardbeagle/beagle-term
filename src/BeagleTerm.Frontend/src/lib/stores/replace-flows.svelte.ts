@@ -35,7 +35,7 @@ function createReplaceFlowStore() {
     next.set(flow.connectionKey, flow);
     flows = next;
     // The window's own view of the replace follows the flow, wherever the flow started (this page, another window, a
-    // page from before a reload, beaglectl shutdown announce --until-idle).
+    // page from before a reload, bctl shutdown announce --until-idle).
     if (flow.phase === 'drain' && !connectionStore.replacements.has(flow.connectionKey)) {
       connectionStore.noteReplaceChosen(flow.connectionKey, 'idle');
     }

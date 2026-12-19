@@ -5,9 +5,9 @@
  * — it was listed there too, as a second "Browser" section with the same control).
  *
  * The ONE reader is `browser-open.ts` (`handleUrlRequested`, through `BrowserOpenDeps.defaultTarget`):
- * `$BROWSER` / `beaglectl open <url>` from any host and every in-app link (server-ready toast, ports
+ * `$BROWSER` / `bctl open <url>` from any host and every in-app link (server-ready toast, ports
  * drawer, server-ready widget, terminal link clicks) reach it without a target of their own. An
- * explicit request — `beaglectl open --panel|--system`, `beaglectl browser open`, a panel's own
+ * explicit request — `bctl open --panel|--system`, `bctl browser open`, a panel's own
  * "Open in system browser" — keeps its target whatever this says. The daemon never sees it.
  *
  * The default is the system browser: what every one of those routes did before the setting existed.
@@ -32,10 +32,10 @@ export const browserOpenPagesIn = contributePreference({
   title: 'Open web pages in',
   description:
     'Where a page opens when a program in a terminal opens one ($BROWSER, xdg-open, a dev server\'s ' +
-    '--open, "beaglectl open <url>") or you click a link in the window. "System browser" has your ' +
+    '--open, "bctl open <url>") or you click a link in the window. "System browser" has your ' +
     'sign-ins and passkeys; "BeagleTerm browser" opens a panel on the desktop, which has a button to ' +
     'hand its page to the system browser. Sign-in pages (OAuth) always open in the system browser, ' +
-    'where your accounts are. "beaglectl open --panel" and "--system" always open there.',
+    'where your accounts are. "bctl open --panel" and "--system" always open there.',
   type: 'enum',
   default: 'system',
   values: OPEN_TARGET_CHOICES,

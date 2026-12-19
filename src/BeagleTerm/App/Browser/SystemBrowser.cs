@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Browser;
 
@@ -8,7 +9,7 @@ namespace BeagleTerm.App.Browser;
 /// <para>
 /// Handing the address to the shell (<c>UseShellExecute</c>) is not that on every machine. On Linux
 /// .NET runs <c>xdg-open</c>, which consults <c>$BROWSER</c> first — and a window started from a
-/// BeagleTerm terminal (the dev backend always is) inherits <c>$BROWSER=…/beaglectl</c>, the
+/// BeagleTerm terminal (the dev backend always is) inherits <c>$BROWSER=…/bctl</c>, the
 /// terminals' way of sending a page TO this window (<c>PtyEnvironment.SetBrowser</c>). "Open in
 /// system browser" then came straight back into BeagleTerm. So the browser is found, not assumed:
 /// </para>
@@ -78,18 +79,16 @@ internal static class SystemBrowser
 
     /// <summary>
     /// True for a <c>$BROWSER</c> that would hand the page back to this window: BeagleTerm's
-    /// <c>beaglectl</c> (by name, in any of the colon-separated entries xdg-open tries in order).
+    /// <c>bctl</c>, or the <c>beaglectl</c> shim an older terminal's environment still names (by name, in any
+    /// of the colon-separated entries xdg-open tries in order).
     /// </summary>
     internal static bool LeadsBackHere(string? browser)
     {
         if (string.IsNullOrWhiteSpace(browser)) return false;
         foreach (var entry in browser.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var first = entry.Split(' ', 2)[0];
             // Either separator, on any OS: the value may name a Windows path.
-            var name = first[(first.LastIndexOfAny(['/', '\\']) + 1)..];
-            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
-            if (string.Equals(name, "beaglectl", StringComparison.OrdinalIgnoreCase)) return true;
+            if (CliTool.IsToolName(entry.Split(' ', 2)[0])) return true;
         }
         return false;
     }

@@ -101,7 +101,7 @@
       </h2>
       <p id="secret-consent-body" class="body">
         A program on that host asked to add {q.names.length === 1 ? 'this secret' : 'these secrets'} to your vault on this
-        computer. Only store {q.names.length === 1 ? 'it' : 'them'} if you just ran <code>beaglectl secret</code> there yourself.
+        computer. Only store {q.names.length === 1 ? 'it' : 'them'} if you just ran <code>bctl secret</code> there yourself.
         {q.names.length === 1 ? 'It' : 'They'} will be usable on this computer and on that host.
       </p>
       {#if q.replacing.length > 0}

@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// Which browser panel a terminal's open of a web page goes to — decided HERE, once, for every way a
-/// terminal opens a page in a panel (<c>beaglectl open --panel</c>, <c>beaglectl browser open</c>, the MCP
+/// terminal opens a page in a panel (<c>bctl open --panel</c>, <c>bctl browser open</c>, the MCP
 /// <c>ui {domain:"browser", cmd:"open"}</c> — all <c>window.call</c> — and <c>$BROWSER</c>, which is
 /// <c>process.openUrl</c>). The window only renders the decision: it navigates the panel the decision names
 /// when it still has it, and otherwise opens one under that id, beside the terminal that asked.

@@ -870,7 +870,7 @@
       // `at` names the outcome read: a turn that ended since is not settled with it.
       void tryRequest('process:settle-outcome', { processId: o.daemonProcessId, sessionManagerId: o.sessionManagerId, at: o.at });
     });
-    // A program on a host opened a web page (beaglectl as $BROWSER): forward its localhost port when
+    // A program on a host opened a web page (bctl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own
     // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
     const browserOpen = createBrowserOpen({
@@ -891,7 +891,7 @@
       notify: (title, body, severity) => notificationStore.showToast(title, body, severity)
     });
     browserOpen.start();
-    // A terminal's `beaglectl open --panel` / `browser open|navigate` (window.call, its caller proven by
+    // A terminal's `bctl open --panel` / `browser open|navigate` (window.call, its caller proven by
     // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
     // forwarded exactly as a $BROWSER open is (reachUrl).
     const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>

@@ -1,7 +1,7 @@
 // A hub daemon taking its lease table back after a restart or live upgrade, raced by the requests that were
 // waiting for it (FleetRpcHandler.TakeOwnership, Route). The hub finds it is the hub by address, off the daemon's
 // start (FleetHome.Decided); the leases it held are in fleet-leases.json until TakeOwnership reads them back.
-// Every holder's `beaglectl` renews within 30 s, so after a restart several requests are waiting on the decision,
+// Every holder's `bctl` renews within 30 s, so after a restart several requests are waiting on the decision,
 // and all of them resume the moment it is made, together with the take-over itself.
 //
 // One lease on file, l1: runner-a held by terminal t1 before the restart. Two requests race the take-over: t1's

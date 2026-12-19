@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.Sockets;
 
 /// <summary>
 /// <see cref="PathSettings"/> and the socket-path rules against <c>tests/fixtures/paths-vectors.json</c>.
-/// beaglectl's Go mirror (<c>tools/beaglectl/paths_test.go</c>) reads the same file, so the two
+/// bctl's Go mirror (<c>tools/bctl/paths_test.go</c>) reads the same file, so the two
 /// implementations cannot drift apart without one of them going red. The vectors' expected values
 /// were produced by a third, independent model of the rules, not by either implementation.
 /// Pure: every input is explicit, nothing reads this process's environment.
@@ -104,7 +104,7 @@ public sealed class PathSettingsTests
 
     /// <summary>
     /// An instance name normalises, names its server directory and its per-instance directories the
-    /// same way here, in beaglectl (paths_test.go) and on a host (RemoteHostLayoutShellTests).
+    /// same way here, in bctl (paths_test.go) and on a host (RemoteHostLayoutShellTests).
     /// </summary>
     [Theory]
     [MemberData(nameof(InstanceCases))]
@@ -126,7 +126,7 @@ public sealed class PathSettingsTests
 
     /// <summary>
     /// The control socket discovery file used to be one per user, so the last window to start
-    /// overwrote every other instance's and beaglectl drove the wrong window.
+    /// overwrote every other instance's and bctl drove the wrong window.
     /// </summary>
     [Fact]
     public void StateDirectory_IsPerInstance_AndTheDefaultKeepsTheHistoricalPath()

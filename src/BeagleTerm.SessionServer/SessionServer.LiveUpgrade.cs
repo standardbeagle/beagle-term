@@ -90,7 +90,7 @@ public sealed partial class SessionServer
     /// Whether a request waits for the rebuild: every <c>sm.*</c>, and any other request that names a handed
     /// manager. Those are <c>process.spawn</c>, a pane spawn and <c>process.list</c>, which look the manager up
     /// and would answer "Session manager not found" for an id that is only being rebuilt. A client reads that
-    /// answer as a restart. <c>beaglectl op start</c> sends <c>process.spawn</c> with no <c>sm.*</c> before it,
+    /// answer as a restart. <c>bctl op start</c> sends <c>process.spawn</c> with no <c>sm.*</c> before it,
     /// and so does a window that spawns before its reconnect's <c>sm.connect</c>. Requests keyed by process id
     /// (<c>process.attach</c> and the rest) are not held: the handed terminals are registered at adoption, and a
     /// window reattaches them at once, ahead of the rebuild, on purpose.

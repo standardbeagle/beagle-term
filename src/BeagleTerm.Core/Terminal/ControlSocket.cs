@@ -6,7 +6,7 @@ using BeagleTerm.PowerShell.Types;
 namespace BeagleTerm.Terminal;
 
 /// <summary>
-/// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (beaglectl).
+/// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (bctl).
 /// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
 /// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, send, browser, window
 /// </summary>
@@ -142,7 +142,7 @@ public sealed class ControlSocket : IAsyncDisposable
                 $"Control socket failed to start at step '{step}': {ex.GetType().Name}: {ex.Message}");
             Console.Error.WriteLine(
                 $"[beagle] control socket unavailable (step '{step}'): {ex.Message} — " +
-                "the beaglectl CLI and control-socket features will not work this session.");
+                "the bctl CLI and control-socket features will not work this session.");
         }
 
         await Task.CompletedTask;

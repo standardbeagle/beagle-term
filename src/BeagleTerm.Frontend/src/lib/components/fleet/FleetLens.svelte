@@ -52,7 +52,7 @@
 
   {#if leases.length > 0}
     <section class="leases" aria-label="Fleet leases" data-testid="dock-fleet">
-      <div class="title" title="Shared machines agents are holding or waiting for (beaglectl fleet)">Leases</div>
+      <div class="title" title="Shared machines agents are holding or waiting for (bctl fleet)">Leases</div>
       {#each leases as l (l.id)}
         <div class="row" data-testid="fleet-lease-row" data-lease-id={l.id}>
           <div class="text">

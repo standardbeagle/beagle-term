@@ -50,7 +50,7 @@ Enable-TmanRunIdInWsl
 # What the specs put in temp goes under one root per run (scripts/run-temp.ps1): created just
 # before playwright starts, handed to it as BEAGLE_E2E_TEMP_ROOT (fixtures/temp.ts), and removed in
 # a `finally` however the run ends. Roots left by earlier runs that were killed are swept first,
-# once their owner is provably gone. TEMP itself is never redirected: beaglectl and the daemon find
+# once their owner is provably gone. TEMP itself is never redirected: bctl and the daemon find
 # each other through it.
 . (Join-Path $PSScriptRoot 'run-temp.ps1')
 function Enter-RunTemp([string]$RunId) {

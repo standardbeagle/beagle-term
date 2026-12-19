@@ -8,7 +8,7 @@
  *   page   -> parent { id, ok: true, result } | { id, ok: false, error }     (the reply)
  *   page   -> parent { event: 'ready' | 'url' | 'navigate', ... }            (unsolicited)
  *   page   -> parent { event: 'telemetry', events: [...], dropped }        (batched, at most every 100ms)
- * Telemetry (console, uncaught errors, network, navigations) is what `beaglectl browser watch` streams; the
+ * Telemetry (console, uncaught errors, network, navigations) is what `bctl browser watch` streams; the
  * window forwards it only while the panel is watched. Headers and bodies are captured only after the
  * window sends `telemetry {bodies: true}`; cookies and form values are never read.
  * The page only accepts commands whose source is its parent frame.

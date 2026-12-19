@@ -24,7 +24,7 @@ internal sealed record CwdObservation(string? Cwd, string Source, string? Host, 
 /// <summary>The <c>cwdSource</c> words on the wire, in the order they are trusted.</summary>
 internal static class CwdSources
 {
-    /// <summary>The agent's own report: the <c>cwd</c> of its hook events (<c>beaglectl activity hook</c>).</summary>
+    /// <summary>The agent's own report: the <c>cwd</c> of its hook events (<c>bctl activity hook</c>).</summary>
     internal const string Agent = "agent";
     /// <summary>The foreground program's own directory (<c>/proc/&lt;pgid leader&gt;/cwd</c>; Windows: the newest child).</summary>
     internal const string Foreground = "foreground";

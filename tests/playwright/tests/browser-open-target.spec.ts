@@ -1,11 +1,11 @@
 /**
  * Where a page opens, end to end: Settings > General > "Open web pages in" chooses the system browser
- * (the default) or the BeagleTerm browser, a terminal's `beaglectl open <url>` follows it, explicit
+ * (the default) or the BeagleTerm browser, a terminal's `bctl open <url>` follows it, explicit
  * `--system` / `--panel` do not, and a panel hands its CURRENT page to the system browser.
  *
  * The unit layers pin each seam — the routing matrix (browser-open.test.ts: setting x target x
  * remote/local), the daemon carrying a target without deciding one (ProcessOpenUrlRpcTests), the
- * flags (tools/beaglectl/open_test.go) and the http/https check (BrowserOpenExternalTests). Only this
+ * flags (tools/bctl/open_test.go) and the http/https check (BrowserOpenExternalTests). Only this
  * proves that a real terminal's request crosses the daemon and lands where the window's setting says,
  * and that the panel's button sends the address the page navigated to, not the one it opened with.
  *
@@ -13,8 +13,8 @@
  * records it, so the frame the app sends is what the test reads. The pages come from a server this
  * spec starts on 127.0.0.1, which the panel's loopback proxy can reach.
  *
- * `beaglectl` is the tmux shim under its own name (see process-messaging.spec.ts): the daemon ships
- * beaglectl as tmux-shim/tmux, and a copy named anything else is the full CLI. A second desktop
+ * `bctl` is the tmux shim under its own name (see process-messaging.spec.ts): the daemon ships
+ * bctl as tmux-shim/tmux, and a copy named anything else is the full CLI. A second desktop
  * exists throughout and must gain no panel (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -94,7 +94,7 @@ test.describe('where a page opens', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  test('the setting sends beaglectl open to a panel, and the panel hands its current page to the system browser', async ({ browser }) => {
+  test('the setting sends bctl open to a panel, and the panel hands its current page to the system browser', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
     const first = `http://127.0.0.1:${port}/`;
     const context = await browser.newContext();
@@ -138,10 +138,10 @@ test.describe('where a page opens', () => {
       await chooseOpenPagesIn(page, 'BeagleTerm browser');
       settingChanged = true;
 
-      // ---- a terminal, and beaglectl beside it ----------------------------------------------
+      // ---- a terminal, and bctl beside it ----------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'opener-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+        `Write-Output 'opener-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
         + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -153,7 +153,7 @@ test.describe('where a page opens', () => {
 
       // ---- no flag: the setting says panel --------------------------------------------------
       await typeIn(page, term, `& $bc open ${first}; "open=$LASTEXITCODE"`);
-      await expect.poll(() => allText(page), { timeout: 30_000, message: 'beaglectl open failed' }).toMatch(/open=0/);
+      await expect.poll(() => allText(page), { timeout: 30_000, message: 'bctl open failed' }).toMatch(/open=0/);
       await expect(panels(page)).toHaveCount(1, { timeout: 30_000 });
       const panel = panels(page).first();
       await expect(panel.getByLabel('Address')).toHaveValue(first);
@@ -161,7 +161,7 @@ test.describe('where a page opens', () => {
 
       // ---- --system: explicit, whatever the setting says --------------------------------------
       await typeIn(page, term, `& $bc open --system ${first}system; "sys=$LASTEXITCODE"`);
-      await expect.poll(() => allText(page), { timeout: 30_000, message: 'beaglectl open --system failed' }).toMatch(/sys=0/);
+      await expect.poll(() => allText(page), { timeout: 30_000, message: 'bctl open --system failed' }).toMatch(/sys=0/);
       await expect.poll(() => openedExternally(page), { timeout: 30_000 }).toEqual([`${first}system`]);
       await expect(panels(page)).toHaveCount(1);
 

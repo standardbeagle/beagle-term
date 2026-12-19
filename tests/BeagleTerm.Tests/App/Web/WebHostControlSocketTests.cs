@@ -9,7 +9,7 @@ namespace BeagleTerm.Tests.App.Web;
 
 /// <summary>
 /// The web host must never touch the GUI's control socket. Starting one unlinks and rebinds the instance's
-/// socket path, and disposing even an unstarted one deletes that path and control.json — either takes beaglectl
+/// socket path, and disposing even an unstarted one deletes that path and control.json — either takes bctl
 /// away from the running window. With <c>ControlSocket = false</c> no ControlSocket object exists at all.
 ///
 /// <para>

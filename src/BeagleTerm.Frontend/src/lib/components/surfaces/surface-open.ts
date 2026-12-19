@@ -9,7 +9,7 @@
  *   the desktop the user is looking at — the press is theirs — never the owner terminal's desktop,
  *   where it used to land unseen when that desktop was not the open one;
  * - a path opens in the window's viewer (which decides viewer or editor by the file) bound to a
- *   session on the posting host, so the file is read there — the same mechanism `beaglectl ui viewer
+ *   session on the posting host, so the file is read there — the same mechanism `bctl ui viewer
  *   open` uses. The viewer reads through its owner's session manager, and a PTY tile's is not one the
  *   backend serves files through ("Session '…' is not registered", E2E), so the owner is a process
  *   holding the session manager the surface came through, else a PowerShell process on the same host

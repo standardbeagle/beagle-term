@@ -40,7 +40,7 @@ internal sealed record SecretLease(string Name, IReadOnlyList<string> Aliases, s
     /// <summary>
     /// What a client from before aliases reads as <c>envName</c> on a value-bearing wire (a lease, a
     /// resolve, a status): the one variable it sets. The first alias keeps an older daemon or
-    /// <c>beaglectl</c> setting the variable it always set; with no alias it is the name.
+    /// <c>bctl</c> setting the variable it always set; with no alias it is the name.
     /// </summary>
     public string LegacyEnvName => Aliases.Count > 0 ? Aliases[0] : Name;
 }
@@ -123,7 +123,7 @@ internal static class SecretVariables
     }
 
     /// <summary>
-    /// A client from before aliases names ONE variable, <c>envName</c> (an older <c>beaglectl</c>, GUI or
+    /// A client from before aliases names ONE variable, <c>envName</c> (an older <c>bctl</c>, GUI or
     /// daemon). It is an alias unless it is the name itself. Null and the name mean no alias.
     /// </summary>
     public static IReadOnlyList<string> FromLegacyEnvName(string name, string? envName) =>

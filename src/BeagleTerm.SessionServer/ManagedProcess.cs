@@ -235,13 +235,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal static string? ProcCwd(int? pid) => pid is > 0 ? ProcessCwd.Platform.CwdOf(pid.Value) : null;
 
     /// <summary>
-    /// Its spawn said it must not run twice (<c>process.spawn {once}</c>, <c>beaglectl op start --once</c>): a stop or
+    /// Its spawn said it must not run twice (<c>process.spawn {once}</c>, <c>bctl op start --once</c>): a stop or
     /// replace that cuts it off does not start it again by itself (<see cref="Shutdown.ShutdownLedger"/>).
     /// </summary>
     public bool RunOnce { get; set; }
 
     /// <summary>
-    /// An operation's spawn as it was asked (<c>beaglectl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
+    /// An operation's spawn as it was asked (<c>bctl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
     /// so the daemon after a replace can run it again by itself (<see cref="Shutdown.OperationRelaunch"/>). Null for anything else.
     /// </summary>
     public System.Text.Json.JsonElement? RelaunchSpec { get; set; }
@@ -547,7 +547,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// How long a wait handed over by a live upgrade keeps the terminal at needs-input with no caller polling here: the
-    /// reconnect window of a caller that follows the daemon across a replace (beaglectl's 3 minutes), with room for its
+    /// reconnect window of a caller that follows the daemon across a replace (bctl's 3 minutes), with room for its
     /// grace. A question still unanswered after that is asked again by the caller's next poll, as any lapsed wait is.
     /// </summary>
     internal static readonly TimeSpan HandedUserWaitHold = TimeSpan.FromMinutes(3);
@@ -622,7 +622,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     /// <param name="fired">When the hook fired (its own clock), or null when the sender does not say. A report that fired
     /// before the one in force — or before the agent's session ended — is older news and is ignored: each hook is its own
-    /// process on its own connection and process.reportActivity is unordered, so a PostToolUse whose beaglectl was slow
+    /// process on its own connection and process.reportActivity is unordered, so a PostToolUse whose bctl was slow
     /// to dial landed after the Stop it preceded and held the terminal "working" until the next turn's Stop.</param>
     internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
     {
@@ -653,7 +653,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private readonly AgentWork _work = new();
 
     /// <summary>
-    /// One hook of the agent's, as <c>beaglectl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
+    /// One hook of the agent's, as <c>bctl activity hook</c> relays it (<c>process.reportActivity {event}</c>): what it
     /// says starts or ends — a tool call, a subagent, the turn, the whole session. It decides no state on its own (the
     /// lifecycle report beside it does); it is what <see cref="QuietOf"/> reads.
     /// </summary>
@@ -925,7 +925,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ? stop
             : null;
 
-    /// <summary>The lifecycle source of Claude Code's Stop hook (<c>beaglectl activity hook stop</c>).</summary>
+    /// <summary>The lifecycle source of Claude Code's Stop hook (<c>bctl activity hook stop</c>).</summary>
     internal const string StopHookSource = "hook:Stop";
 
     /// <summary>Applies <see cref="ActivityClassifier.HoldForBackground"/> with this process's report and grace. Under <c>_activityLock</c>.</summary>

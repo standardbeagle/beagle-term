@@ -383,7 +383,7 @@ internal sealed class OveruseMeter
 /// (<see cref="OveruseRule"/>), and runs one INCIDENT per offence. The agent that started the run is told first —
 /// found by the run's labels, else traced through core's provenance (<see cref="IFleetOveruseHost.TraceAsync"/>),
 /// on this daemon or another host — with what it booked and uses, the options (kill it, let it finish, fix the
-/// booking for future runs, restart it fixed) and how to answer (<c>beaglectl fleet overuse reply</c>). The user
+/// booking for future runs, restart it fixed) and how to answer (<c>bctl fleet overuse reply</c>). The user
 /// is asked only when the incident merits it: the agent answers <c>needs-user</c>, nobody answers within
 /// <see cref="EscalateAfter"/> while it stays over, an agent that said it killed the run has not, or it is severe
 /// (<see cref="OveruseRule.StarvesMachine"/>, <see cref="OveruseRule.RisksOom"/>). One incident is one question,
@@ -411,7 +411,7 @@ internal sealed class FleetOveruse : IDisposable
     internal const string RaiseChoice = "raise";
     internal const string OkChoice = "ok";
 
-    /// <summary>What an agent may answer (<c>beaglectl fleet overuse reply &lt;incident&gt; --action …</c>).</summary>
+    /// <summary>What an agent may answer (<c>bctl fleet overuse reply &lt;incident&gt; --action …</c>).</summary>
     internal const string Killed = "killed";
     internal const string Finishing = "finishing";
     internal const string FixedFuture = "fixed-future";
@@ -1372,7 +1372,7 @@ internal sealed class FleetOveruse : IDisposable
         var nested = ep.Nested > 0 ? $", counting the {ep.Nested} tman run{(ep.Nested == 1 ? "" : "s")} nested in it," : "";
         return $"BeagleTerm over-use incident {ep.Incident}: your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine}{nested} has used {over} for "
             + $"{Minutes(ep, now)}{(ep.Severe ? $" ({SevereText(ep.SevereWhy)} - the user is being asked as well)" : "")}. "
-            + $"Options: (1) kill it: tman kill {ep.RunId} on {ep.Machine} (or beaglectl fleet cancel {ep.RunId} --machine {ep.Machine}); "
+            + $"Options: (1) kill it: tman kill {ep.RunId} on {ep.Machine} (or bctl fleet cancel {ep.RunId} --machine {ep.Machine}); "
             + "(2) let it finish, if it is nearly done; "
             + $"(3) fix future runs: cap the tool to $FLEET_RUN_CORES ({n}) (dotnet -m:{n} / DOTNET_PROCESSOR_COUNT={n}, xunit maxParallelThreads={n}, "
             + $"vitest --maxWorkers={n}, jest -w {n}, cargo -j {n}, go -p {n}; a maxWorkers in the project's jest or vitest config, "
@@ -1381,13 +1381,13 @@ internal sealed class FleetOveruse : IDisposable
             + $"or book what it needs (fleet-run --cores {m}{memFix}); "
             + FleetCaps.Sentence(ep.CapFindings, ep.CapsRoot)
             + $"(4) kill it and restart it fixed - worth it when most of the run is still ahead{(ran is null ? "" : $" (it has run {ran})")}. "
-            + $"Answer with: beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
+            + $"Answer with: bctl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
             + $"(MCP: fleet_overuse_reply). With no answer in {MinutesOf(EscalateAfter)} while it stays over, the user is asked.";
     }
 
     internal static string Nudge(Episode ep, DateTimeOffset now) =>
         $"Your tman run '{ep.Name}' on {ep.Machine} is using {Cores(ep.Measured)} cores but booked {Cores(ep.Booked)} (incident {ep.Incident}); "
-        + "what to do and how to answer is in your BeagleTerm mailbox (beaglectl msg recv).";
+        + "what to do and how to answer is in your BeagleTerm mailbox (bctl msg recv).";
 
     internal static string UserNote(Episode ep, FleetSnapshotWire snap, DateTimeOffset now)
     {

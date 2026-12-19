@@ -570,7 +570,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
-        // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
+        // `bctl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         _messageHandler.Feed = _desktopHandler.Feed;
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
@@ -619,7 +619,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create();
-        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
@@ -694,7 +694,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
         _processHandler.CreateWindowDesktop = _desktopHandler.CreateForWindow;
-        // `beaglectl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
+        // `bctl term create --readonly --desktop D`: the windows place the new terminal (desktop.placeRequested).
         _processHandler.NotifyWindows = _desktopHandler.Feed.NotifyWindows;
         _messageHandler.Feed = _desktopHandler.Feed;
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
@@ -762,7 +762,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create();
-        // `beaglectl http` opens its panel beside the calling terminal through the window relay.
+        // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
     }
@@ -865,7 +865,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>
     /// Re-runs the operations the daemon before this one recorded at a replace (<see cref="Shutdown.OperationRelaunch"/>),
     /// as the daemon itself: through its own <c>sm.connect</c> / <c>process.spawn</c>, then lets go of what it spawned the
-    /// way a <c>beaglectl op start</c> does when it exits (released, not ended).
+    /// way a <c>bctl op start</c> does when it exits (released, not ended).
     /// </summary>
     private Task RelaunchCutOperationsAsync(CancellationToken ct) => Task.Run(async () =>
     {

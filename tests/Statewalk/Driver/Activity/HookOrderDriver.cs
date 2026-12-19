@@ -11,7 +11,7 @@ namespace BeagleTerm.Statewalk;
 /// models/activity-hook-order.kdl against one claude terminal of a ProcessRpcHandler on a test clock
 /// (<see cref="ProcessRpcHandler.ActivityClock"/>). The agent fired four hooks in this order — PreToolUse toolu_x,
 /// PostToolUse toolu_x, Stop, SessionEnd — one second apart, each stamped with when it fired (<c>at</c>, as
-/// <c>beaglectl activity hook</c> stamps it); the model says in which order they land, and each lands as one
+/// <c>bctl activity hook</c> stamps it); the model says in which order they land, and each lands as one
 /// process.reportActivity with the terminal's own token. Nothing has to be paused: the order of arrival IS the
 /// interleaving, and the daemon handles each request start to finish under the terminal's activity lock.
 /// Observed: process.listActivity's state (Turn: Working, else Rest — or Gone when no lifecycle report is in force),

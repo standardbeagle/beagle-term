@@ -10,7 +10,7 @@
 #   3. unpacks into a staging directory beside the install and swaps it into ~/.local/opt/BeagleTerm,
 #      so a failed or interrupted run leaves the previous install untouched (a re-run upgrades);
 #   4. macOS: clears the quarantine flag on the app (the build is not notarized yet; see below);
-#   5. puts launchers in ~/.local/bin (`beagleterm`, and `beaglectl` from the app), adds ~/.local/bin to
+#   5. puts launchers in ~/.local/bin (`beagleterm`, and `bctl` from the app, with its old name `beaglectl`), adds ~/.local/bin to
 #      PATH in your shell's startup file when it is not there, and adds a menu entry (a .desktop file on
 #      Linux, ~/Applications/BeagleTerm.app on macOS);
 #   6. only for an archive that is framework-dependent (releases before the archives became
@@ -106,9 +106,11 @@ fi
 # ---- uninstall ------------------------------------------------------------------------------------
 if [ "$action" = uninstall ]; then
     say "Removing BeagleTerm from $app"
-    if [ -L "$bindir/beaglectl" ]; then
-        case "$(readlink "$bindir/beaglectl")" in "$app"/*) run rm -f "$bindir/beaglectl" ;; esac
-    fi
+    for tool in bctl beaglectl; do
+        if [ -L "$bindir/$tool" ]; then
+            case "$(readlink "$bindir/$tool")" in "$app"/*) run rm -f "$bindir/$tool" ;; esac
+        fi
+    done
     if [ -f "$bindir/beagleterm" ] && grep -q 'BeagleTerm installer' "$bindir/beagleterm" 2>/dev/null; then run rm -f "$bindir/beagleterm"; fi
     [ -f "$desktop_file" ] && run rm -f "$desktop_file"
     [ -f "$icon_file" ] && run rm -f "$icon_file"
@@ -123,7 +125,7 @@ fi
 # ---- install --------------------------------------------------------------------------------------
 case "$rid" in
     linux-x64|osx-arm64|osx-x64) ;;
-    linux-arm64) fail "BeagleTerm is built for x64 Linux only. The command-line tool runs here: curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install-beaglectl.sh | sh" ;;
+    linux-arm64) fail "BeagleTerm is built for x64 Linux only. The command-line tool runs here: curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install-bctl.sh | sh" ;;
     *) fail "unsupported machine $(uname -s) $(uname -m)" ;;
 esac
 command -v curl >/dev/null 2>&1 || fail "curl is required"
@@ -147,7 +149,7 @@ fi
 
 say "BeagleTerm $version for $rid"
 say "  app:       $app"
-say "  launchers: $bindir/beagleterm, $bindir/beaglectl"
+say "  launchers: $bindir/beagleterm, $bindir/bctl"
 
 # Room for the download, the staging copy and the old install while it is swapped (about 3x the archive).
 need_kb=900000
@@ -222,7 +224,7 @@ fi
 # ---- launchers, PATH, menu entry ------------------------------------------------------------------
 run mkdir -p "$bindir"
 if [ "$dry" = 1 ]; then
-    say "  [dry-run] write $bindir/beagleterm and link $bindir/beaglectl -> $app/beaglectl"
+    say "  [dry-run] write $bindir/beagleterm and link $bindir/bctl -> $app/bctl, $bindir/beaglectl -> $app/beaglectl"
 else
     {
         echo '#!/bin/sh'
@@ -235,7 +237,9 @@ else
     } > "$bindir/beagleterm.tmp"
     chmod +x "$bindir/beagleterm.tmp"
     mv -f "$bindir/beagleterm.tmp" "$bindir/beagleterm"
-    ln -sf "$app/beaglectl" "$bindir/beaglectl"
+    ln -sf "$app/bctl" "$bindir/bctl"
+    # The tool's old name: a shim in the app that runs bctl, for scripts and hooks not yet moved to bctl.
+    if [ -e "$app/beaglectl" ]; then ln -sf "$app/beaglectl" "$bindir/beaglectl"; fi
 fi
 
 if [ "$os" = linux ]; then
@@ -300,7 +304,7 @@ case ":$PATH:" in
                 elif command -v fish >/dev/null 2>&1; then fish -c "fish_add_path -U '$bindir'" 2>/dev/null || true; fi
                 path_note="$bindir was added to fish's PATH"
             elif grep -qF "$marker" "$rcs" 2>/dev/null; then
-                path_note="open a new terminal (or: export PATH=\"$bindir:\$PATH\") to use beagleterm and beaglectl"
+                path_note="open a new terminal (or: export PATH=\"$bindir:\$PATH\") to use beagleterm and bctl"
             else
                 if [ "$dry" = 1 ]; then say "  [dry-run] append PATH line to $rcs"; else
                     printf '\n%s\nexport PATH="%s:$PATH"\n' "$marker" "$bindir" >> "$rcs"
@@ -308,7 +312,7 @@ case ":$PATH:" in
                 path_note="added $bindir to PATH in $rcs; open a new terminal (or: export PATH=\"$bindir:\$PATH\")"
             fi
         else
-            path_note="$bindir is not on your PATH (--no-modify-path): add it to use beagleterm and beaglectl"
+            path_note="$bindir is not on your PATH (--no-modify-path): add it to use beagleterm and bctl"
         fi ;;
 esac
 

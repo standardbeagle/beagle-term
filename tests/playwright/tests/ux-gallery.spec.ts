@@ -3,8 +3,8 @@
  * dozen agent terminals sees on the desktop and on the phone, and what it costs the page.
  *
  * Three desktops of inline terminals, each a script that behaves like one kind of agent terminal: streaming
- * work, asking for input (`beaglectl activity report --state needs-input`, the way an agent's hook does),
- * gone quiet, a test run that failed (a FINDING: `beaglectl check report --state failed`), a crash (exit 137),
+ * work, asking for input (`bctl activity report --state needs-input`, the way an agent's hook does),
+ * gone quiet, a test run that failed (a FINDING: `bctl check report --state failed`), a crash (exit 137),
  * a long scrollback, a full-screen TUI (`top`), and a program suspended with Ctrl+Z. Nothing here is a load
  * test: the output rates are an agent's, not a benchmark's.
  *
@@ -30,7 +30,7 @@ import { attachPerf, longTasks, mark, type LongTasks } from '../fixtures/perf-ha
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 
 const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
 delete iphone.defaultBrowserType;
@@ -189,7 +189,7 @@ test.describe('ux gallery', () => {
     };
 
     const work = mkdtempSync(join(e2eTmpdir(), 'beagle-gallery-'));
-    const bc = join(work, 'beaglectl');
+    const bc = join(work, 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 300_000, stdio: 'pipe' });
     const repo = join(work, 'shop-api');
     mkdirSync(join(repo, 'src'), { recursive: true });

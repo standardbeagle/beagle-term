@@ -175,7 +175,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 case "desktop.splitRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = RelayResolvedAsync("desktop:splitRequested", p.Clone(), host);
                     break;
-                // `beaglectl term create --readonly --desktop D`: show a new terminal on a desktop.
+                // `bctl term create --readonly --desktop D`: show a new terminal on a desktop.
                 case "desktop.placeRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = RelayResolvedAsync("desktop:placeRequested", p.Clone(), host);
                     break;

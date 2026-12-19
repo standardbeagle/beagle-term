@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
  * BEAGLE_E2E_TEMP_ROOT, and removes it when the run ends, pass or fail (scripts/run-temp.ps1).
  * Without that every killed or failed spec left its mkdtemp directory in %TEMP% for good.
  *
- * TEMP itself is NOT redirected for the playwright process: a spec's beaglectl (and the daemon
+ * TEMP itself is NOT redirected for the playwright process: a spec's bctl (and the daemon
  * discovery behind it) derives the session server's socket directory from TEMP, and would then look
  * for the E2E daemon inside the run root. Outside the runner this is plain `os.tmpdir()`.
  */

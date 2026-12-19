@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The rule behind <c>process.waitActivity</c>: when a wait for a terminal's activity state is over,
-/// and how. It used to live in beaglectl (<c>termWait</c>, shared by <c>term wait</c> and the MCP
+/// and how. It used to live in bctl (<c>termWait</c>, shared by <c>term wait</c> and the MCP
 /// <c>terminal_wait</c>), which polled <c>process.listActivity</c> and decided for itself that a
 /// terminal missing from the list had exited - a decision about the daemon's own records that only
 /// the daemon can make. Pure: the handler feeds it one observation per tick.
