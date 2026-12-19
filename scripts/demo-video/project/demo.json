@@ -19,7 +19,7 @@
   "narration": {
     "voice": "en-US-AndrewNeural", "rate": "+4%", "optional": true,
     "segments": [
-      {"id": "n1", "at": "project+0.4", "text": "Two agents and a few test runs in one repository. BeagleTerm's dock sums it up as a project."},
+      {"id": "n1", "at": "project+0.4", "text": "Two agents and a few test runs in one repository. BeagleTerm's Projects view sums it up as a project."},
       {"id": "n2", "at": "project+mark:panel+0.2", "text": "Open it for the detail: how long agents worked and waited on you,"},
       {"id": "n3", "at": "project+mark:project-resources+0.1", "text": "what its terminals use,"},
       {"id": "n4", "at": "project+mark:project-checks+0.2", "text": "and the test and build history, with its trend and the test that failed once and then passed."},
