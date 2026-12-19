@@ -23,8 +23,9 @@
  * - A terminal is filed under ITS OWN project: the store binds a tile or an inline terminal by the place its
  *   daemon read for it (`processActivity.placeOf`), not its parent shell's. Such a binding may know the
  *   project and branch but not the checkout's root; it joins the checkout of that host and branch.
- * - A shell that only hosts an agent (`hostOnlyShells`) is no row of its own: its agent is listed straight
- *   under the agent's project, with its host as a chip, rather than under a row that names only the host.
+ * - A shell and a terminal started at its prompt are two rows, each under its own project: the shell (the CLI
+ *   wrapper) under the shell's, the terminal (`claude` typed at it) under the terminal's. Neither stands in for the
+ *   other — the shell's row was once hidden when it only hosted an agent, which lost the wrapper from the tree.
  */
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -46,10 +47,6 @@ export interface ProjectMember {
    * terminal, which may name no checkout root (then it joins its host and branch's checkout).
    */
   projectName?: string;
-  /** The daemon found an agent CLI running in this terminal (`ProcessActivity.agent`). */
-  agent?: boolean;
-  /** Show its host on the row: the shell that named the host is not listed (`hostOnlyShells`). */
-  showHost?: boolean;
 }
 
 /** A pin (§6.3): the host and path it was made on, and the project key it was made for. */
@@ -207,7 +204,6 @@ export function buildProjects(
     g.members.push(m);
   };
 
-  const hidden = hostOnlyShells(members);
   const deferred: Array<{ m: ProjectMember; p: ProjectGroup; repo: RepoIdentity; key: string }> = [];
   const checkoutFor = (p: ProjectGroup, key: string, m: ProjectMember, repo: RepoIdentity, root: string) => {
     const cKey = `${key}#${m.hostKey ?? 'local'}|${root}`;
@@ -230,9 +226,7 @@ export function buildProjects(
     return c;
   };
 
-  for (const raw of members) {
-    if (hidden.shells.has(raw)) continue;
-    const m = hidden.children.has(raw) ? { ...raw, showHost: true } : raw;
+  for (const m of members) {
     const repo = m.repo;
     const key = projectKeyOf(repo, m.hostKey);
     if (!repo || repo.state === 'error' || (repo.state === 'repo' && !key)) {
@@ -362,35 +356,6 @@ export function buildProjects(
   const recents = [...recent.values()].sort((a, b) => b.lastActive.localeCompare(a.lastActive) || byName(a.name, b.name));
   other.sort((a, b) => byName(a.desktopName, b.desktopName) || byName(a.node.title ?? '', b.node.title ?? ''));
   return { projects: ordered, unknown: folders(unknown), recent: recents, other };
-}
-
-/**
- * The shells that are no row of their own in the Projects lens: a shell (a PowerShell tab, not a tile) whose
- * live inline terminals are all agents the daemon detected, and that is itself quiet or busy only with them —
- * no failure, no question, no interruption, not exited or cut off. Such a row named only its host, and filed the
- * agent under the shell's own directory; the agent is listed under its own project instead, carrying the host
- * (`children`). A shell running anything else, or with something to say, keeps its row.
- */
-export function hostOnlyShells(members: readonly ProjectMember[]): { shells: Set<ProjectMember>; children: Set<ProjectMember> } {
-  const agents = new Map<string, ProjectMember[]>();
-  const busy = new Set<string>();
-  for (const m of members) {
-    if (m.node.kind !== 'terminal') continue;
-    const owner = m.node.ownerProcessId;
-    if (m.agent) agents.set(owner, [...(agents.get(owner) ?? []), m]);
-    else busy.add(owner);
-  }
-  const shells = new Set<ProjectMember>();
-  const children = new Set<ProjectMember>();
-  for (const m of members) {
-    const n = m.node;
-    if (n.kind !== 'process' || n.tile || busy.has(n.processId)) continue;
-    const hosted = agents.get(n.processId);
-    if (!hosted || n.interruption || n.lastFailure || (n.status !== 'quiet' && n.status !== 'working')) continue;
-    shells.add(m);
-    for (const c of hosted) children.add(c);
-  }
-  return { shells, children };
 }
 
 /**

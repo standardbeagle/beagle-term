@@ -157,6 +157,29 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 		}
 		out[k] = val
 	}
+	// A flag is a boolean. An agent's MCP client may send one as a string (the ui tool's args schema is
+	// a bare object, so nothing tells it the type): `panel: "true"` reached the window, which reads only
+	// `true`, and opened an overlay where a panel was asked for. "true"/"false" become the boolean;
+	// anything else is refused rather than read as "no".
+	for k, val := range out {
+		if windowFields[k]["type"] != "boolean" {
+			continue
+		}
+		switch b := val.(type) {
+		case bool:
+		case string:
+			switch strings.ToLower(strings.TrimSpace(b)) {
+			case "true":
+				out[k] = true
+			case "false":
+				out[k] = false
+			default:
+				return nil, fmt.Errorf("%s must be true or false", k)
+			}
+		default:
+			return nil, fmt.Errorf("%s must be true or false", k)
+		}
+	}
 	for f := range windowPathFields {
 		p, ok := out[f].(string)
 		if !ok || filepath.IsAbs(p) {

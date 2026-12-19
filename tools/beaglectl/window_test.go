@@ -127,6 +127,26 @@ func TestParseWindowCLI_ViewerOpenPanelFlag(t *testing.T) {
 	}
 }
 
+// An MCP client may send a flag as a string (the ui tool's args are a bare object). `panel: "true"`
+// reached the window, which reads only the boolean, and an overlay opened where a panel was asked for.
+func TestWindowArgs_FlagGivenAsStringIsABooleanOrRefused(t *testing.T) {
+	v := findWindowVerb("viewer", "open")
+	for in, want := range map[any]bool{"true": true, "TRUE": true, " false ": false, true: true, false: false} {
+		args, err := windowArgs(v, map[string]any{"path": "/srv/clips", "panel": in}, "")
+		if err != nil {
+			t.Fatalf("panel %#v: %v", in, err)
+		}
+		if args["panel"] != want {
+			t.Fatalf("panel %#v must be sent as %v, got %#v", in, want, args["panel"])
+		}
+	}
+	for _, in := range []any{"yes", "1", float64(1)} {
+		if _, err := windowArgs(v, map[string]any{"path": "/srv/clips", "panel": in}, ""); err == nil || !strings.Contains(err.Error(), "panel must be true or false") {
+			t.Fatalf("panel %#v must be refused, got %v", in, err)
+		}
+	}
+}
+
 func TestWindowArgs_PanelRepoIsAbsolutisedAndRemoteRefusesRelative(t *testing.T) {
 	cwd := t.TempDir()
 	v := findWindowVerb("panel", "open")

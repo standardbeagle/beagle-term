@@ -1189,7 +1189,7 @@
   />
 {/if}
 
-<div class="command-input" bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
       bind:this={targetRef}
@@ -1518,15 +1518,22 @@
     cursor: pointer;
   }
 
+  /* The shell's command entry sits INSET in the console pane's frame — padded in from its edges, bordered and rounded
+     — so it reads as part of the shell container, never as a full-bleed strip of the window or of a terminal above. */
   .command-input {
     display: flex;
     align-items: flex-start;
     gap: var(--spacing-sm);
-    padding: var(--spacing-sm) var(--spacing-md);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    margin: var(--spacing-xs) var(--spacing-sm) var(--spacing-sm);
     background-color: var(--bg-secondary);
-    border-top: 1px solid var(--border-color);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
     position: relative;
   }
+  .command-input:focus-within { border-color: var(--border-focus); }
+  /* At the top of the frame (Settings → input position) the same inset, its margins mirrored. */
+  .command-input.at-top { margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-xs); }
 
   .prompt {
     /* The brand's prompt (the docs site's illustrations): a ❯ in the accent. */

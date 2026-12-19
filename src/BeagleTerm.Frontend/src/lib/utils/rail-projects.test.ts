@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProjects, folderKeyOf, hostOnlyShells, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
+import { buildProjects, folderKeyOf, isEmptyPinned, projectKeyOf, windowKeyOf, type ProjectMember } from './rail-projects';
 import type { RunLine } from './project-runs';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
 import type { RailNode } from './rail-nodes';
@@ -224,33 +224,30 @@ describe('a terminal is filed under its own project, not its parent shell\'s', (
   const shell = (over?: Record<string, unknown>): ProjectMember =>
     ({ node: shellNode(over), hostKey: 'devbox', hostLabel: null, path: '/home/u/client/site', repo: site, desktopName: 'site' });
   const agent = (key = 'terminal:a'): ProjectMember =>
-    ({ node: termNode(key), hostKey: 'devbox', hostLabel: null, path: null, repo: tool, desktopName: 'site', projectName: 'tool', agent: true });
+    ({ node: termNode(key), hostKey: 'devbox', hostLabel: null, path: null, repo: tool, desktopName: 'site', projectName: 'tool' });
 
-  it('an agent typed in a shell of another project is listed under the agent\'s project, with no host-only shell row', () => {
+  // The shell (the CLI wrapper) and the terminal started at its prompt are two identities: each is a row under its
+  // own project. The wrapper's row used to be hidden when it only hosted an agent (`hostOnlyShells`), with the agent
+  // carrying its host — which lost the wrapper from the tree.
+  it('an agent typed in a shell of another project is listed under the agent\'s project, and the shell under its own', () => {
     const v = buildProjects([shell(), agent()]);
-    expect(v.projects.map((p) => p.name)).toEqual(['tool']);
-    const [only] = v.projects[0].checkouts;
-    expect(only.branch).toBe('fix/deploy');
-    expect(only.members.map((x) => x.node.key)).toEqual(['terminal:a']);
-    // The shell's row named only its host; the agent's row carries the host instead.
-    expect(only.members[0].showHost).toBe(true);
-    expect(v.projects.flatMap((p) => p.checkouts.flatMap((c) => c.members)).some((x) => x.node.key === 'process:sh')).toBe(false);
+    expect(v.projects.map((p) => p.name)).toEqual(['site', 'tool']);
+    expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['process:sh']);
+    const [toolCheckout] = v.projects[1].checkouts;
+    expect(toolCheckout.branch).toBe('fix/deploy');
+    expect(toolCheckout.members.map((x) => x.node.key)).toEqual(['terminal:a']);
     expect(v.other).toEqual([]);
     expect(v.unknown).toEqual([]);
   });
 
-  it('a shell running anything besides the agent, or with something to say, keeps its row', () => {
-    const plain: ProjectMember = { ...agent('terminal:b'), agent: false, repo: site, projectName: undefined, path: '/home/u/client/site' };
-    expect(hostOnlyShells([shell(), agent(), plain]).shells.size).toBe(0);
-    expect(hostOnlyShells([shell({ status: 'needs' }), agent()]).shells.size).toBe(0);
-    expect(hostOnlyShells([shell({ lastFailure: { exit: 1, reason: 'exit 1' } }), agent()]).shells.size).toBe(0);
-    expect(hostOnlyShells([shell({ tile: true }), agent()]).shells.size).toBe(0);
-    // A shell with no agent in it is just a shell.
-    expect(hostOnlyShells([shell()]).shells.size).toBe(0);
-    const v = buildProjects([shell(), agent(), plain]);
-    expect(v.projects.map((p) => p.name)).toEqual(['site', 'tool']);
-    expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['process:sh', 'terminal:b']);
-    expect(v.projects[1].checkouts[0].members[0].showHost).toBeUndefined();
+  it('the shell keeps its row whatever runs at its prompt, quiet or not', () => {
+    const plain: ProjectMember = { ...agent('terminal:b'), repo: site, projectName: undefined, path: '/home/u/client/site' };
+    for (const over of [{}, { status: 'needs' }, { status: 'working' }]) {
+      const v = buildProjects([shell(over), agent(), plain]);
+      expect(v.projects.map((p) => p.name)).toEqual(['site', 'tool']);
+      expect(v.projects[0].checkouts[0].members.map((x) => x.node.key)).toEqual(['process:sh', 'terminal:b']);
+      expect(v.projects[1].checkouts[0].members.map((x) => x.node.key)).toEqual(['terminal:a']);
+    }
   });
 
   it('a binding the daemon gave without a root joins the checkout of its host and branch: no extra level', () => {

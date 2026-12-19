@@ -256,7 +256,7 @@ describe('viewer', () => {
     const t = setup();
     expect(await t.call('viewer', 'open', { path: '/r.md' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
       .toMatchObject({ ok: true, result: { id: 'viewer:d2', path: '/r.md', desktop: 'd2' } });
-    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's', focus: false });
+    expect(t.deps.overlays.openViewer).toHaveBeenCalledWith(t.overlays.get('d2'), '/r.md', { ownerProcessId: 's', hostKey: 'me@box:22', focus: false });
     expect(await t.call('viewer', 'list')).toMatchObject({ result: { viewers: [{ id: 'viewer:d2', path: '/r.md', desktop: 'd2' }] } });
     expect(await t.call('viewer', 'close', { path: 'r.md' })).toMatchObject({ ok: true, result: { id: 'viewer:d2', closed: true } });
     expect(await t.call('viewer', 'close', { id: 'viewer:d2' })).toMatchObject({ ok: false, reason: 'not-found' });
@@ -278,11 +278,22 @@ describe('viewer', () => {
 
     expect(await call('open', { path: '/clips', panel: true }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
       .toMatchObject({ ok: true, result: { id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true } });
-    expect(t.deps.viewerPanels.open).toHaveBeenCalledWith('d2', '/clips', { owner: 's', beside: 's' });
+    // The panel records the CALLER's host (the daemon that took the call), not one re-derived later.
+    expect(t.deps.viewerPanels.open).toHaveBeenCalledWith('d2', '/clips', { owner: 's', beside: 's', hostKey: 'me@box:22' });
     expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
     expect(await call('list', {})).toMatchObject({ result: { viewers: [{ id: 'viewer-1', path: '/clips', desktop: 'd2', panel: true }] } });
     expect(await call('close', { path: 'clips' })).toMatchObject({ ok: true, result: { id: 'viewer-1', closed: true } });
     expect(t.deps.viewerPanels.close).toHaveBeenCalledWith('d2', 'viewer-1');
+  });
+
+  it('a panel flag that is not a boolean is refused, never read as an overlay', async () => {
+    // An agent sent `panel: "true"`; the window opened the overlay and answered `viewer:<desktop>`.
+    const t = setup();
+    t.deps.viewerPanels = { open: vi.fn(() => 'viewer-1'), close: vi.fn() };
+    expect(await t.call('viewer', 'open', { path: '/clips', panel: 'true' }, { host: 'me@box:22', callerProcessId: 'proc-s' }))
+      .toMatchObject({ ok: false, reason: 'invalid' });
+    expect(t.deps.overlays.openViewer).not.toHaveBeenCalled();
+    expect(t.deps.viewerPanels.open).not.toHaveBeenCalled();
   });
 
   it('with panel: true in a window that has no viewer panels is unsupported, not an overlay', async () => {

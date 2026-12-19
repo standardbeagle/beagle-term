@@ -41,6 +41,7 @@
       panel
       filePath={process.command}
       sessionId={owner.sessionId}
+      host={process.viewerHost ?? null}
       cache={null}
       onCacheChange={() => {}}
       {onClose}

@@ -124,6 +124,29 @@ describe('settingsStore initial load', () => {
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });
   });
 
+  it('tile title templates: the defaults, stored ones loaded, a change persisted, empty back to the default', async () => {
+    settingsStore.setTileTitle('terminal', '');
+    settingsStore.setTileTitle('shell', '');
+    settingsStore.initialize();
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
+    expect(settingsStore.tileTitleShell).toBe('{name} {host}');
+    const stored: Record<string, string> = {
+      'settings.tileTitle.terminal': '{*branch} · {project}',
+      'settings.tileTitle.shell': '   ' // blank is not a template: the default
+    };
+    for (const [key, id] of gets()) emit('ui:pref:value', { key, value: stored[key] ?? null, correlationId: id });
+    await flush();
+    expect(settingsStore.tileTitleTerminal).toBe('{*branch} · {project}');
+    expect(settingsStore.tileTitleShell).toBe('{name} {host}');
+
+    settingsStore.setTileTitle('shell', '{name} {cwd} {host}');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.shell', value: '{name} {cwd} {host}' });
+    settingsStore.setTileTitle('terminal', '');
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.terminal', value: '{project} {branch} {host}' });
+    settingsStore.setTileTitle('shell', '');
+  });
+
   it('loads the default /acp permission level, ignores junk, and persists a change', async () => {
     settingsStore.setAcpPermissionDefault('ask');
     settingsStore.initialize();

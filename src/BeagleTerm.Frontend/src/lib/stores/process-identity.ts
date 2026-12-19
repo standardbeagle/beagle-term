@@ -202,20 +202,6 @@ export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot
 }
 
 /**
- * The pane title's project for a shell whose foreground is a live inline terminal (`claude` typed at its
- * prompt): that terminal's own project and branch, as its daemon read them from where it IS
- * (`processActivity.placeOf` — the word the Projects lens files the terminal under). A shell in one folder
- * running an agent in another repository was titled with the shell's folder, which read as the agent's
- * project. Null when the daemon has not placed it in a project, or it is the shell's own (`shellProject`):
- * then the shell's title stands as it was.
- */
-export function paneTerminalProject(activityId: string | undefined | null, shellProject: string | null): string | null {
-  const project = processActivity.placeOf(activityId)?.project;
-  if (!project?.name || project.name === shellProject) return null;
-  return [project.name, project.branch].filter(Boolean).join(' · ');
-}
-
-/**
  * The project the daemon names for where a terminal IS (`processActivity.placeOf`), or null.
  * The fallback for a terminal the page holds no directory for — one docked from an inline block
  * started before blocks recorded theirs, or an inline block itself, whose rail row has no process.

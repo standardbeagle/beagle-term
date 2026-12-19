@@ -189,6 +189,44 @@ func TestMCP_UIDispatchesWindowVerbs(t *testing.T) {
 	}
 }
 
+// `ui viewer open {path, panel: true}` must reach the window as a panel request, and the help must
+// offer panel. An MCP server started from a build before viewer panels listed `open(path*,desktop)`
+// and dropped panel without a word, so the window opened the overlay (`viewer:<desktop>`).
+func TestMCP_UIViewerOpenForwardsABooleanPanel(t *testing.T) {
+	if !strings.Contains(uiHelp("viewer"), "open(path*,panel,desktop)") {
+		t.Fatalf("viewer help must list panel: %q", uiHelp("viewer"))
+	}
+	var mu sync.Mutex
+	var params []map[string]any
+	sock := serveMany(t, func(req map[string]any) []string {
+		mu.Lock()
+		p := req["params"].(map[string]any)
+		p["_method"] = req["method"]
+		params = append(params, p)
+		mu.Unlock()
+		return reply(req, `{"id":"viewer-proc-1","path":"/srv/mockups","desktop":"d1","panel":true}`)
+	})
+	r := runMCP(t, sock,
+		uiCall(1, `{"domain":"viewer","cmd":"open","args":{"path":"/srv/mockups","panel":true}}`),
+		uiCall(2, `{"domain":"viewer","cmd":"open","args":"{\"path\":\"/srv/a.png\",\"panel\":true}"}`))
+	for _, id := range []string{"1", "2"} {
+		if text, isErr := toolText(t, r[id]); isErr || !strings.Contains(text, `"id":"viewer-proc-1"`) {
+			t.Fatalf("call %s: want the panel's own id back, got %q (isError=%v)", id, text, isErr)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(params) != 2 {
+		t.Fatalf("daemon calls = %d", len(params))
+	}
+	for _, p := range params {
+		a, _ := p["args"].(map[string]any)
+		if p["_method"] != "window.call" || p["domain"] != "viewer" || p["cmd"] != "open" || a["panel"] != true {
+			t.Fatalf("window.call must carry panel:true as a boolean, got %v", p)
+		}
+	}
+}
+
 // Browser cmds take the same daemon-first, control-socket-fallback path as the CLI.
 func TestMCP_UIBrowserFallsBackToTheControlSocket(t *testing.T) {
 	daemon := serveMany(t, func(req map[string]any) []string {
