@@ -27,6 +27,12 @@ internal interface IDesktopBackend
     /// </summary>
     Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false);
     /// <summary>
+    /// The other hosts (connection URIs) this backend holds a live, subscribed bridge to: what a restore
+    /// lists besides this computer's daemon when the window names no hosts. Only live ones — asking a
+    /// host that is down connects it (or waits out the list budget), which a reload must never do.
+    /// </summary>
+    IReadOnlyCollection<string> ConnectedHosts { get; }
+    /// <summary>
     /// One desktop wherever its owner is, or null when its owner has none by that id.
     /// <paramref name="hostHint"/> is the host the window listed it from, used only when this backend has not
     /// met the desktop (it restarted since): asking this computer's daemon instead answered "no such desktop",
@@ -121,6 +127,7 @@ internal sealed class DesktopHostException(string message, bool unsupported = fa
 internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBackend
 {
     public Task<LayoutSnapshot> GetLayoutAsync(string? host, bool makeATabIfNone = false) => Task.FromResult(layout.GetLayout());
+    public IReadOnlyCollection<string> ConnectedHosts => [];
     public Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null) =>
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>

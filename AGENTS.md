@@ -1169,6 +1169,13 @@ restore asks for a tab (`GetLayoutAsync(null, makeATabIfNone: true)`) only after
 host has an attached desktop, and the frontend replaces its own last tab when it goes, by its own
 shutdown (`forgetDesktop`) or another client's (`remote.dropTab`).
 
+**A reload restores the tabs other hosts own, from the hosts the backend is connected to.** The page's
+boot sends `desktop:restore {}`: it cannot name the hosts that own its tabs before it has them. So the
+backend adds every host it holds a live, subscribed bridge to (`IDesktopBackend.ConnectedHosts`, the
+`_live` set in `DaemonDesktopBackend`, which drops a bridge on `Closed` or `Disconnected`). Before
+that, a reload dropped the tab of an SSH host's desktop whenever no restored tab connected to that host.
+Only live hosts are asked: listing a host that is down connects it, or waits out the list budget.
+
 **Every desktop write is announced, and a window applies only what others did.** The daemon publishes
 each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision minted inside the
 `desktop:layout` chain, the op, the origin, the full resulting rows) to clients that sent

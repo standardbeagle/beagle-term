@@ -43,6 +43,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     /// <summary>The hosts whose bridge is subscribed (tests and diagnostics).</summary>
     internal IReadOnlyCollection<string> LiveHosts { get { lock (_liveGate) return _live.Keys.ToArray(); } }
 
+    /// <inheritdoc />
+    public IReadOnlyCollection<string> ConnectedHosts { get { lock (_liveGate) return _live.Keys.Where(k => k != LocalKey).ToArray(); } }
+
     private static object? WithOrigin(object? args)
     {
         var origin = DesktopOrigin.RequestId.Value;
@@ -77,6 +80,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         EventHandler onClosed = (_, _) => DropLive(key, bridge);
         tracker.Track(() => bridge.NotificationReceived += onNotification, () => bridge.NotificationReceived -= onNotification);
         tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed);
+        // A bridge whose transport dropped is not live either (Closed comes only with its Dispose): a restore
+        // must not list — and so reconnect — a host that went down (ConnectedHosts).
+        EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => DropLive(key, bridge);
+        tracker.Track(() => bridge.Disconnected += onDisconnected, () => bridge.Disconnected -= onDisconnected);
         _ = SubscribeAsync(host, bridge);
     }
 

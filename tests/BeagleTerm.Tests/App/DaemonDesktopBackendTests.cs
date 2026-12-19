@@ -25,7 +25,9 @@ public sealed class DaemonDesktopBackendTests
         public Func<string, JsonRpcResponse?> Reply { get; set; } = _ => null;
         public string DesktopsJson { get; set; } = "[]";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
-        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+        /// <summary>The link drops, as a lost SSH connection's bridge reports it.</summary>
+        public void Drop() => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("gone"));
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
@@ -95,6 +97,65 @@ public sealed class DaemonDesktopBackendTests
             .Select(d => d.GetProperty("id").GetString()).ToList();
         Assert.Contains("closed", ids);
         Assert.Equal(hostHasATab, ids.Contains("far"));
+    }
+
+    /// <summary>
+    /// A reload's restore names no hosts (the page cannot know which hosts own its tabs before it has
+    /// them), so the backend lists every host it holds a live bridge to. Without that, a reload dropped
+    /// the tab of a desktop an SSH host's daemon owns whenever no restored tab connected to that host
+    /// (#485). A host whose bridge has dropped is not asked: asking connects it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Restore_NamingNoHosts_ListsEveryHostWithALiveBridge(bool dropped, bool expectFar)
+    {
+        var local = new FakeDaemon { DesktopsJson = $"[{Desktop("near")}]" };
+        var remote = new FakeDaemon { DesktopsJson = $"[{Desktop("far")}]" };
+        var backend = new DaemonDesktopBackend(
+            (host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (_, _) => { });
+        // The window met the host before the reload (it made a desktop there, or the rail listed it).
+        await backend.GetLayoutAsync(Host);
+        if (dropped) remote.Drop();
+        remote.Calls.Clear();
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new LayoutHandler(new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend)
+            .Register((type, h) => handlers[type] = h);
+
+        await handlers["desktop:restore"](J("""{"correlationId":"boot"}"""));
+
+        using var reply = JsonDocument.Parse(transport.Snapshot()[^1]);
+        var desktops = reply.RootElement.GetProperty("payload").GetProperty("desktops").EnumerateArray().ToList();
+        Assert.Contains(desktops, d => d.GetProperty("id").GetString() == "near");
+        Assert.Equal(expectFar, desktops.Any(d => d.GetProperty("id").GetString() == "far"));
+        if (expectFar)
+            Assert.Equal(Host, desktops.Single(d => d.GetProperty("id").GetString() == "far").GetProperty("host").GetString());
+        else
+            Assert.DoesNotContain(remote.Calls, c => c.Method == "desktop.list");
+    }
+
+    /// <summary>A host named by the request AND live is listed once: its desktops are not sent twice.</summary>
+    [Fact]
+    public async Task Restore_ListsANamedLiveHostOnce()
+    {
+        var local = new FakeDaemon();
+        var remote = new FakeDaemon { DesktopsJson = $"[{Desktop("far")}]" };
+        var backend = new DaemonDesktopBackend(
+            (host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (_, _) => { });
+        await backend.GetLayoutAsync(Host);
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new LayoutHandler(new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend)
+            .Register((type, h) => handlers[type] = h);
+
+        await handlers["desktop:restore"](J($$"""{"hosts":["{{Host}}"]}"""));
+
+        using var reply = JsonDocument.Parse(transport.Snapshot()[^1]);
+        Assert.Single(reply.RootElement.GetProperty("payload").GetProperty("desktops").EnumerateArray(),
+            d => d.GetProperty("id").GetString() == "far");
     }
 
     /// <summary>
