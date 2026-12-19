@@ -66,7 +66,8 @@ test('bare /acp opens the picker on the project\'s last agent, and Enter starts 
         ws.send(message);
       });
     });
-    await waitForSession(page, '/');
+    // Main no longer opens a session on a bare '/' with nothing to restore; every fresh spec asks for one.
+    await waitForSession(page, '/?auto-session');
     await resetAppState(page);
 
     // 1. Start Copilot by name: the daemon records it as this project's last agent.
