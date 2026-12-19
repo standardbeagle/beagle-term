@@ -53,6 +53,8 @@ internal interface IDesktopBackend
     /// </summary>
     DesktopWorkOwner? WorkOwnerOf(string desktopId);
     Task RenameAsync(string id, string name);
+    /// <summary>The user's choice of the desktop's home machine (DesktopHomeHost): the only act that changes it.</summary>
+    Task SetHomeHostAsync(string id, string homeHostKey);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
     Task AddProcessAsync(string desktopId, DesktopProcess process);
@@ -137,6 +139,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
         bool force = false, IReadOnlyCollection<string>? onOwnerHost = null, IReadOnlyCollection<string>? abandoned = null)
     { layout.ShutdownDesktop(id, force ? null : expected); return Task.CompletedTask; }
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
+    public Task SetHomeHostAsync(string id, string homeHostKey) { layout.SetHomeHost(id, homeHostKey); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
     public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
     public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
@@ -444,6 +447,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     }
 
     public Task RenameAsync(string id, string name) => CallAsync(OwnerOfDesktop(id), "desktop.rename", new { id, name });
+
+    public Task SetHomeHostAsync(string id, string homeHostKey) =>
+        CallAsync(OwnerOfDesktop(id), "desktop.setHomeHost", new { id, homeHostKey });
 
     // Tab order is one list, but each daemon keeps its own. Reordering is applied to this
     // computer's daemon, whose desktops are the tabs a window always has.

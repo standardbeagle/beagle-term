@@ -308,6 +308,12 @@ export function createDesktopCore(ctx: DesktopContext) {
     sendLayoutCommand('desktop:rename', { id, name });
   }
 
+  /** The user's choice of the desktop's home machine (Decision 3): the only act that changes it. */
+  function setHomeHost(id: string, homeHostKey: string) {
+    ctx.updateDesktop(id, (d) => ({ ...d, homeHostKey }));
+    sendLayoutCommand('desktop:setHomeHost', { id, homeHostKey });
+  }
+
   function isDesktopExecuting(desktopId: string): boolean {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return false;
@@ -378,6 +384,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     setActiveDesktopByIndex,
     reorderDesktops,
     renameDesktop,
+    setHomeHost,
     isDesktopExecuting,
     isProcessExecuting,
     hasProcessError,

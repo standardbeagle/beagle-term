@@ -32,6 +32,11 @@
   import { desktopRowKey, hostNoteRowKey, moreRowKey, railClock, railGraph, railStore } from '$lib/stores/rail.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
+  import { desktopHomeHostKey } from '$lib/stores/desktop-home';
+  import { terminalPlace } from '$lib/stores/process-identity';
+  import { copyText } from '$lib/utils/terminal-copy';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import PlaceCard from '../PlaceCard.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
   import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
@@ -39,7 +44,7 @@
   import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
-  import { connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostNoteRow from './HostNoteRow.svelte';
   import {
@@ -305,6 +310,25 @@
   let renamingKey = $state<string | null>(null);
 
   /**
+   * The place card opened from a row's menu (`Location…`, Decision 2): the same card as the tile's `⋯ → Location…`,
+   * anchored at the row. Its facts are read live, so the card follows the terminal while it is open.
+   */
+  let placeCardFor = $state<{ desktopId: string; processId: string; rowKey: string } | null>(null);
+  const placeCard = $derived.by(() => {
+    if (!placeCardFor) return null;
+    const proc = desktopStore.desktops.find((d) => d.id === placeCardFor!.desktopId)?.processes.find((p) => p.id === placeCardFor!.processId);
+    const anchor = rowEl(placeCardFor.rowKey);
+    if (!proc || !anchor) return null;
+    return { proc, anchor, place: terminalPlace(proc), hostLine: hostLabelOf(processConnectionKey(proc)) };
+  });
+
+  async function copyPlacePath(path: string | null) {
+    if (!path) return;
+    const ok = await copyText(path);
+    notificationStore.showToast(ok ? 'Copied path' : 'Could not copy the path', ok ? path : '', ok ? 'info' : 'warning');
+  }
+
+  /**
    * The desktop process a child row presents: a process row's own, or the agent process a chat
    * row is the view of. A chat that is not a desktop process (an overlay chat) and a terminal
    * block inside a shell present none, and get no process menu.
@@ -333,6 +357,7 @@
       facts,
       {
         rename: () => { renamingKey = node.key; },
+        location: () => { placeCardFor = { desktopId, processId, rowKey: node.key }; },
         toggleDock: () => {
           // A docked terminal goes back into the main panel when it can (inline-pty-dock.ts).
           if (docked && desktopStore.canMergeTerminal(desktopId, processId)) {
@@ -490,9 +515,21 @@
     return cs?.state === 'failed' ? `${title} · ${formatFailureReason(cs)}` : title;
   }
 
-  /** Where a desktop runs: its first remote session manager's host, else the kind (never empty). */
-  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; color?: string; key?: string } {
-    for (const proc of desktop.processes) {
+  /**
+   * Where a desktop runs, said once at the end of its meta line (Decision 3): its HOME machine — the daemon's stored
+   * fact, the host of its first terminal (`desktopHomeHostKey`). On a remote home the tag is the host's
+   * `connection-badge` (its dot says the connection's state). A desktop at home on this computer that also runs
+   * something remote keeps the tag of that remote host, as before: the tag is what says a remote connection is up.
+   * Otherwise this computer is named in plain text, never as a connection badge (a local desktop has none).
+   */
+  function connectionInfo(desktop: Desktop): { host?: Omit<DesktopRowHost, 'state'>; home?: { label: string; title: string }; color?: string; key?: string } {
+    const homeKey = desktopHomeHostKey(desktop);
+    const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
+    const remoteHome = !!homeKey && !isThisComputer(homeKey);
+    const procs = remoteHome
+      ? [...desktop.processes].sort((a, b) => Number(processConnectionKey(b) === homeKey) - Number(processConnectionKey(a) === homeKey))
+      : desktop.processes;
+    for (const proc of procs) {
       const sm = proc.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
       const kind = sm?.connectionKind ?? 'local';
       if (kind === 'local') continue;
@@ -505,7 +542,6 @@
         : undefined;
       // The tag says the host only when the row does not already: a desktop named after its host, this computer, or a
       // host known only by its system name (no alias) shows its status dot, the name in the tooltip.
-      const same = (a: string | null | undefined) => !!a && a.trim().toLowerCase() === desktop.name.trim().toLowerCase();
       const quiet = !!key && (isThisComputer(key) || same(label) || same(hostComputerOf(key, sm?.hostLabel))
         || (!!parseSshKey(key) && labelIsSystemName(key, sm?.hostLabel)));
       return {
@@ -514,7 +550,9 @@
         key
       };
     }
-    return {};
+    if (!homeKey) return {};
+    const label = hostLabelOf(homeKey);
+    return same(label) ? {} : { home: { label, title: hostTitleOf(homeKey) } };
   }
 
   // --- Dragging: desktops reorder, processes move to another desktop ---------------------------
@@ -743,6 +781,7 @@
       host={hasRemote && connInfo.host
         ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
         : undefined}
+      home={hasRemote ? undefined : connInfo.home}
       localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}
       profileColor={connInfo.color}
       gitBranch={isActive ? fgEnv?.gitBranch : undefined}
@@ -839,6 +878,16 @@
     </div>
   {/each}
 </div>
+
+
+{#if placeCard}
+  <PlaceCard place={placeCard.place} anchor={placeCard.anchor} id="rail-place-card" hostLine={placeCard.hostLine}
+    desktopId={placeCardFor?.desktopId ?? null} ownerProcessId={placeCard.proc.id}
+    onCopy={() => void copyPlacePath(placeCard.place.cwd)}
+    onEnter={() => {}}
+    onLeave={() => {}}
+    onClose={() => { const key = placeCardFor?.rowKey; placeCardFor = null; if (key) rowEl(key)?.focus(); }} />
+{/if}
 
 <style>
   .sidebar-cards {

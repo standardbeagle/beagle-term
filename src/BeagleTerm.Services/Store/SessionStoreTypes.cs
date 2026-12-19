@@ -70,6 +70,13 @@ public sealed record Desktop
     /// a desktop detached before the summary existed.
     /// </summary>
     public string? CloseSummaryJson { get; init; }
+
+    /// <summary>
+    /// The desktop's home machine: the host of its first terminal, as that terminal's row named it
+    /// (<c>local</c>, else its source URI — <see cref="BeagleTerm.Layout.DesktopHomeHost"/>). Fixed once
+    /// set; only the user changes it. Null for a desktop that has never held a terminal.
+    /// </summary>
+    public string? HomeHostKey { get; init; }
 }
 
 /// <summary>

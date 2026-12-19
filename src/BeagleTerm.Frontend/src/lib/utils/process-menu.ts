@@ -28,6 +28,8 @@ export interface ProcessMenuFacts {
 
 export interface ProcessMenuActs {
   rename(): void;
+  /** Opens the place card (Decision 2: the same card as the tile's `⋯ → Location…`); offered when given. */
+  location?(): void;
   /** Docks it, or brings it back from the dock and to the front. */
   toggleDock(): void;
   detach(): void;
@@ -50,6 +52,7 @@ function clearLabel(label: string): string {
 export function buildProcessMenu(facts: ProcessMenuFacts, acts: ProcessMenuActs): DesktopMenuItem[] {
   const items: DesktopMenuItem[] = [
     { label: 'Rename', action: acts.rename },
+    ...(acts.location ? [{ label: 'Location…', action: acts.location }] : []),
     { label: facts.docked ? 'Restore from dock' : 'Dock to right rail', action: acts.toggleDock }
   ];
   if (facts.remote) {

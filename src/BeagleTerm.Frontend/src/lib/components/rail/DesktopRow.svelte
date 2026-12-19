@@ -19,8 +19,8 @@
 <script lang="ts">
   /**
    * One desktop in the rail (spec v11 §4.1, §7.4): a monogram tile with its corner badge, the
-   * name, and a meta line that describes the DESKTOP: its host tag, then what its terminals are doing
-   * (`1 needs you · 3 working · 8 terminals`). Only a desktop of one terminal shows that terminal's
+   * name, and a meta line that describes the DESKTOP: what its terminals are doing, then its home machine once
+   * (`1 needs you · 3 working · buildhost2`, Decision 3/7). Only a desktop of one terminal shows that terminal's
    * branch, path and status badges: with several, they would be one terminal's facts worn by all of
    * them (each is on its own row). Replaces `DesktopCard.svelte` and keeps
    * every contract the E2E suite reads from it (§9.1): the root is `card tab` with `active` /
@@ -70,6 +70,11 @@
     /** The worst connection state across the desktop's remote session managers, if any. */
     connectionIndicator?: SessionManagerState;
     host?: DesktopRowHost;
+    /**
+     * The desktop's home machine when it is this computer (Decision 3): named in plain text at the end of the meta line,
+     * never as a connection badge. Absent when the name already says it, and while a remote host's tag (`host`) is shown.
+     */
+    home?: { label: string; title: string };
     /** A local desktop (no host tag) while this computer's own server is being, or was just, upgraded live. */
     localUpgrade?: LiveUpgradeStatus | null;
     profileColor?: string;
@@ -118,6 +123,7 @@
     unreadCount = 0,
     connectionIndicator,
     host,
+    home,
     localUpgrade = null,
     profileColor,
     gitBranch,
@@ -201,8 +207,9 @@
       // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
       // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
       // desktops differ.
-      host ? host.label : null,
-      ...phrases.map((p) => p.text),
+      ...phrases.slice(0, counts.length).map((p) => p.text),
+      host ? host.label : home ? home.label : null,
+      ...phrases.slice(counts.length).map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
       ...badges.map(badgeText),
       mail ? unreadWords(mail) : null,
@@ -333,7 +340,8 @@
         {/if}
         {@render mailMark()}
       </span>
-      <MetaLine {phrases} lead={host || localUpgrade ? hostLead : undefined} />
+      <MetaLine {phrases} lead={!host && localUpgrade ? hostLead : undefined}
+        tail={host || home ? hostTail : undefined} tailAt={counts.length} />
       {#if badges.length > 0}
         <ActivityBadges {badges} inert />
       {/if}
@@ -373,10 +381,16 @@
     onopen={(el) => openMessages(mailIds, desktop.name, el)} />
 {/snippet}
 
-{#snippet hostLead()}
+{#snippet hostTail()}
   {#if host}
     <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} />
-  {:else if localUpgrade}
+  {:else if home}
+    <span class="home-host" title={home.title} data-testid="desktop-home-host">{home.label}</span>
+  {/if}
+{/snippet}
+
+{#snippet hostLead()}
+  {#if localUpgrade}
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
       {upgradeLabel(localUpgrade)}

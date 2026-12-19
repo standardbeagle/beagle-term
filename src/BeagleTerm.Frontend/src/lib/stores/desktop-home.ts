@@ -1,17 +1,20 @@
 /**
- * A desktop's home machine (core-state UI, Decision 3): the host of its first terminal. A tile on the home machine names
- * it in plain muted text; a tile anywhere else gets a bordered chip — the chip is what draws the eye.
- *
- * Derived from the desktop's process list (its first process that runs on a host: a page or a file view has none), so
- * it is the same answer for every surface. Not yet a stored fact of the desktop row: if its first terminal is closed,
- * the next one's host becomes the home.
+ * A desktop's home machine (core-state UI, Decision 3), for the surfaces that name a tile's machine: muted plain
+ * text on the home machine, a bordered chip anywhere else. The fact is the daemon's, stored with the desktop
+ * (`utils/desktop-home.ts`); this resolves it against the window's live connection keys.
  */
-import type { DesktopProcess } from '$lib/types/desktop';
+import type { Desktop } from '$lib/types/desktop';
 import { processConnectionKey } from './connection.svelte';
 import { hostLabelOf } from '$lib/utils/host-name';
+import { desktopHomeKey } from '$lib/utils/desktop-home';
+
+/** The home machine's connection key, or null for a desktop that has never held a terminal. */
+export function desktopHomeHostKey(desktop: Pick<Desktop, 'homeHostKey' | 'processes'> | null | undefined): string | null {
+  return desktopHomeKey(desktop, processConnectionKey);
+}
 
 /** The home machine's label, or null for a desktop with no terminal (then every tile shows its machine as a chip). */
-export function desktopHomeHost(processes: readonly DesktopProcess[] | undefined | null): string | null {
-  const first = processes?.find((p) => p.type !== 'browser' && p.type !== 'viewer');
-  return first ? hostLabelOf(processConnectionKey(first)) : null;
+export function desktopHomeHost(desktop: Pick<Desktop, 'homeHostKey' | 'processes'> | null | undefined): string | null {
+  const key = desktopHomeHostKey(desktop);
+  return key ? hostLabelOf(key) : null;
 }

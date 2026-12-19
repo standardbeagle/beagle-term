@@ -1100,7 +1100,7 @@ import type { Execution } from '$lib/types';
     if (listAtTop && outputContainer) outputContainer.scrollTop = 0;
   });
   /** The desktop's home machine (Decision 3): tiles name it in plain text, any other machine as a chip. */
-  const homeHost = $derived(desktopHomeHost(desktopForSplit?.processes));
+  const homeHost = $derived(desktopHomeHost(desktopForSplit));
   const processById = $derived(new Map((desktopForSplit?.processes ?? []).map((p) => [p.id, p])));
   // An agent process (a chat) has no executions: its pane is the chat itself (AgentHost).
   const agentIds = $derived(new Set(

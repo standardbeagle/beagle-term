@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import {
   aggregateNodes,
   buildDesktopNodes,
-  desktopHomeHost,
   closedSummaryPhrases,
   closeSummaryOf,
   closeToastText,
@@ -249,7 +248,15 @@ describe('buildDesktopNodes', () => {
       proc('b', { hostKey: 'dev@100.64.0.13:22', hostLabel: '100.64.0.13' })
     ) }));
     expect(r.nodes.map((n) => n.hostLabel)).toEqual([null, null]);
-    expect(desktopHomeHost(['dev@100.64.0.13:22', 'dev@buildhost3:22', 'local'])).toBe('dev@100.64.0.13:22');
+  });
+
+  it("names the rows off the desktop's STORED home, not whichever terminal is first now", () => {
+    // Decision 3: the home is fixed when the first terminal is added; closing that terminal does not move it.
+    const r = buildDesktopNodes(input({ structure: { ...structure(
+      proc('b', { hostKey: 'wsl:U', hostLabel: 'Ubuntu' }),
+      proc('c')
+    ), homeHostKey: 'local' } }));
+    expect(r.nodes.map((n) => n.hostLabel)).toEqual(['Ubuntu', null]);
   });
 
   it("carries a shell's last failed command until the next one starts", () => {
@@ -313,7 +320,7 @@ describe('aggregate and close summary', () => {
   }, { dp: 'needs-input' })).nodes;
 
   it('counts children by state', () => {
-    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, failed: 0, disconnected: 0, unverified: 0 });
+    expect(aggregateNodes(nodes)).toEqual({ total: 6, needs: 2, working: 3, quiet: 0, failed: 0, disconnected: 0, unverified: 0 });
   });
 
   it('summarises what is live and what is blocked by node kind; a quiet shell is neither', () => {
@@ -359,10 +366,24 @@ describe('row text (§5.3, §7.4)', () => {
   // Decision 7: worst first (disconnected, needs you, failed, working), and `idle` rather than nothing.
   it('aggregatePhrases counts what the desktop row says aloud', () => {
     expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual(['idle']);
-    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, failed: 1, disconnected: 1, unverified: 1 }))
+    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, quiet: 0, failed: 1, disconnected: 1, unverified: 1 }))
       .toEqual(['1 disconnected', '2 need you', '1 failed', '1 working', "1 can't be verified"]);
-    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, failed: 0, disconnected: 0, unverified: 0 }))
+    expect(aggregatePhrases({ total: 1, needs: 1, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['1 needs you']);
+    expect(aggregatePhrases({ total: 3, needs: 0, working: 1, quiet: 2, failed: 0, disconnected: 0, unverified: 0 }))
+      .toEqual(['2 quiet', '1 working']);
+  });
+
+  // Decision 7's `N quiet`: the daemon's quiet fact rides the node, so the row counts it instead of calling it working.
+  it('carries the daemon\'s quiet fact on a working node and counts it as quiet, not working', () => {
+    const quiet = { since: 50 };
+    const r = buildDesktopNodes({
+      ...input({ structure: structure(tile('a', 'da'), tile('b', 'db')) }),
+      activityOf: (id) => (id === 'da' ? { state: 'working', since: 1, quiet } : id === 'db' ? { state: 'working', since: 1 } : undefined)
+    });
+    expect(r.nodes.find((n) => n.key === 'process:a')?.quiet).toEqual(quiet);
+    expect(r.nodes.find((n) => n.key === 'process:b')?.quiet).toBeUndefined();
+    expect(aggregateNodes(r.nodes)).toMatchObject({ working: 1, quiet: 1 });
   });
 
   it('a child names what it is, its state, its failure and what Enter does', () => {

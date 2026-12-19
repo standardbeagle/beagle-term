@@ -689,6 +689,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           sortOrder: typeof d.sortOrder === 'number' ? d.sortOrder : undefined,
           foregroundProcessId: foregroundId,
           createdAt: d.createdAt ?? new Date().toISOString(),
+          // The daemon's stored home machine (Decision 3); absent from an older daemon.
+          homeHostKey: typeof d.homeHostKey === 'string' ? d.homeHostKey : null,
           processes: live, outputStream: []
         } satisfies Desktop;
       });

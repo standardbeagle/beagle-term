@@ -95,6 +95,7 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:shutdown", HandleShutdownAsync);
         register("desktop:shutdownPreview", HandleShutdownPreviewAsync);
         register("desktop:rename", p => Command("desktop:rename", p, HandleRename));
+        register("desktop:setHomeHost", p => Command("desktop:setHomeHost", p, HandleSetHomeHost));
         register("desktop:reorder", p => Command("desktop:reorder", p, HandleReorder));
         register("desktop:setActive", p => Command("desktop:setActive", p, HandleSetActive));
 
@@ -676,6 +677,13 @@ internal sealed class LayoutHandler : IMessageHandler
         var id = Str(p, "id");
         var name = Str(p, "name");
         return id is not null && name is not null ? _layout.RenameAsync(id, name) : Task.CompletedTask;
+    }
+
+    private Task HandleSetHomeHost(JsonElement p)
+    {
+        var id = Str(p, "id");
+        var key = Str(p, "homeHostKey");
+        return id is not null && DesktopHomeHost.IsValidKey(key) ? _layout.SetHomeHostAsync(id, key!) : Task.CompletedTask;
     }
 
     private Task HandleReorder(JsonElement p)

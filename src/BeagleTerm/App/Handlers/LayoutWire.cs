@@ -64,6 +64,9 @@ internal static class LayoutWire
         // What was live and blocked in it when it was closed: { live: { kind: n }, blocked: { kind: n } }.
         // Null while it is a tab, and for a desktop detached before this was recorded.
         closeSummary = d.CloseSummary is { } summary ? new { live = summary.Live, blocked = summary.Blocked } : null,
+        // The desktop's home machine (DesktopHomeHost): `local` or its first terminal's source URI. Null for a desktop
+        // that never held a terminal, and from a daemon that predates it.
+        homeHostKey = d.HomeHostKey,
         processes = d.Processes.Select(p => new
         {
             id = p.Id,

@@ -45,7 +45,10 @@ public sealed record DesktopSnapshot(
     IReadOnlyList<DockColumn>? DockColumns = null,
     // No console at all (its shells all ended, or an older build made it with terminal tiles only): restore
     // makes a fresh CLI on this computer's default shell (CliRoles). False from a daemon that predates the CLI.
-    bool NeedsCli = false);
+    bool NeedsCli = false,
+    // The desktop's home machine (DesktopHomeHost): `local` or the first terminal's source URI; null for a desktop that
+    // has never held a terminal, and from a daemon that predates it (the window then derives it as it used to).
+    string? HomeHostKey = null);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.

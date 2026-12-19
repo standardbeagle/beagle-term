@@ -2472,6 +2472,10 @@ function createDesktopStore() {
       rename(id: string, name: string) {
         flushSync(() => updateDesktop(id, (d) => (d.name === name ? d : { ...d, name })));
       },
+      /** The desktop's home machine as its daemon stored it (set by its first terminal, or by the user). */
+      setHomeHost(id: string, homeHostKey: string) {
+        updateDesktop(id, (d) => (d.homeHostKey === homeHostKey ? d : { ...d, homeHostKey }));
+      },
       /** Opens a daemon's desktop as a tab, without activating it. */
       open(id: string, records: unknown[]) {
         ctx.renderReattachedDesktop(id, records as any[], { activate: false });
@@ -2543,6 +2547,7 @@ function createDesktopStore() {
     setActiveDesktopByIndex: core.setActiveDesktopByIndex,
     reorderDesktops: core.reorderDesktops,
     renameDesktop: core.renameDesktop,
+    setHomeHost: core.setHomeHost,
     createPowerShellProcess: proc.createPowerShellProcess,
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,

@@ -484,7 +484,8 @@ function createWidgetPanelStore() {
   /** Freeze: stop querying, keep what is on screen. Persisted, so it survives a restart. */
   function disconnect(desktopId: string, panelId: string): void {
     const panel = find(desktopId, panelId);
-    if (!panel || !panel.connected) return;
+    // A panel waiting for its host can be frozen too: the user's decision, kept across its host coming back.
+    if (!panel || (!panel.connected && !panel.wantsConnection)) return;
     panel.client.disconnect();
     flushSync(() => {
       panel.connected = false;

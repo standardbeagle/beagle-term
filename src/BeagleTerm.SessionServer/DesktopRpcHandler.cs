@@ -74,6 +74,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.reattach", RpcWork.Plumbing, HandleReattach);
         Register("desktop.shutdown", RpcWork.Plumbing, HandleShutdown);
         Register("desktop.rename", RpcWork.Plumbing, Mutate("rename", HandleRename));
+        Register("desktop.setHomeHost", RpcWork.Plumbing, Mutate("setHomeHost", HandleSetHomeHost));
         Register("desktop.reorder", RpcWork.Plumbing, Mutate("reorder", HandleReorder));
         Register("desktop.addProcess", RpcWork.Plumbing, Mutate("addProcess", HandleAddProcess));
         Register("desktop.removeProcess", RpcWork.Plumbing, Mutate("removeProcess", HandleRemoveProcess));
@@ -672,6 +673,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         _layout.RenameDesktop(id, name);
         return Done(ForDesktop(id));
     }
+
+    private Outcome HandleSetHomeHost(JsonRpcRequest r)
+    {
+        var key = Text(r, "homeHostKey", MaxHomeHostChars);
+        if (!DesktopHomeHost.IsValidKey(key)) throw new Invalid("Invalid 'homeHostKey'");
+        var id = Id(r, "id");
+        if (!_layout.SetHomeHost(id, key!)) throw new Invalid("Unknown desktop");
+        return Done(ForDesktop(id));
+    }
+
+    private const int MaxHomeHostChars = 512;
 
     private Outcome HandleReorder(JsonRpcRequest r)
     {

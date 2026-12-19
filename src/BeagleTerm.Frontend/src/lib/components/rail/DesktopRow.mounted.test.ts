@@ -56,7 +56,7 @@ async function rowFor(props: Record<string, unknown>): Promise<HTMLElement> {
 
 /** What the tile's corner draws: the orb's shape, or null when quiet. */
 const orb = (row: HTMLElement) => row.querySelector('.state-indicator .orb')?.getAttribute('data-s') ?? null;
-const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
+const agg = (over: Record<string, number>) => ({ total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0, ...over });
 const classes = (row: HTMLElement) => [...row.querySelector('.state-indicator')!.classList];
 
 describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', () => {
@@ -135,7 +135,23 @@ describe('a desktop row says where it runs', () => {
     const tag = row.querySelector('.connection-badge')!;
     expect(tag.textContent?.trim()).toBe('devbox');
     expect(tag.getAttribute('data-c')).toBe('ok');
-    expect(row.getAttribute('aria-label')).toBe('Desktop 1, devbox, idle, Enter to open, Delete to close');
+    // Decision 3/7: the state first, the machine once at the end of the meta line.
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, devbox, Enter to open, Delete to close');
+    const meta = [...row.querySelectorAll('.m .sg')].map((e) => e.textContent?.trim());
+    expect(meta).toEqual(['idle', 'devbox']);
+  });
+
+  it('a desktop at home on this computer names it in plain text at the end, never as a connection badge', async () => {
+    const row = await rowFor({ home: { label: 'buildhost2', title: 'buildhost2 · this computer' }, gitBranch: 'main' });
+    expect(row.querySelector('.connection-badge')).toBeNull();
+    expect(row.querySelector('[data-testid="desktop-home-host"]')?.textContent).toBe('buildhost2');
+    // The machine stays ahead of the phrases a full line drops first (a branch, a path).
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, idle, buildhost2, main, Enter to open, Delete to close');
+  });
+
+  it('counts quiet terminals apart from working ones', async () => {
+    const row = await rowFor({ aggregate: agg({ total: 3, working: 1, quiet: 2 }) });
+    expect(row.getAttribute('aria-label')).toBe('Desktop 1, 2 quiet, 1 working, Enter to open, Delete to close');
   });
 
   it('a reconnecting host is dashed, a lost one is down', async () => {

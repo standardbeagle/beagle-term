@@ -86,6 +86,12 @@ export interface RailNodeBase {
   /** The interruption that overrides this node, if any. */
   interruption?: InterruptionReason;
   blockedSince?: number;
+  /**
+   * A working terminal the daemon says has gone quiet (`ActivityQuiet.cs`): its last sign of life. Carried on the node
+   * so the desktop row can count it (`N quiet`, Decision 7) from the same fact the row's own orb is drawn from. Absent
+   * when it is not quiet, and on an agent chat (whose silence is judged in this page, against the clock: `quietOf`).
+   */
+  quiet?: Quiet;
   startedAt?: number;
   project: ProjectRef;
   activate: ActivateRef;
@@ -148,7 +154,7 @@ export interface DesktopNodeInput {
   turns: readonly TurnFacts[];
   chats: readonly ChatFacts[];
   hostOf(key: string): HostCell | undefined;
-  activityOf(activityId: string): { state: DaemonActivity; since: number } | undefined;
+  activityOf(activityId: string): { state: DaemonActivity; since: number; quiet?: Quiet | null } | undefined;
   lastFailureOf(processId: string): { exit?: number; reason: string } | undefined;
   /**
    * What the daemon calls a terminal (`TerminalNaming`, docs/design/terminal-names.md), by daemon process id: the
@@ -214,23 +220,6 @@ export function leafStatus(f: {
  * its key is returned as THAT object, so a keyed `{#each}` does not re-render it for a sibling's
  * change. `prev` is replaced by the caller with the returned cache.
  */
-/**
- * The computer a desktop is on: the one most of its processes run on (keys of one computer counted together), the
- * first process's on a tie; this computer for an empty desktop.
- */
-export function desktopHomeHost(hostKeys: readonly (string | null | undefined)[]): string {
-  const counts: Array<{ key: string; n: number }> = [];
-  for (const raw of hostKeys) {
-    const key = raw || 'local';
-    const at = counts.find((c) => sameComputer(c.key, key));
-    if (at) at.n++;
-    else counts.push({ key, n: 1 });
-  }
-  let best: { key: string; n: number } | undefined;
-  for (const c of counts) if (!best || c.n > best.n) best = c;
-  return best?.key ?? 'local';
-}
-
 export function buildDesktopNodes(
   input: DesktopNodeInput,
   prev: ReadonlyMap<string, RailNode> = new Map()
@@ -243,10 +232,10 @@ export function buildDesktopNodes(
   const interruptions = input.interruptions?.items ?? [];
   const processes = structure.processes;
   const processIds = new Set(processes.map((p) => p.id));
-  // §4.1: a child carries its host only when it is not on the desktop's own computer — the one most of its processes
-  // run on, which its row already names. A desktop on one computer (under any number of keys for it) shows none, and
-  // a desktop that also holds a terminal on another computer names that one row's host, never every row's.
-  const home = desktopHomeHost(processes.map((p) => p.hostKey));
+  // §4.1: a child carries its host only when it is not on the desktop's home machine (the daemon's stored fact,
+  // Decision 3), which its row already names. A desktop on one computer (under any number of keys for it) shows none,
+  // and a desktop that also holds a terminal on another computer names that one row's host, never every row's.
+  const home = structure.homeHostKey ?? processes[0]?.hostKey ?? 'local';
   const labelOf = (key: string, label: string | null): string | null =>
     sameComputer(key, home) ? null : hostLabelOf(key, label);
   const hostLabelByKey = new Map(processes.map((p) => [p.hostKey, p.hostLabel]));
@@ -290,6 +279,7 @@ export function buildDesktopNodes(
       facts,
       ...(interruption ? { interruption } : {}),
       ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+      ...(status === 'working' && activity?.quiet ? { quiet: activity.quiet } : {}),
       startedAt: t.startedAt,
       project: { repoPath: null },
       activate: { to: 'process', desktopId, processId: t.processId },
@@ -402,6 +392,7 @@ export function buildDesktopNodes(
         facts,
         ...(interruption ? { interruption } : {}),
         ...(status === 'needs' && activity ? { blockedSince: activity.since } : {}),
+        ...(status === 'working' && activity?.quiet ? { quiet: activity.quiet } : {}),
         ...(tileTurn ? { startedAt: tileTurn.startedAt } : {}),
         project: { repoPath: null },
         activate: { to: 'process', desktopId, processId: p.id },
@@ -488,20 +479,23 @@ export interface NodeAggregate {
   total: number;
   needs: number;
   working: number;
+  /** Working but gone quiet (the daemon's `quiet` fact on the node): counted here, not under `working`. */
+  quiet: number;
   failed: number;
   disconnected: number;
   unverified: number;
 }
 
 export const EMPTY_AGGREGATE: NodeAggregate = Object.freeze({
-  total: 0, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0
+  total: 0, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0
 });
 
 export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
   if (nodes.length === 0) return EMPTY_AGGREGATE;
-  const a = { total: nodes.length, needs: 0, working: 0, failed: 0, disconnected: 0, unverified: 0 };
+  const a = { total: nodes.length, needs: 0, working: 0, quiet: 0, failed: 0, disconnected: 0, unverified: 0 };
   for (const n of nodes) {
     if (n.status === 'needs') a.needs++;
+    else if (n.status === 'working' && n.quiet) a.quiet++;
     else if (n.status === 'working') a.working++;
     else if (n.status === 'failed' || n.status === 'lost') a.failed++;
     else if (n.status === 'disconnected') a.disconnected++;
@@ -511,7 +505,7 @@ export function aggregateNodes(nodes: readonly RailNode[]): NodeAggregate {
 }
 
 export function sameAggregate(a: NodeAggregate, b: NodeAggregate): boolean {
-  return a.total === b.total && a.needs === b.needs && a.working === b.working
+  return a.total === b.total && a.needs === b.needs && a.working === b.working && a.quiet === b.quiet
     && a.failed === b.failed && a.disconnected === b.disconnected && a.unverified === b.unverified;
 }
 
@@ -719,7 +713,7 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
 /**
  * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
- * you, failed, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
+ * you, failed, quiet, working. A desktop whose terminals are all at rest says `idle` — never nothing, which read the same as
  * a desktop the window knows nothing about. Ended-successfully terminals are not counted.
  */
 export function aggregatePhrases(a: NodeAggregate): string[] {
@@ -727,6 +721,7 @@ export function aggregatePhrases(a: NodeAggregate): string[] {
   if (a.disconnected > 0) out.push(`${a.disconnected} disconnected`);
   if (a.needs > 0) out.push(`${a.needs} ${a.needs === 1 ? 'needs' : 'need'} you`);
   if (a.failed > 0) out.push(`${a.failed} failed`);
+  if (a.quiet > 0) out.push(`${a.quiet} quiet`);
   if (a.working > 0) out.push(`${a.working} working`);
   if (a.unverified > 0) out.push(`${a.unverified} can't be verified`);
   if (out.length === 0) out.push('idle');

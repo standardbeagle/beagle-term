@@ -11,6 +11,8 @@
 import type { ActivityState } from './activity-state';
 import type { HoverRow } from './dock-hover';
 import { unreadWords } from './unread-messages';
+import { paneTileState, tileState } from './tile-header';
+import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 
 export type DockStatusTone = 'attention' | 'error' | 'warning' | 'muted';
 
@@ -129,4 +131,24 @@ export const MIN_PREVIEW_SCALE = 0.25;
 export function previewScale(available: number, contentWidth: number): number {
   if (!(available > 0) || !(contentWidth > 0)) return 1;
   return Math.max(MIN_PREVIEW_SCALE, Math.min(1, available / contentWidth));
+}
+
+/**
+ * The dock icon's state badge (Decision 8): the same shapes as the tile header and the rail — `!` for needs you, the
+ * arc for working, the closed ring for an idle agent, `›_` for a shell at its prompt, check / × / hollow square once
+ * it has ended. One map, `tileState` / `paneTileState`, so the dock can never draw a state the header does not.
+ */
+export function dockOrb(f: {
+  state: ActivityState | undefined;
+  exited: boolean;
+  exitCode?: number | null;
+  agent: boolean;
+}): OrbState {
+  if (f.exited) return tileState({ ended: true, exitCode: f.exitCode, now: 0 }).orb;
+  return paneTileState(f.state, f.agent ? 'agent' : 'shell').orb;
+}
+
+/** The status keys the orb badge already draws: the corner glyph is kept for the others (interrupted, failed to run, suspended). */
+export function orbSaysStatus(key: DockStatusMark['key'] | undefined): boolean {
+  return key === 'needs-input' || key === 'disconnected' || key === 'stalled' || key === 'exited';
 }
