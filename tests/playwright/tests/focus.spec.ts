@@ -23,8 +23,7 @@ import {
   runCommand,
   tabs,
   textarea,
-  waitForSession,
-} from '../fixtures';
+  waitForSession, addShellProcess } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 // Not serial: each rule reports on its own, so a before/after run shows every rule's verdict
@@ -349,11 +348,7 @@ test.describe('b. processes the user starts', () => {
     const before = await processes();
     await startMockTui(page);
     await page.keyboard.press('Control+Shift+Tab');
-    await page.keyboard.press('Shift+Alt+N');
-    const auto = page.locator('.autocomplete-input');
-    await expect(auto).toBeVisible({ timeout: 5_000 });
-    await auto.fill('local');
-    await auto.press('Enter');
+    await addShellProcess(page);
     await expect.poll(async () => (await processes()).length, { timeout: 30_000 }).toBe(before.length + 1);
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     await page.reload();
@@ -485,11 +480,7 @@ test.describe('c. nothing the user did not start takes the keyboard', () => {
   test('an agent splits the window while the user types', async ({ localPage: page }) => {
     test.skip(!!cliUnavailable, cliUnavailable);
     const d1 = await activeDesktopId(page);
-    await page.keyboard.press('Shift+Alt+N');
-    const auto = page.locator('.autocomplete-input');
-    await expect(auto).toBeVisible({ timeout: 5_000 });
-    await auto.fill('local');
-    await auto.press('Enter');
+    await addShellProcess(page);
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     await textarea(page).click();
     const typed = 'typing-through-the-split';
