@@ -34,6 +34,47 @@ export interface TerminalPlace {
   project: { key: string; name: string; branch: string | null } | null;
   folder: string | null;
   dir?: PlaceDirectory;
+  /**
+   * The project the Projects tree files the terminal under (Decision 1, Stability): a NEW project must hold for
+   * `PROJECT_HOLD_MS` before the row moves, so a build that cd's through ten folders does not make rows jump.
+   * Undefined means `project`.
+   */
+  filed?: { key: string; name: string; branch: string | null } | null;
+  /** Its place has moved to another project that has not held long enough yet: the row says `→ project`. */
+  moving?: boolean;
+}
+
+/** How long a terminal's new project must hold before the Projects tree moves its row. */
+export const PROJECT_HOLD_MS = 5000;
+const holds = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelHold(id: string): void {
+  const t = holds.get(id);
+  if (t !== undefined) clearTimeout(t);
+  holds.delete(id);
+}
+
+/**
+ * The filing half of a new place: the tree keeps the project it filed the terminal under while a different one holds,
+ * then moves it. Cancelled when the place becomes unknown or leaves every project.
+ */
+function withFiling(id: string, was: TerminalPlace | undefined, next: TerminalPlace): TerminalPlace {
+  const filedBefore = was ? (was.filed !== undefined ? was.filed : was.project) : undefined;
+  const unknown = next.dir?.source === 'unknown' || next.dir?.source === 'pending';
+  if (!next.project || unknown || !filedBefore || filedBefore.key === next.project.key) {
+    cancelHold(id);
+    return next;
+  }
+  if (!holds.has(id) || was?.project?.key !== next.project.key) {
+    cancelHold(id);
+    const key = next.project.key;
+    holds.set(id, setTimeout(() => {
+      holds.delete(id);
+      const now = places.get(id);
+      if (now?.project?.key === key) places.set(id, { ...now, filed: undefined, moving: false });
+    }, PROJECT_HOLD_MS));
+  }
+  return { ...next, filed: filedBefore, moving: true };
 }
 
 const places = new SvelteMap<string, TerminalPlace>();
@@ -79,7 +120,7 @@ function note(id: string, delivery: PlaceDelivery, listed = false, now = Date.no
     : { project: name ? { key, name, branch } : null, folder: name ? null : folder, ...(dir ? { dir } : {}) };
   if (was && was.project?.key === next.project?.key && was.project?.name === next.project?.name
     && was.project?.branch === next.project?.branch && was.folder === next.folder && was.dir === next.dir) return;
-  places.set(id, next);
+  places.set(id, withFiling(id, was, next));
 }
 
 export const terminalPlaces = {
@@ -113,9 +154,11 @@ export const terminalPlaces = {
         if (oldest !== undefined) lastDirs.delete(oldest);
       }
     }
+    cancelHold(id);
     places.delete(id);
   },
   clear(): void {
+    for (const id of [...holds.keys()]) cancelHold(id);
     places.clear();
     lastDirs.clear();
   }

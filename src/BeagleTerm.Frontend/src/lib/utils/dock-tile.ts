@@ -36,14 +36,16 @@ export interface DockStatusFacts {
 
 export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
   if (f.exited) {
-    return { key: 'exited', icon: '■', tone: 'muted', label: f.exitCode !== undefined ? `exited (${f.exitCode})` : 'exited' };
+    // One vocabulary (Decision 4): done, failed · exit N, or ended when the status is not known.
+    const label = f.exitCode === undefined || f.exitCode === null ? 'ended' : f.exitCode === 0 ? 'done' : `failed · exit ${f.exitCode}`;
+    return { key: 'exited', icon: '■', tone: 'muted', label };
   }
   if (f.interrupted) return { key: 'interrupted', icon: '⚠', tone: 'warning', label: f.interrupted };
-  if (f.state === 'needs-input') return { key: 'needs-input', icon: '!', tone: 'attention', label: 'needs input' };
+  if (f.state === 'needs-input') return { key: 'needs-input', icon: '!', tone: 'attention', label: 'needs you' };
   if (f.state === 'disconnected') return { key: 'disconnected', icon: '⌁', tone: 'muted', label: 'disconnected' };
   if (f.hasError) return { key: 'error', icon: '✗', tone: 'error', label: 'last command failed to run' };
   if (f.suspended) return { key: 'suspended', icon: 'z', tone: 'muted', label: 'suspended' };
-  if (f.state === 'stalled') return { key: 'stalled', icon: '⏸', tone: 'warning', label: 'gone quiet' };
+  if (f.state === 'stalled') return { key: 'stalled', icon: '⏸', tone: 'warning', label: 'quiet' };
   return null;
 }
 

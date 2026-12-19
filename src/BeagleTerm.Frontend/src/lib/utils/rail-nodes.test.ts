@@ -356,10 +356,11 @@ describe('row text (§5.3, §7.4)', () => {
     expect(shortAge(t + 1000, t)).toBe('now');
   });
 
+  // Decision 7: worst first (disconnected, needs you, failed, working), and `idle` rather than nothing.
   it('aggregatePhrases counts what the desktop row says aloud', () => {
-    expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual([]);
-    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, failed: 1, disconnected: 0, unverified: 1 }))
-      .toEqual(['2 need you', '1 working', '1 failed', "1 can't be verified"]);
+    expect(aggregatePhrases(EMPTY_AGGREGATE)).toEqual(['idle']);
+    expect(aggregatePhrases({ total: 5, needs: 2, working: 1, failed: 1, disconnected: 1, unverified: 1 }))
+      .toEqual(['1 disconnected', '2 need you', '1 failed', '1 working', "1 can't be verified"]);
     expect(aggregatePhrases({ total: 1, needs: 1, working: 0, failed: 0, disconnected: 0, unverified: 0 }))
       .toEqual(['1 needs you']);
   });

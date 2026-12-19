@@ -44,7 +44,7 @@ export function noticeTldr(n: Notice): string | null {
   return s && n.title && s !== n.title.trim() ? s : null;
 }
 
-export const KIND_WORD: Record<Notice['kind'], string> = { update: 'Update', answer: 'Answer', action: 'Action needed' };
+export const KIND_WORD: Record<Notice['kind'], string> = { update: 'Update', answer: 'Answer', action: 'Needs you' };
 
 /** The overlay manager's two calls a notice uses to open a file in the viewer. */
 export type NoticeViewerHost = Pick<OverlayManager, 'getOrCreateOverlay' | 'openViewer'>;

@@ -162,13 +162,13 @@ describe('NodeRow identity', () => {
     expect(tip()).toBeNull();
   });
 
-  it('says where a row that is not an agent works: project · branch, from where the daemon says it is', async () => {
+  it('says where a row that is not an agent works: project ⎇ branch, from where the daemon says it is', async () => {
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
     const n = { ...node, title: 'build-watch', detail: 'npm' } as Record<string, unknown>;
     h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
     render({ process: shell, node: n });
     await settle();
-    expect(row().textContent).toContain('acme-web · main');
+    expect(row().textContent).toContain('acme-web ⎇ main');
   });
 
   it('leads with the state when it asks something of the user, so a narrow rail never drops it', async () => {
@@ -180,7 +180,7 @@ describe('NodeRow identity', () => {
     await settle();
     const phrases = [...row().querySelectorAll('.m .sg')].map((e) => e.textContent?.trim());
     expect(row().querySelector('.m .sg')?.classList.contains('needs')).toBe(true);
-    expect(phrases.indexOf('acme-web · main')).toBeGreaterThan(0);
+    expect(phrases.indexOf('acme-web ⎇ main')).toBeGreaterThan(0);
   });
 
   it('keeps the line its place will fill from the first paint, so the place landing adds no line', async () => {
@@ -199,7 +199,7 @@ describe('NodeRow identity', () => {
     // Named: the same two lines, the slot filled.
     expect(row().classList.contains('two')).toBe(true);
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
-    expect(row().textContent).toContain('acme-web · main');
+    expect(row().textContent).toContain('acme-web ⎇ main');
   });
 
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {

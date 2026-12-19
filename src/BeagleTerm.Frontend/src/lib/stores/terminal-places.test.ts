@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { terminalPlaces } from './terminal-places.svelte';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { PROJECT_HOLD_MS, terminalPlaces } from './terminal-places.svelte';
 
 afterEach(() => terminalPlaces.clear());
 
@@ -36,5 +36,28 @@ describe('terminalPlaces — the directory facts the daemon sends', () => {
     const before = terminalPlaces.of('p');
     terminalPlaces.note('p', {});
     expect(terminalPlaces.of('p')).toBe(before);
+  });
+});
+
+describe('the Projects tree moves a row only after its new project holds (5 s)', () => {
+  it('files it where it was, says `moving`, and moves it after the hold', () => {
+    vi.useFakeTimers();
+    try {
+      terminalPlaces.note('p', { project: { key: 'a', name: 'site', branch: 'main' }, folder: null, cwd: '/w/site', cwdSource: 'osc7' });
+      terminalPlaces.note('p', { project: { key: 'b', name: 'beagle-term', branch: 'fix' }, folder: null, cwd: '/w/bt', cwdSource: 'foreground' });
+      expect(terminalPlaces.of('p')).toMatchObject({ project: { key: 'b' }, filed: { key: 'a' }, moving: true });
+      vi.advanceTimersByTime(PROJECT_HOLD_MS);
+      expect(terminalPlaces.of('p')).toMatchObject({ project: { key: 'b' }, moving: false });
+      expect(terminalPlaces.of('p')?.filed).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a place that becomes unknown cancels the move', () => {
+    terminalPlaces.note('p', { project: { key: 'a', name: 'site', branch: null }, folder: null, cwd: '/w/site', cwdSource: 'osc7' });
+    terminalPlaces.note('p', { project: { key: 'b', name: 'bt', branch: null }, folder: null, cwd: '/w/bt', cwdSource: 'foreground' });
+    terminalPlaces.note('p', { folder: null, cwd: null, cwdSource: 'unknown' });
+    expect(terminalPlaces.of('p')?.moving).toBeFalsy();
   });
 });

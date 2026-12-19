@@ -65,6 +65,8 @@
         stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
       />
     </g>
+    <!-- Reduced motion: the arc stops turning and gains a centre dot, so working and idle still differ by shape. -->
+    <circle class="still-dot" cx="6" cy="6" r="1.5" fill="currentColor" />
   {:else if state === 'working'}
     <circle class="solid" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9" />
   {:else if state === 'running'}
@@ -109,16 +111,19 @@
   .orb[data-s='working'],
   .orb[data-s='running'] { color: var(--st-working); }
   .orb[data-s='stalled'] { color: var(--st-stalled); }
-  .orb[data-s='off'],
+  /* Disconnected is its own muted red-grey; an ended terminal with no verdict, and "can't verify", are muted. */
+  .orb[data-s='off'] { color: var(--state-off); }
   .orb[data-s='exit'],
   .orb[data-s='unv'] { color: var(--st-off); }
   .orb[data-s='fail'] { color: var(--st-error); }
   .orb[data-s='done'] { color: var(--st-done); }
-  .orb[data-s='unseen'] { color: var(--accent); }
+  /* Green is done and nothing else: an unseen mark is information, not success. */
+  .orb[data-s='unseen'] { color: var(--intent-info); }
   .orb[data-s='idle'],
   .orb[data-s='shell'],
   .orb[data-s='pending'] { color: var(--fg-faint, var(--text-subtle)); }
 
+  .still-dot { display: none; }
   .on-fill { fill: var(--on-attention); }
   .on-stroke { stroke: var(--on-attention); }
 
@@ -169,8 +174,8 @@
   @media (prefers-reduced-motion: reduce) {
     .orb.flow .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
-    /* An arc that cannot turn reads as a spinner frozen mid-turn: close it into the solid ring. */
-    .orb.flow .spin circle { stroke-dasharray: none; }
+    /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
+    .orb.flow .still-dot { display: inline; }
   }
 
   :global(:root[data-dormant]) .orb.flow .spin,

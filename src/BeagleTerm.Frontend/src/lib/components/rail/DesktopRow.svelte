@@ -178,13 +178,12 @@
   const several = $derived(processCount > 1);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    if (several) {
-      for (const text of counts) {
-        out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / failed$/.test(text) ? 'err' : undefined });
-      }
-      out.push({ key: 'total', text: `${processCount} terminals` });
-      return out;
+    // State first, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
+    // longer read the same. One terminal's desktop adds its branch and path after it.
+    for (const text of counts) {
+      out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / failed$/.test(text) ? 'err' : undefined });
     }
+    if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
     if (cwd) out.push({ key: 'path', text: cwd, title: cwd, elide: true });
     return out;
@@ -205,7 +204,6 @@
       host ? host.label : null,
       ...phrases.map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
-      ...(several ? [] : counts),
       ...badges.map(badgeText),
       mail ? unreadWords(mail) : null,
       'Enter to open',

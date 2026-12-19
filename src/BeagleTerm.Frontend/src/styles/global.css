@@ -106,27 +106,29 @@
   --rail-bg: var(--surface-raised);
   --rail-hover: var(--surface-hover-scrim);
   --on-accent: var(--surface-base);
-  --st-needs: var(--accent-orange);
-  --st-working: var(--accent);
-  --st-stalled: var(--intent-warning);
-  --st-off: var(--text-subtle);
-  --st-error: var(--intent-error);
-  --st-done: var(--intent-success);
-  --tx-needs: color-mix(in srgb, var(--accent-orange) 88%, var(--text-primary));
-  --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
-  --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
-  --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
-  /* The meta line on the row in front (its background is --surface-hover): --text-subtle there is under AA. */
   /* Core-state UI (one vocabulary, one attention colour): derived from the theme slots so every theme gets them.
      Amber is needs-you and nothing else; green is done and nothing else; focus is neutral. */
   --fg-faint: color-mix(in srgb, var(--text-subtle) 72%, var(--surface-base));
   --bg-elevated: var(--surface-overlay);
   --border-focus: color-mix(in srgb, var(--text-primary) 48%, var(--surface-base));
-  --state-needs: var(--intent-warning);
+  --state-needs: color-mix(in srgb, var(--intent-warning) 82%, var(--text-primary));
   --state-work: color-mix(in srgb, var(--intent-info) 45%, var(--text-subtle));
   --state-off: color-mix(in srgb, var(--intent-error) 45%, var(--text-subtle));
   --state-done: var(--intent-success);
   --state-fail: var(--intent-error);
+  /* The rail's state colours are the one vocabulary's: amber only for needs-you, blue-grey for working, muted for
+     quiet, green only for done (Decision 4). */
+  --st-needs: var(--state-needs);
+  --st-working: var(--state-work);
+  --st-stalled: var(--text-subtle);
+  --st-off: var(--text-subtle);
+  --st-error: var(--intent-error);
+  --st-done: var(--intent-success);
+  --tx-needs: color-mix(in srgb, var(--state-needs) 88%, var(--text-primary));
+  --tx-error: color-mix(in srgb, var(--intent-error) 55%, var(--text-primary));
+  --tx-warn: color-mix(in srgb, var(--intent-warning) 60%, var(--text-primary));
+  --tx-done: color-mix(in srgb, var(--intent-success) 70%, var(--text-primary));
+  /* The meta line on the row in front (its background is --surface-hover): --text-subtle there is under AA. */
   --rail-meta-front: color-mix(in srgb, var(--text-primary) 60%, var(--text-subtle));
 /* === end left rail === */
 
