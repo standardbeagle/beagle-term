@@ -34,6 +34,7 @@ import ExecutionBlock from './ExecutionBlock.svelte';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
 import { processActivity } from '$lib/stores/process-activity.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 /**
  * The header of a terminal block: a PTY tile's block carries its desktop process's placement
@@ -59,6 +60,7 @@ function render(props: Record<string, unknown>, executionOver: Record<string, un
 const q = (sel: string) => host?.querySelector(sel) as HTMLElement | null;
 
 afterEach(() => {
+  settingsStore.setTileTitle('terminal', '');
   sm.current = undefined;
   sm.all = new Map();
   hostIdentity.reset();
@@ -217,9 +219,9 @@ describe('a terminal whose program is on another host', () => {
     // Through ssh: `here › there`, a chip, with "reached via ssh" in its tooltip.
     expect(q('[data-testid="pty-host"]')?.textContent).toMatch(/ › prod$/);
     expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('prod, reached via ssh from ');
-    // The slot stays (the design's "never vanishes"), but never offers the local ssh client's directory.
-    expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('—');
-    expect(q('[data-testid="pty-cwd"]')?.getAttribute('data-path')).toBeNull();
+    // Never offers the local ssh client's directory: no place piece at all (nothing is known of the far side's).
+    expect(q('[data-block-header] [data-path]')).toBeNull();
+    expect(q('[data-testid="pane-project"]')).toBeNull();
   });
 
   it('never names it for a shell that only has the heading: the argv is what ran', async () => {
@@ -272,17 +274,25 @@ describe('a terminal header shows its running program\'s own place (terminalPlac
     });
     render({}, { renderState: { cwd: '/home/dev/work/client/client-site' } });
     await tick();
-    const cwd = q('[data-testid="pty-cwd"]');
-    expect(cwd?.textContent).toBe('~/work/core/beagle-term');
-    expect(cwd?.getAttribute('data-source')).toBe('foreground');
+    // The default title shows the project, which carries the place (and its card).
+    const project = q('[data-testid="pane-project"]');
+    expect(project?.textContent?.trim()).toBe('beagle-term');
+    expect(project?.getAttribute('data-path')).toBe('/home/dev/work/core/beagle-term');
+    expect(project?.getAttribute('data-source')).toBe('foreground');
+    // A template that shows the directory shows this one, shortened.
+    settingsStore.setTileTitle('terminal', '{project} {cwd}');
+    await tick();
+    expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('~/work/core/beagle-term');
   });
 
   it('behind ssh with no report from the far side: `location unknown`, never the local directory', async () => {
     sm.current = local;
     terminalPlaces.note('p-1', { folder: null, cwd: null, cwdSource: 'unknown' });
+    settingsStore.setTileTitle('terminal', '{project} {cwd} {host}');
     render({}, { renderState: { cwd: '/home/dev/work/client/client-site' } });
     await tick();
     expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('location unknown');
+    expect(q('[data-testid="pane-project"]')).toBeNull();
   });
 });
 
@@ -318,10 +328,83 @@ describe('the one-row tile header (Decision 2)', () => {
     expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves its place to the pane header when that header already shows it', async () => {
-    terminalPlaces.note('p-1', { folder: 'x', cwd: '/w/x', cwdSource: 'foreground' });
-    render({ placeShownByPane: true, homeHost: 'This PC' });
+  // The terminal in front of a console pane is its own identity: its block header says ITS place, whatever the pane's
+  // header (the shell's) says. It used to leave its place to the pane header, which then showed the program's place
+  // in the shell's row.
+  it('says its own place and project even when it is the live terminal in front of a console pane', async () => {
+    terminalPlaces.note('p-1', {
+      project: { key: 'k', name: 'tool', branch: 'fix/deploy' }, folder: null, cwd: '/w/tool/src', cwdSource: 'foreground'
+    });
+    render({ homeHost: 'This PC' });
     await tick();
-    expect(q('[data-testid="pty-cwd"]')).toBeNull();
+    expect(q('[data-testid="pane-project"]')?.getAttribute('data-path')).toBe('/w/tool/src');
+    expect(q('[data-testid="pane-project"]')?.textContent?.trim()).toBe('tool');
+    expect(q('[data-testid="pane-branch"]')?.textContent).toContain('fix/deploy');
+  });
+
+  // Two kinds of container: a terminal in a shell's transcript is a card nested in the shell's frame; a terminal
+  // tile's block IS its pane and is not nested.
+  it('a terminal in a shell is an inset card of its own; a tile\'s block is not', async () => {
+    render({ inShell: true });
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(true);
+    if (mounted) unmount(mounted);
+    host?.remove();
+    render({});
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(false);
+  });
+
+  it('a plain command block in a shell is not a card', async () => {
+    render({ inShell: true, liveSessionId: undefined }, {
+      outputs: [{ type: 'text', block: { content: 'ok', stream: 'stdout', timestamp: '' } }], endTime: new Date(), exitCode: 0
+    });
+    await tick();
+    expect(q('.execution-block')?.classList.contains('xterm-card')).toBe(false);
+  });
+});
+
+describe('the tile title (Settings → Tile titles)', () => {
+  afterEach(() => terminalPlaces.clear());
+  const placed = () => terminalPlaces.note('p-1', {
+    project: { key: 'k', name: 'beagle-term', branch: 'fix/inbox-reconnect' }, folder: null,
+    cwd: '/home/dev/work/core/beagle-term/src', cwdSource: 'foreground'
+  });
+
+  it('by default: the project first and strongest, then the branch, then the machine; the name in the tooltip', async () => {
+    placed();
+    render({ homeHost: 'This PC' }, { command: 'claude --resume' });
+    await tick();
+    const pieces = [...(host?.querySelectorAll<HTMLElement>('[data-testid="tile-title"] [data-piece]') ?? [])];
+    expect(pieces.map((p) => p.dataset.piece)).toEqual(['project', 'branch', 'host']);
+    expect(pieces[0].hasAttribute('data-primary')).toBe(true);
+    expect(pieces[0].textContent?.trim()).toBe('beagle-term');
+    expect(pieces[1].textContent).toContain('fix/inbox-reconnect');
+    expect(q('[data-testid="tile-title"]')?.getAttribute('title')).toContain('claude --resume');
+    // The accessible name reads the whole title, the state, and the name and directory it leaves out.
+    const label = q('[data-block-header]')?.getAttribute('aria-label') ?? '';
+    expect(label.startsWith('beagle-term fix/inbox-reconnect ')).toBe(true);
+    expect(label).toContain('claude --resume');
+    expect(label).toContain('/home/dev/work/core/beagle-term/src');
+  });
+
+  it('a custom template: its order, its separators, its marked primary — and it follows the setting live', async () => {
+    placed();
+    settingsStore.setTileTitle('terminal', '{name} · {*branch} · {dir}');
+    render({}, { command: 'claude' });
+    await tick();
+    const title = q('[data-testid="tile-title"]');
+    expect(title?.textContent?.replace(/\s+/g, ' ').trim()).toBe('claude · ⎇ fix/inbox-reconnect · src');
+    expect(q('[data-primary]')?.dataset.piece).toBe('branch');
+    settingsStore.setTileTitle('terminal', '{process} {state}');
+    await tick();
+    expect(q('[data-testid="tile-title"]')?.textContent?.trim()).toBe('claude');
+  });
+
+  it('no repository: the project slot shows the folder', async () => {
+    terminalPlaces.note('p-1', { folder: 'scratch', cwd: '/tmp/scratch', cwdSource: 'foreground' });
+    render({});
+    await tick();
+    expect(q('[data-testid="pane-project"]')?.textContent?.trim()).toBe('scratch');
   });
 });

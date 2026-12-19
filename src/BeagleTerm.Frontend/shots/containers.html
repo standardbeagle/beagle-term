@@ -1,0 +1,17 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="/src/styles/global.css">
+<style>
+  /* Terminal.svelte's own frame rules (scoped there), copied so the real children sit in the real frame. */
+  body { margin: 0; padding: 12px; background: var(--bg-tertiary, #111); font-family: var(--font-ui, sans-serif); }
+  .case { margin-bottom: 14px; }
+  .cap { color: var(--text-muted); font-size: 12px; margin: 0 0 4px; }
+  .terminal { position: relative; display: flex; flex-direction: column; background: var(--bg-primary); min-height: 0;
+    overflow: hidden; border: 1px solid var(--border-color); border-radius: 4px; container-type: inline-size; }
+  .pane-title.lone { border-bottom: 1px solid var(--border-color); }
+  .output-container { flex: 1; overflow-y: auto; --view-pad: var(--spacing-md); padding: 0 var(--view-pad); min-height: 0; position: relative; }
+  .command-input-slot { display: contents; }
+  .terminal.input-top .command-input-slot { display: block; order: -1; }
+  .terminal.input-top > .pane-title.lone { order: -2; }
+
+</style>
+</head><body><div id="root"></div><script type="module" src="./containers.ts"></script></body></html>

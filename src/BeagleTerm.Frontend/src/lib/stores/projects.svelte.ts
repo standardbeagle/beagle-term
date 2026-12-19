@@ -245,15 +245,13 @@ function createProjectsStore() {
       };
       const add = (node: RailNode, host: string | null, path: string | null, repo: RepoIdentity | undefined, extra?: Partial<ProjectMember>) =>
         out.push({ node, hostKey: host, hostLabel: node.hostLabel ?? null, path, repo, desktopName: d.name, ...extra });
-      const agentOf = (activityId: string | null): Partial<ProjectMember> | undefined =>
-        activityId && processActivity.get(activityId)?.agent ? { agent: true } : undefined;
 
       for (const node of graph.nodesOf(d.id)) {
         switch (node.kind) {
           case 'process': {
             const proc = procs.get(node.processId);
             const own = node.tile ? daemonPlaced(node.hostKey, node.activityId) : undefined;
-            if (own) add(node, node.hostKey, own.path, own.repo, { projectName: own.name, ...agentOf(node.activityId) });
+            if (own) add(node, node.hostKey, own.path, own.repo, { projectName: own.name });
             else if (node.tile) {
               const path = proc?.startCwd ?? proc?.source?.cwd ?? proc?.lastPlace?.cwd ?? null;
               add(node, node.hostKey, path, launchIdentity(node.hostKey, path, proc?.startRepo ?? lastRepoAt(proc, path)));
@@ -267,8 +265,8 @@ function createProjectsStore() {
             const b = shellBinding(node.ownerProcessId, node.hostKey);
             const host = b?.host ?? node.hostKey;
             const own = daemonPlaced(host, node.activityId);
-            if (own) add(node, host, own.path, own.repo, { projectName: own.name, ...agentOf(node.activityId) });
-            else add(node, host, b?.path ?? null, b?.repo, agentOf(node.activityId));
+            if (own) add(node, host, own.path, own.repo, { projectName: own.name });
+            else add(node, host, b?.path ?? null, b?.repo);
             break;
           }
           case 'agent': {
