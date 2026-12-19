@@ -24,7 +24,9 @@ function Invoke-BeagleSmartCd {
     # after: ps-bash's cd writes its error past any redirection, so a failed plain cd could not be taken back.)
     if (-not $Interactive -and
         (-not $__bcdSmart -or $Words.Count -eq 0 -or ($Words.Count -eq 1 -and (Test-BeagleCdTarget $Words[0])))) {
+        $__bcdLast = Get-BeagleLastError
         & $Builtin
+        Set-BeagleCdStatus $__bcdLast
         return
     }
 
@@ -44,11 +46,30 @@ function Invoke-BeagleSmartCd {
             $global:LASTEXITCODE = 1
             return
         }
-        # Nothing matched: the plain cd, for its own error.
+        # Nothing matched: the plain cd, for its own error (and its failed status).
+        $__bcdLast = Get-BeagleLastError
         & $Builtin
+        Set-BeagleCdStatus $__bcdLast
         return
     }
     Enter-BeagleSmartCdTarget -Choice $__bcdTarget -Jump $Jump
+}
+
+# A failed plain cd reports exit 1, as bash's cd does. Neither plain cd says so itself: ps-bash's module-mode cd
+# (Invoke-BashCd) sets $LASTEXITCODE to 0 and lets Set-Location's error pass through an inner script, so the cmdlet
+# succeeds; Set-Location sets nothing. A bash-mode `cd /missing` therefore showed a green tick (BashExitStatus reads
+# $LASTEXITCODE in bash mode). A failure is an error record the cd added: the newest entry of $Error changed (not its
+# count, which stops at $MaximumErrorCount). A cd that succeeds is left alone.
+function Get-BeagleLastError {
+    if ($global:Error.Count -gt 0) { return , $global:Error[0] }
+    return $null
+}
+
+function Set-BeagleCdStatus {
+    param($Before)
+    if ($global:Error.Count -gt 0 -and -not [object]::ReferenceEquals($global:Error[0], $Before)) {
+        $global:LASTEXITCODE = 1
+    }
 }
 
 # Whether the plain cd would find this word as a directory (relative to here, ~, an absolute path). A word the provider
@@ -78,8 +99,10 @@ function Enter-BeagleSmartCdTarget {
     }
     $__bcdBefore = (Get-Location).Path
     $env:__BEAGLE_CD_DEST = $Choice.Path
+    $__bcdLast = Get-BeagleLastError
     try { & $Jump }
     finally { Remove-Item Env:__BEAGLE_CD_DEST -ErrorAction SilentlyContinue }
+    Set-BeagleCdStatus $__bcdLast
     if ((Get-Location).Path -ne $__bcdBefore) { Write-Output ([char]0x2192 + ' ' + $Choice.Label) }
 }
 
@@ -111,7 +134,9 @@ function Invoke-BeagleCdAlias {
     $__bcdPlain = @($__bcdArgs | Where-Object { $_ -isnot [string] -or $_.StartsWith('-') -or $_ -eq '+' }).Count -eq 0
     if (-not $__bcdPlain) {
         if ($__bcdInteractive) { Write-Error -Message 'cd -i: give words to match, not options' -ErrorAction Continue; return }
+        $__bcdLast = Get-BeagleLastError
         & $global:__BeagleCdPlain @args
+        Set-BeagleCdStatus $__bcdLast
         return
     }
     Invoke-BeagleSmartCd -Words ([string[]]$__bcdArgs) -Interactive:$__bcdInteractive `

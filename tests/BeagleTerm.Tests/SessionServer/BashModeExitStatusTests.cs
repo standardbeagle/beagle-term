@@ -101,7 +101,7 @@ public class BashModeExitStatusTests : IDisposable
     }
 
     [Fact]
-    public async Task AFailedCd_IsAFailure_SaysWhatBashSays_AndStaysPut()
+    public async Task AFailedCd_IsAFailure_AndStaysPut()
     {
         using var sm = new SessionManagerInstance("bash-status-cd", "test");
         var start = Directory.CreateDirectory(Path.Combine(_dir, "agnt")).FullName;
@@ -113,9 +113,8 @@ public class BashModeExitStatusTests : IDisposable
 
         Assert.Equal(1, sm.LastExitCode);
         Assert.Equal(Path.GetFullPath(before), Path.GetFullPath(sm.Cwd));
-        // bash's own words, not PowerShell's "Cannot find path …": the transpiler's cd ran, not the module alias.
-        var error = Assert.Single(failed.Errors);
-        Assert.Contains("cd: ../no/such/story: No such file or directory", error);
+        // The plain cd's own error, through the smart cd (SmartCdFunctions.ps1 sets the failed status).
+        Assert.Contains(failed.Errors, e => e.Contains("no/such/story") || e.Contains("no\\such\\story"));
 
         // A good cd afterwards succeeds and moves.
         await BashAsync(sm, "cd ..");

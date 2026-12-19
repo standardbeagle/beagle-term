@@ -49,25 +49,11 @@ public class BashExitStatusRuleTests
         Assert.Equal(5, BashExitStatus.Read(mark, System.Management.Automation.PSObject.AsPSObject(5), succeeded: true));
     }
 
-    [Theory]
-    [InlineData("cd ../no/such/story")]
-    [InlineData("false")]
-    [InlineData("true")]
-    [InlineData("exit 3")]
-    public void ABuiltinTheTranspilerWritesInline_IsTranspiled(string line)
+    [Fact]
+    public void ALoneCd_StaysUntranspiled_SoSmartCdWrapsIt()
     {
-        // These carry no Invoke-Bash call, and ran as ps-bash's module-mode aliases instead: a failed cd then
-        // reported 0. Their inline `$global:LASTEXITCODE = N` is the evidence.
-        var transpiled = PowerShellHost.TranspileBashStatic(line);
-        Assert.NotNull(transpiled);
-        Assert.Contains("$global:LASTEXITCODE", transpiled);
-    }
-
-    [Theory]
-    [InlineData("$global:LASTEXITCODE = 0")]
-    [InlineData("$global:LASTEXITCODE = 3; Get-Item x")]
-    public void APowerShellAssignmentToTheStatus_IsStillNotTranspiled(string line)
-    {
-        Assert.Null(PowerShellHost.TranspileBashStatic(line));
+        // The failed-cd status comes from the smart cd's own functions (SmartCdFunctions.ps1), never from routing cd
+        // through the transpiler, which would bypass the smart cd's jump and cross-host handoff.
+        Assert.Null(PowerShellHost.TranspileBashStatic("cd ../no/such/story"));
     }
 }

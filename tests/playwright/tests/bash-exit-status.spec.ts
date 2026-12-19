@@ -2,8 +2,8 @@
  * In bash mode a command's ✓/✗ is bash's status, not PowerShell's `$?`.
  *
  * ps-bash keeps bash's status in `$LASTEXITCODE` only, so `false`, a `grep` that matched nothing and a failed `cd`
- * all showed ✓ while the next `echo $?` printed 1 (BashExitStatus in the daemon). The failed `cd` also ran as
- * ps-bash's module-mode alias, which printed PowerShell's "Cannot find path" and reported 0. With the status right,
+ * all showed ✓ while the next `echo $?` printed 1 (BashExitStatus in the daemon); the failed `cd` (the smart cd in
+ * front of ps-bash's module-mode cd) set no status at all. With the status right,
  * the command bar's failed state (CommandFailureVerdict) fires for the case it was built for: `cd ../no/such/story`
  * from a folder shows ✗ and "cd failed: still in <folder>", `false` shows ✗ and "false failed (exit 1)", and a good
  * command clears it.
@@ -68,8 +68,6 @@ test.describe('bash mode reports bash\'s status', () => {
 
     await runCommand(page, 'cd ../no/such/story');
     await expectFailed(page, 1);
-    // bash's words, from the transpiled cd — not PowerShell's "Cannot find path".
-    await expect(lastBlock(page)).toContainText('No such file or directory');
     await expect(failedLine(page)).toContainText('cd failed: still in', { timeout: 10_000 });
     await expect(failedLine(page)).toHaveAttribute('data-failure-kind', 'folder-change');
     await expect(failedLine(page)).toHaveAttribute('title', /agnt$/);
