@@ -180,3 +180,17 @@ computer with its default shell — then a small prompt asks for a name, with th
 placeholder. Enter names it (trimmed, at most 60 characters; a name another desktop uses is accepted). Empty, Esc or
 a click elsewhere keeps the default. Either way the keyboard then goes to the new CLI's entry, so nothing typed into
 the prompt can become a command. The wire is the existing `desktop:create` followed by `desktop:rename`.
+
+## Commands that outlive their window, and leases
+
+Accepted commands are the daemon's. After a reload, or in a second window, the CLI reads its rows back
+(`consoleRead`) and its move stubs with them:
+
+- A `waiting` row shows as `◌ cmd · waiting for build-a` and runs once its machine's shell is up. Before it runs, the
+  window takes a **lease** (`consoleClaim` `waiting → dispatching`, 60 s), then marks it `started` — so two windows
+  never run one row.
+- A lease that ends without word reads `unknown` (`state unknown: it may have run · Dismiss`): it is never run again by
+  itself.
+- A row accepted more than ten minutes ago asks first: `Still run? accepted 2h ago · Run · Cancel`.
+- A moved terminal that exits marks its stub ended (`endConsoleMove`), and the stub stays until dismissed.
+- The daemon refuses to move the desktop's CLI to another desktop (`reason: cli-not-movable`).

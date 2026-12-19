@@ -1651,5 +1651,13 @@ public sealed partial class SessionStore : IDisposable
             );
             CREATE INDEX idx_console_moved_console ON console_moved(console_id);
             """),
+
+        // A dispatch lease on an accepted command (docs/features/cli.md): a window claims a waiting row as
+        // `dispatching` until `lease_until` BEFORE it runs it, then marks it started. A window that dies between the
+        // two leaves a lease that expires into `unknown` — never a silent second run. Additive and nullable.
+        (23, """
+            ALTER TABLE console_queue ADD COLUMN lease_until TEXT;
+            ALTER TABLE console_queue ADD COLUMN dispatcher_id TEXT;
+            """),
     ];
 }

@@ -90,6 +90,7 @@ import type { Execution } from '$lib/types';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
   import { SvelteSet } from 'svelte/reactivity';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
@@ -979,6 +980,16 @@ import type { Execution } from '$lib/types';
     return cliMachinesShown.find((m) => m.hostKey === key)?.label ?? key ?? null;
   }
   const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
+  // The CLI's daemon-held rows come back into this window once (a reload, a second window): waiting rows run when
+  // their machine is up, old ones ask, and the move stubs return (console-dispatch.svelte.ts).
+  $effect(() => {
+    const c = cliRow;
+    if (!c || !desktopId || !consoleStore.settingsOf(c.id)) return;
+    const d = desktopId;
+    untrack(() => void consoleDispatch.resume(c, d, (target, command, bash) =>
+      desktopStore.executeOn(target, command, bash, undefined, ptyRouteFor(command, target)), overlay?.bashMode ?? true));
+  });
+  $effect(() => consoleDispatch.trackExits());
   $effect(() => {
     // Entry at the top: the newest row is at the top, so the view starts there (and the browser's scroll anchoring
     // keeps a scrolled-away reader's place as rows are inserted above).
@@ -2351,7 +2362,10 @@ import type { Execution } from '$lib/types';
     {/snippet}
     {#snippet waiting()}
       {#each waitingRows as w (w.command + w.since)}
-        <div class="waiting-row" data-testid="waiting-row">◌ {w.command} · waiting for {w.machine}</div>
+        <div class="waiting-row" data-testid="waiting-row">
+          ◌ {w.command} · {w.question ?? `waiting for ${w.machine}`}
+          {#each w.actions ?? [] as a (a.label)}<button type="button" class="waiting-act" onclick={a.run}>{a.label}</button>{/each}
+        </div>
       {/each}
     {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
@@ -2588,6 +2602,16 @@ import type { Execution } from '$lib/types';
     color: var(--fg-muted, #9aa0a6);
     font-size: 12px;
     cursor: pointer;
+  }
+
+  .waiting-act {
+    margin-left: 6px;
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
   }
 
   .waiting-row {

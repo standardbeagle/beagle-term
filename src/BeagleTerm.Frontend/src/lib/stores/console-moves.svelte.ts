@@ -80,6 +80,11 @@ function createConsoleMoves() {
 
     dismissOffer: clearOffer,
 
+    /** The records the daemon kept (a reload, a second window): drawn as stubs, no undo offered. */
+    restore(records: MoveStub[]): void {
+      for (const r of records) if (!stubs.has(r.daemonProcessId)) stubs.set(r.daemonProcessId, r);
+    },
+
     /** The item came back (Bring back, Undo) or the user dismissed its ended stub: the record goes. */
     forget(daemonProcessId: string): void {
       const stub = stubs.get(daemonProcessId);

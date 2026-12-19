@@ -291,6 +291,39 @@ public sealed class CliConsoleTests
         Assert.False(layout.AcceptConsoleCommand("cli", "local", "r1", "u@a:22", "cargo test", ConsolePlaces.Inline).Created);
     }
 
+    [Fact]
+    public void ADispatchLease_RunsOnce_AndOneThatExpiresReadsAsUnknown_NeverWaitingAgain()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AcceptConsoleCommand("cli", "local", "r1", "local", "make", ConsolePlaces.Inline);
+        layout.AcceptConsoleCommand("cli", "local", "r2", "local", "make test", ConsolePlaces.Inline);
+
+        Assert.True(layout.MoveConsoleCommand("cli", "r1", ConsoleQueueStates.Waiting, ConsoleQueueStates.Dispatching, null, null).Moved);
+        Assert.False(layout.MoveConsoleCommand("cli", "r1", ConsoleQueueStates.Waiting, ConsoleQueueStates.Dispatching, null, null).Moved);
+        Assert.True(layout.MoveConsoleCommand("cli", "r1", ConsoleQueueStates.Dispatching, ConsoleQueueStates.Started, "x1", null).Moved);
+
+        // A dispatcher that died ten minutes ago: its lease has ended.
+        store.MoveConsoleCommand("cli", "r2", ConsoleQueueStates.Waiting, ConsoleQueueStates.Dispatching, null, null,
+            DateTime.UtcNow.AddMinutes(-10), TimeSpan.FromSeconds(60));
+        Assert.Equal(ConsoleQueueStates.Unknown, layout.ReadConsole("cli").Queue.Single(e => e.RequestId == "r2").State);
+        Assert.False(layout.MoveConsoleCommand("cli", "r2", ConsoleQueueStates.Dispatching, ConsoleQueueStates.Started, "x2", null).Moved);
+        Assert.True(layout.MoveConsoleCommand("cli", "r2", ConsoleQueueStates.Unknown, ConsoleQueueStates.Cancelled, null, "dismissed").Moved);
+    }
+
+    [Fact]
+    public void TheCliCannotBeMovedToAnotherDesktop_OtherShellsCan()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.AddProcess(d, Proc("extra", d));
+        var other = layout.CreateDesktop("Other");
+        Assert.Equal("cli-not-movable", Assert.Throws<ConsoleOpException>(() => layout.MoveProcess("cli", other)).Reason);
+        Assert.Equal(d, layout.MoveProcess("extra", other));
+    }
+
     // -- Moves ---------------------------------------------------------------------------------------
 
     [Fact]

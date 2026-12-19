@@ -779,6 +779,9 @@ public sealed partial class LayoutService
             if (source is null) return null;
             if (source.Id == target.Id) return source.Id;
 
+            // The desktop's CLI is never moved (docs/features/cli.md, Decision 7): closing it is closing the desktop.
+            if (CliRoles.Assign(source.Processes).CliId == processId)
+                throw new ConsoleOpException("The desktop's console cannot be moved", "cli-not-movable");
             var before = CaptureLocked();
             var moving = source.Processes.First(p => p.Id == processId);
             source.Processes.RemoveAll(p => p.Id == processId);
