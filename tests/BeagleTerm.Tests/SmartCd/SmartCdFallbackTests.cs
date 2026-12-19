@@ -9,14 +9,19 @@ namespace BeagleTerm.Tests.SmartCd;
 /// <summary>
 /// The smart cd in a real runspace, both modes: an existing path is never redirected, a word that names no directory
 /// jumps to the frecency match and says where, and with no match the plain cd's own error stands.
+///
+/// <para>ps-bash's cd moves the PROCESS's working directory too (Invoke-BashCd), into this class's temp tree, which is
+/// deleted on dispose: every process started afterwards in this test host would fail to start. So the class runs alone
+/// (ProcessEnvironment) and puts the process directory back before it removes the tree.</para>
 /// </summary>
-[Collection("PsRunspaceSerial")]
+[Collection("ProcessEnvironment")]
 public sealed class SmartCdFallbackTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("smartcd-fallback-");
     private readonly SmartCdEngine _engine;
     private readonly PowerShellHost _host;
     private readonly string _base, _localProj, _frecentProj, _elsewhere;
+    private readonly string _processCwd = Environment.CurrentDirectory;
 
     public SmartCdFallbackTests()
     {
@@ -40,6 +45,7 @@ public sealed class SmartCdFallbackTests : IDisposable
     {
         _host.Dispose();
         _engine.Dispose();
+        Environment.CurrentDirectory = _processCwd;
         try { _root.Delete(recursive: true); } catch (IOException) { }
     }
 
