@@ -201,7 +201,8 @@ test.describe('output above a terminal stays reachable', () => {
     const cut = await cutOff(block);
     const before = await size(block);
 
-    await wheelOver(page, scroller(page), -300);
+    // Over the card's own header: the terminal under it takes the wheel for its program (the inset card, #449).
+    await wheelOver(page, block.locator('[data-block-header]'), -300);
     await page.waitForTimeout(500);
     await shoot(page, 'inline-scrolled-up');
     expect.soft(await seen(page, 'early-200'), 'the output above the terminal cannot be scrolled to').toBe(true);
