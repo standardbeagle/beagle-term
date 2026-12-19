@@ -85,6 +85,9 @@ import type { Execution } from '$lib/types';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
+  import LiveStrip from './LiveStrip.svelte';
+  import { cleanLine } from '$lib/utils/live-shelf';
+  import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -950,8 +953,13 @@ import type { Execution } from '$lib/types';
   const cliMachinesShown = $derived(cliInFront ? consoleStore.machinesOf(cliRow) : []);
   const userOpenedRows = new SvelteSet<string>();
   let earlierOpen = $state(false);
+  // `All │ Live`: Live hides finished rows, ended stubs and the fold, so the list becomes the running list.
+  let liveOnly = $state(false);
+  const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
+  const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
+  let liveStrip = $state<{ focusStrip: () => boolean } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
-    ? planList(renderedExecutions.filter((r) => !r.parked), {
+    ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
         entryAtTop: listAtTop,
         earlierOpen,
@@ -1639,18 +1647,66 @@ import type { Execution } from '$lib/types';
   }
 
   // A terminal block's placement acts (inline-pty-dock.ts); a refusal says why rather than nothing.
+  /**
+   * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): a stub at the item's place in the
+   * list, its chip in the strip, and Undo for 10 s. Captured BEFORE the move, which takes the block out of the list.
+   */
+  function stubFor(executionId: string, place: MoveStub['place']): MoveStub | null {
+    if (!cliInFront || !cliRow) return null;
+    const row = renderedExecutions.find((r) => r.execution.id === executionId && r.processId === cliRow.id);
+    const daemonProcessId = liveSessionOf(executionId);
+    if (!row || !daemonProcessId) return null;
+    return {
+      daemonProcessId, consoleId: cliRow.id, executionId, name: cleanLine(row.execution.command, 40) || 'terminal',
+      ...(row.execution.hostKey ? { hostKey: row.execution.hostKey } : {}),
+      ...(row.execution.consoleSeq ? { seq: row.execution.consoleSeq } : {}),
+      place
+    };
+  }
+  function bringBack(stub: MoveStub): void {
+    const at = desktopStore.locateDaemonProcessPane(stub.daemonProcessId);
+    if (!at || !desktopId || at.desktopId !== desktopId || at.processId === cliRow?.id) {
+      desktopStore.addSystemError('bring back', 'Bring back works while the terminal is on this desktop. Show it, then move it here first.');
+      return;
+    }
+    const outcome = desktopStore.mergeTerminal(desktopId, at.processId);
+    if (outcome.ok) consoleMoves.forget(stub.daemonProcessId);
+    else desktopStore.addSystemError('bring back', outcome.reason);
+  }
+  function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
+    if (target.executionId) {
+      // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
+      const block = outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(target.executionId)}"]`);
+      block?.scrollIntoView({ block: 'nearest' });
+      block?.querySelector<HTMLElement>('[data-block-header]')?.focus({ preventScroll: true });
+      return;
+    }
+    const at = target.daemonProcessId ? desktopStore.locateDaemonProcessPane(target.daemonProcessId) : undefined;
+    if (!at) return;
+    desktopStore.setActiveDesktop(at.desktopId);
+    desktopStore.foregroundProcess(at.desktopId, at.processId);
+  }
   function dockBlock(executionId: string) {
+    const stub = stubFor(executionId, { kind: 'dock' });
     const outcome = desktopStore.dockTerminal(executionId);
     if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   function moveBlock(executionId: string, toDesktopId: string) {
+    const name = desktopStore.desktops.find((d) => d.id === toDesktopId)?.name;
+    const stub = stubFor(executionId, { kind: 'desktop', desktopId: toDesktopId, ...(name ? { desktopName: name } : {}) });
     const outcome = desktopStore.moveTerminal(executionId, toDesktopId);
     if (!outcome.ok) desktopStore.addSystemError('move', outcome.reason);
+    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   /** A block carried by its grip becomes a tile at the release; the drop places it. */
   function liftBlock(executionId: string): string | null {
+    const stub = stubFor(executionId, { kind: 'pane' });
     const outcome = desktopStore.liftTerminal(executionId);
-    if (outcome.ok) return outcome.processId;
+    if (outcome.ok) {
+      if (stub) consoleMoves.record(stub, () => bringBack(stub));
+      return outcome.processId;
+    }
     desktopStore.addSystemError('move', outcome.reason);
     return null;
   }
@@ -1963,6 +2019,8 @@ import type { Execution } from '$lib/types';
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
+    // With the CLI in front, Ctrl+Alt+L focuses its live strip (the strip replaced the shelf there).
+    if (cliInFront && !splitActive) return liveStrip?.focusStrip() ?? false;
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2226,9 +2284,11 @@ import type { Execution } from '$lib/types';
     {:else}
       <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
     {/if}
+    {#if !cliInFront}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
       active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
+    {/if}
   {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
@@ -2257,6 +2317,21 @@ import type { Execution } from '$lib/types';
       <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
         ▸ {count} earlier command{count === 1 ? '' : 's'}
       </button>
+    {/snippet}
+    {#snippet stubsList()}
+      {#each (liveOnly ? cliStubs.filter((st) => !st.endedAt) : cliStubs) as st (st.daemonProcessId)}
+        <div class="stub-row" data-testid="move-stub">
+          <span>↗ {st.name} · {st.endedAt ? 'ended' : 'in'} {st.place.kind === 'desktop' ? st.place.desktopName ?? 'another desktop' : st.place.kind}</span>
+          <span class="stub-actions">
+            {#if !st.endedAt}
+              <button type="button" onclick={() => showMoved({ daemonProcessId: st.daemonProcessId })}>Show</button>
+              <button type="button" data-testid="stub-bring-back" onclick={() => bringBack(st)}>Bring back</button>
+            {:else}
+              <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.forget(st.daemonProcessId)}>✕</button>
+            {/if}
+          </span>
+        </div>
+      {/each}
     {/snippet}
     {#snippet waiting()}
       {#each waitingRows as w (w.command + w.since)}
@@ -2412,11 +2487,11 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
-      {#if listAtTop}{@render waiting()}{/if}
+      {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
-      {#if !listAtTop}{@render waiting()}{/if}
+      {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
@@ -2474,6 +2549,12 @@ import type { Execution } from '$lib/types';
     <DropZone label={dropZoneLabel} />
   {/if}
 
+  {#if cliInFront && !splitActive}
+    <div class="strip-slot">
+      <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
+        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf} />
+    </div>
+  {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
     <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
@@ -2611,7 +2692,42 @@ import type { Execution } from '$lib/types';
      divider from a top border to a bottom border so it reads as a header. */
   .terminal.input-top .command-input-slot {
     display: block;
+    order: -2;
+  }
+
+  /* The strip sits on the entry's side: under it at the top, above it at the bottom. */
+  .terminal.input-top .strip-slot {
     order: -1;
+  }
+
+  .stub-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 24px;
+    padding: 0 var(--spacing-md, 12px);
+    font-size: 13px;
+    color: var(--fg-muted, #9aa0a6);
+  }
+
+  .stub-row .stub-actions {
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+  }
+
+  .stub-row:hover .stub-actions,
+  .stub-row:focus-within .stub-actions {
+    opacity: 1;
+  }
+
+  .stub-row button {
+    background: transparent;
+    border: 1px solid var(--border-color, #3c4043);
+    border-radius: 3px;
+    color: inherit;
+    cursor: pointer;
+    font-size: 12px;
   }
 
   .terminal.input-top :global(.command-input) {

@@ -117,6 +117,7 @@
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
+  import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -452,6 +453,9 @@
         if (!terminalRef?.jumpToLive?.()) {
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
+        break;
+      case 'console:undo-move':
+        if (!consoleMoves.undoLast()) notificationStore.showToast('Nothing to undo', 'The last move can be undone for 10 seconds.', 'info');
         break;
       case 'console:target':
         if (!consoleUi.openTarget()) {

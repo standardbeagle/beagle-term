@@ -139,3 +139,25 @@ machine.
   `◌ cargo test · waiting for build-a` until they start.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
+
+## The live strip and moves
+
+While the CLI is in front, a strip sits between the entry and the list (below the list with the entry at the bottom,
+under the entry at the top). It replaces the live shelf for the CLI; other panes keep theirs.
+
+- **Zones**, left to right: the needs-you cluster (amber, first, never overflowed — a cluster too wide shows one chip
+  and `+N need you`), live chips grouped by machine in number order (working, then quiet, then idle), `⊘ N`
+  disconnected, `+N more`, then `All │ Live` and the count `N live · M needs you`.
+- A chip shows its state, name (a repeated name gets `#2`), its running time past a minute, and its place when it
+  moved (`(dock)`, `(pane)`, `(Desktop 4)`). Activating it brings the item into view wherever it is.
+- `Live` hides finished rows, ended stubs and the fold, so the list becomes the running list. `f` toggles it from the
+  strip; `←` / `→` move between chips. `Ctrl+Alt+L` focuses the strip.
+
+**Moving** an inline terminal out of the CLI — Dock, Move to a desktop, or dragging its grip to a pane (the existing
+`dockTerminal`, `moveTerminal`, `liftTerminal`) — records the move with the daemon (`recordConsoleMove`) and leaves a
+trail:
+
+1. A stub in the list, `↗ claude · in dock`, with `Show` and `Bring back` (on hover or focus). Bring back is the
+   existing merge (`mergeTile`): it works while the terminal is on this desktop and the CLI holds its session.
+2. Its chip stays in the strip with its new place.
+3. `Undo` in the strip for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.

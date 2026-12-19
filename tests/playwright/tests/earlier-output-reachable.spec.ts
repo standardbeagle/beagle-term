@@ -162,16 +162,16 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await seen(page, 'early-200'), 'the output above the agent cannot be scrolled to').toBe(true);
     await wheelOver(page, scroller(page), -20_000);
     await expect.poll(() => seen(page, 'early-1'), { message: 'the first line cannot be reached' }).toBe(true);
-    // Out of view, the agent has a stub on the live shelf, which takes height from the pane. Longer than the
-    // terminal's own resize delay: the program must not have been resized by it.
-    const stub = page.locator(`${active} [data-testid="live-shelf-stub"]`);
+    // The agent has a chip in the console's live strip (docs/features/cli.md, Decision 3; it replaced the shelf
+    // there). Longer than the terminal's own resize delay: scrolling must not have resized the program.
+    const stub = page.locator(`${active} [data-testid="live-strip"] [data-chip]`).first();
     await expect(stub).toHaveCount(1);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page)), 'scrolling resized the terminal').toBe(before);
     await shoot(page, 'agent-scrolled-to-top');
 
     await stub.click();
-    await expect.poll(() => offView(agentBlock(page)), { message: 'the shelf did not bring the agent back' }).toBeLessThanOrEqual(2);
+    await expect.poll(() => offView(agentBlock(page)), { message: 'the strip did not bring the agent back' }).toBeLessThanOrEqual(2);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page))).toBe(before);
 
