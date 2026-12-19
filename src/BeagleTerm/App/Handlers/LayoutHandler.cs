@@ -769,26 +769,30 @@ internal sealed class LayoutHandler : IMessageHandler
     internal const string HostUnreachable = "That host could not be reached";
 
     /// <summary>
-    /// Appends the desktops of every host the request names (<c>hosts</c>, connection URIs) to a
-    /// restore payload, each stamped with its <c>host</c>. A host that cannot be asked is reported
-    /// in <c>unreachableHosts</c> and its desktops are simply absent — never deleted, and never a
-    /// reason to fail the restore of this computer's own.
+    /// Appends the desktops of other hosts to a restore payload, each stamped with its <c>host</c>: every
+    /// host the request names (<c>hosts</c>, connection URIs) and every host this backend holds a live
+    /// bridge to (<see cref="IDesktopBackend.ConnectedHosts"/>). The page's own boot names none — it cannot
+    /// know which hosts own its tabs before it has them — so without the second half a reload dropped the
+    /// tab of every desktop an SSH or WSL daemon owns. A host that cannot be asked is reported in
+    /// <c>unreachableHosts</c> and its desktops are simply absent — never deleted, and never a reason to
+    /// fail the restore of this computer's own. A desktop two spellings of one host both list is sent once.
     /// </summary>
     private async Task<(List<object> Desktops, List<object> Unreachable, bool AnyAttached)> ListHostsAsync(JsonElement p)
     {
         var desktops = new List<object>();
         var unreachable = new List<object>();
         var anyAttached = false;
-        if (!p.TryGetProperty("hosts", out var hosts) || hosts.ValueKind != JsonValueKind.Array)
-            return (desktops, unreachable, anyAttached);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var asked = new List<string>();
-        foreach (var h in hosts.EnumerateArray().Take(MaxHosts))
+        void Ask(string? host)
         {
-            var host = h.ValueKind == JsonValueKind.String ? h.GetString() : null;
-            if (string.IsNullOrWhiteSpace(host) || host.Length > 512 || !seen.Add(host)) continue;
+            if (asked.Count >= MaxHosts || string.IsNullOrWhiteSpace(host) || host.Length > 512 || !seen.Add(host)) return;
             asked.Add(host);
         }
+        if (p.TryGetProperty("hosts", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+            foreach (var h in hosts.EnumerateArray().Take(MaxHosts))
+                Ask(h.ValueKind == JsonValueKind.String ? h.GetString() : null);
+        foreach (var host in _layout.ConnectedHosts) Ask(host);
 
         // Every host at once. Each listing has its own budget (DaemonDesktopBackend's list budget), and they used
         // to run one after another, so a host that could not answer — a hung WSL, an SSH host behind a dead VPN —
@@ -798,12 +802,14 @@ internal sealed class LayoutHandler : IMessageHandler
             try { return (host, snapshot: (LayoutSnapshot?)await _layout.GetLayoutAsync(host).ConfigureAwait(false), error: (DesktopHostException?)null); }
             catch (DesktopHostException ex) { return (host, snapshot: (LayoutSnapshot?)null, error: ex); }
         })).ConfigureAwait(false);
+        var listed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (host, snapshot, error) in listings)
         {
             if (snapshot is not null)
             {
-                desktops.AddRange(LayoutWire.ToRestoredPayloadFor(snapshot, host));
-                anyAttached |= snapshot.Desktops.Any(d => d.DetachedAt is null);
+                var fresh = snapshot with { Desktops = snapshot.Desktops.Where(d => listed.Add(d.Id)).ToList() };
+                desktops.AddRange(LayoutWire.ToRestoredPayloadFor(fresh, host));
+                anyAttached |= fresh.Desktops.Any(d => d.DetachedAt is null);
             }
             else
             {
