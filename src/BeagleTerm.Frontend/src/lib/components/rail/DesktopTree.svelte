@@ -528,12 +528,10 @@
    * the foreground first. The host is never offered as one — it is named after the counts, by the host tag.
    */
   function projectLeadOf(desktop: Desktop, alreadySaid: readonly (string | undefined)[]): ProjectLead | null {
-    const terminals = graph.nodesOf(desktop.id)
-      .filter((n) => (n.kind === 'process' || n.kind === 'terminal') && !!n.activityId)
-      .map((n) => ({
-        place: processActivity.placeOf(n.activityId),
-        foreground: n.kind === 'process' && n.processId === desktop.foregroundProcessId
-      }));
+    const terminals = graph.nodesOf(desktop.id).flatMap((n) =>
+      (n.kind === 'process' || n.kind === 'terminal') && n.activityId
+        ? [{ place: processActivity.placeOf(n.activityId), foreground: n.kind === 'process' && n.processId === desktop.foregroundProcessId }]
+        : []);
     return desktopProjectLead(terminals, alreadySaid);
   }
 
