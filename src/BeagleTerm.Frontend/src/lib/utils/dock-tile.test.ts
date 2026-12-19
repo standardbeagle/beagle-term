@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { asksWords, badgeCount, dockFigures, dockRingAlert, dockStatusBadges, markHoverRows, dockStatusMark, formatMem, previewScale, MIN_PREVIEW_SCALE, type DockStatusFacts } from './dock-tile';
+import { dockOrb, orbSaysStatus } from './dock-tile';
 
 const facts = (f: Partial<DockStatusFacts>): DockStatusFacts => ({ state: 'ready', exited: false, suspended: false, hasError: false, ...f });
 
@@ -77,5 +78,27 @@ describe('when a compact icon throbs (a needs-input ring always does)', () => {
 
   it('not for a program that has exited, whatever it last asked', () => {
     expect(dockRingAlert({ asks: 1, status: 'exited' })).toBeUndefined();
+  });
+});
+
+describe('dockOrb (Decision 8: the dock speaks the same shapes)', () => {
+  it('draws the header\'s orb for each state', () => {
+    expect(dockOrb({ state: 'needs-input', exited: false, agent: true })).toBe('needs');
+    expect(dockOrb({ state: 'working', exited: false, agent: true })).toBe('working');
+    expect(dockOrb({ state: 'ready', exited: false, agent: true })).toBe('idle');
+    expect(dockOrb({ state: 'ready', exited: false, agent: false })).toBe('shell');
+    expect(dockOrb({ state: 'stalled', exited: false, agent: false })).toBe('stalled');
+    expect(dockOrb({ state: 'disconnected', exited: false, agent: false })).toBe('off');
+    expect(dockOrb({ state: 'ready', exited: true, exitCode: 0, agent: false })).toBe('done');
+    expect(dockOrb({ state: 'ready', exited: true, exitCode: 2, agent: false })).toBe('fail');
+    expect(dockOrb({ state: 'ready', exited: true, agent: false })).toBe('exit');
+  });
+
+  it('leaves the corner glyph only for what the orb cannot say', () => {
+    expect(orbSaysStatus('needs-input')).toBe(true);
+    expect(orbSaysStatus('exited')).toBe(true);
+    expect(orbSaysStatus('interrupted')).toBe(false);
+    expect(orbSaysStatus('error')).toBe(false);
+    expect(orbSaysStatus('suspended')).toBe(false);
   });
 });

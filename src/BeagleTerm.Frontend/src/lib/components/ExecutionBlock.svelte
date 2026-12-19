@@ -715,6 +715,15 @@
   {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}
       class:capped style:--cap-lines={capped ? capLines : undefined}>
+      {#if tileMode && onShowEarlier && !isFullscreen}
+        <!-- Decision 2: a 20 px fade at the tile's top edge says there is earlier output above it; pressing its words
+             goes there (the same act as `⋯ → Earlier output`). Only the words take the pointer: the terminal's own top
+             rows stay the terminal's. -->
+        <div class="earlier-fade" data-testid="earlier-fade">
+          <button type="button" class="earlier-fade-label" onclick={onShowEarlier}
+            title="Earlier output: scroll up to the output above this terminal">earlier output</button>
+        </div>
+      {/if}
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
       {/if}
@@ -881,6 +890,35 @@
   .earlier-btn {
     white-space: nowrap;
   }
+
+  .running-terminal > .content { position: relative; }
+  .earlier-fade {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 20px;
+    z-index: 7;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    pointer-events: none;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--term-bg, var(--bg-primary)) 92%, transparent), transparent);
+  }
+  .earlier-fade-label {
+    pointer-events: auto;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 0 0 4px 4px;
+    background: none;
+    color: var(--fg-muted);
+    font: inherit;
+    font-size: 10.5px;
+    line-height: 14px;
+    cursor: pointer;
+  }
+  .earlier-fade-label:hover,
+  .earlier-fade-label:focus-visible { color: var(--fg-secondary); background: var(--surface-hover-scrim); outline: none; }
 
   .content.capped {
     height: calc(var(--cap-lines) * 1.35em + 8px);

@@ -34,7 +34,8 @@
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { asksWords, markHoverRows, dockFigures, dockRingAlert, dockStatusBadges, dockStatusMark } from '$lib/utils/dock-tile';
+  import { asksWords, markHoverRows, dockFigures, dockOrb, dockRingAlert, dockStatusBadges, dockStatusMark, orbSaysStatus } from '$lib/utils/dock-tile';
+  import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
@@ -94,6 +95,8 @@
   }
 
   const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
+  /** Its state in the shapes every other surface draws (Decision 8), as a badge at the face's lower right. */
+  const orb = $derived(dockOrb({ state: ringState, exited: process.state === 'exited', exitCode: process.exitCode, agent: identity.agent !== null }));
 
   const badges = $derived(dockStatusBadges({ status: daemon?.badges ?? [] }));
   const figures = $derived(dockFigures({ cpuPercent: usage?.cpuPercent, rssBytes: usage?.rssBytes }));
@@ -168,9 +171,12 @@
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
-    {#if status}
+    {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
+    <span class="icon-orb" data-testid="dock-icon-orb" data-orb={orb} aria-hidden="true">
+      <StateOrb state={orb} flow={orb === 'working'} size={12} />
+    </span>
     <button
       type="button"
       class="icon-menu"
@@ -275,6 +281,21 @@
     background: var(--fg-muted);
     border: 2px solid var(--bg-secondary);
     z-index: 6;
+  }
+
+  /* The state badge (Decision 8): lower right, on a disc of the column's colour so it reads over the face's border. */
+  .icon-orb {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--bg-secondary);
+    z-index: 6;
+    pointer-events: none;
   }
 
   .icon-status[data-tone='attention'] { background: var(--accent-orange); }
