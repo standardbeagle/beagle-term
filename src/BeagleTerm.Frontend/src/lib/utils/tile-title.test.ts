@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, MAX_TILE_TITLE_CHARS, formatTileTitle, normalizeTileTitleTemplate,
-  programOf, tileTitleLabel, type TileTitleFacts
+  programOf, tileTitleLabel, tileTitleSegments, type TileTitleFacts
 } from './tile-title';
 import type { PlaceView } from '$lib/stores/process-identity';
 
@@ -170,5 +170,44 @@ describe('templates as stored', () => {
     expect(programOf('C:\\tools\\pwsh.exe -NoLogo')).toBe('pwsh');
     expect(programOf('/x htop')).toBe('htop');
     expect(programOf('')).toBeNull();
+  });
+});
+
+describe('tileTitleSegments — what holds its room and what drops first', () => {
+  const seg = (t: ReturnType<typeof formatTileTitle>) => {
+    const { lead, rest } = tileTitleSegments(t);
+    const say = (s: { piece: { key: string }; before?: string; after?: string }) =>
+      `${s.before ?? ''}[${s.piece.key}]${s.after ?? ''}`;
+    return { lead: lead.map(say), rest: rest.map(say) };
+  };
+
+  it('the default terminal title: the project is the lead; branch and machine drop whole, each with its separator', () => {
+    expect(seg(formatTileTitle(DEFAULT_TERMINAL_TITLE, facts()))).toEqual({
+      lead: ['[project]'], rest: [' [branch]', ' [host]']
+    });
+  });
+
+  it('a project that is only a folder (no repository) still leads, ahead of the machine', () => {
+    const t = formatTileTitle(DEFAULT_TERMINAL_TITLE, facts({ project: null, branch: null }));
+    expect(seg(t)).toEqual({ lead: ['[project]'], rest: [' [host]'] });
+    expect(t.pieces.find((p) => p.key === 'project')?.text).toBe('src');
+  });
+
+  it('a starred primary later in the template: the pieces before it give way before it does', () => {
+    expect(seg(formatTileTitle('{host} · {*project} · {branch}', facts()))).toEqual({
+      lead: ['[host]', ' · [project]'], rest: [' · [branch]']
+    });
+  });
+
+  it('prefix and suffix stay with the first and last pieces', () => {
+    expect(seg(formatTileTitle('[{project} {branch}]', facts()))).toEqual({
+      lead: ['[[project]'], rest: [' [branch]]']
+    });
+  });
+
+  it('every piece is accounted for exactly once, by its index', () => {
+    const t = formatTileTitle(DEFAULT_TERMINAL_TITLE, facts());
+    const { lead, rest } = tileTitleSegments(t);
+    expect([...lead, ...rest].map((s) => s.at)).toEqual(t.pieces.flatMap((p, i) => (p.key === 'literal' ? [] : [i])));
   });
 });

@@ -209,6 +209,41 @@ function finish(pieces: TileTitlePiece[], prefix: string, suffix: string, f: Til
   return { pieces: all, text: all.map((p) => p.text).join('').replace(/\s+/g, ' ').trim(), shows, placeKey };
 }
 
+/** One piece of a title with the separator written before it (and, for the last, the suffix after it). */
+export interface TileTitleSegment {
+  /** Index of the piece in `TileTitle.pieces`: what the header keys its place card and test ids by. */
+  at: number;
+  piece: TileTitlePiece;
+  /** The literal before it (a separator, or the prefix before the first piece). */
+  before?: string;
+  /** The literal after it (the suffix, on the last piece). */
+  after?: string;
+}
+
+/**
+ * The title split for the header's layout: the `lead`, every piece up to and including the primary one, and the
+ * `rest` after it. The lead holds its room: the primary piece is the last thing a narrow tile truncates, and it is
+ * never truncated while anything else still shows. The rest give way first, whole and from the end — each with the
+ * separator before it, so no separator is left dangling — the machine and the branch of the default terminal title
+ * (`{project} {branch} {host}`) drop before a letter of the project goes.
+ */
+export function tileTitleSegments(title: TileTitle): { lead: TileTitleSegment[]; rest: TileTitleSegment[] } {
+  const segments: TileTitleSegment[] = [];
+  let pending: string | undefined;
+  title.pieces.forEach((piece, at) => {
+    if (piece.key === 'literal') {
+      if (segments.length && at === title.pieces.length - 1) segments[segments.length - 1].after = piece.text;
+      else pending = (pending ?? '') + piece.text;
+      return;
+    }
+    segments.push({ at, piece, ...(pending !== undefined ? { before: pending } : {}) });
+    pending = undefined;
+  });
+  const primary = segments.findIndex((s) => s.piece.primary);
+  const split = primary < 0 ? segments.length : primary + 1;
+  return { lead: segments.slice(0, split), rest: segments.slice(split) };
+}
+
 /**
  * The header's accessible name: the whole title, the state, and what the title leaves out that a listener needs —
  * the terminal's name and its directory.
