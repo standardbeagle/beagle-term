@@ -747,6 +747,8 @@ internal sealed class ProcessHoldLauncher : IHoldLauncher
             RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // Home, where it ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env is not null) foreach (var (k, v) in env) psi.Environment[k] = v;

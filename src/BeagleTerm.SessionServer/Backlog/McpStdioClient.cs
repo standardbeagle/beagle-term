@@ -125,6 +125,8 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
         psi.RedirectStandardError = true;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
+        // Home, where it ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
+        if (string.IsNullOrEmpty(psi.WorkingDirectory)) psi.WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren();
         psi.StandardOutputEncoding = new UTF8Encoding(false);
         psi.StandardErrorEncoding = new UTF8Encoding(false);
         Process process;

@@ -257,7 +257,8 @@ internal sealed class FleetMachinePoller : IDisposable
         _watcher?.Dispose();
         _watcher = null;
         var (file, args) = _transport.CommandFor(["watch", "--json"]);
-        var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true };
+        var psi = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren() }; // home, not the daemon's /
         foreach (var a in args) psi.ArgumentList.Add(a);
         try
         {
