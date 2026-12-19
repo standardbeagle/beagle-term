@@ -13,21 +13,26 @@ internal static class SmartCdSources
     internal const string Project = "project";
 }
 
+/// <summary>Another host a directory is on, as the window reaches it (what its console would target).</summary>
+/// <param name="Key">The window's connection key for the host.</param>
+/// <param name="Kind">The transport kind (<c>wsl</c>, <c>workspace</c>, <c>local</c>).</param>
+/// <param name="Uri">The URI the window connects it by.</param>
+/// <param name="Label">What the user calls it.</param>
+internal sealed record SmartCdHost(string Key, string Kind, string? Uri, string Label);
+
 /// <summary>One directory a <c>cd</c> could mean.</summary>
 /// <param name="Path">The directory, spelled as its host spells it.</param>
 /// <param name="Source">See <see cref="SmartCdSources"/>.</param>
 /// <param name="Score">Frecency score where one is known; 0 otherwise.</param>
 /// <param name="Project">The project's name, for a project checkout.</param>
 /// <param name="Host">The host the directory is on; null for this one.</param>
-/// <param name="HostLabel">What the user calls that host; null for this one.</param>
 /// <param name="LastActive">When the checkout was last active, for a project checkout (orders near-equal ones).</param>
 internal sealed record SmartCdCandidate(
     string Path,
     string Source,
     double Score,
     string? Project = null,
-    string? Host = null,
-    string? HostLabel = null,
+    SmartCdHost? Host = null,
     DateTime? LastActive = null)
 {
     internal bool IsLocal => Host is null;
@@ -58,7 +63,11 @@ internal sealed record SmartCdResolution(SmartCdVerdict Verdict, SmartCdCandidat
 /// (<see cref="ClearWinnerRatio"/>), is gone to; near-equal ones are offered to choose from;</item>
 /// <item>the host's frecency matches (zoxide's, else the built-in record): the best one, as <c>z</c> does;</item>
 /// <item>projects whose name or checkout path matches the words: one is gone to, several are offered;</item>
+/// <item>other hosts' frecency matches (relayed by the window): one clearly ahead is gone to, else offered.</item>
 /// </list>
+/// Projects are every host's the window reaches (one repository checked out on two hosts is one project with
+/// checkouts on both), each checkout scored by its own host's frecency: the same project on two hosts with neither
+/// clearly more visited is offered, never guessed. A target on another host is gone to by retargeting the console.
 /// <c>zi</c> / <c>cd -i</c> always offers everything that matched, best first.
 /// </summary>
 internal static class SmartCdResolver
@@ -77,27 +86,33 @@ internal static class SmartCdResolver
     /// <param name="interactive">The user asked to choose (<c>zi</c>, <c>cd -i</c>).</param>
     /// <param name="usable">Whether a project checkout may be offered: one of this host that no longer exists, or the
     /// directory the user is already in, may not.</param>
+    /// <param name="otherHostsFrecency">Other hosts' frecency matches, the last resort.</param>
     internal static SmartCdResolution Decide(
         IReadOnlyList<string> words,
         IReadOnlyList<SmartCdCandidate> frecency,
         Func<SmartCdCandidate, double> frecencyScoreOf,
-        IReadOnlyList<(ProjectEntry Entry, string? Host, string? HostLabel)> projects,
+        IReadOnlyList<(ProjectEntry Entry, SmartCdHost? Host)> projects,
         bool interactive,
-        Func<SmartCdCandidate, bool>? usable = null)
+        Func<SmartCdCandidate, bool>? usable = null,
+        IReadOnlyList<SmartCdCandidate>? otherHostsFrecency = null)
     {
+        otherHostsFrecency ??= [];
         usable ??= static _ => true;
         var exact = words.Count == 1 ? ExactProject(words[0], projects, frecencyScoreOf, usable) : [];
         var fuzzy = FuzzyProjects(words, projects, frecencyScoreOf, usable);
 
         if (interactive)
         {
-            var all = Dedupe(exact.Concat(frecency).Concat(fuzzy)).Take(MaxChoices).ToList();
+            var all = Dedupe(exact.Concat(frecency).Concat(fuzzy).Concat(otherHostsFrecency.OrderByDescending(c => c.Score)))
+                .Take(MaxChoices).ToList();
             return all.Count == 0 ? SmartCdResolution.Nothing : new SmartCdResolution(SmartCdVerdict.Pick, null, all);
         }
 
         if (exact.Count > 0) return Choose(exact);
         if (frecency.Count > 0) return new SmartCdResolution(SmartCdVerdict.Go, frecency[0], frecency.Take(MaxChoices).ToList());
         if (fuzzy.Count > 0) return Choose(fuzzy);
+        if (otherHostsFrecency.Count > 0)
+            return Choose(Dedupe(otherHostsFrecency).OrderByDescending(c => c.Score).ToList());
         return SmartCdResolution.Nothing;
     }
 
@@ -115,38 +130,38 @@ internal static class SmartCdResolver
 
     /// <summary>The checkouts of the one project named exactly <paramref name="word"/>, best first.</summary>
     private static List<SmartCdCandidate> ExactProject(string word,
-        IReadOnlyList<(ProjectEntry Entry, string? Host, string? HostLabel)> projects, Func<SmartCdCandidate, double> scoreOf,
+        IReadOnlyList<(ProjectEntry Entry, SmartCdHost? Host)> projects, Func<SmartCdCandidate, double> scoreOf,
         Func<SmartCdCandidate, bool> usable)
     {
         var named = projects.Where(p => string.Equals(p.Entry.Name, word, StringComparison.OrdinalIgnoreCase)).ToList();
         // The same repository on several hosts is one project (an origin key is the same everywhere); two different
         // repositories that happen to share a name are offered side by side, which Choose does when neither leads.
-        return Rank(named.SelectMany(p => CheckoutsOf(p.Entry, p.Host, p.HostLabel)).Where(usable), scoreOf);
+        return Rank(named.SelectMany(p => CheckoutsOf(p.Entry, p.Host)).Where(usable), scoreOf);
     }
 
     /// <summary>Projects whose name contains every word, or one of whose checkouts matches them as zoxide would.</summary>
     private static List<SmartCdCandidate> FuzzyProjects(IReadOnlyList<string> words,
-        IReadOnlyList<(ProjectEntry Entry, string? Host, string? HostLabel)> projects, Func<SmartCdCandidate, double> scoreOf,
+        IReadOnlyList<(ProjectEntry Entry, SmartCdHost? Host)> projects, Func<SmartCdCandidate, double> scoreOf,
         Func<SmartCdCandidate, bool> usable)
     {
-        if (words.Count == 0) return Rank(projects.SelectMany(p => CheckoutsOf(p.Entry, p.Host, p.HostLabel)).Where(usable), scoreOf);
+        if (words.Count == 0) return Rank(projects.SelectMany(p => CheckoutsOf(p.Entry, p.Host)).Where(usable), scoreOf);
         var lowered = words.Select(w => w.ToLowerInvariant()).ToArray();
         var hits = new List<SmartCdCandidate>();
-        foreach (var (entry, host, label) in projects)
+        foreach (var (entry, host) in projects)
         {
             var nameHit = lowered.All(w => entry.Name.Contains(w, StringComparison.OrdinalIgnoreCase));
-            foreach (var c in CheckoutsOf(entry, host, label))
+            foreach (var c in CheckoutsOf(entry, host))
                 if ((nameHit || FrecencyStore.Matches(c.Path, lowered)) && usable(c)) hits.Add(c);
         }
         return Rank(hits, scoreOf);
     }
 
-    private static IEnumerable<SmartCdCandidate> CheckoutsOf(ProjectEntry e, string? host, string? label)
+    private static IEnumerable<SmartCdCandidate> CheckoutsOf(ProjectEntry e, SmartCdHost? host)
     {
         var roots = e.Checkouts.Select(c => (c.Root, (DateTime?)c.LastActive)).ToList();
         if (roots.Count == 0 && (e.Folder ?? e.MainRoot) is { } only) roots.Add((only, e.LastActive));
         return roots.Where(r => !string.IsNullOrEmpty(r.Root))
-            .Select(r => new SmartCdCandidate(r.Root, SmartCdSources.Project, 0, e.Name, host, label, r.Item2));
+            .Select(r => new SmartCdCandidate(r.Root, SmartCdSources.Project, 0, e.Name, host, r.Item2));
     }
 
     private static List<SmartCdCandidate> Rank(IEnumerable<SmartCdCandidate> candidates, Func<SmartCdCandidate, double> scoreOf) =>
@@ -161,6 +176,6 @@ internal static class SmartCdResolver
     {
         var seen = new HashSet<(string?, string)>();
         foreach (var c in candidates)
-            if (seen.Add((c.Host, c.Path.TrimEnd('/', '\\')))) yield return c;
+            if (seen.Add((c.Host?.Key, c.Path.TrimEnd('/', '\\')))) yield return c;
     }
 }

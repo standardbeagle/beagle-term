@@ -92,7 +92,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
         _processHandler, _operationHandler, _checkHandler, _eventHandler, _fleetHandler, _desktopHandler, _desktopHandler.Window, _messageHandler, _surfaceHandler, _aiHandler, _copilotTranscripts, _acpHandler, _netHandler, _secretHandler, _webDeviceHandler,
         _projectHandler, _noticeHandler, _backlogHandler, _statusHandler,
-        _browserWatchHandler, _provenanceHandler,
+        _browserWatchHandler, _provenanceHandler, _smartCdHandler,
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
@@ -233,6 +233,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly SessionStore _desktopStore;
     private readonly MessageRpcHandler _messageHandler;
     private readonly Provenance.ProvenanceRpcHandler _provenanceHandler;
+    /// <summary>The smart cd across hosts (smartcd.lookup, and lookups relayed through the window).</summary>
+    private readonly SmartCd.SmartCdRpcHandler _smartCdHandler;
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
@@ -566,6 +568,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Feed = _desktopHandler.Feed,
         };
+        // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
+        _smartCdHandler = new SmartCd.SmartCdRpcHandler(() => _isolatedStateRoot is null ? SmartCd.SmartCdEngine.Current : null)
+        {
+            Feed = _desktopHandler.Feed,
+        };
         // A test daemon reads templates from its own temp root, never the developer's config.
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
@@ -686,6 +693,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         _messageHandler.Feed = _desktopHandler.Feed;
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
+        {
+            Feed = _desktopHandler.Feed,
+        };
+        // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
+        _smartCdHandler = new SmartCd.SmartCdRpcHandler(() => _isolatedStateRoot is null ? SmartCd.SmartCdEngine.Current : null)
         {
             Feed = _desktopHandler.Feed,
         };
@@ -962,9 +974,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
-        // The smart cd offers this host's projects by name (SmartCdResolver); a test daemon's registry is its own.
+        // The smart cd offers this host's projects by name (SmartCdResolver), and every other host's through the
+        // window (SmartCdRpcHandler); a test daemon's registry is its own and it has no engine.
         if (_isolatedStateRoot is null && SmartCd.SmartCdEngine.Current is { } smartCd)
+        {
             smartCd.Projects = () => _projectHandler.Registry.List();
+            smartCd.OtherHosts = _smartCdHandler.ForwardLookupAsync;
+        }
         WireAgentCommands();
         WireServe();
         WireBacklog();
@@ -2026,6 +2042,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
+        RunCleanupStep("smartcd", () => _smartCdHandler.CleanupClient(client.Id));
         RunCleanupStep("browser", () => _browserWatchHandler.CleanupClient(client.Id));
         RunCleanupStep("surface", () => _surfaceHandler.CleanupClient(client.Id));
         RunCleanupStep("project", () => _projectHandler.CleanupClient(client.Id));
