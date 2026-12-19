@@ -335,11 +335,6 @@ internal sealed class ConsolePromptBroker
                     over = true;
                     wasNoticed = noticed;
                 }
-                if (wasNoticed)
-                {
-                    try { broker.Closed?.Invoke(open.PromptId, outcome, on); }
-                    catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice withdraw failed: {ex.GetType().Name}"); }
-                }
                 var display = Display(request, answer, outcome);
                 try { reporter.RecordTranscript(display); }
                 catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: transcript record failed: {ex.GetType().Name}"); }
@@ -353,6 +348,19 @@ internal sealed class ConsolePromptBroker
                     on,
                 }));
                 ServerLog.Log($"prompt {open.PromptId} for {sessionId}/{executionId} ({request.Kind}) closed: {outcome}");
+                // The notice is taken back AFTER the answer is on its way, never before: withdrawing it writes the post
+                // store (resolve, delete its page), which on a busy disk took 1.8 s while the command sat blocked on a
+                // prompt the phone had already been told was answered (#478). Nothing waits on it: the phone's card
+                // already reads the prompt's ending (Ended), and the window's block closes on sm.promptClosed.
+                if (wasNoticed && broker.Closed is { } closed)
+                {
+                    var promptId = open.PromptId;
+                    _ = Task.Run(() =>
+                    {
+                        try { closed(promptId, outcome, on); }
+                        catch (Exception ex) { ServerLog.Log($"prompt {promptId}: notice withdraw failed: {ex.GetType().Name}"); }
+                    });
+                }
             }
 
             switch (outcome)

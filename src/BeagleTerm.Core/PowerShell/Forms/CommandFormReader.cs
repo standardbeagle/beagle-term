@@ -52,7 +52,14 @@ public sealed class CommandFormReader
         if (info is null) return null;
 
         if (info is ApplicationInfo or not (CmdletInfo or FunctionInfo or ExternalScriptInfo))
-            return new CommandFormSchema { Name = info.Name, CommandType = info.CommandType.ToString(), NoParameters = true };
+            return new CommandFormSchema
+            {
+                Name = info.Name,
+                CommandType = info.CommandType.ToString(),
+                NoParameters = true,
+                Arguments = CommandOrigin.ArgumentStyleOf(info),
+                Path = (info as ApplicationInfo)?.Path,
+            };
 
         var dynamic = HasDynamicParameters(info);
         if (dynamic && positionalValues is { Count: > 0 })
@@ -87,11 +94,15 @@ public sealed class CommandFormReader
         // The default set first: it is the tab a form opens on.
         sets = sets.OrderByDescending(s => s.IsDefault).ToList();
 
+        var (source, sourcePath) = CommandOrigin.SourceOf(info, _runspace);
         return new CommandFormSchema
         {
             Name = info.Name,
             CommandType = info.CommandType.ToString(),
-            Module = string.IsNullOrEmpty(info.ModuleName) ? null : info.ModuleName,
+            Module = CommandOrigin.ModuleName(info),
+            Source = source,
+            SourcePath = sourcePath,
+            Arguments = CommandOrigin.ArgumentStyleOf(info),
             Synopsis = help.Synopsis,
             Description = help.Description,
             ParameterSets = sets,

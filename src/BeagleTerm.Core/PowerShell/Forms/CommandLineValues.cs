@@ -10,7 +10,22 @@ namespace BeagleTerm.PowerShell.Forms;
 /// </summary>
 public static class CommandLineValues
 {
-    public sealed record Parsed(string Command, Dictionary<string, object?> Values, bool FromSelection);
+    /// <param name="ArgumentText">Everything after the command's name, as typed: a free-text command's arguments.</param>
+    public sealed record Parsed(string Command, Dictionary<string, object?> Values, bool FromSelection, string? ArgumentText = null);
+
+    /// <summary>
+    /// The values a form opens with: the bound parameters, and for a command that takes free text after its name
+    /// (<see cref="ArgumentStyle.TakesFreeText"/>) the words typed after it, under <see cref="CommandLineBuilder.ArgumentsKey"/>.
+    /// </summary>
+    public static Dictionary<string, object?> ValuesFor(CommandFormSchema? form, Parsed parsed)
+    {
+        if (form is null || !ArgumentStyle.TakesFreeText(form.Arguments) || string.IsNullOrEmpty(parsed.ArgumentText))
+            return parsed.Values;
+        return new Dictionary<string, object?>(parsed.Values, StringComparer.OrdinalIgnoreCase)
+        {
+            [CommandLineBuilder.ArgumentsKey] = parsed.ArgumentText,
+        };
+    }
 
     /// <summary>
     /// The first command of <paramref name="line"/> and its values; null when the line holds no command. Resolving
@@ -41,7 +56,11 @@ public static class CommandLineValues
                 else values[parameter] = ValueOf(bound.Value);
             }
         }
-        return new Parsed(name, values, fromSelection);
+        var nameEnd = command.CommandElements[0].Extent.EndOffset;
+        var argumentText = command.Extent.EndOffset > nameEnd
+            ? line[nameEnd..command.Extent.EndOffset].Trim()
+            : null;
+        return new Parsed(name, values, fromSelection, string.IsNullOrEmpty(argumentText) ? null : argumentText);
     }
 
     internal static object? ValueOf(Ast? ast) => ast switch

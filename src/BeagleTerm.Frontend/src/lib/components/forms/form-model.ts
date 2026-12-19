@@ -30,10 +30,26 @@ export function initialSet(form: CommandFormSchema, values: Values): CommandForm
   return best;
 }
 
-/** The values a tab can use: those its parameters take (a value from another tab would not bind). */
-export function valuesFor(set: CommandFormSet | undefined, values: Values): Values {
-  if (!set) return {};
+/**
+ * The value holding a free-text command's arguments (CommandLineBuilder.ArgumentsKey): no parameter can be named
+ * this, `$` is not part of a variable name.
+ */
+export const ARGUMENTS_KEY = '$args';
+
+/** A command that takes free text after its name: a native program, or a function that reads `$args`. */
+export function takesFreeText(form: Pick<CommandFormSchema, 'arguments'>): boolean {
+  return form.arguments === 'free' || form.arguments === 'native';
+}
+
+/**
+ * The values a tab can use: those its parameters take (a value from another tab would not bind), and the free-text
+ * arguments when the command takes them (`freeText`).
+ */
+export function valuesFor(set: CommandFormSet | undefined, values: Values, freeText = false): Values {
   const out: Values = {};
+  const args = values[ARGUMENTS_KEY];
+  if (freeText && typeof args === 'string' && args.trim() !== '') out[ARGUMENTS_KEY] = args;
+  if (!set) return out;
   for (const p of set.parameters) {
     const v = values[p.name] ?? values[Object.keys(values).find(k => k.toLowerCase() === p.name.toLowerCase()) ?? ''];
     if (isFilled(v)) out[p.name] = v as FormValue;
