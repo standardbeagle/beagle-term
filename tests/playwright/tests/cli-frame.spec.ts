@@ -80,9 +80,18 @@ test('with two live terminals the focused card is the larger one, the other a gl
     await textarea(page).press('Enter');
     await expect(cards).toHaveCount(i + 1, { timeout: 20_000 });
     await expect(cards.nth(i).locator('.xterm-rows')).toContainText('PS ', { timeout: 30_000 });
+    if (i === 0) {
+      // More than a glance holds: a window shows no more than the terminal has drawn.
+      await cards.nth(0).click();
+      await page.keyboard.type('1..20 | % { "row $_" }');
+      await page.keyboard.press('Enter');
+      await expect(cards.nth(0).locator('.xterm-rows')).toContainText('row 20', { timeout: 10_000 });
+    }
   }
 
-  // The newest is in front (60 % of the list's view), the older one a 3-line glance.
+  // The newest is in front (60 % of the list's view), the older one a 3-line glance. Focus is moved to the entry
+  // first: the newest card is the focused size because it is the newest, not because it was clicked.
+  await textarea(page).focus();
   await expect(cards.nth(1)).toHaveAttribute('data-card-size', 'focus', { timeout: 5_000 });
   await expect(cards.nth(0)).toHaveAttribute('data-card-size', 'glance');
   const rows0 = await rowsOf(0);
