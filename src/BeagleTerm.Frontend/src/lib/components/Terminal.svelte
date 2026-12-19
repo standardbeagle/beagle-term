@@ -86,6 +86,7 @@ import type { Execution } from '$lib/types';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
   import LiveStrip from './LiveStrip.svelte';
+  import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
@@ -962,7 +963,7 @@ import type { Execution } from '$lib/types';
   let liveOnly = $state(false);
   const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
-  let liveStrip = $state<{ focusStrip: () => boolean } | undefined>(undefined);
+  let liveStrip = $state<{ focusStrip: () => boolean; openLiveList: () => void } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
     ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
@@ -990,6 +991,21 @@ import type { Execution } from '$lib/types';
       desktopStore.executeOn(target, command, bash, undefined, ptyRouteFor(command, target)), overlay?.bashMode ?? true));
   });
   $effect(() => consoleDispatch.trackExits());
+  // Entry at the top: while the reader is at the top, the list stays anchored there through every height change
+  // (a new row, a streaming tail, Show all, an auto-collapse); scrolled away, the browser's scroll anchoring keeps
+  // their place. Only with the CLI in front (docs/features/cli.md, Decision 5).
+  $effect(() => {
+    const el = outputContainer;
+    if (!listAtTop || !el || typeof ResizeObserver !== 'function') return;
+    let atTop = el.scrollTop <= 2;
+    const onScroll = () => { atTop = el.scrollTop <= 2; };
+    const ro = new ResizeObserver(() => { if (atTop) el.scrollTop = 0; });
+    for (const child of Array.from(el.children)) ro.observe(child);
+    const mo = new MutationObserver(() => { for (const child of Array.from(el.children)) ro.observe(child); if (atTop) el.scrollTop = 0; });
+    mo.observe(el, { childList: true });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => { ro.disconnect(); mo.disconnect(); el.removeEventListener('scroll', onScroll); };
+  });
   $effect(() => {
     // Entry at the top: the newest row is at the top, so the view starts there (and the browser's scroll anchoring
     // keeps a scrolled-away reader's place as rows are inserted above).
@@ -2317,6 +2333,15 @@ import type { Execution } from '$lib/types';
       active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
     {/if}
   {/if}
+  {#if cliInFront && !splitActive && cliRow}
+    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length}
+      needsYou={cliLive.filter((e) => processActivity.get(liveSessionOf(e.id))?.state === 'needs-input').length}
+      {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
+      stubs={cliStubs} olderDaemon={consoleStore.isUnsupported(cliRow.id)}
+      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => liveStrip?.openLiveList()}
+      onShow={(st) => showMoved({ daemonProcessId: st.daemonProcessId })} onBringBack={bringBack}
+      onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
+  {/if}
   {#if endedForeground}
     <EndedProcessBar process={endedForeground.process} action={endedForeground.action} resume={endedForeground.resume} />
   {/if}
@@ -2408,6 +2433,8 @@ import type { Execution } from '$lib/types';
         rowMachine={cliPlan && !parked ? machineLabelFor(execution) : null}
         lastLine={cliPlan && execution.endTime ? lastLineOf(execution) : ''}
         failureTail={cliPlan ? failureTailOf(execution) : []}
+        capLines={cliPlan && !parked && cliLive.length > 1 ? (listAtTop ? 6 : 12) : 0}
+        needsYou={!!cliPlan && processActivity.get(liveSessionOf(execution.id))?.state === 'needs-input'}
       />
       {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
@@ -2581,8 +2608,10 @@ import type { Execution } from '$lib/types';
 
   {#if cliInFront && !splitActive}
     <div class="strip-slot">
+      <!-- (the strip) -->
       <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
-        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf} />
+        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf}
+        onStop={(executionId) => desktopStore.stopExecution(executionId)} />
     </div>
   {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>

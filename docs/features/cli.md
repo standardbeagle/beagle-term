@@ -207,3 +207,20 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on build1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
   lost to a daemon restart comes back through the recovered-transcript path, history kept.
+
+## The console header, the full live list, and the running box
+
+- A 28 px header sits above the CLI's list: `›_ Console · build2 · build3 · 4 live · 1 needs you · ⋯`. Up to three
+  machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
+  `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, every moved item
+  (`Moved: claude · dock`, with `Bring back`), `Stop all…` (asks first), and — against a daemon without console ops — the
+  notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
+- **The full live list** (the strip's or the header's count): one row per live item with its state, machine and where
+  it is, `Go`, and `Stop` — which asks inline for an interactive terminal (`Stop claude? · Stop · Keep`).
+- **The running box.** While other live items exist, a running command's tail is capped at 12 lines (6 with the entry
+  at the top) in a box of fixed height from its start, so streaming never reflows what is around it; `Show all lines`
+  lifts the cap.
+- **Needs you in place.** An inline terminal that needs you gets the amber bar and outline and is never auto-collapsed
+  while it does.
+- **Entry at the top.** A `ResizeObserver` keeps the list anchored at the top through every height change while the
+  reader is there; scrolled away, the browser's scroll anchoring keeps their place.

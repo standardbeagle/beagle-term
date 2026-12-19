@@ -137,6 +137,10 @@
     /** Collapsed: the last output line, faint; a failure's last three lines stay in view. */
     lastLine?: string;
     failureTail?: string[];
+    /** While other live items exist, a running command's tail is capped at this many lines, in a box of fixed height. */
+    capLines?: number;
+    /** An inline terminal that needs you: amber bar and outline, never collapsed while it does. */
+    needsYou?: boolean;
   }
 
   let {
@@ -146,18 +150,22 @@
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     placeShownByPane = false,
-    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = []
+    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
   const filled = $derived(isFullscreen || fillsPane || stretched);
 
   let collapsed = $state(false);
+  // `Show all N lines` lifts the running box's cap for this block.
+  let capLifted = $state(false);
+  const capped = $derived(capLines > 0 && !capLifted && !execution.endTime && !hasPtyEarly());
+  function hasPtyEarly(): boolean { return execution.outputs.some((o) => o.type === 'pty'); }
   // The list's rule collapses a finished row until the user opens or closes it themselves.
   let userToggled = $state(false);
   $effect(() => {
     const auto = autoCollapsed;
-    if (!userToggled) collapsed = auto;
+    if (!userToggled) collapsed = auto && !needsYou;
   });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
@@ -360,6 +368,7 @@
   class:stretched={stretched && !isFullscreen}
   class:running-terminal={hasPty && !execution.endTime}
   class:recovered={!!execution.recovered}
+  class:needs-you={needsYou}
   data-execution-id={execution.id}
   data-session-manager-id={execution.sessionManagerId || undefined}
 >
@@ -682,13 +691,17 @@
     collapsed is still cheaper than a re-attach round trip and a screen repaint on expand.
     Non-PTY outputs are cheap to keep mounted while hidden.
   -->
+  {#if capped}
+    <button type="button" class="show-all" data-testid="show-all-lines" onclick={() => (capLifted = true)}>Show all lines</button>
+  {/if}
   {#if collapsed && failureTail.length > 0}
     <pre class="failure-tail" data-testid="failure-tail">{failureTail.join('\n')}</pre>
   {/if}
   <!-- A row the list's rule collapsed stays mounted (hidden): its output is still the block's text, for find, copy and
        anything that reads the transcript; only a row the user collapsed is unmounted, as before. -->
   {#if hasPty || !collapsed || (autoCollapsed && !userToggled)}
-    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}>
+    <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && filled}
+      class:capped style:--cap-lines={capped ? capLines : undefined}>
       {#if explaining}
         <ExplainPanel line={execution.command} sessionManagerId={execution.sessionManagerId} />
       {/if}
@@ -827,6 +840,28 @@
 
   .earlier-btn {
     white-space: nowrap;
+  }
+
+  .content.capped {
+    height: calc(var(--cap-lines) * 1.35em + 8px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  .show-all {
+    margin-left: 24px;
+    background: transparent;
+    border: 0;
+    color: var(--fg-muted, #9aa0a6);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .execution-block.needs-you {
+    border-left: 3px solid var(--state-needs, #e5a50a);
+    outline: 1px solid var(--state-needs, #e5a50a);
   }
 
   .last-line {
