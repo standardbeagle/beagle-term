@@ -4,9 +4,10 @@ const require = createRequire(process.env.PW_FROM);
 const { chromium } = require('@playwright/test');
 const label = process.argv[2];
 const browser = await chromium.launch();
+const only = process.env.SHOT_CASES ? process.env.SHOT_CASES.split(',') : null;
 const cases = [
-  ['shell', 760, 'bottom'], ['xterm', 760, 'bottom'], ['xterm', 760, 'top'], ['fullscreen', 760, 'bottom'], ['xterm', 380, 'bottom']
-];
+  ['shell', 760, 'bottom'], ['xterm', 760, 'bottom'], ['xterm', 760, 'top'], ['fullscreen', 760, 'bottom'], ['xterm', 380, 'bottom'], ['xterm', 380, 'top']
+].filter(([c, w, i]) => !only || only.includes(`${c}-${w}-${i}`));
 for (const theme of ['dark', 'light']) {
   for (const [c, w, input] of cases) {
     const page = await browser.newPage({ viewport: { width: w + 40, height: 520 }, deviceScaleFactor: 1, colorScheme: theme });

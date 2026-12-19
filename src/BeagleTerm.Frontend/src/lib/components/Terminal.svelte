@@ -2530,6 +2530,10 @@ import type { Execution } from '$lib/types';
     display: block;
     order: -1;
   }
+  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it. */
+  .terminal.input-top > .pane-title.lone {
+    order: -2;
+  }
 
 
   .executing {
