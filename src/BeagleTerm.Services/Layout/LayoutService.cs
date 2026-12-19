@@ -16,7 +16,7 @@ namespace BeagleTerm.Layout;
 /// SessionServer is an ephemeral child process, so durability must live with
 /// the GUI-side .NET layer rather than the session server.
 /// </summary>
-public sealed class LayoutService
+public sealed partial class LayoutService
 {
     private readonly SessionStore _store;
     private readonly object _lock = new();
@@ -483,8 +483,16 @@ public sealed class LayoutService
                 NameSource = ProcessNameSources.Normalize(process.NameSource) ?? prior?.NameSource,
                 // A re-add that does not say where the process is keeps the last place reported.
                 Place = ProcessPlaces.Normalize(process.Place) ?? prior?.Place,
+                // The CLI mark and a machine shell's console are the layout's own (CliRoles, the console
+                // ops): a re-add from the window never says them, and must not clear them.
+                IsCli = process.IsCli || (prior?.IsCli ?? false),
+                ConsoleOf = process.ConsoleOf ?? prior?.ConsoleOf,
+                Console = process.Console ?? prior?.Console,
             };
             target.Processes.Add(stored);
+            // A desktop's first console becomes its CLI as it is added (a new desktop's first shell); a second
+            // CLI arriving from another desktop loses the mark to the one already here (CliRoles).
+            ApplyCliMarksLocked(target);
             if (stored.DaemonProcessId is { Length: > 0 } dpid && dpid != prior?.DaemonProcessId)
                 bound = (dpid, stored.Tags);
 
@@ -1081,6 +1089,7 @@ public sealed class LayoutService
             }
 
             RepairStrandedAttachmentsLocked();
+            AssignClisLocked();
 
             _activeDesktopId = ResolveActiveAfterLoad(remembered, storedActive);
             // Agreeing with the store means there is nothing to write back for it; anything else
@@ -1171,6 +1180,7 @@ public sealed class LayoutService
         {
             var d = _desktops[i];
             var procs = new List<ProcessSnapshot>(d.Processes.Count);
+            var cli = CliRoles.Assign(d.Processes);
             for (var j = 0; j < d.Processes.Count; j++)
             {
                 var p = d.Processes[j];
@@ -1179,7 +1189,8 @@ public sealed class LayoutService
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
                     p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args, p.Placement, p.Tags,
-                    p.NameSource, p.Place));
+                    p.NameSource, p.Place,
+                    CliRoles.RoleOf(p, cli.CliId), p.ConsoleOf, p.Id == cli.CliId ? p.Console : null));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an
@@ -1196,7 +1207,7 @@ public sealed class LayoutService
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
                 EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary,
-                DockColumns.Resolve(EnsureLayout(d).DockColumns)));
+                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }

@@ -178,6 +178,15 @@ public sealed class HistoryEntryModel
     /// output, system messages).
     /// </summary>
     public string? ExecutionId { get; init; }
+
+    /// <summary>
+    /// On a Command entry run for a CLI (docs/features/cli.md): its place in the CLI's one cross-machine order, as
+    /// the desktop owner's daemon handed it out (<c>desktop.consoleAccept</c>), and the accept id it was accepted
+    /// under. Opaque here: this daemon stores and returns them, so a reload sorts the CLI's list by the same order
+    /// on every machine. Null for every other entry.
+    /// </summary>
+    public long? ConsoleSeq { get; init; }
+    public string? AcceptId { get; init; }
 }
 
 /// <summary>

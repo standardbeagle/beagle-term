@@ -159,6 +159,29 @@ public sealed record DesktopProcess
     /// layout; null = never reported.
     /// </summary>
     public string? Place { get; init; }
+
+    /// <summary>
+    /// This row is its desktop's CLI: the one console that spawns everything else on the desktop
+    /// (docs/features/cli.md). Assigned once per desktop by <c>LayoutService.Load</c>; at most one
+    /// row per desktop keeps it.
+    /// </summary>
+    public bool IsCli { get; init; }
+
+    /// <summary>
+    /// For a machine shell: the CLI it belongs to. A machine shell is an ordinary shell row on another
+    /// machine that the CLI runs commands in; it is never drawn as a tab. Null for every other row.
+    /// </summary>
+    public string? ConsoleOf { get; init; }
+
+    /// <summary>The CLI's machines, target and shell. Null for a non-CLI row, or a CLI that has none yet.</summary>
+    public ConsoleSettings? Console { get; init; }
+
+    /// <summary>
+    /// The next acceptance number (read-only here): written only by
+    /// <see cref="SessionStore.AcceptConsoleCommand"/>, never by the row upsert, so a stale model
+    /// cannot move it backwards.
+    /// </summary>
+    public long ConsoleNextSeq { get; init; } = 1;
 }
 
 /// <summary>

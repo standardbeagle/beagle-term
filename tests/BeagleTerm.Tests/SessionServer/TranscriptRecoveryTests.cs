@@ -43,6 +43,27 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     // ---- console timeline ----
 
     /// <summary>
+    /// A CLI command's place in the CLI's order (docs/features/cli.md) rides its Command entry, and survives a
+    /// restart: the list is sorted by it on every machine, so a recovered timeline must keep it.
+    /// </summary>
+    [Fact]
+    public async Task Console_CliOrderOnACommand_SurvivesARestart()
+    {
+        var first = new ConsoleProcess("sm-cli");
+        await first.BindPersistenceAsync(_store, "cli", Header("d-1"));
+        first.AppendCommand("uname -a", "x1", consoleSeq: 7, acceptId: "a-7");
+        first.AppendCommand("ls", "x2");
+        await _store.FlushAsync();
+
+        var second = new ConsoleProcess("sm-cli-2");
+        await second.BindPersistenceAsync(_store, "cli", Header("d-2"));
+        var commands = second.GetHistory().Where(e => e.Kind == HistoryEntryKind.Command).ToList();
+        Assert.Equal(7, commands.Single(e => e.ExecutionId == "x1").ConsoleSeq);
+        Assert.Equal("a-7", commands.Single(e => e.ExecutionId == "x1").AcceptId);
+        Assert.Null(commands.Single(e => e.ExecutionId == "x2").ConsoleSeq);
+    }
+
+    /// <summary>
     /// A seed took the newest 10,000 lines of the file whatever their size, so a reconnect
     /// could put far more in memory than the live timeline would ever have held. It now takes the
     /// newest entries that fit the byte budget as well.

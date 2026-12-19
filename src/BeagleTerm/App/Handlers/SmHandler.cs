@@ -290,6 +290,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
         // marks the timeline. This hop only carries it.
         if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
+        // A CLI command's place in the CLI's order (desktop:consoleAccept): the machine's daemon keeps it on the
+        // command's history entry. This hop only carries it.
+        if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number
+            && seqEl.TryGetInt64(out var consoleSeq) && consoleSeq > 0) rpcParams["consoleSeq"] = consoleSeq;
+        if (JsonPayload.String(payload, "acceptId") is { Length: > 0 and <= 128 } acceptId) rpcParams["acceptId"] = acceptId;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command

@@ -117,6 +117,50 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:setPlacement", p => Command("desktop:setPlacement", p, HandleSetPlacement));
         // The dock's columns (preview / compact) are the desktop's too: every window shows the same ones.
         register("desktop:setDockColumns", p => Command("desktop:setDockColumns", p, HandleSetDockColumns));
+        // The CLI (docs/features/cli.md): relayed to the daemon that owns the console's desktop, which decides
+        // (ConsoleOps). Queued with every other layout write, so an accept is ordered after the add that made its
+        // machine.
+        foreach (var op in ConsoleOps.All)
+        {
+            var method = "desktop:" + op;
+            register(method, p => Enqueue(() => HandleConsoleOpAsync(method, op, p)));
+        }
+    }
+
+    /// <summary>Allowlisted text for a console op that did not reach its owner.</summary>
+    internal const string ConsoleOpFailed = "The console could not be updated";
+
+    private async Task HandleConsoleOpAsync(string method, string op, JsonElement p)
+    {
+        var ids = RequestIds.From(p);
+        JsonElement result;
+        try
+        {
+            DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
+            result = await _layout.ConsoleAsync(op, p).ConfigureAwait(false);
+        }
+        catch (ConsoleOpException refused)
+        {
+            // The owner's own refusal: fixed text and a reason word the window switches on.
+            _sender.ReplyAs(MessageSenderReplyExtensions.ErrorType(method), ids,
+                new Dictionary<string, object?> { ["error"] = refused.Message, ["reason"] = refused.Reason });
+            return;
+        }
+        catch (DesktopHostException ex)
+        {
+            var reason = ex.Unsupported ? "unsupported" : ex.Reason;
+            var message = ex.Refusal?.Message is { Length: > 0 } m && reason is not null ? m : ex.Message;
+            _sender.ReplyAs(MessageSenderReplyExtensions.ErrorType(method), ids,
+                new Dictionary<string, object?> { ["error"] = message, ["reason"] = reason });
+            return;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
+            _sender.ReplyError(method, ids, ConsoleOpFailed);
+            return;
+        }
+        _sender.Reply(method, ids, MessageSenderReplyExtensions.Flatten(result));
     }
 
     private Task HandleSetDockColumns(JsonElement p)

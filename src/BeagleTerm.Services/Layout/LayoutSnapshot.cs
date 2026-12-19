@@ -42,7 +42,10 @@ public sealed record DesktopSnapshot(
     // The dock's columns, in order (DockColumns.Resolve: never empty from this daemon). A process's
     // Placement.Column names one; null or a column not listed is the first. Null from a daemon that
     // predates columns, which a reader takes as DockColumns.Default.
-    IReadOnlyList<DockColumn>? DockColumns = null);
+    IReadOnlyList<DockColumn>? DockColumns = null,
+    // No console at all (its shells all ended, or an older build made it with terminal tiles only): restore
+    // makes a fresh CLI on this computer's default shell (CliRoles). False from a daemon that predates the CLI.
+    bool NeedsCli = false);
 
 /// <summary>
 /// Something a desktop displays that is not one of its processes, projected for the wire.
@@ -107,4 +110,11 @@ public sealed record ProcessSnapshot(
     // Where Name came from: "user" (chosen) or "auto" (the launch line). Null for an older row.
     string? NameSource = null,
     // Where the process was last seen working (ProcessPlaces): JSON the window recorded. Null = never.
-    string? Place = null);
+    string? Place = null,
+    // What this row is to the desktop's one CLI (CliRoles): "cli", "extra-shell", "machine-shell", or null for
+    // anything that is not a console. Decided by the desktop owner's daemon; the window renders it.
+    string? Role = null,
+    // For a machine shell: the CLI it belongs to.
+    string? ConsoleOf = null,
+    // For the CLI: its machines (sticky numbers), target and shell. Null until it has any.
+    ConsoleSettings? Console = null);
