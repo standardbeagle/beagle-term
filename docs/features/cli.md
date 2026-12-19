@@ -139,3 +139,44 @@ machine.
   `◌ cargo test · waiting for build-a` until they start.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
+
+## The live strip and moves
+
+While the CLI is in front, a strip sits between the entry and the list (below the list with the entry at the bottom,
+under the entry at the top). It replaces the live shelf for the CLI; other panes keep theirs.
+
+- **Zones**, left to right: the needs-you cluster (amber, first, never overflowed — a cluster too wide shows one chip
+  and `+N need you`), live chips grouped by machine in number order (working, then quiet, then idle), `⊘ N`
+  disconnected, `+N more`, then `All │ Live` and the count `N live · M needs you`.
+- A chip shows its state, name (a repeated name gets `#2`), its running time past a minute, and its place when it
+  moved (`(dock)`, `(pane)`, `(Desktop 4)`). Activating it brings the item into view wherever it is.
+- `Live` hides finished rows, ended stubs and the fold, so the list becomes the running list. `f` toggles it from the
+  strip; `←` / `→` move between chips. `Ctrl+Alt+L` focuses the strip.
+
+**Moving** an inline terminal out of the CLI — Dock, Move to a desktop, or dragging its grip to a pane (the existing
+`dockTerminal`, `moveTerminal`, `liftTerminal`) — records the move with the daemon (`recordConsoleMove`) and leaves a
+trail:
+
+1. A stub in the list, `↗ claude · in dock`, with `Show` and `Bring back` (on hover or focus). Bring back is the
+   existing merge (`mergeTile`): it works while the terminal is on this desktop and the CLI holds its session.
+2. Its chip stays in the strip with its new place.
+3. `Undo` in the strip for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
+
+## One CLI per desktop in the window
+
+- The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
+  tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
+  resized.
+- **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
+  CLI's target machine — never a second console. With no CLI yet it opens the Connection picker, as before.
+- `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
+  Against a daemon without console ops they open a tab, as before.
+- Extra shells from before the migration stay as panes with their own minimal entry (see above).
+
+## A new desktop asks only for a name
+
+`Ctrl+T` and `Ctrl+Shift+N` make the desktop at once — the tab appears and is active, and its CLI starts on this
+computer with its default shell — then a small prompt asks for a name, with the default (`Desktop 5`) as the
+placeholder. Enter names it (trimmed, at most 60 characters; a name another desktop uses is accepted). Empty, Esc or
+a click elsewhere keeps the default. Either way the keyboard then goes to the new CLI's entry, so nothing typed into
+the prompt can become a command. The wire is the existing `desktop:create` followed by `desktop:rename`.
