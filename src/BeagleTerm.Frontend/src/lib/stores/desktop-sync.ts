@@ -48,6 +48,8 @@ interface Row {
   processes?: Array<{ id: string; placement?: { kind?: string; column?: string | null } | null }>;
   /** The desktop's dock columns (dock-columns.ts); absent from a daemon that predates them. */
   dockColumns?: unknown;
+  /** The desktop's home machine (utils/desktop-home.ts); absent from a daemon that predates it. */
+  homeHostKey?: string | null;
 }
 
 export interface DesktopChanged {
@@ -258,6 +260,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (!inSequence(c)) {
       await relist(host);
       return;
+    }
+    // The home machine is the daemon's decision even for this window's own write: its first terminal's add sets it,
+    // and the window only learns it from the row. Idempotent, so applied before the own-echo skip.
+    for (const r of c.desktops ?? []) {
+      if (typeof r.homeHostKey === 'string' && r.homeHostKey && isTab(r.id)) deps.remote.setHomeHost?.(r.id, r.homeHostKey);
     }
     if (isOwn(c)) return;
     const rows = c.desktops ?? [];

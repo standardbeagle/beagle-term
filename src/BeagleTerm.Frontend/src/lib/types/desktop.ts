@@ -196,4 +196,9 @@ export interface Desktop {
   paneLayout?: PaneLayout | null;
   outputStream: OutputBlock[];
   createdAt: string;
+  /**
+   * The desktop's home machine, as the daemon stored it (`utils/desktop-home.ts`): `local` or its first terminal's
+   * source URI. Absent from a daemon that predates it, and null for a desktop that has never held a terminal.
+   */
+  homeHostKey?: string | null;
 }

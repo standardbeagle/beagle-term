@@ -255,6 +255,11 @@ export interface StatusCell {
   state: DaemonActivity;
   /** When this state began — carried across updates that do not change the state. */
   since: number;
+  /**
+   * Working but gone quiet (the daemon's `quiet`), carried here as well as on the telemetry so the rail's derivations
+   * (a desktop's `N quiet`) read it from the state relay. Changes once per stall, so it costs the relay nothing.
+   */
+  quiet?: Quiet;
 }
 
 /** The leaf telemetry: what one row shows and nothing derives from. */
@@ -315,7 +320,10 @@ function createProcessActivityStore() {
   /** Sets each cell only when it changed — a `set` notifies even with an equal value. */
   function writeCells(id: string, next: ProcessActivity, now: number) {
     const status = statusCells.get(id);
-    if (!status || status.state !== next.state) statusCells.set(id, { state: next.state, since: now });
+    if (!status || status.state !== next.state || status.quiet?.since !== next.quiet?.since) {
+      const since = status && status.state === next.state ? status.since : now;
+      statusCells.set(id, { state: next.state, since, ...(next.quiet ? { quiet: next.quiet } : {}) });
+    }
     const { state: _state, ...telemetry } = next;
     const held = telemetryCells.get(id);
     if (!held || !sameTelemetry(held, telemetry)) telemetryCells.set(id, telemetry);

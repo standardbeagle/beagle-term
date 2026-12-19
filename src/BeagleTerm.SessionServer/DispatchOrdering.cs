@@ -298,7 +298,7 @@ internal static class DispatchOrdering
         // The chain is also what orders desktop.changed: a revision is minted inside the write.
         Add(Unordered, "desktop.list", "desktop.resolve");
         Add((_, _) => "desktop:layout",
-            "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.reorder",
+            "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
             "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
             "desktop.setDockColumns");

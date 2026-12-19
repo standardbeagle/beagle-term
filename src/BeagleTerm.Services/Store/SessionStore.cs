@@ -278,15 +278,17 @@ public sealed partial class SessionStore : IDisposable
     public void UpsertDesktop(Desktop desktop)
     {
         const string sql = """
-            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json)
-            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary)
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at, close_summary_json, home_host_key)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt, @closeSummary, @homeHostKey)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 sort_order = excluded.sort_order,
                 is_active = excluded.is_active,
                 updated_at = excluded.updated_at,
                 detached_at = excluded.detached_at,
-                close_summary_json = excluded.close_summary_json
+                close_summary_json = excluded.close_summary_json,
+                -- A home machine is never unset by a write that does not know it (a stale in-memory copy).
+                home_host_key = COALESCE(excluded.home_host_key, desktops.home_host_key)
             """;
 
         lock (_connectionLock)
@@ -302,6 +304,24 @@ public sealed partial class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@detachedAt",
                 (object?)desktop.DetachedAt?.ToString("o") ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@closeSummary", (object?)desktop.CloseSummaryJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@homeHostKey", (object?)desktop.HomeHostKey ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// Sets one desktop's home machine and nothing else (<see cref="Desktop.HomeHostKey"/>): the
+    /// backfill and the user's own choice write it without an upsert that would also write every
+    /// other column from a copy that may be older than another process's.
+    /// </summary>
+    public void SetDesktopHomeHost(string desktopId, string homeHostKey)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "UPDATE desktops SET home_host_key = @key WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", desktopId);
+            cmd.Parameters.AddWithValue("@key", homeHostKey);
             cmd.ExecuteNonQuery();
         }
     }
@@ -1144,6 +1164,7 @@ public sealed partial class SessionStore : IDisposable
             UpdatedAt = GetTimestamp(reader, "updated_at"),
             DetachedAt = GetNullableTimestamp(reader, "detached_at"),
             CloseSummaryJson = GetNullableString(reader, "close_summary_json"),
+            HomeHostKey = GetNullableString(reader, "home_host_key"),
         };
     }
 
@@ -1658,6 +1679,15 @@ public sealed partial class SessionStore : IDisposable
         (23, """
             ALTER TABLE console_queue ADD COLUMN lease_until TEXT;
             ALTER TABLE console_queue ADD COLUMN dispatcher_id TEXT;
+            """),
+
+        // A desktop's home machine (core-state UI, Decision 3): the host of its first terminal, fixed when that terminal
+        // is added and changed only by the user. It used to be derived from whichever terminal was first NOW, so the
+        // machine chips on every tile flipped when that terminal closed. Additive and nullable: the column starts empty
+        // and LayoutService.Load backfills each desktop once from its oldest surviving terminal (the old derivation),
+        // writing it with SetDesktopHomeHost. An older build's upsert names its own columns and leaves it alone.
+        (24, """
+            ALTER TABLE desktops ADD COLUMN home_host_key TEXT;
             """),
     ];
 }

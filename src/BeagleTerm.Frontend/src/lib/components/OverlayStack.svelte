@@ -39,11 +39,21 @@
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
+
+  /** The host a widget panel's owner terminal is on (its row's), for the panel's `Waiting for <host>…`. */
+  function panelOwnerHostKey(ownerProcessId: string | null | undefined): string | null {
+    if (!ownerProcessId) return null;
+    for (const d of desktopStore.desktops) {
+      const p = d.processes.find((x) => x.id === ownerProcessId);
+      if (p) return processConnectionKey(p);
+    }
+    return null;
+  }
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
@@ -632,6 +642,9 @@
         {#each widgetPanels as panel (panel.id)}
           <WidgetPanel
             {panel}
+            ownerHostKey={panelOwnerHostKey(panel.ownerProcessId)}
+            ownerHostFailed={connectionStore.getConnectionState(panelOwnerHostKey(panel.ownerProcessId) ?? 'local')?.state === 'failed'}
+            onRetryHost={(key) => void hostReconnect().reconnectHost(key)}
             onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
             onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
             onClose={(id) => { widgetPanelStore.close(desktopId!, id); centerFocus.request(desktopId); }}

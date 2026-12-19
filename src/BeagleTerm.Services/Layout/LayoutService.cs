@@ -83,6 +83,8 @@ public sealed partial class LayoutService
         public DateTime? DetachedAt { get; set; }
         /// <summary>What was live and blocked in it when it was closed; null while it is a tab.</summary>
         public DesktopCloseSummary? CloseSummary { get; set; }
+        /// <summary>The desktop's home machine (<see cref="DesktopHomeHost"/>); null until its first terminal.</summary>
+        public string? HomeHostKey { get; set; }
         /// <summary>
         /// The <c>is_active</c> flag as last read from (or written to) the store. Written back
         /// unchanged when this process's active desktop has not moved, so a persist never
@@ -373,6 +375,24 @@ public sealed partial class LayoutService
     }
 
     /// <summary>
+    /// The user's choice of a desktop's home machine (<c>Desktop → Home machine…</c>): the only act that changes it once
+    /// its first terminal set it. Answers whether the desktop exists and the key was acceptable.
+    /// </summary>
+    public bool SetHomeHost(string id, string homeHostKey)
+    {
+        if (!DesktopHomeHost.IsValidKey(homeHostKey)) return false;
+        lock (_lock)
+        {
+            Load();
+            var entry = _desktops.FirstOrDefault(d => d.Id == id);
+            if (entry is null) return false;
+            entry.HomeHostKey = homeHostKey;
+            _store.SetDesktopHomeHost(id, homeHostKey);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Reorders a desktop from one index to another (drag-and-drop).
     ///
     /// <para>
@@ -490,6 +510,8 @@ public sealed partial class LayoutService
                 Console = process.Console ?? prior?.Console,
             };
             target.Processes.Add(stored);
+            // The desktop's first terminal names its home machine, for good: nothing later moves it (DesktopHomeHost).
+            target.HomeHostKey ??= DesktopHomeHost.KeyOf(stored);
             // A desktop's first console becomes its CLI as it is added (a new desktop's first shell); a second
             // CLI arriving from another desktop loses the mark to the one already here (CliRoles).
             ApplyCliMarksLocked(target);
@@ -1075,11 +1097,20 @@ public sealed partial class LayoutService
                     DetachedAt = d.DetachedAt,
                     CloseSummary = DesktopCloseSummary.FromJson(d.CloseSummaryJson),
                     StoredIsActive = d.IsActive,
+                    HomeHostKey = d.HomeHostKey,
                 };
                 foreach (var p in rows.Processes[d.Id])
                 {
                     entry.Processes.Add(p);
                     if (p.IsForeground) entry.ForegroundProcessId = p.Id;
+                }
+                // The migration's backfill (schema 24): a desktop recorded before its home was stored takes its oldest
+                // surviving terminal's host once, written at once and on its own, so the next Load reads it back instead
+                // of deriving it again from whatever terminal is oldest by then.
+                if (entry.HomeHostKey is null && DesktopHomeHost.Backfill(entry.Processes) is { } backfilled)
+                {
+                    entry.HomeHostKey = backfilled;
+                    _store.SetDesktopHomeHost(entry.Id, backfilled);
                 }
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
@@ -1210,7 +1241,7 @@ public sealed partial class LayoutService
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
                 EnsureLayout(d), attachments, d.DetachedAt, d.CloseSummary,
-                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli));
+                DockColumns.Resolve(EnsureLayout(d).DockColumns), cli.NeedsCli, d.HomeHostKey));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
@@ -1295,6 +1326,7 @@ public sealed partial class LayoutService
                     UpdatedAt = DateTime.UtcNow,
                     DetachedAt = d.DetachedAt,
                     CloseSummaryJson = d.CloseSummary?.ToJson(),
+                    HomeHostKey = d.HomeHostKey,
                 });
                 writtenActive.Add((d, isActive));
                 _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
