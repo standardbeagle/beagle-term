@@ -687,6 +687,177 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.DoesNotContain(_root, error.GetRawText());
     }
 
+    // --- links are followed (file.* is an arbitrary-filesystem capability) ----
+
+    /// <summary>
+    /// Makes <paramref name="link"/> a symlink to <paramref name="target"/>; false where this
+    /// machine refuses (Windows without the symlink privilege), so the test has nothing to check.
+    /// </summary>
+    private static bool TryLink(string link, string target, bool directory = false)
+    {
+        try
+        {
+            if (directory) Directory.CreateSymbolicLink(link, target);
+            else File.CreateSymbolicLink(link, target);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>A target whose length differs from any link text's, so lstat's answer cannot pass.</summary>
+    private byte[] WriteTarget(string name, int length = 4096)
+    {
+        var dir = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(dir);
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)(i % 251)).ToArray();
+        File.WriteAllBytes(Path.Combine(dir, name), bytes);
+        return bytes;
+    }
+
+    [Fact]
+    public async Task FileStat_Symlink_ReportsTheTargetsSize_AndKeepsTheLinkPath()
+    {
+        WriteTarget("video.webm");
+        var link = Path.Combine(_root, "video.webm");
+        if (!TryLink(link, Path.Combine(_root, "elsewhere", "video.webm"))) return;
+
+        var result = await ResultAsync("file.stat", new { path = link });
+
+        Assert.True(result.GetProperty("exists").GetBoolean());
+        Assert.False(result.GetProperty("isDirectory").GetBoolean());
+        Assert.Equal(4096, result.GetProperty("size").GetInt64());
+        Assert.True(result.GetProperty("isLink").GetBoolean());
+        Assert.Equal(Path.GetFullPath(link), result.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task FileStat_RelativeSymlink_IsResolvedFromTheLinksDirectory()
+    {
+        WriteTarget("clip.mp4", 3000);
+        var link = Path.Combine(_root, "clip.mp4");
+        if (!TryLink(link, Path.Combine("elsewhere", "clip.mp4"))) return;
+
+        var result = await ResultAsync("file.stat", new { path = link });
+
+        Assert.Equal(3000, result.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileStat_BrokenSymlink_IsAMiss_FlaggedBroken()
+    {
+        var link = Path.Combine(_root, "gone.webm");
+        if (!TryLink(link, Path.Combine(_root, "elsewhere", "never-was.webm"))) return;
+
+        var result = await ResultAsync("file.stat", new { path = link });
+
+        Assert.False(result.GetProperty("exists").GetBoolean());
+        Assert.True(result.GetProperty("brokenLink").GetBoolean());
+    }
+
+    [Fact]
+    public async Task FileStat_SymlinkToADirectory_IsADirectory()
+    {
+        var target = Path.Combine(_root, "real-dir");
+        Directory.CreateDirectory(target);
+        var link = Path.Combine(_root, "linked-dir");
+        if (!TryLink(link, target, directory: true)) return;
+
+        var result = await ResultAsync("file.stat", new { path = link });
+
+        Assert.True(result.GetProperty("exists").GetBoolean());
+        Assert.True(result.GetProperty("isDirectory").GetBoolean());
+        Assert.True(result.GetProperty("isLink").GetBoolean());
+    }
+
+    [Fact]
+    public async Task FileRead_Symlink_ReturnsTheTargetsWholeContent()
+    {
+        var dir = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(dir);
+        var text = new string('t', 5000);
+        await File.WriteAllTextAsync(Path.Combine(dir, "notes.txt"), text);
+        var link = Path.Combine(_root, "notes.txt");
+        if (!TryLink(link, Path.Combine(dir, "notes.txt"))) return;
+
+        var result = await ResultAsync("file.read", new { path = link });
+
+        Assert.Equal(text, result.GetProperty("content").GetString());
+        Assert.False(result.GetProperty("truncated").GetBoolean());
+        Assert.Equal(5000, result.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileServe_Symlink_ServesTheTarget_WholeAndRanged()
+    {
+        // The user-visible failure: a ranged serve sized the file from lstat (the link text's
+        // length) and the viewer's <video> could not load it.
+        var bytes = WriteTarget("agents.webm");
+        var link = Path.Combine(_root, "agents.webm");
+        if (!TryLink(link, Path.Combine(_root, "elsewhere", "agents.webm"))) return;
+
+        var whole = await ResultAsync("file.serve", new { path = link });
+        Assert.Equal(bytes, Convert.FromBase64String(whole.GetProperty("content").GetString()!));
+        Assert.Equal("video/webm", whole.GetProperty("mimeType").GetString());
+
+        var range = await ResultAsync("file.serve", new { path = link, offset = 1000L, length = 2000L });
+        Assert.Equal(bytes[1000..3000], Convert.FromBase64String(range.GetProperty("content").GetString()!));
+        Assert.Equal(4096, range.GetProperty("totalSize").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileServe_BrokenSymlink_IsNotFound()
+    {
+        var link = Path.Combine(_root, "dangling.webm");
+        if (!TryLink(link, Path.Combine(_root, "elsewhere", "nothing.webm"))) return;
+
+        var response = await DispatchAsync("file.serve", new { path = link });
+
+        Assert.True(response.TryGetProperty("error", out var error), response.GetRawText());
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task FileServe_SymlinkToAnOversizeFile_IsHeldToTheCap()
+    {
+        // The cap is measured on the TARGET: a small link must not be the way past it.
+        var dir = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(dir);
+        var big = Path.Combine(dir, "big.bin");
+        using (var f = File.Create(big)) f.SetLength(FileRpcHandler.MaxFileBytes + 1);
+        var link = Path.Combine(_root, "big.bin");
+        if (!TryLink(link, big)) return;
+
+        var response = await DispatchAsync("file.serve", new { path = link });
+
+        Assert.True(response.TryGetProperty("error", out var error), response.GetRawText());
+        Assert.Contains("MB limit", error.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void ResolveRemotePath_StillRejectsTraversal_ThroughALink()
+    {
+        // Following links changes what a resolved path DESCRIBES, never what a request may name.
+        Assert.Throws<ArgumentException>(() => FileRpcHandler.ResolveRemotePath("link/../../x", _root));
+    }
+
+    [Fact]
+    public async Task FileStat_WindowsJunction_IsTheTargetDirectory()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var target = Path.Combine(_root, "junction-target");
+        Directory.CreateDirectory(target);
+        await File.WriteAllTextAsync(Path.Combine(target, "inside.txt"), "12345678");
+        var junction = Path.Combine(_root, "junction");
+        if (!BeagleTerm.PowerShell.WindowsJunction.TryCreate(junction, target)) return;
+
+        var dir = await ResultAsync("file.stat", new { path = junction });
+        Assert.True(dir.GetProperty("isDirectory").GetBoolean());
+        Assert.True(dir.GetProperty("isLink").GetBoolean());
+
+        var file = await ResultAsync("file.stat", new { path = Path.Combine(junction, "inside.txt") });
+        Assert.Equal(8, file.GetProperty("size").GetInt64());
+    }
+
     private static async Task<JsonElement> ResultAsync(string method, object parameters)
     {
         var response = await DispatchAsync(method, parameters);

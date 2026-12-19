@@ -602,7 +602,9 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
 
             entries.Add(child);
 
-            if (remainingDepth > 1 && child.Kind == "dir")
+            // A linked directory is listed but not descended into here: a link can point back up the
+            // tree, and one level of a multi-level listing must not walk a cycle. Expanding it lists it.
+            if (remainingDepth > 1 && child.Kind == "dir" && !child.Link)
             {
                 if (Descend(child.Path, remainingDepth - 1, entries, cancellationToken))
                     return true;
@@ -628,57 +630,49 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// </summary>
     internal static FileTreeStatResponse Stat(string path)
     {
-        if (!File.Exists(path) && !Directory.Exists(path))
+        // A broken link is still an entry (shown as broken), though neither Exists may see it.
+        if (!File.Exists(path) && !Directory.Exists(path) && !FollowedLink.Inspect(path).IsLink)
             return new FileTreeStatResponse(Entry: null, Found: false);
 
         return new FileTreeStatResponse(BuildEntry(path), Found: true);
     }
 
     /// <summary>
-    /// Builds a <see cref="FileTreeEntry"/> for a path that is known to exist. Kind resolution:
-    /// a reparse point is a "symlink", otherwise a directory is "dir" and anything else "file".
-    /// Size is the file length (0 for directories and symlinks); mtime is ISO-8601 ("O") UTC.
+    /// Builds a <see cref="FileTreeEntry"/> for a path that is known to exist (or is a broken link).
+    /// A link (symlink, or a junction on Windows) is described by its TARGET — kind, size and mtime —
+    /// and flagged <c>link</c>, because the target is what the user is looking at: a folder of
+    /// symlinked videos used to list every one as size 0 with the link's own mtime. A link that leads
+    /// nowhere keeps kind "symlink", is flagged <c>broken</c>, and carries the link's own mtime.
+    /// Size is the file length (0 for directories); mtime is ISO-8601 ("O") UTC.
     /// </summary>
     private static FileTreeEntry BuildEntry(string path)
     {
         string kind;
         long size = 0;
+        FollowedLink followed;
 
         try
         {
-            var attrs = File.GetAttributes(path);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
-            {
+            followed = FollowedLink.Inspect(path);
+            if (followed.Broken)
                 kind = "symlink";
-            }
-            else if ((attrs & FileAttributes.Directory) != 0)
-            {
+            else if (followed.IsDirectory)
                 kind = "dir";
-            }
             else
             {
                 kind = "file";
-                size = new FileInfo(path).Length;
+                size = followed.Length;
             }
         }
         catch
         {
             // Entry vanished or is unreadable mid-enumeration; describe it minimally as a file.
-            kind = "file";
-            size = 0;
+            return new FileTreeEntry(Path.GetFileName(path), path, "file", 0, DateTime.UnixEpoch.ToString("O"));
         }
 
-        string mtime;
-        try
-        {
-            mtime = File.GetLastWriteTimeUtc(path).ToString("O");
-        }
-        catch
-        {
-            mtime = DateTime.UnixEpoch.ToString("O");
-        }
-
-        return new FileTreeEntry(Path.GetFileName(path), path, kind, size, mtime);
+        var mtime = followed.LastWriteTimeUtc.ToString("O");
+        return new FileTreeEntry(Path.GetFileName(path), path, kind, size, mtime,
+            Link: followed.IsLink, Broken: followed.Broken, LinkTarget: followed.LinkTarget);
     }
 
     /// <summary>

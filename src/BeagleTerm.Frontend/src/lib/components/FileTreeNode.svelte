@@ -17,7 +17,8 @@
 
   let { sessionManagerId, entry, level = 0 }: Props = $props();
 
-  // Server emits kind "dir" | "file" | "symlink" (FileTreeEntry.Kind).
+  // Server emits kind "dir" | "file" | "symlink" (FileTreeEntry.Kind). A working link is its
+  // target's kind with `link` set, so a linked folder expands; "symlink" is a broken link only.
   const isDir = $derived(entry.kind === 'dir');
   let expanded = $state(false);
   let loading = $state(false);
@@ -172,7 +173,9 @@
       <span class="twisty placeholder"></span>
     {/if}
     <span class="icon">{isDir ? '📁' : '📄'}</span>
-    <span class="name">{entry.name}</span>
+    <span class="name" class:broken={entry.broken}>{entry.name}</span>
+    {#if entry.link}<span class="link-mark" data-testid="filetree-link"
+        title={entry.broken ? `Broken link → ${entry.linkTarget ?? ''}` : `Link → ${entry.linkTarget ?? ''}`}>↪</span>{/if}
     {#if loading}<span class="hint">…</span>{/if}
   </button>
 </div>
@@ -261,6 +264,16 @@
   .hint {
     color: var(--text-muted);
     font-size: 11px;
+  }
+
+  .link-mark {
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .name.broken {
+    color: var(--accent-red, #e06c75);
+    text-decoration: line-through;
   }
 
   .empty {
