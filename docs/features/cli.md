@@ -210,7 +210,7 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 
 ## The console header, the full live list, and the running box
 
-- A 28 px header sits above the CLI's list: `›_ Console · build2 · build3 · 4 live · 1 needs you · ⋯`. Up to three
+- A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
   machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
   `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, every moved item
   (`Moved: claude · dock`, with `Bring back`), `Stop all…` (asks first), and — against a daemon without console ops — the
