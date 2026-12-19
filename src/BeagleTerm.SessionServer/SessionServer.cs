@@ -96,7 +96,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _agentCommandsHandler,
+        _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler,
     ];
 
@@ -219,6 +219,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
+    private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -961,6 +962,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChecks();
         WireProjectSummary();
         WireAgentCommands();
+        WireServe();
         WireBacklog();
         WireFleet();
         WireLeftovers();
@@ -1071,6 +1073,22 @@ public sealed partial class SessionServer : IAsyncDisposable
             },
         };
         _capabilities.Catalog.Register(_agentCommandsHandler);
+    }
+
+    /// <summary>
+    /// <c>serve.detect</c> / <c>serve.waitListening</c> (docs/features/serve.md): an entry is running when one of this
+    /// daemon's live terminals runs its command in its folder. Called from <see cref="WireEvents"/>.
+    /// </summary>
+    private void WireServe()
+    {
+        _serveHandler = new Capabilities.Serve.ServeRpcHandler
+        {
+            Live = () => _processHandler.LiveProcesses()
+                .Where(p => !p.IsReadOnly && p.IsRunning)
+                .Select(p => new Capabilities.Serve.ServeLiveTerminal(p.Model.Id, _processHandler.NameOf(p.Model.Id) ?? p.Model.Name,
+                    p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
+        };
+        _capabilities.Catalog.Register(_serveHandler);
     }
 
     /// <summary>

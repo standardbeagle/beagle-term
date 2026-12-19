@@ -403,6 +403,9 @@ public sealed class MessageRouter : IDisposable
 
             new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
+            // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
+            new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
             _acpHandler = new AcpMessageHandler(
                 _dispatcher.Sender, _services.AcpService,
                 _services.SessionContextManager) { Window = _window },

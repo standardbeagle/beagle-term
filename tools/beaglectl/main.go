@@ -102,6 +102,7 @@ func init() {
 		{name: "window", run: window("window")},
 		{name: "screenshot", run: func(a []string) { cmdWindow("window", append([]string{"screenshot"}, a...)) }},
 		{name: "http", run: cmdHTTP},
+		{name: "serve", run: cmdServe},
 		{name: "mcp", run: cmdMCP},
 		{name: "tmux", run: func(a []string) { os.Exit(tmuxMain(a)) }},
 		{name: "msg", run: cmdMsg},
@@ -177,6 +178,9 @@ Usage:
                                 after a server replace cuts it off - deploys, pushes)
   beaglectl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
+  beaglectl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,
+                                a static server), as the file explorers' Serve menu shows it; serve run <entry> starts
+                                one as an operation there and prints its URL (beaglectl serve help)
   beaglectl templates [--json] [--host <uri>]   The agent templates on this host: name, description, command
   beaglectl shells [--json] [--host <uri>]   The Windows shells a WSL host can open, and why one cannot be:
                                 start one with  op start -- windows:pwsh

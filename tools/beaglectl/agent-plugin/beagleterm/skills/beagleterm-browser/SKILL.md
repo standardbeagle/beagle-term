@@ -15,6 +15,15 @@ it, MCP `ui {domain: "browser", cmd: "open", args: {url: "http://localhost:5173"
 forwarded and the page opens where the user reads. Then watch its console instead of asking the user
 what it shows.
 
+## Start a project's dev server
+
+`beaglectl serve` lists what the current folder (or an `.html` page) can be served with - its
+package.json scripts with the package manager its lockfile implies, deno tasks, Procfile, Django,
+.NET web, Makefile dev/serve targets, a static server - the same list the file explorers' Serve
+menu shows, with what already runs marked. `beaglectl serve run dev` starts one in that folder as
+an operation, waits until it listens and prints its `url`; then `beaglectl open --panel <url>`.
+One already running is not started twice.
+
 ## Open a page where the user is
 
     beaglectl open http://localhost:5173           # where the user's setting says (system browser by default)
