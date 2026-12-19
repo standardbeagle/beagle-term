@@ -246,6 +246,28 @@ function createConsoleStore() {
       return null;
     },
 
+    /**
+     * Folds an extra shell into the CLI as its shell for that machine (desktop:foldIntoCli): same session manager,
+     * nothing restarts. Answers a refusal (`machine-taken`, …) or null.
+     */
+    async foldIntoCli(cli: DesktopProcess, shell: DesktopProcess): Promise<ConsoleRefusal | null> {
+      const hostKey = processConnectionKey(shell);
+      const r = await op('foldIntoCli', cli.id, { processId: shell.id, homeHostKey: homeKeyOf(cli), hostKey });
+      if (!r.ok) return r.refusal;
+      shells.set(shell.id, {
+        processId: shell.id, hostKey, kind: (shell.source?.kind ?? 'local') as ConnectionKind, uri: shell.source?.uri ?? '',
+        label: hostLabelOf(hostKey), sessionManagerId: shell.sessionManagerId,
+        status: shell.sessionManagerId ? 'ready' : 'connecting'
+      });
+      return null;
+    },
+
+    /** Whether the CLI already has a shell on `shell`'s machine (Fold is then refused, with the reason). */
+    holdsMachineOf(cli: DesktopProcess, shell: DesktopProcess): boolean {
+      const key = processConnectionKey(shell);
+      return this.machinesOf(cli).some((m) => m.hostKey === key);
+    },
+
     /** Restores the machine shells a desktop's rows named (they are never tabs). */
     restoreShells(rows: { id: string; sourceKind?: string | null; sourceUri?: string | null; name?: string }[]): void {
       for (const row of rows) {
