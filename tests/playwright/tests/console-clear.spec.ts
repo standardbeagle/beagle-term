@@ -91,6 +91,12 @@ async function consoleWithATileAheadOfIt(page: Page): Promise<{ consoleId: strin
   }, ids.consoleId), { timeout: 15_000 }).toBe(true);
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
+  // The split's block has ended. A clear folds the view and ends nothing (utils/console-clear.ts), so
+  // a terminal block still running at a clear stays on screen — and one that ended just after a clear
+  // would be back in view for the next. The old clear killed it, which hid the race.
+  await expect(page.locator(`${active} .execution-block .inline-pty:not(.exited)`),
+    'the tmux split block never ended').toHaveCount(0, { timeout: 30_000 });
+
   // The precondition of the bug: iterating desktops finds the tile before the console.
   const firstHolder = await page.evaluate(async (manager) => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
@@ -111,11 +117,7 @@ async function setMode(page: Page, mode: 'bash' | 'PS') {
   await expect(toggle).toContainText(mode === 'bash' ? 'ps-bash' : 'pwsh');
 }
 
-/**
- * Puts output on screen, clears with `command`, and asserts every ENDED block left the view. A clear
- * folds the view and ends nothing (utils/console-clear.ts), so a terminal block still running — the
- * split's own pwsh, while it lasts — stays where it is.
- */
+/** Puts output on screen, clears with `command`, and asserts the console is empty and still works. */
 async function clearsWith(page: Page, command: string, marker: string) {
   await runCommand(page, `Write-Output "${marker}"`);
   await expect(blocks(page).last()).toContainText(marker, { timeout: 30_000 });
@@ -124,8 +126,7 @@ async function clearsWith(page: Page, command: string, marker: string) {
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
 
-  const ended = blocks(page).filter({ hasNot: page.locator('.inline-pty:not(.exited)') });
-  await expect(ended, `"${command}" left the console's ended blocks on screen`).toHaveCount(0, { timeout: 15_000 });
+  await expect(blocks(page), `"${command}" left the console's blocks on screen`).toHaveCount(0, { timeout: 15_000 });
   const text = (await page.locator(active).innerText()).replace(/\s+/g, ' ');
   expect(text).not.toContain(marker);
   expect(text, `"${command}" ran for real instead of clearing`).not.toMatch(/CursorPosition|does not support user interaction/i);
