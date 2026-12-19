@@ -68,9 +68,8 @@
 </script>
 
 <div class="console-header" data-testid="console-header">
-  <span class="glyph" aria-hidden="true">›_</span>
-  <span class="title">Console</span>
-  {#each shown().labels as label (label)}<span class="sep">·</span><span class="machine" title={label}>{label}</span>{/each}
+  <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
+  {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
   {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
   {#if live > 0 || needsYou > 0}
     <span class="sep">·</span>
