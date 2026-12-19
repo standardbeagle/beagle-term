@@ -140,7 +140,7 @@
     text-align: left;
     border-radius: 3px;
   }
-  .place-cwd.faint { color: var(--text-subtle); opacity: 0.8; }
+  .place-cwd.faint { color: var(--fg-faint, var(--text-subtle)); opacity: 0.8; }
   .place-cwd:hover { color: var(--fg-primary); }
-  .place-cwd:focus-visible { outline: 1px solid var(--border-strong); outline-offset: 1px; }
+  .place-cwd:focus-visible { outline: 1px solid var(--border-focus, #6e7681); outline-offset: 1px; }
 </style>

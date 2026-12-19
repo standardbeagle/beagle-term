@@ -278,10 +278,11 @@ test('a terminal block header shows its directory (no host on this computer), an
   await expect(p).toHaveCount(1, { timeout: 45_000 });
   try {
     const header = blockOf(page, token).locator('.command-header');
-    await expect(header.locator('[data-testid="pty-title"]'), 'the program\'s title never reached the header')
-      .toHaveText(`beagle-title-${token}`, { timeout: 10_000 });
-    // A terminal on this computer names no host: the chip is for a terminal that runs somewhere else.
-    await expect(header.locator('[data-testid="pty-host"]')).toHaveCount(0);
+    // The program's own title is the name's tooltip (one header row, core-state UI Decision 2).
+    await expect(header.locator('[data-testid="pane-name"]'), 'the program\'s title never reached the header')
+      .toHaveAttribute('title', new RegExp(`beagle-title-${token}`), { timeout: 10_000 });
+    // Every tile names its machine; on the desktop's own machine as plain text, never the chip.
+    await expect(header.locator('[data-testid="pty-host"]')).not.toHaveClass(/chip/);
     await expect(header.locator('[data-testid="pty-cwd"]'), 'the directory the program reported never reached the header')
       .toHaveAttribute('data-path', reportedDir, { timeout: 10_000 });
   } finally {

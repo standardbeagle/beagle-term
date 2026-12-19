@@ -40,7 +40,7 @@ export function blockProblems(page: Page, shape: ColumnShape = OUTPUT_COLUMNS): 
     for (const col of document.querySelectorAll<HTMLElement>(column)) {
       if (col.clientHeight === 0) continue;
       const blocks = Array.from(col.querySelectorAll<HTMLElement>(block)).filter((b) => b.getBoundingClientRect().height > 0);
-      const nameOf = (b: HTMLElement) => (b.querySelector('.command, [data-testid="pty-name"]')?.textContent ?? b.textContent ?? '').trim().slice(0, 40);
+      const nameOf = (b: HTMLElement) => (b.querySelector('.command, [data-testid="pty-name"], [data-testid="pane-name"]')?.textContent ?? b.textContent ?? '').trim().slice(0, 40);
       const boxes = blocks.map((b) => b.getBoundingClientRect());
       for (let i = 0; i < blocks.length; i++)
         for (let j = i + 1; j < blocks.length; j++) {

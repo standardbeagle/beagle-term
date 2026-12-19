@@ -1,6 +1,7 @@
 <script lang="ts">
   import HostSetupCard from './HostSetupCard.svelte';
-  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import { terminalPlaceOf } from '$lib/stores/process-identity';
   import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
@@ -75,6 +76,23 @@
     ),
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
+  /**
+   * Where the program running in front of this shell works (Decision 5): the newest live terminal started at its
+   * prompt, by the one accessor. When it is somewhere else, the prompt says `shell` — the next typed command runs
+   * HERE, and the running program is THERE (its header says where). The prompt is the shell's, never a third copy of
+   * the program's place.
+   */
+  const runningPlace = $derived.by(() => {
+    if (!promptProcess || promptProcess.type === 'pty') return null;
+    const live = desktopStore.liveInlineDaemonIds(promptProcess.id).at(-1);
+    if (!live) return null;
+    const place = terminalPlaceOf(live, { sessionManagerId: promptProcess.sessionManagerId });
+    return place.cwd || place.source === 'unknown' ? place : null;
+  });
+  const shellDiffers = $derived(!!runningPlace && !!promptRawCwd && runningPlace.cwd !== promptRawCwd);
+  const runningPlaceText = $derived(runningPlace?.cwd
+    ? formatPlacePath(runningPlace.cwd, runningPlace.home, runningPlace.platform)
+    : 'an unknown directory');
 
   // Get the execute handler from Terminal context (for /x command interception)
   const executeHandler = getContext<
@@ -944,8 +962,12 @@
       <span class="connecting-dot"></span>
     </span>
   {:else}
+    {#if shellDiffers}
+      <span class="prompt-shell" data-testid="prompt-shell"
+        title={`Next command runs here; the running program is in ${runningPlaceText}`}>shell</span>
+    {/if}
     {#if promptCwd}
-      <span class="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
+      <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
     {/if}
     {#if promptGitBranch}
       <span class="prompt-git" title="git branch">&#x2387; {promptGitBranch}</span>
@@ -1167,6 +1189,18 @@
 
   /* cwd + git branch are part of the prompt: per-session context shown inline
      before the `$`, truncated so a deep path never crowds out the input. */
+  /* Dim and lowercase, but readable (4.5:1): it is shown exactly when the two directories differ. */
+  .prompt-shell {
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    text-transform: lowercase;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    padding-top: var(--spacing-xs);
+    line-height: 1.6;
+    flex-shrink: 0;
+  }
+
   .prompt-cwd {
     color: var(--accent-blue);
     white-space: nowrap;

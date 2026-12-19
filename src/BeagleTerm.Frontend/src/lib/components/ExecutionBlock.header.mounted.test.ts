@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 
 // Mounts the REAL block; force Svelte's client build (see file-editor.test.ts).
 vi.mock('svelte', async () => {
@@ -33,6 +33,7 @@ import { mount, unmount, tick, createRawSnippet } from 'svelte';
 import ExecutionBlock from './ExecutionBlock.svelte';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
 
 /**
  * The header of a terminal block: a PTY tile's block carries its desktop process's placement
@@ -155,11 +156,14 @@ describe('terminal block header', () => {
     expect(q('[data-testid="exit-unknown"]')).toBeNull();
   });
 
-  it('without them (a block in a prompt) keeps its Dock button', async () => {
+  it('without them (a block in a prompt) its Dock is in the header\'s ⋯ menu (controls recede, Decision 2)', async () => {
     render({});
     await tick();
-    expect(q('[data-testid="execution-dock"]')).not.toBeNull();
     expect(q('[data-testid="pane-controls"]')).toBeNull();
+    q('[data-testid="header-more"]')!.click();
+    await tick();
+    expect(document.querySelector('[data-testid="menu-dock"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="menu-location"]')).not.toBeNull();
   });
 
   it('names a host reached at an address nothing names by the address, its computer in the tooltip', async () => {
@@ -174,26 +178,25 @@ describe('terminal block header', () => {
     await tick();
     const chip = q('[data-testid="pty-host"]');
     expect(chip?.textContent).toBe('100.64.0.12');
-    expect(chip?.getAttribute('title')).toBe('Running on 100.64.0.12 (basehub) · beagle@100.64.0.12:22');
+    expect(chip?.getAttribute('title')).toBe('100.64.0.12 (basehub) · beagle@100.64.0.12:22');
   });
 
-  it('names no host when it is the only host the window holds, or this computer', async () => {
+  // Decision 3: every tile names its machine — plain muted text on the desktop's home machine, a chip anywhere else.
+  it('names its machine as plain text on the desktop\'s home machine, a chip elsewhere', async () => {
     sm.current = {
       id: 'sm-1', connectionKind: 'ssh', connectionUri: 'workspace://beagle@buildhost2:22',
       connectionKey: 'beagle@buildhost2:22', hostLabel: 'buildhost2', cwd: '', env: {}, shellPath: '', state: 'connected'
     };
     sm.all = new Map([['sm-1', sm.current]]);
-    render({});
+    render({ homeHost: 'buildhost2' });
     await tick();
-    expect(q('[data-testid="pty-host"]')).toBeNull();
-  });
-
-  it('names no host for this computer even beside a remote one', async () => {
-    sm.current = { id: 'sm-0', connectionKind: 'local', connectionUri: null, connectionKey: 'local', cwd: '', env: {}, shellPath: '', state: 'connected' };
-    sm.all = new Map([['sm-0', sm.current], ['sm-1', { id: 'sm-1', connectionKind: 'ssh', connectionKey: 'beagle@buildhost2:22' }]]);
-    render({});
+    expect(q('[data-testid="pty-host"]')?.textContent).toBe('buildhost2');
+    expect(q('[data-testid="pty-host"]')?.classList.contains('chip')).toBe(false);
+    if (mounted) unmount(mounted);
+    host?.remove();
+    render({ homeHost: 'elsewhere' });
     await tick();
-    expect(q('[data-testid="pty-host"]')).toBeNull();
+    expect(q('[data-testid="pty-host"]')?.classList.contains('chip')).toBe(true);
   });
 });
 
@@ -211,8 +214,9 @@ describe('a terminal whose program is on another host', () => {
     sm.current = local;
     render({}, ssh());
     await tick();
-    expect(q('[data-testid="pty-host"]')?.textContent).toBe('prod');
-    expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('dev@prod, from ');
+    // Through ssh: `here › there`, a chip, with "reached via ssh" in its tooltip.
+    expect(q('[data-testid="pty-host"]')?.textContent).toMatch(/ › prod$/);
+    expect(q('[data-testid="pty-host"]')?.getAttribute('title')).toContain('prod, reached via ssh from ');
     // The slot stays (the design's "never vanishes"), but never offers the local ssh client's directory.
     expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('—');
     expect(q('[data-testid="pty-cwd"]')?.getAttribute('data-path')).toBeNull();
@@ -222,7 +226,7 @@ describe('a terminal whose program is on another host', () => {
     sm.current = local;
     render({}, ssh({ command: '', args: [] }));
     await tick();
-    expect(q('[data-testid="pty-host"]')).toBeNull();
+    expect(q('[data-testid="pty-host"]')?.textContent).not.toContain('prod');
   });
 });
 
@@ -279,5 +283,45 @@ describe('a terminal header shows its running program\'s own place (terminalPlac
     render({}, { renderState: { cwd: '/home/dev/work/client/client-site' } });
     await tick();
     expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('location unknown');
+  });
+});
+
+describe('the one-row tile header (Decision 2)', () => {
+  afterEach(() => terminalPlaces.clear());
+
+  it('says needs you in amber words, with the amber bar, and nothing else is amber', async () => {
+    const spy = vi.spyOn(processActivity, 'get').mockReturnValue({ state: 'needs-input', evidence: 'Proceed?' } as never);
+    onTestFinished(() => spy.mockRestore());
+    render({ focused: true });
+    await tick();
+    const header = q('[data-block-header]');
+    expect(header?.classList.contains('needs')).toBe(true);
+    expect(header?.classList.contains('focused')).toBe(true);
+    expect(q('[data-testid="tile-state-word"]')?.textContent).toBe('needs you');
+    expect(header?.getAttribute('aria-label')).toContain('needs you');
+  });
+
+  it('a failed tile says `failed · exit 1`; working is the orb alone', async () => {
+    render({ endedControls: createRawSnippet(() => ({ render: () => '<span></span>' })), liveSessionId: undefined },
+      { endTime: new Date(), exitCode: 1 });
+    await tick();
+    expect(q('[data-testid="tile-state-word"]')?.textContent).toBe('failed · exit 1');
+  });
+
+  it('a double-click on the header toggles Fullscreen; on a control it does not', async () => {
+    const onToggleFullscreen = vi.fn();
+    render({ onToggleFullscreen });
+    await tick();
+    q('[data-block-header]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+    q('[data-action="fullscreen"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves its place to the pane header when that header already shows it', async () => {
+    terminalPlaces.note('p-1', { folder: 'x', cwd: '/w/x', cwdSource: 'foreground' });
+    render({ placeShownByPane: true, homeHost: 'This PC' });
+    await tick();
+    expect(q('[data-testid="pty-cwd"]')).toBeNull();
   });
 });

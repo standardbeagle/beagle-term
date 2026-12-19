@@ -78,7 +78,7 @@ async function systemName(page: Page): Promise<string> {
 
 /** What the window shows for the terminal, surface by surface. */
 async function windowNames(page: Page, project: string): Promise<void> {
-  const header = page.locator('.desktop-content:not(.hidden) [data-testid="pty-name"]').filter({ hasText: TOPIC });
+  const header = page.locator('.desktop-content:not(.hidden) [data-block-header] [data-testid="pane-name"]').filter({ hasText: TOPIC });
   await expect(header, 'the pane header never showed the name').toHaveCount(1, { timeout: 60_000 });
   // The command line is the header's tooltip, never its text.
   await expect(header).toHaveAttribute('title', /claude/);
