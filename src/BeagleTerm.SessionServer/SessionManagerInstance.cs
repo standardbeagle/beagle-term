@@ -1054,7 +1054,7 @@ internal sealed class SessionManagerInstance : IDisposable
         }, ReadWait, cancellationToken);
         if (parsed is null) return (null, new(), false);
         var form = ReadCommandForm(parsed.Command, null, cancellationToken);
-        return (form, parsed.Values, parsed.FromSelection);
+        return (form, BeagleTerm.PowerShell.Forms.CommandLineValues.ValuesFor(form, parsed), parsed.FromSelection);
     }
 
     /// <summary>The command line a form's values mean, from the form last read for <paramref name="name"/>; null when none was.</summary>

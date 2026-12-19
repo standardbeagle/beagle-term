@@ -7,8 +7,8 @@
   import { onDestroy } from 'svelte';
   import type { CommandFormParameter, CommandFormSchema, FormBuild, FormValue } from '$lib/types/command-form';
   import {
-    buildLine, initialSet, orderedParameters, placeholderFor, positionalValues, readForm, splitList,
-    takesPipeline, valuesFor, type Values
+    ARGUMENTS_KEY, buildLine, initialSet, orderedParameters, placeholderFor, positionalValues, readForm, splitList,
+    takesFreeText, takesPipeline, valuesFor, type Values
   } from './form-model';
 
   interface Props {
@@ -64,13 +64,17 @@
   const set = $derived(form?.parameterSets.find(s => s.name === setName) ?? form?.parameterSets[0]);
   const fields = $derived(orderedParameters(set));
   const commandName = $derived(form?.name ?? command ?? '');
+  // Where it comes from: never PowerShell's internal __DynamicModule_<guid> (an older daemon still sends it as module).
+  const formSource = $derived(form?.source ?? (form?.module && !/^__DynamicModule_/i.test(form.module) ? form.module : null));
+  const freeText = $derived(form ? takesFreeText(form) : false);
+  const argumentsText = $derived(typeof values[ARGUMENTS_KEY] === 'string' ? (values[ARGUMENTS_KEY] as string) : '');
 
   // The line, written by the daemon from what is filled in, a beat after typing stops.
   let buildTimer: ReturnType<typeof setTimeout> | undefined;
   let buildController: AbortController | null = null;
   $effect(() => {
-    if (!form || form.noParameters) return;
-    const snapshot = $state.snapshot(valuesFor(set, values)) as Values;
+    if (!form) return;
+    const snapshot = $state.snapshot(valuesFor(set, values, takesFreeText(form))) as Values;
     const name = set?.name;
     clearTimeout(buildTimer);
     buildTimer = setTimeout(async () => {
@@ -158,7 +162,7 @@
   <header class="cf-head">
     <div class="cf-title">
       <span class="cf-name">{commandName}</span>
-      {#if form?.module}<span class="cf-module">{form.module}</span>{/if}
+      {#if formSource}<span class="cf-module" title={form?.sourcePath ?? undefined} data-testid="form-source">{formSource}</span>{/if}
     </div>
     <button type="button" class="cf-close" aria-label="Close form" onclick={onClose}>×</button>
   </header>
@@ -176,8 +180,32 @@
       {#if showDescription}<p class="cf-description">{form.description}</p>{/if}
     {/if}
 
+    {#if freeText}
+      <div class="cf-field" data-testid="form-arguments">
+        <div class="cf-label-row">
+          <label for="cf-args" class="cf-label">Arguments</label>
+          <span class="cf-type">{form.arguments === 'native' ? 'passed to the program as typed' : 'passed as $args, as typed'}</span>
+        </div>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input id="cf-args" class="cf-input mono" spellcheck="false" autofocus
+          placeholder={form.arguments === 'native' ? `e.g. --help` : 'the words to pass'}
+          value={argumentsText} oninput={(e) => set_(ARGUMENTS_KEY, (e.currentTarget as HTMLInputElement).value)} />
+        <div class="cf-help" data-testid="form-arguments-note">
+          {#if form.arguments === 'native'}
+            {form.name} is a native program{#if form.path} ({form.path}){/if}: PowerShell does not know its options, so type them as you would on the command line.
+          {:else}
+            {form.name} declares no named parameters; it reads whatever follows its name.
+          {/if}
+        </div>
+      </div>
+      {#if problemOf(ARGUMENTS_KEY)}<div class="cf-problem" data-testid="field-problem">{problemOf(ARGUMENTS_KEY)}</div>{/if}
+    {/if}
+
     {#if form.noParameters}
-      <div class="cf-note">{form.name} is not a PowerShell command, so it has no parameters to show.</div>
+      <div class="cf-line" data-testid="form-line" aria-live="polite">
+        <code>{built?.commandLine ?? commandName}</code>
+      </div>
+      {#if buildError}<div class="cf-error">{buildError}</div>{/if}
     {:else}
       {#if form.parameterSets.length > 1}
         <div class="cf-tabs" role="tablist" aria-label="Parameter sets">
@@ -256,7 +284,7 @@
             {#if p.aliases.length > 0}<div class="cf-aliases">Also: {p.aliases.map(a => '-' + a).join(', ')}</div>{/if}
           </div>
         {/each}
-        {#if fields.length === 0}<div class="cf-note">This set takes no parameters.</div>{/if}
+        {#if fields.length === 0 && !freeText}<div class="cf-note" data-testid="form-no-parameters">{form.parameterSets.length > 1 ? 'This set takes no parameters.' : `${form.name} takes no parameters: Run runs it as it is.`}</div>{/if}
         {#if form.hasCommonParameters}<div class="cf-aliases">Common parameters (-Verbose, -ErrorAction, -WhatIf …) can be added on the command line.</div>{/if}
       </div>
 

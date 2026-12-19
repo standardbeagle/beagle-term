@@ -42,6 +42,13 @@ export interface CommandFormSchema {
   name: string;
   commandType: string;
   module: string | null;
+  /** Where it comes from: `profile`, a module name, or a file path. Absent from an older daemon. */
+  source?: string | null;
+  sourcePath?: string | null;
+  /** `free` / `native` take free text after the name: the form's Arguments field (`$args` value). */
+  arguments?: 'free' | 'none' | 'native' | null;
+  /** A native program's executable. */
+  path?: string | null;
   synopsis: string | null;
   description: string | null;
   parameterSets: CommandFormSet[];

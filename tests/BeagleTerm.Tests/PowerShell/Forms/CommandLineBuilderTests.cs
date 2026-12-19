@@ -149,4 +149,63 @@ public class CommandLineBuilderTests
     [InlineData("C:\\my tools\\run.ps1", "& 'C:\\my tools\\run.ps1'")]
     public void Command_names_are_invoked_safely(string name, string expected) =>
         Assert.Equal(expected, CommandLineBuilder.CommandName(name));
+
+    [Theory]
+    [InlineData(BeagleTerm.PowerShell.ArgumentStyle.Free)]
+    [InlineData(BeagleTerm.PowerShell.ArgumentStyle.Native)]
+    public void Free_text_arguments_go_after_the_name_as_typed_for_a_command_that_takes_them(string style)
+    {
+        var schema = new CommandFormSchema { Name = "cdsp", CommandType = "Function", Arguments = style, NoParameters = style == "native" };
+        var b = Build(schema, """{"$args":"  work --fast 'a b'  "}""");
+        Assert.Equal("cdsp work --fast 'a b'", b.CommandLine);
+        Assert.True(b.Ready);
+    }
+
+    [Fact]
+    public void Free_text_arguments_are_refused_by_a_command_that_declares_parameters_or_takes_none()
+    {
+        var declared = Build(Schema(P("Name", FormKind.String)), """{"$args":"x"}""");
+        Assert.Equal("Do-Thing", declared.CommandLine);
+        Assert.Contains(declared.Problems, p => p.Parameter == CommandLineBuilder.ArgumentsKey);
+        Assert.False(declared.Ready);
+
+        var none = Build(new CommandFormSchema { Name = "f", CommandType = "Function", Arguments = BeagleTerm.PowerShell.ArgumentStyle.None },
+            """{"$args":"x"}""");
+        Assert.False(none.Ready);
+    }
+
+    [Fact]
+    public void Free_text_arguments_stay_on_one_line()
+    {
+        var schema = new CommandFormSchema { Name = "git", CommandType = "Application", Arguments = "native", NoParameters = true };
+        var b = Build(schema, """{"$args":"status\nRemove-Item x"}""");
+        Assert.False(b.Ready);
+        Assert.Equal("git", b.CommandLine);
+        Assert.True(Build(schema, """{"$args":""}""").Ready);
+    }
+}
+
+/// <summary>A typed line's free text, which a form for a free-text command opens prefilled with.</summary>
+public class CommandLineValuesFreeTextTests
+{
+    [Theory]
+    [InlineData("cdsp-probe-unknown work --fast 'a b'", "work --fast 'a b'")]
+    [InlineData("cdsp-probe-unknown   ", null)]
+    [InlineData("cdsp-probe-unknown x | Sort-Object", "x")]
+    public void The_text_after_the_name_is_kept_as_typed(string line, string? expected)
+    {
+        Assert.Equal(expected, CommandLineValues.Parse(line)!.ArgumentText);
+    }
+
+    [Fact]
+    public void A_free_text_form_opens_with_it_and_any_other_form_does_not()
+    {
+        var parsed = CommandLineValues.Parse("cdsp-probe-unknown work")!;
+        var free = new CommandFormSchema { Name = "cdsp", CommandType = "Function", Arguments = "free" };
+        var declared = new CommandFormSchema { Name = "cdsp", CommandType = "Function" };
+
+        Assert.Equal("work", CommandLineValues.ValuesFor(free, parsed)[CommandLineBuilder.ArgumentsKey]);
+        Assert.False(CommandLineValues.ValuesFor(declared, parsed).ContainsKey(CommandLineBuilder.ArgumentsKey));
+        Assert.False(CommandLineValues.ValuesFor(null, parsed).ContainsKey(CommandLineBuilder.ArgumentsKey));
+    }
 }
