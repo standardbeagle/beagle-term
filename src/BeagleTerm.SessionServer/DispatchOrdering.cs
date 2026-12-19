@@ -1,3 +1,4 @@
+using BeagleTerm.Layout;
 using BeagleTerm.Terminal;
 using Db = BeagleTerm.Capabilities.DbCapabilityMethods;
 using G = BeagleTerm.Capabilities.GitCapabilityMethods;
@@ -301,6 +302,9 @@ internal static class DispatchOrdering
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
             "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
             "desktop.setDockColumns");
+        // The CLI's ops (ConsoleOps): the same layout chain, so two windows' accepts share one order and an
+        // accept is ordered after the add that made its machine (docs/features/cli.md).
+        Add((_, _) => "desktop:layout", ConsoleOps.All.Select(op => "desktop." + op).ToArray());
         // Not writes to the store: a subscription, requests to windows, and a forward that waits up to 30s
         // for a window — which must never hold the layout chain (the window's edit may land on it).
         Add(Unordered,
