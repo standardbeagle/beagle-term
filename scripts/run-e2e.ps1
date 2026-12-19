@@ -484,7 +484,7 @@ function Clear-OrphanedDeployLocks {
 # ~/.config/beagleterm/instances/e2e/desktops.db. A build whose migrations were numbered differently (a branch)
 # left it with a column its version number says it lacks, and from then on every daemon start on that box died in
 # the migration (`SQLite Error 1: 'duplicate column name: always_show'`), so every WSL spec failed as "active tab
-# never bound to wsl://beagle-e2e" (beagle-ab2-win, 2026-12-19). The Windows side already gets a fresh data
+# never bound to wsl://beagle-e2e" (one Windows box, 2026-12-19). The Windows side already gets a fresh data
 # directory per run (bt-e2e); this gives the distro's daemon the same: `data` in the distro's paths.conf names a
 # directory of this run, the e2e instances' daemons are stopped so the next connect starts one that reads it, and
 # all but the newest few run directories are removed. Only the dedicated distro, which this runner owns (never a
