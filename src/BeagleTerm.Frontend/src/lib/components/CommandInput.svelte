@@ -64,7 +64,7 @@
   const cli = $derived(cliOf(desktopStore.activeDesktop));
   const isCli = $derived(!!cli && promptProcess?.id === cli.id);
   const cliMachines = $derived(isCli ? consoleStore.machinesOf(cli) : []);
-  // `@build3 cmd` names one command's machine; read only at the very start of the line.
+  // `@buildhost3 cmd` names one command's machine; read only at the very start of the line.
   const oneShotToken = $derived(isCli ? parseOneShot(desktopStore.inputBuffer) : { kind: 'none' as const });
   const oneShotMatch = $derived(oneShotToken.kind === 'token' ? matchMachine(oneShotToken, cliMachines) : null);
   const oneShot = $derived<ConsoleMachine | null>(oneShotMatch?.kind === 'one' ? oneShotMatch.machine : null);
