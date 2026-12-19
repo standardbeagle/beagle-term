@@ -113,13 +113,14 @@ test('with two live terminals the focused card is the larger one, the other a gl
   await page.keyboard.press('Enter');
   await expect(cards.nth(0).locator('.xterm-rows')).toContainText('card-42', { timeout: 10_000 });
 
-  // Leave nothing running for the next spec.
-  for (const i of [1, 0]) {
-    await cards.nth(i).click();
+  // Leave nothing running for the next spec: one at a time, each focused before it is told to exit.
+  for (let left = 2; left > 0; left--) {
+    await cards.first().click();
+    await expect(cards.first()).toHaveClass(/\bfocused\b/, { timeout: 5_000 });
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
+    await expect(cards).toHaveCount(left - 1, { timeout: 30_000 });
   }
-  await expect(cards).toHaveCount(0, { timeout: 30_000 });
 });
 
 test('a terminal carried by its grip offers the drop bar; Pane below splits the console under it, and dropped on the list it comes back', async ({ localPage: page }) => {
