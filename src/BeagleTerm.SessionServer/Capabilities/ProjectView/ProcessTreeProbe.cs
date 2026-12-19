@@ -10,8 +10,10 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 /// is two readings apart (<see cref="ResourceSampler"/>).
 ///
 /// <para>
-/// Linux (and WSL) only, where <c>/proc</c> exists: elsewhere the root process alone is read through
-/// <see cref="Process"/> and no ports are known. Bounded: <see cref="MaxProcesses"/> processes per tree and
+/// Linux (and WSL) reads <c>/proc</c>. Windows reads the process table (Toolhelp: pid and parent), each tree member's
+/// CPU and memory through <see cref="Process"/>, and the listening ports by owning pid from
+/// <c>GetExtendedTcpTable</c> (<see cref="WindowsListeningPorts"/>). Elsewhere (macOS) the root process alone is read
+/// through <see cref="Process"/> and no ports are known. Bounded: <see cref="MaxProcesses"/> processes per tree and
 /// <see cref="MaxFds"/> descriptors per process are looked at, so a fork bomb cannot make a summary slow.
 /// </para>
 /// </summary>
@@ -35,13 +37,54 @@ internal static class ProcessTreeProbe
         public required IReadOnlyDictionary<int, Stat> Stats { get; init; }
         public required IReadOnlyDictionary<ulong, int> Listening { get; init; }
         public required Func<int, IEnumerable<ulong>> SocketInodes { get; init; }
+        /// <summary>
+        /// Listening ports by owning pid, where the host says so directly (Windows). When set, ports are read from it
+        /// rather than through <see cref="Listening"/> and <see cref="SocketInodes"/>.
+        /// </summary>
+        public IReadOnlyDictionary<int, IReadOnlyList<int>>? PortsByPid { get; init; }
+        /// <summary>
+        /// A tree member's CPU and memory, read per process, where the snapshot's <see cref="Stats"/> carry only the
+        /// parent (Windows: Toolhelp has no times). Null keeps <see cref="Stats"/>' own figures.
+        /// </summary>
+        public Func<int, Stat, Stat>? Measure { get; init; }
     }
 
-    /// <summary>Reads this host, or null where there is no <c>/proc</c>.</summary>
+    /// <summary>Reads this host, or null where neither <c>/proc</c> nor the Windows tables are there.</summary>
     public static HostSnapshot? Snapshot()
     {
+        if (OperatingSystem.IsWindows()) return WindowsSnapshot();
         if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc")) return null;
         return new HostSnapshot { Stats = ReadStats(), Listening = ReadListening(), SocketInodes = SocketInodesOf };
+    }
+
+    /// <summary>
+    /// Windows: every process's parent from Toolhelp (the same snapshot <see cref="AgentProcessDetector"/> takes), the
+    /// listening ports by pid, and CPU/memory measured per tree member only (a tree is bounded; the host is not).
+    /// </summary>
+    private static HostSnapshot? WindowsSnapshot()
+    {
+        var stats = new Dictionary<int, Stat>();
+        foreach (var p in AgentProcessDetector.WindowsProcesses())
+            if (p.Pid > 0) stats[p.Pid] = new Stat(p.ParentPid, 0, 0);
+        if (stats.Count == 0) return null;
+        return new HostSnapshot
+        {
+            Stats = stats,
+            Listening = new Dictionary<ulong, int>(),
+            SocketInodes = static _ => [],
+            PortsByPid = WindowsListeningPorts.Read() ?? new Dictionary<int, IReadOnlyList<int>>(),
+            Measure = MeasureProcess,
+        };
+    }
+
+    private static Stat MeasureProcess(int pid, Stat parentOnly)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return parentOnly with { Ticks = (ulong)(p.TotalProcessorTime.TotalSeconds * ClockTicks), RssBytes = p.WorkingSet64 };
+        }
+        catch (Exception) { return parentOnly; /* exited, or another user's */ }
     }
 
     /// <summary>The tree under <paramref name="rootPid"/> in <paramref name="host"/>, or the root alone without one.</summary>
@@ -55,9 +98,16 @@ internal static class ProcessTreeProbe
         var ports = new SortedSet<int>();
         foreach (var pid in tree)
         {
-            var st = host.Stats[pid];
+            var st = host.Measure is { } measure ? measure(pid, host.Stats[pid]) : host.Stats[pid];
             ticks += st.Ticks;
             rss += st.RssBytes;
+            if (host.PortsByPid is { } byPid)
+            {
+                if (byPid.TryGetValue(pid, out var own))
+                    foreach (var port in own)
+                        if (ports.Count < MaxPorts) ports.Add(port);
+                continue;
+            }
             if (ports.Count >= MaxPorts || host.Listening.Count == 0) continue;
             foreach (var inode in host.SocketInodes(pid))
                 if (host.Listening.TryGetValue(inode, out var port) && ports.Count < MaxPorts) ports.Add(port);
@@ -72,7 +122,7 @@ internal static class ProcessTreeProbe
     /// </summary>
     public static string? DeepestCwd(int rootPid, HostSnapshot? host)
     {
-        if (host is null || !host.Stats.ContainsKey(rootPid)) return null;
+        if (host is null || !OperatingSystem.IsLinux() || !host.Stats.ContainsKey(rootPid)) return null;
         var tree = Tree(rootPid, host.Stats);
         for (var i = tree.Count - 1; i >= 0; i--)
         {

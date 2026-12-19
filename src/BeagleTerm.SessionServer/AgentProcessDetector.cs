@@ -293,6 +293,8 @@ internal static class AgentProcessDetector
 
     // Windows: Toolhelp gives pid, parent and exe name cheaply. It has no command line, so an
     // interpreter-hosted agent is found by its own exe (claude.exe, codex.exe) and not by script.
+    internal static List<ProcInfo> WindowsProcesses() => OperatingSystem.IsWindows() ? WindowsSnapshot() : [];
+
     private static List<ProcInfo> WindowsSnapshot()
     {
         var list = new List<ProcInfo>();
