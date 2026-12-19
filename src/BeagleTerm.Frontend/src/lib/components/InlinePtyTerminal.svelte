@@ -54,7 +54,8 @@
   import { ptyReattach } from '$lib/stores/pty-reattach';
   import { createPtyInstance, visibleRows, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { noteCellSize } from '$lib/terminal/cell-pixels';
-  import { computeLiveFitHeight, nextMaxCursorY, hasDrawn } from '$lib/utils/pty-shrink';
+  import { computeLiveFitHeight, nextMaxCursorY, hasDrawn, cardWindow } from '$lib/utils/pty-shrink';
+  import { GLANCE_ROWS, FOCUS_MIN_ROWS } from '$lib/utils/console-cards';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
@@ -111,13 +112,21 @@
     onSessionExited?: (sessionId: string, exitCode: number | null) => void;
     onFocus?: () => void;
     onBlur?: () => void;
+    /**
+     * The console's card size for this running terminal (docs/features/cli.md, Decision 2): `focus` is a window of
+     * at most `focusPx` (at least 12 rows), `glance` its last 3 rows. Null: as tall as it is (the only live item,
+     * or a card the user sized). A window onto the terminal, never a resize: the PTY keeps its rows.
+     */
+    cardSize?: { size: 'focus' | 'glance'; focusPx: number } | null;
+    /** The user dragged this card's bottom edge: they chose its size, so the console stops sizing it. */
+    onUserSized?: () => void;
   }
 
   let {
     command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -679,7 +688,7 @@
   // from the bottom and touches layout. Its answer only matters once per painted frame.
   let liveFitFrameId: number | null = null;
   function scheduleGrowLiveFit() {
-    if (!liveFit || liveFitFrameId !== null || destroyed) return;
+    if ((!liveFit && !cardWindowOn && !cardSize) || liveFitFrameId !== null || destroyed) return;
     liveFitFrameId = requestAnimationFrame(() => {
       liveFitFrameId = null;
       if (!destroyed) growLiveFit();
@@ -730,6 +739,7 @@
   });
 
   function growLiveFit() {
+    if (cardWindowOn || (cardSize && !exited)) { applyCardWindow(); return; }
     if (!liveFit || !pty || !wrapperRef || !cellHeight) return;
     const buf = pty.terminal.buffer.active;
     const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
@@ -749,6 +759,70 @@
       wrapperRef.style.height = keepHeight && shown > 0 ? `${Math.round(shown)}px` : '';
     }
   }
+
+  // ── Card window ─────────────────────────────────────────────────────────────
+  // The console sizes its interactive cards (focused 60 %, others a 3-line glance). Shrinking the terminal's box
+  // would resize the PTY on every focus change, so a card size is a WINDOW instead: the terminal's container is
+  // pinned at the height it has (the ResizeObserver never fires, the program keeps its rows), the wrapper clips it,
+  // and the container is slid up so the last drawn row and the cursor sit at the window's bottom. Leaving the card
+  // size puts back exactly what was there. A transform moves the canvas and its hit-testing together, so clicks,
+  // selection and links land where they are drawn.
+  let cardWindowOn = false;
+  let cardSaved: { wrapperH: string; wrapperMin: string; containerH: string } | null = null;
+  let cardShown = $state<'focus' | 'glance' | null>(null);
+
+  function cardCeilingPx(): number | null {
+    if (!cardSize || !cellHeight) return null;
+    if (cardSize.size === 'glance') return GLANCE_ROWS * cellHeight;
+    return Math.max(cardSize.focusPx, FOCUS_MIN_ROWS * cellHeight);
+  }
+
+  function applyCardWindow() {
+    if (destroyed || !wrapperRef || !containerRef || !pty) return;
+    const ceiling = exited || isFullscreen ? null : cardCeilingPx();
+    if (ceiling === null) { releaseCardWindow(); return; }
+    if (!cardWindowOn) {
+      const pinned = containerRef.getBoundingClientRect().height;
+      // No box (a parked or hidden desktop): nothing to window yet; the next write or prop change tries again.
+      if (pinned < 30) return;
+      cardSaved = { wrapperH: wrapperRef.style.height, wrapperMin: wrapperRef.style.minHeight, containerH: containerRef.style.height };
+      containerRef.style.height = `${Math.round(pinned)}px`;
+      wrapperRef.style.minHeight = '0';
+      cardWindowOn = true;
+    }
+    const buf = pty.terminal.buffer.active;
+    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    const win = cardWindow({ rows: pty.terminal.rows, usedLines, baseY: buf.baseY, cursorY: buf.cursorY }, cellHeight, ceiling);
+    const chrome = wrapperBorderH() + aboveTerminalH();
+    wrapperRef.style.height = `${Math.ceil(win.heightPx + chrome)}px`;
+    containerRef.style.transform = win.offsetPx > 0 ? `translateY(-${win.offsetPx}px)` : '';
+    cardShown = cardSize?.size ?? null;
+  }
+
+  function releaseCardWindow() {
+    if (!cardWindowOn) return;
+    cardWindowOn = false;
+    cardShown = null;
+    if (containerRef) {
+      containerRef.style.transform = '';
+      containerRef.style.height = cardSaved?.containerH ?? '';
+    }
+    if (wrapperRef) {
+      wrapperRef.style.height = cardSaved?.wrapperH ?? '';
+      wrapperRef.style.minHeight = cardSaved?.wrapperMin ?? '';
+    }
+    cardSaved = null;
+    // A running block resumes following its output from where it is now.
+    if (liveFit) scheduleGrowLiveFit();
+  }
+
+  $effect(() => {
+    void cardSize?.size;
+    void cardSize?.focusPx;
+    void exited;
+    void isFullscreen;
+    untrack(applyCardWindow);
+  });
 
   // Full screen is owned by the layout: let go of the inline fit.
   $effect(() => {
@@ -1181,7 +1255,9 @@
         outputFlow?.end(false);
         outputFlow = null;
         focused = false;
-        // shrinkToContent sets the final height itself; just release the live fit's pixel lock.
+        // A card window first (it restores what the live fit had), then the live fit's pixel lock: shrinkToContent
+        // sets the final height itself.
+        releaseCardWindow();
         endLiveFit(true);
         resizeObserver?.disconnect();
         resizeObserver = null;
@@ -1641,6 +1717,10 @@
     e.preventDefault();
     e.stopPropagation();
 
+    // The user is choosing this card's size: the console stops sizing it, and the drag starts from the terminal's
+    // own height, not from the card's window onto it.
+    if (cardWindowOn) { releaseCardWindow(); onUserSized?.(); }
+    else if (cardSize) onUserSized?.();
     const startY = e.clientY;
     const startHeight = wrapperRef.getBoundingClientRect().height;
     // The user is choosing a size now: stop fitting to the output (and keep what is on screen).
@@ -1719,6 +1799,8 @@
   class:fullscreen={isFullscreen}
   class:focused
   class:exited
+  class:card-glance={cardShown === 'glance'}
+  data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
@@ -1860,6 +1942,12 @@
     border-top: 1px solid var(--border-color);
     font-size: 12px;
     white-space: pre-wrap;
+  }
+
+  /* A 3-line glance of a card that is not in front: a click or focus brings it to the focused size. */
+  .inline-pty.card-glance {
+    cursor: pointer;
+    border-style: dashed;
   }
 
   .inline-pty {

@@ -220,6 +220,13 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 - **The running box.** While other live items exist, a running command's tail is capped at 12 lines (6 with the entry
   at the top) in a box of fixed height from its start, so streaming never reflows what is around it; `Show all lines`
   lifts the cap.
+- **Card sizes.** An interactive card (an inline terminal) is as tall as its terminal while it is the only live item;
+  with others live, the focused card (the one last focused, else the newest) is a window of 60 % of the list's view (at
+  least 12 rows) and every other card a 3-line glance of its last drawn rows (`console-cards.ts`). A card that needs
+  you is never a glance. A size is a WINDOW, never a resize: the terminal's container is pinned at its height, the
+  card clips it and slides it up so the last drawn row and the cursor are at the bottom (`cardWindow`), so focusing
+  another card never sends a running program a resize. A click or focus on a glance brings it to the front. Dragging
+  a card's bottom edge or `⋯ → Fill the console` takes it out of the sizing (it stays as the user sized it).
 - **Needs you in place.** An inline terminal that needs you gets the amber bar and outline and is never auto-collapsed
   while it does.
 - **Entry at the top.** A `ResizeObserver` keeps the list anchored at the top through every height change while the
@@ -230,6 +237,17 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 - **`m`** on a focused block, or **`Ctrl+Alt+M`** from anywhere (an inline terminal included), opens `Move to` for the
   focused (else the newest) live inline terminal: `New pane right (r)`, `New pane below (b)`, `Dock (d)`,
   `Desktop "<name>" (1–9)`, `New desktop (n)`. Each leaves the stub and the undo offer described above.
+- **Drop targets.** A terminal carried by its grip out of the console — or a tile of this desktop dragged while the
+  console is on screen — brings up four big targets, `Pane right · Pane below · Dock · New desktop` (120×44 px,
+  labelled; `ConsoleDropBar`): with a mouse a bar on the console's edge opposite the entry, in touch mode a row beside
+  the lifted item's slot (2×2 when narrow). Hovering one lights only it (they are process-drag zones checked before
+  the panes and the dock). The lifted block's slot is dimmed, `Release here or press Esc to leave it` — a release there
+  is a cancel. **Dropping a tile on the console's list** (its middle; the edges still split its pane) brings back a
+  tile this console started — its stub shows `Back into this console` — through the same `Bring back`; any other tile
+  is refused with `Started by another shell: it can go to a pane, the dock or a desktop` while the console is alone
+  (in a split the middle keeps its swap). **`New pane below`** (menu, `b`, the bar) is a real split of the console's
+  pane under it, and `New pane right` one to its right (desktop-panes `movePane`, tmux join-pane). Each leaves the stub
+  and the undo offer.
 - **An extra shell** in front shows a notice: `This desktop's console is "<name>". This shell keeps its history and
   running work.` with **Fold into the console** — its session becomes the console's shell for its machine and its rows
   join the console's list marked `order approximate`; nothing restarts — disabled with its reason when the console
