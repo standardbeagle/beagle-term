@@ -1097,8 +1097,45 @@ function Initialize-Fixtures {
     # belong to that run, which tman reaps under this one. setup.sh replaces them (or waits, while
     # their run is still live) and reuses only containers this run already owns.
     Invoke-FixtureSetup
+    Confirm-FixturesReachableFromWindows
     # Setup restarted the containers under any connection the backend was holding.
     return $true
+}
+
+# Whether the fixtures' SSH servers answer where the APP connects from: an SSH banner read at 127.0.0.1:<port>
+# from Windows. Setup and Test-FixturesUp ask inside WSL, which says yes whenever the containers run; the backend
+# dials the Windows side, and a machine whose WSL does not carry Docker's published ports there (localhost
+# forwarding / mirrored networking) failed every SSH connect spec opaquely after its connect budget (#463).
+# Returns the ports that gave no banner.
+function Get-FixturePortsUnreachableFromWindows {
+    $missing = [System.Collections.Generic.List[int]]::new()
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229, 2230) {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $ok = $false
+        try {
+            if ($client.ConnectAsync('127.0.0.1', $port).Wait(3000)) {
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = 3000
+                $buf = [byte[]]::new(4)
+                $n = 0
+                while ($n -lt 4) { $r = $stream.Read($buf, $n, 4 - $n); if ($r -le 0) { break }; $n += $r }
+                $ok = $n -eq 4 -and [System.Text.Encoding]::ASCII.GetString($buf) -eq 'SSH-'
+            }
+        } catch { $ok = $false } finally { $client.Dispose() }
+        if (-not $ok) { $missing.Add($port) }
+    }
+    return $missing.ToArray()
+}
+
+# Says, before any spec runs, that the SSH fixtures are up in WSL but out of the app's reach, and records it as the
+# run's fixture state so the verdict says what it does not cover. The SSH specs skip on the same probe
+# (fixtures/index.ts checkSshFixturePort) and name the reason.
+function Confirm-FixturesReachableFromWindows {
+    if (-not $IsWindows -and $env:OS -ne 'Windows_NT') { return }
+    $missing = @(Get-FixturePortsUnreachableFromWindows)
+    if ($missing.Count -eq 0) { return }
+    $script:fixtureState = "unreachable from Windows: SSH fixture port(s) $($missing -join ', ') answer inside WSL but give no SSH banner at 127.0.0.1 on the Windows side, where the app connects (WSL localhost forwarding / mirrored networking)"
+    Write-Host "[e2e] FIXTURES $($script:fixtureState); the SSH specs will skip naming it" -ForegroundColor Yellow
 }
 
 # Whether every fixture container is answering. Each SSH port, and the PTY container running.
@@ -1119,6 +1156,7 @@ function Repair-FixturesIfDown {
     if (Test-FixturesUp) { return $false }
     Write-Host '[e2e] fixtures are down before this batch; setting them up again' -ForegroundColor Yellow
     Invoke-FixtureSetup
+    Confirm-FixturesReachableFromWindows
     return $true
 }
 
@@ -1336,7 +1374,8 @@ $sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measu
 Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
 # 'not needed' is no gap in the verdict: no selected spec drives the fixtures.
 if ($script:fixtureState -ne 'up' -and $script:fixtureState -notlike 'not needed*') {
-    Write-Host "[e2e] FIXTURES $($script:fixtureState): the SSH and Docker-PTY specs did not run, so this verdict does not cover them" -ForegroundColor Yellow
+    $notRun = if ($script:fixtureState -like 'unreachable*') { 'the SSH specs skipped' } else { 'the SSH and Docker-PTY specs did not run' }
+    Write-Host "[e2e] FIXTURES $($script:fixtureState): $notRun, so this verdict does not cover them" -ForegroundColor Yellow
 }
 if ($failedBatches) {
     foreach ($b in ($failedBatches | Sort-Object batch)) {

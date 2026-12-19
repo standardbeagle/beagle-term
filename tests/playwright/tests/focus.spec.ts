@@ -15,7 +15,8 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   addDesktop,
-  checkSshFixture,
+  checkSshFixturePort,
+  sshFixtureSkipReason,
   checkWorkspaceServer,
   leaveOneShell,
   readXtermContent,
@@ -402,7 +403,9 @@ test.describe('b. processes the user starts', () => {
 test.describe('b. over SSH', () => {
   test('keys typed before the remote PTY binds reach it; exit hands back the input', async ({ browser }) => {
     test.setTimeout(240_000);
-    test.skip(!(await checkSshFixture()), 'SSH fixture not running');
+    // beagle-test-ssh-ed25519 is the fixture's port 2226: asked where the app connects from, so a machine that
+    // cannot reach it skips saying why instead of failing at the bind (#463).
+    test.skip(!(await checkSshFixturePort(2226)), sshFixtureSkipReason());
     test.skip(!(await checkWorkspaceServer()), 'Workspace server not deployed in SSH fixture');
     const context = await browser.newContext();
     const page = await context.newPage();

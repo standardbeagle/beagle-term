@@ -888,42 +888,81 @@ export async function checkSshFixture(): Promise<boolean> {
   // A fixture that answered stays up for the run (nothing stops the containers mid-run), so a
   // worker asks once; a "no" is asked again, since setup may still be bringing it up.
   if (sshFixtureUp) return true;
-  sshFixtureUp = await probeSshFixture();
+  sshFixtureUp = await checkSshFixturePort(2232);
   return sshFixtureUp;
 }
 let sshFixtureUp = false;
 
-async function probeSshFixture(): Promise<boolean> {
+/**
+ * Why the SSH fixture is not usable, in words a skip can carry — or the generic reason when no probe has said
+ * more. A spec that skips on `checkSshFixture()` / `checkSshFixturePort()` names this, so "the fixture is not
+ * running" and "the fixture runs but this machine cannot reach it" read differently in the report.
+ */
+export function sshFixtureSkipReason(): string {
+  return sshFixtureWhy ?? "SSH fixture not running (tman fixtures)";
+}
+let sshFixtureWhy: string | null = null;
+
+const sshPortVerdicts = new Map<number, boolean>();
+
+/**
+ * Whether the fixture SSH server on `port` answers where the APP connects from: an SSH banner read at
+ * 127.0.0.1:<port> by this process. On Windows that is the Windows side — the backend dials 127.0.0.1 there —
+ * while the containers run in WSL. The old probe asked WSL (`wsl bash -c 'echo > /dev/tcp/localhost/…'`),
+ * which answers yes whenever the container is up, so a machine whose Windows side cannot reach WSL's ports
+ * (WSL localhost forwarding / mirrored networking not carrying Docker's published ports) ran the specs and
+ * each failed opaquely after its 60-180 s connect budget (#463) instead of skipping with the reason.
+ * A yes is kept for the worker; a no is asked again (setup may still be bringing the container up).
+ */
+export async function checkSshFixturePort(port: number): Promise<boolean> {
+  if (sshPortVerdicts.get(port)) return true;
+  const here = await sshBannerAt(port);
+  if (here) {
+    sshPortVerdicts.set(port, true);
+    return true;
+  }
+  let why = `SSH fixture 127.0.0.1:${port} gave no SSH banner within ${SSH_BANNER_TIMEOUT_MS / 1000}s (tman fixtures)`;
+  if (process.platform === "win32" && (await wslPortAnswers(port))) {
+    why = `SSH fixture port ${port} answers inside WSL but not from Windows at 127.0.0.1:${port}, where the app connects: ` +
+      "this machine's WSL does not forward Docker's published ports to the Windows side (localhost forwarding / mirrored networking)";
+  }
+  if (why !== sshFixtureWhy) console.warn(`[fixtures] ${why}`);
+  sshFixtureWhy = why;
+  return false;
+}
+
+const SSH_BANNER_TIMEOUT_MS = 5_000;
+
+/** Connects to 127.0.0.1:<port> from this process and waits for the server's `SSH-` identification line. */
+async function sshBannerAt(port: number): Promise<boolean> {
+  const net = await import("node:net");
+  return new Promise<boolean>((done) => {
+    let settled = false;
+    let got = "";
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      done(ok);
+    };
+    const timer = setTimeout(() => finish(false), SSH_BANNER_TIMEOUT_MS);
+    socket.on("data", (chunk) => {
+      got += chunk.toString("latin1");
+      if (got.startsWith("SSH-")) finish(true);
+      else if (got.length >= 4) finish(false);
+    });
+    socket.on("error", () => finish(false));
+    socket.on("close", () => finish(false));
+  });
+}
+
+/** Whether `localhost:<port>` takes a connection inside the default WSL distro, where Docker runs. */
+async function wslPortAnswers(port: number): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
-
-    if (process.platform === "win32") {
-      // On Windows, Docker containers run inside WSL — check via wsl
-      execSync(
-        "wsl bash -c \"timeout 2 bash -c 'echo > /dev/tcp/localhost/2232' 2>/dev/null\"",
-        { stdio: "ignore" }
-      );
-      return true;
-    }
-
-    // Linux/macOS: check if ssh client is available
-    execSync("which ssh", { stdio: "ignore" });
-
-    // Try with sshpass first (if available) for password auth
-    try {
-      execSync(
-        "sshpass -p testpass ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -p 2232 testuser@localhost echo ok",
-        { stdio: "ignore", encoding: "utf8" }
-      );
-      return true;
-    } catch {
-      // sshpass not available or connection failed - try key-based check
-    }
-
-    // Fallback: check if port is listening
-    execSync("timeout 2 bash -c 'echo > /dev/tcp/localhost/2232'", {
-      stdio: "ignore",
-    });
+    execSync(`wsl bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/${port}' 2>/dev/null"`, { stdio: "ignore", timeout: 15_000 });
     return true;
   } catch {
     return false;

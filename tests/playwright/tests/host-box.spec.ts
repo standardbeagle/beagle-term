@@ -11,6 +11,8 @@ import {
   runCommand,
   executionOutput,
   checkSshFixture,
+  checkSshFixturePort,
+  sshFixtureSkipReason,
   checkWorkspaceServer,
   waitForSession,
   tabs,
@@ -132,13 +134,17 @@ test.describe('Host box reads what is typed', () => {
 
 test.describe('Host box connects to a password-only host (beagle-test-ssh-password)', () => {
   let ready = false;
+  let skipWhy: string | null = null;
 
   test.beforeAll(async () => {
-    ready = (await checkSshFixture()) && (await checkWorkspaceServer());
+    // beagle-test-ssh-password is the fixture's port 2223, asked where the app connects from (#463).
+    if (!(await checkSshFixturePort(2223))) skipWhy = sshFixtureSkipReason();
+    else if (!(await checkWorkspaceServer())) skipWhy = 'workspace server not deployed in the SSH fixture (tman fixtures)';
+    ready = skipWhy === null;
   });
 
   test('an address that a Host block points at goes through it, asks for the password, and connects', async ({ browser, localPage }) => {
-    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.skip(!ready, skipWhy ?? '');
     test.setTimeout(240_000);
     await closeAllSessions();
     const context = await browser.newContext();
@@ -239,7 +245,7 @@ test.describe('Connection test and a typed host’s first key', () => {
     doctor(page).locator('.check-row', { has: page.locator('.check-stage', { hasText: label }) });
 
   test('a typed host whose key is new is refused before any login, and the test opens on it with Trust', async ({ localPage: page }) => {
-    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.skip(!ready, sshFixtureSkipReason());
     test.setTimeout(120_000);
     await resetAppState(page);
     forgetFixtureHostKey(2232);
@@ -259,7 +265,7 @@ test.describe('Connection test and a typed host’s first key', () => {
   });
 
   test('Test checks each step, and Trust accepts the key it showed', async ({ localPage: page }) => {
-    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.skip(!ready, sshFixtureSkipReason());
     test.setTimeout(120_000);
     await resetAppState(page);
     forgetFixtureHostKey(2223);
@@ -327,7 +333,7 @@ test.describe('Remember this password (beagle-test-ssh-password)', () => {
   });
 
   test('ticked on the login prompt, the next connect logs in without asking', async ({ browser, localPage }) => {
-    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.skip(!ready, sshFixtureSkipReason());
     test.setTimeout(360_000);
     const vault = await rpc(localPage, 'secret:list');
     // On the Windows boxes the backend is started from an SSH session, where DPAPI cannot unlock the vault.
@@ -418,7 +424,7 @@ test.describe('Set up key login (beagle-test-ssh-multiauth, typed as localhost:2
     doctor(page).locator('.check-row', { has: page.locator('.check-stage', { hasText: label }) });
 
   test('Create key, then Add key with the password once, and the host logs in by key', async ({ localPage: page }) => {
-    test.skip(!ready, 'SSH fixtures not running (tman fixtures)');
+    test.skip(!ready, sshFixtureSkipReason());
     test.setTimeout(360_000);
     fs.rmSync(keyDir, { recursive: true, force: true });
     forgetFixtureHostKey(2224);
