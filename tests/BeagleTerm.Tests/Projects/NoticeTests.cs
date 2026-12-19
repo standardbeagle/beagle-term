@@ -286,11 +286,13 @@ public sealed class NoticeTests : IDisposable
         Assert.True((await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "disk", scope = "host", project = repo })).TryGetProperty("error", out _));
 
         // A caller standing in no project still reaches its host notices; another terminal's host notice is never its.
+        // (A key names one notice per queue, whoever posted it, so the other terminal's has a key of its own.)
         Result(await CallAsync(rig, rig.Agent, "notice.post", new { key = "disk", title = "Disk 97% full", scope = "host" }));
-        rig.Handler.Store.Add(new Post("", Post.HostProjectKey, "host", "update", "info", null, "disk", "theirs",
+        rig.Handler.Store.Add(new Post("", Post.HostProjectKey, "host", "update", "info", null, "fan", "theirs",
             null, null, [], new PostFrom("p-other", "other", null), default, default, null, null, Scope: Post.HostScope));
         Assert.Equal(1, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "disk" })).GetProperty("withdrawn").GetInt32());
-        Assert.Equal("theirs", rig.Handler.Store.List().Single(p => p.Key == "disk").Title);
+        Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "fan" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("theirs", rig.Handler.Store.List().Single(p => p.Key == "fan").Title);
     }
 
     [Fact]
