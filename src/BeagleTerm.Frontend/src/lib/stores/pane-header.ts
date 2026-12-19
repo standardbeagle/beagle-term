@@ -16,18 +16,20 @@ import { terminalPlace, type PlaceView } from './process-identity';
 import { processConnectionKey } from './connection.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
-import {
-  headerAriaLabel, headerProject, machineLabel, paneTileState, type MachineLabel, type TileState
-} from '$lib/utils/tile-header';
+import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
+import { formatTileTitle, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
+import { settingsStore } from './settings.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 
 export interface PaneHeaderFacts {
   name: string;
   state: TileState;
   glyph?: string;
+  /** The place, when the title shows a piece of it (the place card hangs on that piece). */
   place: PlaceView | null;
-  project: ReturnType<typeof headerProject> | null;
   machine: MachineLabel | null;
+  /** The title, from the header's template (a console pane's, or a terminal's: Settings → Tile titles). */
+  title: TileTitle;
   label: string;
 }
 
@@ -41,24 +43,30 @@ export function paneHeaderFacts(f: {
   fronted?: boolean;
   state?: ActivityState;
   homeHost: string | null;
+  /** The template, for a preview or a test; otherwise the setting for this kind of header. */
+  template?: string;
 }): PaneHeaderFacts {
   const p = f.process;
   const name = p.name ?? '';
   if (isViewProcess(p)) {
     const state: TileState = { orb: 'pending', word: null, label: p.type, tone: null };
-    return { name, state, glyph: p.type === 'browser' ? '◫' : '▤', place: null, project: null, machine: null, label: name };
+    const title = formatTileTitle('{name}', { name });
+    return { name, state, glyph: p.type === 'browser' ? '◫' : '▤', place: null, machine: null, title, label: name };
   }
   const hostKey = processConnectionKey(p);
   const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
   const place = terminalPlace(p, f.chat);
-  // The console wrapper says no place of its own (its prompt line does); an agent chat or a tile's pane says its own.
-  const placeless = p.type === 'powershell';
+  // The console wrapper has its own template, whose default shows no place (its prompt line does); an agent chat or a
+  // tile's pane is a terminal's own identity. Either way the pane's place is its OWN process's, never a terminal's.
+  const shell = p.type === 'powershell';
   const state = paneTileState(f.state, p.type === 'agent' || !!f.fronted ? 'agent' : 'shell');
-  const project = placeless ? null : headerProject({ name, project: place.project, branch: place.branch, cwd: place.cwd });
   const host = hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
   const machine = machineLabel({ host, hostTitle: hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
-  const label = headerAriaLabel({
-    name, state: state.label, project: project?.project, branch: project?.branch, cwd: placeless ? null : place.cwd, host: machine.text
+  const known = place.source ? place : null;
+  const template = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
+  const title = formatTileTitle(template, {
+    name, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
   });
-  return { name, state, place: placeless || !place.source ? null : place, project, machine, label };
+  const label = tileTitleLabel(title, { name, state: state.label, cwd: shell ? null : known?.cwd });
+  return { name, state, place: title.placeKey ? known : null, machine, title, label };
 }

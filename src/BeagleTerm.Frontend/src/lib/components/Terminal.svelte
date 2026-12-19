@@ -2143,8 +2143,8 @@ import type { Execution } from '$lib/types';
         data-process-id={processId}
         role="group" tabindex="-1" aria-label={h?.label ?? ''}
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
-        >{#if h}<TileHeader name={h.name} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
-          glyph={h.glyph} place={h.place} project={h.project} machine={h.machine} {desktopId} ownerProcessId={processId}
+        >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
+          glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
           cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} />{/if}</div>
       {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
       {#snippet paneHover()}
