@@ -42,6 +42,9 @@
   import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
+  import { launchConfirms, launchConfirmText } from '$lib/stores/launch-confirm.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { hostLabelOf } from '$lib/utils/host-name';
 
   interface Props {
     /**
@@ -167,6 +170,34 @@
     const name = typed.trim().split(/\s+/)[0]?.slice(0, 40) || 'Command';
     return f.exitCode !== 0 ? `${name} failed (exit ${f.exitCode})` : `${name} reported an error`;
   });
+  /**
+   * "Last cd failed. Start claude in ~/work/core/agnt anyway?" — the daemon asked before starting a program right after
+   * a folder change that left the shell where it was (`LaunchAfterFailedCd`, sm:exec:confirm). The bar only asks:
+   * Start (the default, Enter) resends the launch confirmed; Cancel (Escape) drops it and starts nothing.
+   */
+  const launchConfirm = $derived(launchConfirms.of(promptSmId));
+  const launchConfirmWords = $derived.by(() => {
+    const c = launchConfirm;
+    if (!c) return '';
+    const key = promptSm ? managerConnectionKey(promptSm) : undefined;
+    return launchConfirmText(c, {
+      home: promptHome,
+      platform: promptSm?.env?.platform ?? promptEnv?.platform,
+      host: key && key !== 'local' ? hostLabelOf(key, promptSm?.hostLabel) : null
+    });
+  });
+  function startLaunch() {
+    const c = launchConfirm;
+    if (!c) return;
+    desktopStore.confirmLaunch(c.executionId);
+    inputElement?.focus();
+  }
+  function cancelLaunch() {
+    const c = launchConfirm;
+    if (!c) return;
+    desktopStore.cancelLaunch(c.executionId);
+    inputElement?.focus();
+  }
   function showFailedBlock() {
     const id = lastFailure?.executionId;
     if (!id) return;
@@ -860,6 +891,25 @@
       }
     }
 
+    // The bar is asking "Last cd failed. Start … anyway?": Enter starts (the default — the question must not block),
+    // Escape cancels. A line typed meanwhile is the user moving on (a corrected `cd`): Enter cancels the launch and
+    // runs what they typed.
+    if (launchConfirm && !event.isComposing) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelLaunch();
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        const typed = (inputElement?.value ?? desktopStore.inputBuffer).trim();
+        if (!typed) {
+          event.preventDefault();
+          startLaunch();
+          return;
+        }
+        desktopStore.cancelLaunch(launchConfirm.executionId);
+      }
+    }
     // Tab completion handling
     if (event.key === 'Tab') {
       event.preventDefault(); // Always prevent browser tab navigation
@@ -1241,7 +1291,7 @@
   />
 {/if}
 
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1254,6 +1304,18 @@
       </svg>
       <span class="failed-text" role="status">{lastFailureText}</span>
     </button>
+  {/if}
+  {#if launchConfirm}
+    <!-- The daemon's question before a program starts right after a failed folder change (LaunchAfterFailedCd). -->
+    <div class="launch-confirm" role="alertdialog" aria-labelledby="launch-confirm-text" data-testid="launch-confirm"
+      data-execution-id={launchConfirm.executionId}>
+      <span class="launch-confirm-text" id="launch-confirm-text" title={launchConfirm.cwd}>{launchConfirmWords}</span>
+      <button type="button" class="launch-confirm-start" data-testid="launch-confirm-start"
+        title="Start it here (Enter)" onclick={startLaunch}>Start here</button>
+      <button type="button" class="launch-confirm-cancel" data-testid="launch-confirm-cancel"
+        title="Do not start it (Esc)" onclick={cancelLaunch}
+        onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLaunch(); } }}>Cancel</button>
+    </div>
   {/if}
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
@@ -1637,6 +1699,42 @@
   .failed-line:hover .failed-text { text-decoration: underline; }
   .failed-line:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 2px; }
   .failed-icon { flex-shrink: 0; color: var(--intent-warning); }
+  .command-input.launch-asking { flex-wrap: wrap; }
+  /* The launch question sits on its own line above the prompt, like the failed line, with Start as the default. */
+  .launch-confirm {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 0.85em;
+    line-height: 1.4;
+    color: var(--text-primary);
+  }
+  .launch-confirm-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .launch-confirm button {
+    flex-shrink: 0;
+    padding: 1px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+  }
+  .launch-confirm button:hover { background: var(--surface-hover); }
+  .launch-confirm button:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  .launch-confirm .launch-confirm-start {
+    border-color: var(--intent-warning);
+    font-weight: 600;
+  }
   .failed-text {
     overflow: hidden;
     text-overflow: ellipsis;

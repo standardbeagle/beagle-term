@@ -42,11 +42,16 @@
     hover?: Snippet;
     /** `⋯` and `✕`, always drawn. */
     trailing?: Snippet;
+    /**
+     * Say where it runs after the title — "in ~/work/core/agnt" — when the title template shows no directory: a program
+     * launched from the bar must never start somewhere the user cannot see (a failed `cd` before `claude`).
+     */
+    showWhere?: boolean;
   }
 
   let {
     title, nameTitle, headerState, glyph, place = null, machine = null,
-    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing
+    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, showWhere = false
   }: Props = $props();
 
   let cwdSlot: { showCard(): void } | undefined = $state();
@@ -115,6 +120,11 @@
       </span>
     {/if}
   </span>
+  {#if showWhere && place?.cwd && !title.shows.has('cwd')}
+    <span class="th-where" data-testid="pty-where-slot">
+      <PlaceCwd {place} {desktopId} {ownerProcessId} hostLine={machine?.title ?? null} testId="pty-where" inWords />
+    </span>
+  {/if}
   {#if headerState.word && !title.shows.has('state')}
     <span class="state-word" data-tone={headerState.tone} data-testid="tile-state-word">{headerState.word}</span>
   {:else if !glyph && !headerState.word}
@@ -137,6 +147,9 @@
     min-width: 0;
     flex: 1 1 auto;
   }
+  /* Where it runs: muted, after the title, and the first thing to give up room (its path elides from the middle). */
+  .th-where { display: inline-flex; flex: 0 1 auto; min-width: 6ch; overflow: hidden; }
+  .th-where :global(.place-slot) { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
   .orb-slot { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; }
   .glyph { font-size: 12px; color: var(--fg-faint); }
 

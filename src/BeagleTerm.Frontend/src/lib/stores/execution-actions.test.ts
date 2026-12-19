@@ -43,6 +43,7 @@ function emit(type: string, payload: unknown) {
 
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
+import { launchConfirms } from './launch-confirm.svelte';
 import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
@@ -2467,6 +2468,42 @@ describe('sm:exec with PTY routing', () => {
     expect(onRoute).not.toHaveBeenCalled();
     expect(state(ctx).executions.map((e) => e.id)).toEqual(['ex-1']);
     expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+  });
+
+  describe('a launch right after a failed cd (sm:exec:confirm)', () => {
+    function asked() {
+      const env = setup();
+      env.actions.executeOn(target, 'htop', false, undefined, env.routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      emit('sm:exec:confirm', { sessionId: 'sm-1', route: 'confirm', reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev', clientExecutionId: pendingId });
+      return { ...env, pendingId };
+    }
+
+    it('asks, and Start sends the same command confirmed, which then spawns', () => {
+      const { actions, spawned, pendingId } = asked();
+      expect(launchConfirms.of('sm-1')).toMatchObject({ executionId: pendingId, program: 'htop', cwd: '/home/dev' });
+      expect(spawned).toEqual([]);
+
+      expect(actions.confirmLaunch(pendingId)).toBe(true);
+      expect(launchConfirms.of('sm-1')).toBeUndefined();
+      expect(sentExec()).toHaveLength(2);
+      expect(sentExec()[1]).toMatchObject({ executionId: pendingId, command: 'htop', sessionManagerId: 'sm-1', routePty: true, launchConfirmed: true });
+      emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(spawned).toEqual([null]);
+    });
+
+    it.each(['cancel', 'stop'] as const)('%s starts nothing and leaves nothing behind', (how) => {
+      const { ctx, actions, spawned, pendingId } = asked();
+      if (how === 'cancel') actions.cancelLaunch(pendingId);
+      else actions.stopExecution(pendingId);
+      expect(launchConfirms.of('sm-1')).toBeUndefined();
+      expect(state(ctx).executions).toEqual([]);
+      expect(state(ctx).pendingCommandQueue).toEqual([]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+      expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+      expect(sentExec()).toHaveLength(1);
+      expect(spawned).toEqual([]);
+    });
   });
 
   it('a routed command replaces its pending block with the terminal the handler spawns', () => {

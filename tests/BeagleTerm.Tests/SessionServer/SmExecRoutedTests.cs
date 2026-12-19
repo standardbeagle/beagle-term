@@ -96,6 +96,29 @@ public sealed class SmExecRoutedTests : IAsyncLifetime
         Assert.Single(Lines());
     }
 
+    /// <summary>The whole rule over the real runspace: a failed cd, a launch asked about and not started, then Start.</summary>
+    [Fact]
+    public async Task LaunchRightAfterAFailedCd_IsAskedAbout_UntilConfirmed()
+    {
+        var id = await ConnectAsync("routed-after-failed-cd");
+        await Call("sm.exec", new { sessionId = id, command = "cd /bt-no-such-folder-8c1f", bashMode = false });
+        var deadline = DateTime.UtcNow + Bound;
+        while (_managers[id].LaunchGuard.Current is null && DateTime.UtcNow < deadline) await Task.Delay(10);
+
+        // Both launch paths ask, and asking starts nothing, so each asks again.
+        var check = (await Call(SmRpcHandler.LaunchCheckMethod, new { sessionId = id })).GetProperty("result").GetProperty("confirm");
+        Assert.Equal("cd", check.GetProperty("verb").GetString());
+        var asked = (await Call(SmRpcHandler.ExecRoutedMethod, new { sessionId = id, command = "htop", bashMode = false })).GetProperty("result");
+        Assert.Equal("confirm", asked.GetProperty("route").GetString());
+        Assert.Equal(_managers[id].Cwd, asked.GetProperty("confirm").GetProperty("cwd").GetString());
+
+        var started = await Call(SmRpcHandler.ExecRoutedMethod, new { sessionId = id, command = "htop", bashMode = false, launchConfirmed = true });
+        Assert.Equal("pty", started.GetProperty("result").GetProperty("route").GetString());
+        // The launch is the latest command now: nothing more is asked.
+        var next = (await Call(SmRpcHandler.LaunchCheckMethod, new { sessionId = id })).GetProperty("result");
+        Assert.Equal(JsonValueKind.Null, next.GetProperty("confirm").ValueKind);
+    }
+
     [Fact]
     public async Task PtyRoute_DoesNotClaimTheManager()
     {

@@ -90,6 +90,7 @@
     "interactive.spec.ts": "windows: drives WSL",
     "interview.spec.ts": "windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes",
     "keyboard.spec.ts": "windows: local shell or ConPTY terminal",
+    "launch-where.spec.ts": "linux",
     "listing-sticky-header.spec.ts": "linux",
     "live-shelf.spec.ts": "windows: local shell or ConPTY terminal",
     "live-upgrade.spec.ts": "windows: local shell or ConPTY terminal",

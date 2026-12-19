@@ -120,6 +120,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <see cref="ExecuteAsync"/> and its read of <see cref="LastExitCode"/> / <see cref="Cwd"/>.
     /// </summary>
     internal ExecQueue ExecQueue { get; } = new();
+
+    /// <summary>
+    /// Whether the next program started from this session's bar is asked about first: its latest command was a folder
+    /// change that left the shell where it was (<see cref="LaunchAfterFailedCd"/>, the one rule).
+    /// </summary>
+    internal LaunchAfterFailedCd LaunchGuard { get; } = new();
     private string _cwd;
     // 0 = live, 1 = disposed. Interlocked so the abandoned-session sweep timer and the shutdown
     // path (SessionServer.DisposeAsync) can't both pass the guard and double-dispose the runspace/

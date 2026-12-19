@@ -2606,6 +2606,9 @@ function createDesktopStore() {
     },
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
+    /** The bar's "Last cd failed. Start … anyway?" (launch-confirm.svelte.ts): Start, or Cancel. */
+    confirmLaunch: exec.confirmLaunch,
+    cancelLaunch: exec.cancelLaunch,
     /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
     stopExecution: exec.stopExecution,
     /** Ends a block locally, without the server — see execution-actions `dismissExecution`. */

@@ -45,6 +45,8 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:form-explain", p => RelayGridAsync(p, "sm:form-explain", "sm.form.explain", "line"));
         // One step of the command bar's history search (Up with text typed, Ctrl+R), decided on the session's host.
         register("sm:history-search", p => RelayGridAsync(p, "sm:history-search", "sm.historySearch", "mode", "query", "from", "direction", "shown"));
+        // Whether a launch that is no command line (/claude, /acp, /x, /tile) is asked about first (LaunchAfterFailedCd).
+        register("sm:launch-check", p => RelayGridAsync(p, "sm:launch-check", "sm.launchCheck", "launchConfirmed"));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 

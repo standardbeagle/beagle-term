@@ -544,7 +544,8 @@
         mail={mail}
         status={tileStatus}
         hover={tileHover}
-        trailing={tileTrailing} />
+        trailing={tileTrailing}
+        showWhere />
     {:else}
     <button
       type="button"

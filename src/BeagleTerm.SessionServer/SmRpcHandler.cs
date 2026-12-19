@@ -126,6 +126,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
+        Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
     }
@@ -667,6 +668,29 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string ExecRoutedMethod = "sm.execRouted";
 
+    /// <summary>
+    /// <c>sm.launchCheck {sessionId, launchConfirmed?}</c>: a launch from the bar that is not a command line here
+    /// (<c>/claude</c>, <c>/acp</c>, <c>/x</c>, <c>/tile</c>) asks whether the user must be asked first, by the same
+    /// rule <c>sm.execRouted</c> applies (<see cref="LaunchAfterFailedCd"/>). Answers <c>{ confirm }</c>; null means go
+    /// ahead, and the launch is then the session's latest command.
+    /// </summary>
+    internal const string LaunchCheckMethod = "sm.launchCheck";
+
+    private async Task HandleSmLaunchCheck(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var id = request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(id) || !_registry.TryGet(id, out var sm))
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, id ?? "", cancellationToken);
+            return;
+        }
+        var confirm = LaunchAfterFailedCd.Decide(sm.LaunchGuard.Current,
+            request.GetParam("launchConfirmed")?.ValueKind == JsonValueKind.True);
+        if (confirm is null) sm.LaunchGuard.Started(null);
+        await client.ReplyAsync(request, new { confirm }, cancellationToken);
+    }
+
     /// <summary>The <c>reason</c> of an <c>sm.exec</c> refused because a bash history reference named nothing.</summary>
     internal const string HistoryExpansionRefusal = "history-expansion";
 
@@ -776,6 +800,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             if (decision.UsePty)
             {
+                // A program started right after a folder change that left the shell where it was: the user is asked
+                // first (LaunchAfterFailedCd, the one rule), and nothing starts until they answer — their Start comes
+                // back as this same request with `launchConfirmed`.
+                var confirmed = request.GetParam("launchConfirmed")?.ValueKind == JsonValueKind.True;
+                if (LaunchAfterFailedCd.Decide(sm.LaunchGuard.Current, confirmed) is { } confirm)
+                {
+                    await client.ReplyAsync(request, new { sessionId, route = "confirm", confirm }, cancellationToken);
+                    return;
+                }
+                // The launch is the session's latest command now: the folder change before it is no longer "last".
+                sm.LaunchGuard.Started(null);
                 sm.CommandHistory.Add(command);
                 await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv, expandedCommand },
                     cancellationToken);
@@ -862,6 +897,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 cancellationToken);
             return;
         }
+        // The session's latest command (LaunchAfterFailedCd): whatever came before it is no longer what a launch follows.
+        sm.LaunchGuard.Started(executionId);
 
         // In request order (this is the manager's sm.exec chain): the line typed next expands against this one.
         sm.CommandHistory.Add(command);
@@ -1107,6 +1144,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // it was (CommandFailureVerdict, the one rule). The command bar shows it until the next command starts.
             var commandFailure = CommandFailureVerdict.Judge(record.Command, record.CwdBefore, cwd, exitCode,
                 record.ErrorReported || error is not null, cancelled, abandoned);
+            // And whether the next program started from the bar is asked about first (LaunchAfterFailedCd).
+            sm.LaunchGuard.Settled(executionId, CommandFailureVerdict.FailedFolderChange(record.Command, record.CwdBefore,
+                cwd, exitCode, record.ErrorReported || error is not null, cancelled, abandoned), cwd);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.

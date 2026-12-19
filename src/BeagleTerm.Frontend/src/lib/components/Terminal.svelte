@@ -71,6 +71,7 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { launchAsking, programOf as launchedProgram } from '$lib/stores/launch-confirm.svelte';
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
@@ -160,8 +161,9 @@ import type { Execution } from '$lib/types';
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
     if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
-      // `/claude --cwd <path> [prompt]`: the agent starts there instead of the session's directory (§6.3).
-      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '');
+      // `/claude --cwd <path> [prompt]`, or `/claude <folder> [prompt]`: the agent starts there instead of the session's
+      // directory (§6.3); a relative folder is the session's, and one that does not exist is an error.
+      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '', { folderFirst: true });
       return {
         type: 'claude',
         command: 'claude',
@@ -617,14 +619,17 @@ import type { Execution } from '$lib/types';
    * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string): Promise<void> {
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string): Promise<void> {
     const ctx = getContextFor(desktopStore.captureExecutionTarget());
     const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
     if (!dir.ok) {
-      alert(dir.error);
+      // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
+      // user is looking (a blocking alert took the keyboard from the bar).
+      desktopStore.addSystemError(line, dir.error);
       return;
     }
-    dispatchPtyRequest({
+    // The line named the folder, so nothing is asked; it is still the session's latest launch.
+    void launchAsking(ctx.sessionManagerId, programNamed(params.command, 'an agent'), () => dispatchPtyRequest({
       type: params.type,
       command: params.command,
       args: params.args,
@@ -634,7 +639,7 @@ import type { Execution } from '$lib/types';
       psSessionId: ctx.process?.sessionId ?? undefined,
       sessionManagerId: ctx.sessionManagerId,
       cwd: dir.cwd
-    });
+    }), { confirmed: true });
   }
 
   /**
@@ -789,14 +794,15 @@ import type { Execution } from '$lib/types';
 
     const tile = parseTileCommand(command);
     if (tile) {
-      void openPtyTile(command, tile);
+      void launchAsking(getActiveContext().sessionManagerId, programNamed(tile.command, 'a shell'), () => void openPtyTile(command, tile));
       return true;
     }
 
     const bareAcp = parseAcpCommand(command);
     if (bareAcp?.kind === 'bare') {
       if (bareAcp.cwdError) alert(`${bareAcp.cwdError}\nUsage: /acp --cwd <directory> [agent]`);
-      else void startBareAcp(bareAcp.cwd);
+      else if (bareAcp.cwd) void startBareAcp(bareAcp.cwd);
+      else void launchAsking(getActiveContext().sessionManagerId, 'an agent', () => void startBareAcp());
       return true;
     }
 
@@ -825,23 +831,27 @@ import type { Execution } from '$lib/types';
         return true;
       }
       if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd);
+        void launchPtyAt(parsed, parsed.cwd, command);
         return true;
       }
-      launchPty(parsed);
+      if (parsed.type === 'edit') launchPty(parsed);
+      else void launchAsking(getActiveContext().sessionManagerId, programNamed(parsed.command, 'an agent'), () => launchPty(parsed));
       return true;
     }
 
     // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
     if (parsed.type === 'shell' && parsed.command) {
-      void startShellCommand(command, parsed);
+      void launchAsking(getActiveContext().sessionManagerId, programNamed(parsed.command, 'a shell'), () => void startShellCommand(command, parsed));
       return true;
     }
 
     // A bare /x: the tab's default shell, inline.
-    createInlinePtyExecution(command, parsed);
+    void launchAsking(getActiveContext().sessionManagerId, 'a shell', () => { createInlinePtyExecution(command, parsed); });
     return true;
   }
+
+  /** What the bar's question calls the program: its name, else a plain word for it. */
+  const programNamed = (command: string | undefined, otherwise: string) => (command?.trim() ? launchedProgram(command) : otherwise);
 
   /** The open `/acp` agent picker, and the tab it was asked from (D10). */
   let acpPicker = $state<{ menu: AcpAgentMenu; target: ExecutionTarget | null; cwd?: string } | null>(null);

@@ -59,10 +59,24 @@ internal static class CommandFailureVerdict
     {
         if (cancelled || abandoned) return null;
         if (exitCode == 0 && !errorReported) return null;
-        if (IsFolderChange(command) is { } verb
-            && !string.IsNullOrEmpty(cwdBefore) && !string.IsNullOrEmpty(cwdAfter) && SameFolder(cwdBefore, cwdAfter))
+        if (FailedFolderChange(command, cwdBefore, cwdAfter, exitCode, errorReported, cancelled, abandoned) is { } verb)
             return new { kind = "folder-change", command = verb, cwd = cwdAfter, exitCode };
         return new { kind = "failed", exitCode };
+    }
+
+    /// <summary>
+    /// The verb of a failed folder change that left the shell in <paramref name="cwdAfter"/> (the "folder-change"
+    /// case of <see cref="Judge"/>), or null for anything else. <see cref="LaunchAfterFailedCd"/> keeps it so the next
+    /// program started from the bar is confirmed first.
+    /// </summary>
+    public static string? FailedFolderChange(string? command, string? cwdBefore, string? cwdAfter, int exitCode,
+        bool errorReported, bool cancelled, bool abandoned)
+    {
+        if (cancelled || abandoned) return null;
+        if (exitCode == 0 && !errorReported) return null;
+        return IsFolderChange(command) is { } verb
+            && !string.IsNullOrEmpty(cwdBefore) && !string.IsNullOrEmpty(cwdAfter) && SameFolder(cwdBefore, cwdAfter)
+            ? verb : null;
     }
 
     internal static bool SameFolder(string a, string b)

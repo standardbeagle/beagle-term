@@ -691,6 +691,8 @@ function createSessionManagerStore() {
     hasRemoteProcesses,
     getConnectedSessionManagerIds,
     managersOn,
+    /** A launch that is not a command line (`/claude`, `/x`) started: it ends the failed state as any start does. */
+    noteLaunched: (sessionManagerId: string) => noteStarted(sessionManagerId, null),
     initialize,
     cleanup
   };

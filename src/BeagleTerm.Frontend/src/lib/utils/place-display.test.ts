@@ -20,6 +20,12 @@ describe('the cwd slot', () => {
   it('an ended terminal says where it was last', () => {
     expect(cwdSlot(view({ source: 'last' })).text).toBe('last in ~/work/core/beagle-term');
   });
+  it('in words, as a launch header says where it runs: "in ~/…", still "last in" once ended, nothing for no path', () => {
+    expect(cwdSlot(view(), undefined, { inWords: true }).text).toBe('in ~/work/core/beagle-term');
+    expect(cwdSlot(view({ source: 'start' }), undefined, { inWords: true }).text).toBe('in ~/work/core/beagle-term');
+    expect(cwdSlot(view({ source: 'last' }), undefined, { inWords: true }).text).toBe('last in ~/work/core/beagle-term');
+    expect(cwdSlot(view({ cwd: null, source: null }), undefined, { inWords: true }).text).toBe('—');
+  });
 });
 
 describe('the place card', () => {

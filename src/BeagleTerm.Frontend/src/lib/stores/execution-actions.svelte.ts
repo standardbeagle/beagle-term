@@ -38,6 +38,7 @@ import type { PlaceDelivery } from '$lib/types/session-models';
 import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 import { foldForClear, unfoldCleared } from '$lib/utils/console-clear';
+import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -194,6 +195,9 @@ export function createExecutionActions(ctx: DesktopContext) {
   function removeExecutions(processId: string, keep: (execution: Execution) => boolean) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
+
+    // A launch the bar is still asking about started nothing: clearing its block is its Cancel.
+    for (const e of state.executions.filter((x) => !keep(x) && launchConfirms.has(x.id))) cancelLaunch(e.id);
 
     const removed = state.executions.filter((e) => !keep(e));
     for (const execution of removed) {
@@ -540,12 +544,62 @@ export function createExecutionActions(ctx: DesktopContext) {
   const earlyEvents = createEarlyExecutionEvents();
   /** Stop / Dismiss for every running block — see execution-stops.svelte.ts. */
   const stops = createExecutionStops(ctx, {
+    cancelLaunch: (executionId) => cancelLaunch(executionId),
     forget: (executionId) => {
       pendingExecRequests.delete(executionId);
       earlyEvents.disown(executionId);
       endInlinePty(executionId);
     }
   });
+
+  /**
+   * Start, on the bar's "Last cd failed. Start … anyway?" (sm:exec:confirm): the same exec is sent again with
+   * `launchConfirmed`, and the daemon routes it to a terminal as it would have — `sm:exec:routed` then spawns it in the
+   * pending block's place. Returns false when there is no such question open (or nothing left to resend).
+   */
+  function confirmLaunch(executionId: string): boolean {
+    const confirm = launchConfirms.close(executionId);
+    if (confirm?.start) {
+      confirm.start();
+      return true;
+    }
+    const request = pendingExecRequests.get(executionId);
+    if (!confirm || !request) return false;
+    const processId = ctx.getExecutionProcess(executionId);
+    const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+    send('sm:exec', {
+      sessionManagerId: execution?.sessionManagerId ?? confirm.sessionManagerId,
+      command: request.command,
+      bashMode: request.bashMode,
+      executionId,
+      routePty: true,
+      launchConfirmed: true,
+      ...(request.rerunOf ? { rerunOf: request.rerunOf } : {})
+    });
+    return true;
+  }
+
+  /**
+   * Cancel (or Escape) on that question: nothing was started and nothing will be — the pending block goes, as a route
+   * with nothing spawned leaves it. The session's failed `cd` stays the latest command, so the bar keeps its warning.
+   */
+  function cancelLaunch(executionId: string): void {
+    launchConfirms.close(executionId);
+    ptyRouteHandlers.delete(executionId);
+    pendingExecRequests.delete(executionId);
+    clearedPending.delete(executionId);
+    stops.onSettled(executionId);
+    const processId = ctx.getExecutionProcess(executionId);
+    turnIndex.dropped(executionId);
+    if (!processId) return;
+    ctx.updateProcessState(processId, (state) => {
+      state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
+      const index = state.executions.findIndex((e) => e.id === executionId);
+      if (index >= 0) state.executions.splice(index, 1);
+    });
+    ctx.deleteExecutionProcess(executionId);
+    flushSync();
+  }
 
   /**
    * The daemon answered "Session manager not found": it restarted while this page stayed up, so
@@ -1344,6 +1398,35 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
 
+    /**
+     * `sm:exec:confirm` — the daemon routed the line to a terminal but asks first (`LaunchAfterFailedCd`: the
+     * session's latest command was a folder change that left the shell where it was). Nothing started; the pending
+     * block stays, and the bar asks — Start resends the exec confirmed, Cancel drops the block.
+     */
+    unsubs.push(
+      on<unknown>('sm:exec:confirm', (payload) => {
+        const pendingId = (payload as { clientExecutionId?: string; executionId?: string })?.clientExecutionId
+          ?? (payload as { executionId?: string })?.executionId;
+        if (!pendingId) return;
+        if (stops.isDismissed(pendingId)) return;
+        const processId = ctx.getExecutionProcess(pendingId);
+        const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === pendingId) : undefined;
+        const parsed = parseLaunchConfirm(payload, execution?.command ?? pendingExecRequests.get(pendingId)?.command);
+        const sessionManagerId = parsed?.sessionManagerId ?? execution?.sessionManagerId;
+        if (!parsed || !processId || !sessionManagerId) {
+          // Nothing to ask on: the launch cannot go ahead unseen, so it is dropped like a cancel.
+          cancelLaunch(pendingId);
+          return;
+        }
+        if (execution?.stopRequested) {
+          cancelLaunch(pendingId);
+          return;
+        }
+        const replaced = launchConfirms.open({ ...parsed, sessionManagerId });
+        if (replaced) cancelLaunch(replaced.executionId);
+      })
+    );
+
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
       on<SmOutputPayload>('sm:output', function onSmOutput(payload) {
@@ -1662,8 +1745,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     restorePrompts,
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,
+    /** The bar's "Last cd failed. Start … anyway?" answered: Start (see confirmLaunch) or Cancel (cancelLaunch). */
+    confirmLaunch,
+    cancelLaunch,
     /** A re-initialize: nothing this module holds per execution survives it. */
     reset() {
+      launchConfirms.reset();
       pendingExecRequests.clear();
       ptyRouteHandlers.clear();
       clearedPending.clear();
