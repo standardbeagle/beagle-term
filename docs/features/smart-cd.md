@@ -1,0 +1,89 @@
+# Smart cd (zoxide)
+
+In a BeagleTerm console, `cd` does what zoxide's `z` does when the words you type are not a directory:
+
+```
+cd agnt          # not a directory here: goes to ~/work/core/agnt and prints "→ ~/work/core/agnt"
+cd src           # src exists here: plain cd, exactly as before
+z agnt           # the same lookup, by zoxide's name
+zi agnt          # choose from a list (also: cd -i agnt)
+cd ag<Tab>       # frecency matches first in the completion list, then the usual ones
+```
+
+It works the same in bash mode and PowerShell mode, on every host the console runs on (local, WSL, SSH),
+because each host's own daemon answers it.
+
+## What `cd <words>` means
+
+The shell function passes only the words and the current directory. The daemon of the host decides
+(`SessionServer/SmartCd/SmartCdResolver`):
+
+1. **An existing path is never redirected.** One word that names a directory from here (relative, `~`,
+   absolute) goes straight to the plain `cd`. In PowerShell options and history (`-LiteralPath`, `cd -`) go to
+   the plain `cd` as well. The plain `cd` is whatever `cd` was before: ps-bash's `Invoke-BashCd` when ps-bash is
+   loaded, otherwise `Set-Location`.
+2. **A project named exactly that word.** The project registry (`ProjectRegistry`) knows every checkout of a
+   project: the main tree and each worktree. If there is one checkout, or one you visit clearly more than the rest
+   (at least twice the score), `cd` goes there. If several are near-equal, `cd` shows the picker and does not guess.
+   An exact project name beats a fuzzy frecency match.
+3. **The best frecency match on this host**, as `z` would pick it.
+4. **A project whose name or checkout path matches the words.** One match is gone to; several are offered.
+5. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
+
+`zi` and `cd -i` always offer everything that matched, best first, up to nine.
+
+## The database: zoxide when installed, else BeagleTerm's own
+
+- **zoxide on the host's PATH:** BeagleTerm uses it as the database. It runs `zoxide query --list --score` to rank
+  and `zoxide add` on every directory change. Your existing zoxide history then works in BeagleTerm, and what you
+  do in BeagleTerm shows up in zoxide.
+- **No zoxide:** the daemon keeps its own record, `smart-cd.json` in its data directory
+  (`BeagleTermPaths.SmartCdPath`, per instance). It follows zoxide's algorithm:
+  - A visit adds 1 to the directory's rank.
+  - The score is the rank times 4 within the hour, times 2 within the day, divided by 2 within the week, and
+    divided by 4 after that.
+  - When the ranks add up past 10,000, every rank is scaled down and ranks under 1 are dropped.
+  - The record is also capped at 1,000 entries and its file at 1 MB.
+  - A directory that no longer exists is dropped when a query meets it.
+
+BeagleTerm never installs zoxide. Settings shows the install command.
+
+## Where visits come from
+
+The daemon records a visit whenever a session's directory changes. It records two kinds:
+
+- A console session's directory after each command (`SessionManagerInstance`).
+- A terminal shell's own OSC 7 report of a directory on this host (`ManagedProcess`).
+
+Visits are queued and written by one worker, never on the command path. If the queue is full, the oldest
+visit is dropped. Home is not recorded, matching zoxide's default.
+
+## Tab completion
+
+`sm.completions` for the first argument of `cd`, `z` or `zi` adds the frecency matches ahead of
+TabExpansion2's answers (`SmartCdCompletions`). They are answered by the daemon, never from the runspace,
+so they still appear while a command holds the runspace. A superseded completion's cancellation also stops
+its zoxide process. The completion list draws them as a "frequent places" group.
+
+## The picker
+
+`zi` uses the console's own question card (`PromptForChoice` → `ConsolePrompt`). With more than three choices,
+or with long labels, the card draws as a list: one directory per row with its source beside it. Up/Down move
+between rows, a digit picks a row, and Esc cancels.
+
+## Setting
+
+Settings › Shell › Console › **Smart cd (zoxide)** (`settings.console.smartCd`):
+
+- `on`: the default. Uses zoxide where it is installed and the built-in record elsewhere.
+- `zoxide`: zoxide only, on hosts where it is installed.
+- `off`: plain `cd`, and nothing is recorded.
+
+The setting is sent on `sm:connect`, so it reaches a host the next time a session connects to it.
+
+## Limits
+
+- A runspace hosted out of process (`BEAGLE_PS_HOST`, off by default) records visits through the daemon,
+  but `cd` lookups run as a plain `cd`.
+- A PowerShell-remoting console (`psremote://`) moves on the remote computer. The local daemon does not record
+  those visits.

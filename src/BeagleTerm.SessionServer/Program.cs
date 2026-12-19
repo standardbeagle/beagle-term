@@ -456,6 +456,8 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     if (port == 0) ConfigurePtyHost();
+    // The smart cd's record and zoxide link (SmartCdEngine): a real daemon's only, so no test writes the user's history.
+    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.Current = BeagleTerm.SessionServer.SmartCd.SmartCdEngine.CreateForDaemon();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }

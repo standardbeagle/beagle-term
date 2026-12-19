@@ -35,6 +35,7 @@
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
   import { historyAcrossMachines, targetHistory } from '$lib/utils/console-history';
   import { parseCommandLine } from '$lib/utils/command-line';
+  import { groupCompletions } from '$lib/utils/completion-groups';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
 
@@ -1064,14 +1065,6 @@
     inputElement?.focus();
   }
 
-  function isPipelineCompletion(item: CompletionItem): boolean {
-    return item.completionKind != null && item.completionKind.startsWith('pipeline');
-  }
-
-  function isHistoryCompletion(item: CompletionItem): boolean {
-    return item.completionKind === 'history';
-  }
-
   function getCompletionIcon(resultType: string): string {
     switch (resultType) {
       case 'command': return '⌘';
@@ -1092,53 +1085,6 @@
       case 'history': return '↺';
       default: return '·';
     }
-  }
-
-  function getCompletionKindLabel(kind: string | undefined): string {
-    switch (kind) {
-      case 'pipelineFilter': return 'filters';
-      case 'pipelineProperty': return 'properties';
-      case 'pipelineSort': return 'sort keys';
-      case 'pipelineForEach': return 'transforms';
-      case 'history': return 'history';
-      default: return 'suggestions';
-    }
-  }
-
-  // Group completions: smart pipeline completions first, then history, then native
-  function getGroupedCompletions(list: CompletionItem[]): {
-    smartGroup: { typeName: string; kindLabel: string; items: { item: CompletionItem; globalIndex: number }[] } | null;
-    historyGroup: { items: { item: CompletionItem; globalIndex: number }[] } | null;
-    nativeItems: { item: CompletionItem; globalIndex: number }[];
-  } {
-    const smart: { item: CompletionItem; globalIndex: number }[] = [];
-    const history: { item: CompletionItem; globalIndex: number }[] = [];
-    const native: { item: CompletionItem; globalIndex: number }[] = [];
-    let typeName = '';
-    let completionKind: string | undefined;
-
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i];
-      if (isPipelineCompletion(item)) {
-        smart.push({ item, globalIndex: i });
-        if (!typeName && item.sourceTypeName) {
-          typeName = item.sourceTypeName;
-        }
-        if (!completionKind && item.completionKind) {
-          completionKind = item.completionKind;
-        }
-      } else if (isHistoryCompletion(item)) {
-        history.push({ item, globalIndex: i });
-      } else {
-        native.push({ item, globalIndex: i });
-      }
-    }
-
-    return {
-      smartGroup: smart.length > 0 ? { typeName: typeName || 'Pipeline', kindLabel: getCompletionKindLabel(completionKind), items: smart } : null,
-      historyGroup: history.length > 0 ? { items: history } : null,
-      nativeItems: native
-    };
   }
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
@@ -1389,7 +1335,7 @@
 
   {#if (showDropdown && completions.length > 1) || ghostCompletions.length > 1}
     {@const live = showDropdown && completions.length > 1}
-    {@const grouped = getGroupedCompletions(live ? completions : ghostCompletions)}
+    {@const grouped = groupCompletions(live ? completions : ghostCompletions)}
     <div
       class="completion-dropdown"
       class:ghost={!live}
@@ -1398,6 +1344,32 @@
       style:max-height="{dropdownMaxHeight}px"
       role="listbox"
     >
+      {#if grouped.frecencyGroup}
+        <div class="completion-group-header" data-testid="completion-frecency-header">
+          <span class="group-type-badge frecency-badge">★</span>
+          <span class="group-label">frequent places</span>
+        </div>
+        {#each grouped.frecencyGroup.items as { item, globalIndex }}
+          <button
+            type="button"
+            class="completion-item frecency-completion"
+            class:selected={globalIndex === selectedIndex}
+            role="option"
+            aria-selected={globalIndex === selectedIndex}
+            title={item.toolTip || ''}
+            data-testid="completion-frecency-item"
+            onclick={() => handleCompletionClick(globalIndex)}
+            onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+          >
+            <span class="completion-icon">★</span>
+            <span class="completion-text">{item.listItemText}</span>
+            <span class="completion-type">frecent</span>
+          </button>
+        {/each}
+        {#if grouped.smartGroup || grouped.historyGroup || grouped.nativeItems.length > 0}
+          <div class="completion-separator"></div>
+        {/if}
+      {/if}
       {#if grouped.smartGroup}
         <div class="completion-group-header">
           <span class="group-type-badge">{grouped.smartGroup.typeName}</span>
@@ -1952,6 +1924,11 @@
   .history-badge {
     color: var(--intent-warning);
     background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
+  }
+
+  .frecency-badge {
+    color: var(--accent-blue);
+    background: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-secondary));
   }
 
   .history-completion .completion-type {

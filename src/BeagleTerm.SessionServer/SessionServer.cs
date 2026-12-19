@@ -962,6 +962,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _desktopHandler.Feed.Bus = _events;
         WireChecks();
         WireProjectSummary();
+        // The smart cd offers this host's projects by name (SmartCdResolver); a test daemon's registry is its own.
+        if (_isolatedStateRoot is null && SmartCd.SmartCdEngine.Current is { } smartCd)
+            smartCd.Projects = () => _projectHandler.Registry.List();
         WireAgentCommands();
         WireServe();
         WireBacklog();
@@ -1405,6 +1408,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
         // Agent titles are written behind the activity tick; land the last change.
+        if (SmartCd.SmartCdEngine.Current is { } smartCdRecord && !smartCdRecord.Store.Flush(TimeSpan.FromSeconds(2)))
+            ServerLog.Log("SaveState: the smart cd record did not finish writing in 2s (slow disk?); the last visits may be lost");
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: terminal names did not finish writing in 2s (slow disk?); the last title change may be lost");
     }
