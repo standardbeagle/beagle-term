@@ -58,12 +58,28 @@ async function consoleWithATileAheadOfIt(page: Page): Promise<{ consoleId: strin
 
   const ids = await page.evaluate(async () => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
-    const [first, second] = desktopStore.desktops;
+    const [, second] = desktopStore.desktops;
     const shell = second.processes.find((p) => p.type !== 'pty')!;
     const tile = second.processes.find((p) => p.type === 'pty' && p.sessionManagerId === shell.sessionManagerId)!;
-    if (!desktopStore.moveProcess(tile.id, first.id)) throw new Error('moving the tile to Desktop 1 was refused');
     return { consoleId: shell.id, tileId: tile.id, manager: shell.sessionManagerId! };
   });
+
+  // Move the tile to Desktop 1, and wait for the move rather than for the evaluate's reply. Moving a live terminal
+  // tile from inside the evaluate that answers it lost that reply on the Windows boxes (#466): Playwright reported
+  // "Execution context was destroyed", yet the page was the same document afterwards, the move had run to the end
+  // and the tile was on Desktop 1. So the move is started in the page and its outcome read back.
+  await page.evaluate((tileId) => {
+    const w = window as unknown as { __consoleClearMove?: string };
+    w.__consoleClearMove = 'pending';
+    setTimeout(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
+      w.__consoleClearMove = desktopStore.moveProcess(tileId, desktopStore.desktops[0].id) ? 'moved' : 'refused';
+    }, 0);
+  }, ids.tileId);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __consoleClearMove?: string }).__consoleClearMove),
+    { timeout: 10_000, message: 'moving the tile to Desktop 1 never finished' }).not.toBe('pending');
+  expect(await page.evaluate(() => (window as unknown as { __consoleClearMove?: string }).__consoleClearMove),
+    'moving the tile to Desktop 1 was refused').toBe('moved');
 
   // Desktop 2 in front, its console the foreground: that is where the user types.
   await tabs(page).nth(1).click();
