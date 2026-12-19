@@ -11,3 +11,48 @@ export function needsYouLine(q: { title: string; asker: string | null; where: st
   const age = m < 1 ? 'now' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h`;
   return `${who ? `${who}: ` : ''}${text} · ${age}`;
 }
+
+/** Where a question's tile is, as the rail opens it; the subset of `ActivateRef` a question can name. */
+export type NeedsYouRef = import('./rail-nodes').ActivateRef;
+
+/** The question facts {@link needsYouTarget} reads; `QuestionItem` satisfies it. */
+export type NeedsYouItem =
+  | { kind: 'post'; key: string; since: number; post: { from: { processId?: string | null } } }
+  | { kind: 'surface'; key: string; since: number; surface: { ownerProcessId: string } }
+  | { kind: 'request' | 'thread'; key: string; since: number; entry: { act?: unknown; open?: unknown } };
+
+/**
+ * The tile a question is asked on (Decision 6: the count's click goes there), or null when it is asked by no tile on an
+ * open desktop (a credential question, a post from a terminal not shown here) — that one opens in the queue instead.
+ * `locate` is the window's map from a daemon process id to the pane that shows it.
+ */
+export function needsYouTarget(
+  q: NeedsYouItem,
+  locate: (daemonProcessId: string) => { desktopId: string; processId: string } | undefined
+): NeedsYouRef | null {
+  const at = (id: string | null | undefined): NeedsYouRef | null => {
+    const pane = id ? locate(id) : undefined;
+    return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
+  };
+  if (q.kind === 'post') return at(q.post.from.processId);
+  if (q.kind === 'surface') return at(q.surface.ownerProcessId);
+  if (q.kind === 'request') return null;
+  const act = (q.entry.act ?? q.entry.open) as { act?: string; ref?: NeedsYouRef | null } | undefined;
+  if (!act || !act.ref) return null;
+  return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review' ? act.ref : null;
+}
+
+/**
+ * The next question the count's click goes to (Decision 6): the oldest first, then each click the next oldest after
+ * the one it went to last, wrapping. A question that has gone since is simply not in the list, so the round goes on
+ * from where it stood by age.
+ */
+export function nextNeedsYou<T extends { key: string; since: number }>(items: readonly T[], lastKey: string | null, lastSince: number | null): T | null {
+  if (items.length === 0) return null;
+  const ordered = [...items].sort((a, b) => a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  if (lastKey === null) return ordered[0];
+  const at = ordered.findIndex((q) => q.key === lastKey);
+  if (at >= 0) return ordered[(at + 1) % ordered.length];
+  // The last one was answered: the next is the first younger than it, else the oldest.
+  return ordered.find((q) => lastSince !== null && (q.since > lastSince || (q.since === lastSince && q.key > lastKey))) ?? ordered[0];
+}

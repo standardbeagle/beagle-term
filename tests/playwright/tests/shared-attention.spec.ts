@@ -89,7 +89,8 @@ async function findQuestion(p: Page, text: string): Promise<Locator | null> {
   const pill = p.getByTestId('questions-pill');
   if ((await pill.count()) === 0) return null;
   const queue = p.getByTestId('question-queue');
-  if (!(await queue.isVisible())) await pill.click();
+  // The count itself goes to the next waiting tile (Decision 6); the queue is its ≡.
+  if (!(await queue.isVisible())) await p.getByTestId('questions-queue-open').click();
   await expect(queue).toBeVisible({ timeout: 10_000 });
   const total = Number(/of (\d+)/.exec(await queue.getByTestId('question-queue-position').innerText())?.[1] ?? '1');
   for (let i = 0; i < total; i++) {

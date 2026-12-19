@@ -309,7 +309,15 @@ describe('processes are managed from their rows (no process taskbar)', () => {
     expect(onMenu).toHaveBeenCalledTimes(1);
     const [x, y, items] = onMenu.mock.calls[0] as [number, number, { label: string; action: () => void }[]];
     expect([x, y]).toEqual([5, 6]);
-    expect(items.map((i) => i.label)).toEqual(['Rename', 'Dock to right rail', 'Close']);
+    // Location… opens the place card at the row (Decision 2), as ⋯ → Location… does on the tile.
+    expect(items.map((i) => i.label)).toEqual(['Rename', 'Location…', 'Dock to right rail', 'Close']);
+    items[1].action();
+    await settle();
+    expect(document.querySelector('[data-testid="place-card"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle();
+    expect(document.querySelector('[data-testid="place-card"]')).toBeNull();
 
     items[0].action();
     await settle();

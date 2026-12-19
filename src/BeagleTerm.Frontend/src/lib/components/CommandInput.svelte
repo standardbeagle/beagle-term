@@ -2,6 +2,7 @@
   import HostSetupCard from './HostSetupCard.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
@@ -113,12 +114,32 @@
    * HERE, and the running program is THERE (its header says where). The prompt is the shell's, never a third copy of
    * the program's place.
    */
+  const runningLive = $derived(
+    !promptProcess || promptProcess.type === 'pty' ? undefined : desktopStore.liveInlineDaemonIds(promptProcess.id).at(-1)
+  );
   const runningPlace = $derived.by(() => {
-    if (!promptProcess || promptProcess.type === 'pty') return null;
-    const live = desktopStore.liveInlineDaemonIds(promptProcess.id).at(-1);
-    if (!live) return null;
-    const place = terminalPlaceOf(live, { sessionManagerId: promptProcess.sessionManagerId });
+    if (!promptProcess || !runningLive) return null;
+    const place = terminalPlaceOf(runningLive, { sessionManagerId: promptProcess.sessionManagerId });
     return place.cwd || place.source === 'unknown' ? place : null;
+  });
+  /** What the running program is called, for the shell card's second row (the daemon's name for it). */
+  const runningName = $derived((runningLive ? processActivity.nameOf(runningLive)?.name : undefined) || 'The running program');
+  /**
+   * The two-row card a press on `shell` opens (Decision 5): where the next command runs, and where the running program
+   * works. Not a tooltip: a tap has no hover, and the two directories are exactly what differs.
+   */
+  let shellCardOpen = $state(false);
+  let shellLabelEl: HTMLElement | undefined = $state();
+  $effect(() => {
+    if (!shellDiffers) shellCardOpen = false;
+  });
+  $effect(() => {
+    if (!shellCardOpen) return;
+    const onDown = (e: PointerEvent) => { if (!shellLabelEl?.parentElement?.contains(e.target as Node)) shellCardOpen = false; };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { shellCardOpen = false; shellLabelEl?.focus(); } };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
   });
   const shellDiffers = $derived(!!runningPlace && !!promptRawCwd && runningPlace.cwd !== promptRawCwd);
   const runningPlaceText = $derived(runningPlace?.cwd
@@ -1245,8 +1266,19 @@
     </span>
   {:else}
     {#if shellDiffers}
-      <span class="prompt-shell" data-testid="prompt-shell"
-        title={`Next command runs here; the running program is in ${runningPlaceText}`}>shell</span>
+      <span class="prompt-shell-wrap">
+        <button type="button" class="prompt-shell" data-testid="prompt-shell" bind:this={shellLabelEl}
+          aria-haspopup="dialog" aria-expanded={shellCardOpen}
+          aria-label={`shell: next command runs in ${promptCwd ?? promptRawCwd}; ${runningName} works in ${runningPlaceText}`}
+          onpointerdown={(e) => e.stopPropagation()}
+          onclick={(e) => { e.stopPropagation(); shellCardOpen = !shellCardOpen; }}>shell</button>
+        {#if shellCardOpen}
+          <span class="shell-card" role="dialog" aria-label="Where the shell and the running program are" data-testid="prompt-shell-card">
+            <span class="row"><span class="k">Next command runs in</span> <span class="v" title={promptRawCwd}>{promptCwd ?? promptRawCwd}</span></span>
+            <span class="row"><span class="k">{runningName} works in</span> <span class="v" title={runningPlace?.cwd ?? undefined}>{runningPlaceText}</span></span>
+          </span>
+        {/if}
+      </span>
     {/if}
     {#if promptCwd}
       <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
@@ -1548,7 +1580,37 @@
   /* cwd + git branch are part of the prompt: per-session context shown inline
      before the `$`, truncated so a deep path never crowds out the input. */
   /* Dim and lowercase, but readable (4.5:1): it is shown exactly when the two directories differ. */
+  .prompt-shell-wrap {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .shell-card {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 260px;
+    max-width: min(560px, 80vw);
+    padding: 8px 10px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: var(--bg-elevated, var(--bg-primary));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .shell-card .row { display: flex; gap: 6px; min-width: 0; }
+  .shell-card .k { color: var(--fg-secondary); flex-shrink: 0; }
+  .shell-card .v { color: var(--fg-primary); font-family: var(--font-mono); white-space: normal; overflow-wrap: anywhere; }
   .prompt-shell {
+    border: 0;
+    background: none;
+    font-family: inherit;
+    cursor: pointer;
     color: var(--fg-muted);
     font-size: 0.8em;
     text-transform: lowercase;
