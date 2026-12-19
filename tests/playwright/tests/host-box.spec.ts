@@ -32,7 +32,8 @@ const target = (page: Page) => page.locator('.desktop-content:not(.hidden) [data
 
 /** The machine `label` is the console's target and its shell is up: a connect the Host box made has landed. */
 async function expectTargetConnected(page: Page, label: string): Promise<void> {
-  await expect(target(page), `the Host box did not add ${label} to the console`).toContainText(label, { timeout: 10_000 });
+  // By its accessible name: the button's own text shortens a long label in the middle.
+  await expect(target(page), `the Host box did not add ${label} to the console`).toHaveAttribute('aria-label', new RegExp(`^Runs on ${label},`), { timeout: 10_000 });
   await expect(target(page), `${label} never connected`).toHaveAttribute('data-status', 'ready', { timeout: 180_000 });
 }
 
