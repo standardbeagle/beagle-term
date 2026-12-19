@@ -24,7 +24,14 @@ run() { fleet-run --dirty --name "$name" --kind e2e --cores "${FLEET_CORES:-4}" 
 
 if [ "${1:-}" = --rehearse ]; then
   shift
-  run "node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
+  # A segment of a demo that connects to an SSH/WSL host ("remotePayloads": true) needs the payloads
+  # that host is deployed from, as record.sh builds them for a recording.
+  remote=""
+  for seg in "$@"; do
+    spec="$here/$(dirname "$(dirname "$seg")")/demo.json"
+    [ -f "$spec" ] && grep -q '"remotePayloads": *true' "$spec" && remote="BEAGLE_DEMO_REMOTE=1 "
+  done
+  run "${remote}node scripts/demo-video/start-demo-stack.mjs --prepare && rm -rf scripts/demo-video/out/rehearsal && . scripts/demo-video/lib/port.sh && claim_demo_port && node scripts/demo-video/rehearse.mjs$(printf ' %q' "$@")"
   line=$(grep -a '^REHEARSAL ' "$log" | tail -1)
   [ -n "$line" ] || { echo "[fleet] rehearsal did not finish" >&2; exit 1; }
   host=$(sed -E 's/.*host=([^ ]+).*/\1/' <<<"$line"); dir=$(sed -E 's/.*dir=([^ ]+).*/\1/' <<<"$line")

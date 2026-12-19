@@ -42,8 +42,16 @@ run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
 
 assemble_only=0
 for a in "$@"; do [ "$a" = "--assemble-only" ] && assemble_only=1; done
+# A demo that connects to an SSH/WSL host says so ("remotePayloads": true): the prepare step then
+# also publishes the session-server payloads that host is deployed from.
+if [ "$(node -e "console.log(require(process.argv[1]).remotePayloads === true)" "$demo/demo.json")" = true ]; then
+  export BEAGLE_DEMO_REMOTE=1
+fi
 if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
   node "$here/start-demo-stack.mjs" --prepare
+  # A demo's own slow setup (an image it starts beside the stack) belongs here, not in its upstream:
+  # the engine gives the upstream only a short wait for the frontend.
+  if [ -x "$demo/prepare.sh" ]; then "$demo/prepare.sh"; fi
 fi
 
 # The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band
