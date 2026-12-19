@@ -10,6 +10,7 @@
 //   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
 //                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
+//   - prompt probes: /cwd, /tool, /permission, /env (identity + mcpServers, digests only), /printtoken
 //
 // Signed-out mode (D9), for the sign-in card:
 //   --auth-required             initialize lists authMethods; session/new answers ACP's
@@ -103,6 +104,37 @@ function mockConfigOptions() {
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
 let sessionCwd = null;
+
+// A digest, never the token itself: the `/env` probe's answer is chat text, and a test proves the token
+// matches without the daemon having to let it through (it redacts a live token out of everything an agent says).
+function sha256(text) {
+  return text ? require('crypto').createHash('sha256').update(text).digest('hex') : null;
+}
+
+// `/env`: what this agent was given (design D7) — its identity variables and the MCP servers it was handed
+// (`mcpServers`, recorded at session/new or session/load below).
+function describeEnvironment() {
+  const servers = Array.isArray(mcpServers) ? mcpServers : null;
+  return JSON.stringify({
+    processId: process.env.BEAGLE_PROCESS_ID || null,
+    tokenSha256: sha256(process.env.BEAGLE_PROCESS_TOKEN),
+    claudeCode: process.env.CLAUDECODE === undefined ? null : process.env.CLAUDECODE,
+    probe: process.env.ACP_ENV_PROBE || null,
+    autoSecret: process.env.ACP_AUTO_SECRET_PROBE || null,
+    mcpServers: servers && servers.map((m) => {
+      const env = {};
+      for (const e of (m && m.env) || []) env[e.name] = e.value;
+      return {
+        name: m.name,
+        command: m.command,
+        args: m.args,
+        envNames: Object.keys(env).sort(),
+        processId: env.BEAGLE_PROCESS_ID || null,
+        tokenSha256: sha256(env.BEAGLE_PROCESS_TOKEN),
+      };
+    }),
+  });
+}
 
 // The MCP servers the client offered at session/new or session/load (ACP `mcpServers`). MOCK_ACP_MCP_CAPS
 // ("http", "http,sse") is what the mock advertises as mcpCapabilities; MOCK_ACP_RECORD_MCP names a file the
@@ -592,10 +624,21 @@ function handle(msg) {
         break;
       }
 
+      // `/env` and `/printtoken` are test probes (design D7): the first reports what the agent was given,
+      // the second prints its token the way `env` would — to stdout and stderr — so a test can prove the
+      // daemon masks it before a chat or a log sees it.
+      if (text.trim() === '/printtoken') {
+        process.stderr.write('stderr token: ' + (process.env.BEAGLE_PROCESS_TOKEN || '<none>') + '\n');
+      }
       const body = text.trim() === '/cwd'
         ? 'CWD: ' + (sessionCwd === null ? '<none>' : sessionCwd) + ' PROC: ' + process.cwd()
-        : 'Echo: ' + text;
-      appendHistory(sessionId, text, body);
+        : text.trim() === '/env'
+          ? 'ENV: ' + describeEnvironment()
+          : text.trim() === '/printtoken'
+            ? 'TOKEN: ' + (process.env.BEAGLE_PROCESS_TOKEN || '<none>')
+            : 'Echo: ' + text;
+      // Never a token on disk, not even a test's.
+      if (text.trim() !== '/printtoken') appendHistory(sessionId, text, body);
       // Stream one assistant chunk (agent_message_chunk), then end the turn.
       notify('session/update', {
         sessionId,
