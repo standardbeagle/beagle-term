@@ -199,18 +199,18 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 
 - **History follows the target.** `↑` / `↓` recall only the effective target's commands; for another machine, the
   commands the CLI ran there. `Ctrl+R` lists every machine's commands (filtered by what is typed), each with its
-  machine; choosing one from another machine inserts it as `@build3 …`.
+  machine; choosing one from another machine inserts it as `@buildhost3 …`.
 - **`@` completion.** From two characters, `@bu` shows a ghost of the machine's label; `Tab` takes it.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`).
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
-  PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on build1. Run this as pwsh · Cancel`.
+  PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
   lost to a daemon restart comes back through the recovered-transcript path, history kept.
 
 ## The console header, the full live list, and the running box
 
-- A 28 px header sits above the CLI's list: `›_ Console · build2 · build3 · 4 live · 1 needs you · ⋯`. Up to three
+- A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
   machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
   `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, every moved item
   (`Moved: claude · dock`, with `Bring back`), `Stop all…` (asks first), and — against a daemon without console ops — the

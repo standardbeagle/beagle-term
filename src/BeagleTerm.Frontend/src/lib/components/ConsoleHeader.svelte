@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The console's header (docs/features/cli.md, Decision 5): one 28 px row, `›_ Console · build2 · build3 · 4 live ·
+   * The console's header (docs/features/cli.md, Decision 5): one 28 px row, `›_ Console · buildhost2 · buildhost3 · 4 live ·
    * 1 needs you · ⋯`. Up to three machine labels, the target first; then the live count — the same button as the
    * strip's, which opens the full live list. Its ⋯ holds the filter, the Moved list, Stop all, and (once) the
    * older-daemon notice.
