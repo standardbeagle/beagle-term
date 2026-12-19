@@ -99,6 +99,7 @@ import type { Execution } from '$lib/types';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
   import { SvelteSet } from 'svelte/reactivity';
+  import { cardSizes, focusCeilingPx } from '$lib/utils/console-cards';
   import SurfaceStrip from './surfaces/SurfaceStrip.svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
@@ -987,6 +988,25 @@ import type { Execution } from '$lib/types';
   }
   const waitingRows = $derived(cliInFront && cliRow ? consoleUi.waitingOf(cliRow.id) : []);
 
+  // Card sizes (docs/features/cli.md, Decision 2): the only live item fills, the focused card is 60 % of the list's
+  // view, the other cards a 3-line glance. Each is a window onto a terminal that keeps its rows (InlinePtyTerminal
+  // `cardSize`), so focusing another card never resizes a running program.
+  let listViewHeight = $state(0);
+  /** The card the user last focused; it stays the focused size until another card is focused. */
+  let lastFocusedCard = $state<string | null>(null);
+  /** Cards the user sized (dragged their edge, or `⋯ → Fill the console`): left at that size. */
+  const userSizedCards = new SvelteSet<string>();
+  const cliCards = $derived(cliInFront && !splitActive
+    ? cliLive.filter((e) => e.outputs.some((o) => o.type === 'pty') && !!desktopStore.getLiveInlinePtySession(e.id))
+    : []);
+  const cardSizeMap = $derived(cardSizes(
+    cliCards.map((e) => ({ id: e.id, needsYou: processActivity.get(liveSessionOf(e.id))?.state === 'needs-input' })),
+    cliLive.length, lastFocusedCard, userSizedCards));
+  function cardSizeOf(executionId: string): { size: 'focus' | 'glance'; focusPx: number } | null {
+    const size = cardSizeMap.get(executionId);
+    return size === 'focus' || size === 'glance' ? { size, focusPx: focusCeilingPx(listViewHeight) } : null;
+  }
+
   // An extra shell (a console from before one-console-per-desktop) in front: a notice naming the console, Fold into
   // the console (refused, with the reason, when the console already has a shell on its machine), and Close.
   const extraShell = $derived(foregroundId ? desktopForSplit?.processes.find((p) => p.id === foregroundId && p.cliRole === 'extra-shell') : undefined);
@@ -1673,6 +1693,7 @@ import type { Execution } from '$lib/types';
 
   function handlePtyFocus(executionId: string) {
     focusedPtyExecutionId = executionId;
+    lastFocusedCard = executionId;
   }
 
   /**
@@ -2439,6 +2460,7 @@ import type { Execution } from '$lib/types';
     class:stretched={!splitActive && paneStretched('main')}
     style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
+    bind:clientHeight={listViewHeight}
     use:followEnd={MAIN}
     oncopy={handleOutputCopy}
     onkeydown={handleBlockKeyDown}
@@ -2521,6 +2543,8 @@ import type { Execution } from '$lib/types';
         failureTail={cliPlan ? failureTailOf(execution) : []}
         capLines={cliPlan && !parked && cliLive.length > 1 ? (listAtTop ? 6 : 12) : 0}
         needsYou={!!cliPlan && processActivity.get(liveSessionOf(execution.id))?.state === 'needs-input'}
+        cardSize={!parked && cliPlan ? cardSizeOf(execution.id) : null}
+        onCardUserSized={() => userSizedCards.add(execution.id)}
       />
       {#snippet tileMail()}{@render mailMark(tile!)}{/snippet}
       {#snippet tileEnded()}
@@ -2549,7 +2573,11 @@ import type { Execution } from '$lib/types';
           close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
       {#snippet inlineControls(extra: ContextMenuItem[])}
-        <PaneControls desktopId={desktopId!} processId={inline!} recede extraItems={extra} inline={{
+        <PaneControls desktopId={desktopId!} processId={inline!} recede
+          extraItems={cardSizeOf(execution.id)
+            ? [{ label: 'Fill the console', testId: 'card-fill', action: () => userSizedCards.add(execution.id) }, ...extra]
+            : extra}
+          inline={{
           dock: () => dockBlock(execution.id),
           move: (to) => moveBlock(execution.id, to),
           drag: { id: `block:${execution.id}`, label: execution.command, lift: () => liftBlock(execution.id) }

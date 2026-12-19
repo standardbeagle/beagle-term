@@ -68,3 +68,47 @@ test("the console has no close, dock or move of its own: its menu closes or shut
   await expect(header.getByTestId('pane-dock')).toHaveCount(0);
   await expect(header.getByTestId('pane-drag-handle')).toHaveCount(0);
 });
+
+test('with two live terminals the focused card is the larger one, the other a glance, and neither program is resized', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const cards = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .inline-pty:not(.exited)');
+  /** A terminal's row count, as xterm draws it: one row element per PTY row. */
+  const rowsOf = (i: number) => cards.nth(i).locator('.xterm-rows > div').count();
+
+  for (let i = 0; i < 2; i++) {
+    await textarea(page).fill('/x pwsh -NoLogo -NoProfile');
+    await textarea(page).press('Enter');
+    await expect(cards).toHaveCount(i + 1, { timeout: 20_000 });
+    await expect(cards.nth(i).locator('.xterm-rows')).toContainText('PS ', { timeout: 30_000 });
+  }
+
+  // The newest is in front (60 % of the list's view), the older one a 3-line glance.
+  await expect(cards.nth(1)).toHaveAttribute('data-card-size', 'focus', { timeout: 5_000 });
+  await expect(cards.nth(0)).toHaveAttribute('data-card-size', 'glance');
+  const rows0 = await rowsOf(0);
+  const rows1 = await rowsOf(1);
+  const glanceH = (await cards.nth(0).boundingBox())!.height;
+  // The glance shows the prompt: the last drawn rows sit at its bottom.
+  await expect(cards.nth(0).locator('.xterm-rows')).toContainText('PS ');
+
+  // A click on the glance swaps which card is in front.
+  await cards.nth(0).click();
+  await expect(cards.nth(0)).toHaveAttribute('data-card-size', 'focus', { timeout: 5_000 });
+  await expect(cards.nth(1)).toHaveAttribute('data-card-size', 'glance');
+  expect((await cards.nth(0).boundingBox())!.height).toBeGreaterThan(glanceH);
+  // A window onto each terminal, never a resize: the programs keep their rows.
+  expect(await rowsOf(0)).toBe(rows0);
+  expect(await rowsOf(1)).toBe(rows1);
+  // Typed into the card in front, it reaches its program.
+  await page.keyboard.type('Write-Output card-$((6*7))');
+  await page.keyboard.press('Enter');
+  await expect(cards.nth(0).locator('.xterm-rows')).toContainText('card-42', { timeout: 10_000 });
+
+  // Leave nothing running for the next spec.
+  for (const i of [1, 0]) {
+    await cards.nth(i).click();
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+  }
+  await expect(cards).toHaveCount(0, { timeout: 30_000 });
+});
