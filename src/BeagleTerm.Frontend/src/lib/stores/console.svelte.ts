@@ -10,7 +10,8 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { tryRequest, type RpcError } from './rpc';
 import { sessionManagerStore } from './session-manager.svelte';
-import { processConnectionKey, LOCAL_CONNECTION_KEY } from './connection.svelte';
+import { processConnectionKey, connectionStore, LOCAL_CONNECTION_KEY } from './connection.svelte';
+import { notificationStore } from './notifications.svelte';
 import { hostLabelOf } from '../utils/host-name';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectionKind } from '../types/session-models';
@@ -34,6 +35,16 @@ interface MachineShell {
   sessionManagerId?: string;
   status: ShellStatus;
   error?: string;
+  /** The saved connection it was added from: its connect goes through the profile (auth, identity, alias). */
+  profileId?: string;
+  /** The user cancelled the connect: its failure is theirs, not news, and a late success is not kept. */
+  cancelled?: boolean;
+  /** Which connect attempt is current; an older attempt's late answer is ignored (Cancel, then Retry). */
+  attempt?: number;
+  /** Called once when this machine's connect fails (not when cancelled): the Host box opens the connection test. */
+  onFailed?: () => void;
+  /** Called once when this machine's connect succeeds (the Host box records a typed host under Recent then). */
+  onConnected?: () => void;
 }
 
 /** A machine the dialog offers outside this CLI (this computer, a WSL distro, a pinned or recent SSH host). */
@@ -42,12 +53,26 @@ export interface OtherMachine {
   uri: string;
   label: string;
   detail: string;
+  /** The backend's connection key when it knows it (a profile's, which carries the user it logs in as). */
+  hostKey?: string;
+  /** A saved connection: the machine shell connects through the profile. */
+  profileId?: string;
 }
 
 /** What an op refusal says: the owner's fixed text, and the reason word to switch on. */
 export interface ConsoleRefusal {
   message: string;
   reason?: string;
+}
+
+/** What the caller of an add wants to hear about its connect. */
+export interface MachineConnectHooks {
+  onFailed?: () => void;
+  onConnected?: () => void;
+}
+
+function hooksOf(h: MachineConnectHooks): MachineConnectHooks {
+  return { ...(h.onFailed ? { onFailed: h.onFailed } : {}), ...(h.onConnected ? { onConnected: h.onConnected } : {}) };
 }
 
 function refusalOf(error: RpcError): ConsoleRefusal {
@@ -94,26 +119,47 @@ function createConsoleStore() {
 
   /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
   function connect(shell: MachineShell): void {
-    shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined });
-    sessionManagerStore.createSessionManager(shell.kind, shell.kind === 'local' ? null : shell.uri, undefined, shell.processId)
+    const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
+    shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, cancelled: false, attempt });
+    const uri = shell.kind === 'local' ? null : shell.uri;
+    const opened = shell.profileId
+      ? sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId, { profileId: shell.profileId })
+      : sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId);
+    opened
       .then((result) => {
         const current = shells.get(shell.processId);
-        if (!current) {
-          // Closed while connecting: nothing will address it again.
+        if (!current || current.cancelled) {
+          // Closed or cancelled while connecting: nothing will address this session, so it is not kept running.
           void sessionManagerStore.disconnect(result.sessionManagerId, { processId: shell.processId, type: 'powershell' });
           return;
         }
-        shells.set(shell.processId, { ...current, sessionManagerId: result.sessionManagerId, status: 'ready' });
+        if (current.attempt !== attempt) return;
+        shells.set(shell.processId, {
+          ...current, sessionManagerId: result.sessionManagerId, status: 'ready', error: undefined,
+          onConnected: undefined, onFailed: undefined
+        });
         readyListeners.forEach((fn) => fn(shell.processId));
+        current.onConnected?.();
       })
       .catch((err: Error) => {
         const current = shells.get(shell.processId);
-        if (current) shells.set(shell.processId, { ...current, status: 'failed', error: err.message });
+        if (!current || current.attempt !== attempt || current.cancelled) return;
+        shells.set(shell.processId, { ...current, status: 'failed', error: err.message, onFailed: undefined, onConnected: undefined });
         readyListeners.forEach((fn) => fn(shell.processId));
+        // The connect the user asked for did not happen: said once, where every failed connect is said, and the
+        // target button and its dialog row keep the ⊘ with Retry. Grouped: several dead hosts are one problem.
+        notificationStore.showToast('Connection failed', `${current.label}: ${err.message}`, 'error',
+          { demand: 'Decide', groupKey: 'connection:failed' });
+        current.onFailed?.();
       });
   }
 
   const readyListeners = new Set<(processId: string) => void>();
+
+  function markCancelled(shell: MachineShell): void {
+    shells.set(shell.processId, { ...shell, status: 'failed', error: 'Cancelled', cancelled: true, onFailed: undefined, onConnected: undefined });
+    readyListeners.forEach((fn) => fn(shell.processId));
+  }
 
   return {
     /** The CLI's settings, from the daemon; null until it has any (and for an older daemon). */
@@ -176,6 +222,48 @@ function createConsoleStore() {
       return machine?.processId ? shells.get(machine.processId)?.error : undefined;
     },
 
+    /** Whether the machine's last connect was cancelled by the user (its row then says so, not "couldn't connect"). */
+    wasCancelled(machine: ConsoleMachine | undefined): boolean {
+      return !!machine?.processId && !!shells.get(machine.processId)?.cancelled;
+    },
+
+    /**
+     * Cancels a machine shell's connect (the dialog row's Cancel). The machine stays in the console as failed, so
+     * its waiting commands fail rather than run later or elsewhere, and Retry or ✕ is the user's next act. The
+     * transport is asked to stop the connect (`workspace:cancel`); the row does not wait for it to confirm.
+     */
+    cancelConnect(machine: ConsoleMachine | undefined): boolean {
+      const shell = machine?.processId ? shells.get(machine.processId) : undefined;
+      if (!shell || shell.status !== 'connecting') return false;
+      if (shell.kind !== 'local') connectionStore.cancelConnect(shell.hostKey);
+      markCancelled(shell);
+      return true;
+    },
+
+    /**
+     * A connect to `hostKey` was cancelled somewhere else (the Connection picker's Cancel on a profile): every
+     * machine shell connecting there is cancelled with it, exactly as from its own row. The transport has already
+     * been asked; this only settles the rows.
+     */
+    cancelledOn(hostKey: string): void {
+      for (const shell of [...shells.values()]) {
+        if (shell.hostKey === hostKey && shell.status === 'connecting') markCancelled(shell);
+      }
+    },
+
+    /** Connects a failed or cancelled machine shell again, under the same row (and so the same runspace key). */
+    retry(machine: ConsoleMachine | undefined): boolean {
+      const shell = machine?.processId ? shells.get(machine.processId) : undefined;
+      if (!shell || shell.status !== 'failed') return false;
+      connect(shell);
+      return true;
+    },
+
+    /** The URI a machine shell connects by (the connection test is opened on it). */
+    uriOf(machine: ConsoleMachine | undefined): string | undefined {
+      return machine?.processId ? shells.get(machine.processId)?.uri || undefined : undefined;
+    },
+
     /** The session manager a command for `machine` runs in; undefined until it is up. */
     sessionManagerOf(machine: ConsoleMachine | undefined, cli: DesktopProcess | undefined): string | undefined {
       if (!machine) return undefined;
@@ -218,8 +306,11 @@ function createConsoleStore() {
      * Adds a machine to the CLI and targets it. The daemon numbers it and records its shell row; the shell connects
      * in the background and the entry stays usable (commands to it wait). Answers the machine's key, or a refusal.
      */
-    async addMachine(cli: DesktopProcess, other: OtherMachine): Promise<{ hostKey: string } | ConsoleRefusal> {
-      const hostKey = other.kind === 'local' ? LOCAL_CONNECTION_KEY : processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
+    async addMachine(cli: DesktopProcess, other: OtherMachine, opts: MachineConnectHooks = {}):
+      Promise<{ hostKey: string } | ConsoleRefusal> {
+      const hostKey = other.kind === 'local'
+        ? LOCAL_CONNECTION_KEY
+        : other.hostKey ?? processConnectionKey({ source: { kind: other.kind, uri: other.uri } });
       const processId = crypto.randomUUID();
       const r = await op('addMachineShell', cli.id, {
         consoleId: cli.id, homeHostKey: homeKeyOf(cli), hostKey,
@@ -228,9 +319,16 @@ function createConsoleStore() {
       if (!r.ok) return r.refusal;
       const host = r.value?.host as { processId?: string; hostKey: string } | undefined;
       if (host?.processId && !shells.has(host.processId)) {
-        connect({ processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting' });
+        connect({
+          processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
+          ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
+        });
+      } else if (host?.processId) {
+        // Already a machine of this console (the daemon answered idempotently): a failed one is connected again.
+        const existing = shells.get(host.processId);
+        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) });
       }
-      return { hostKey };
+      return { hostKey: host?.hostKey ?? hostKey };
     },
 
     /** Closes a machine's shell in the CLI (the user's act): the daemon forgets it, this ends its session. */

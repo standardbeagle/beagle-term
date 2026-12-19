@@ -9,6 +9,7 @@
   import { onDestroy, tick } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { consoleStore, type OtherMachine } from '$lib/stores/console.svelte';
+  import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { connectionKindFromString } from '$lib/utils/connection';
   import {
     SHELL_NAMES,
@@ -236,6 +237,7 @@
   class:touch
   class:flash
   data-testid="console-target"
+  data-status={unknownOneShot ? 'unknown' : status}
   aria-haspopup="dialog"
   aria-expanded={open}
   aria-label={effective ? `Runs on ${effective.label}, ${shell}. Change machine or shell` : 'Change machine or shell'}
@@ -308,21 +310,41 @@
           {#if shownMine.length > 0}<div class="group" role="presentation">In this console</div>{/if}
           {#each shownMine as m (m.hostKey)}
             {@const st = consoleStore.statusOf(m, cli)}
-            <div class="row" role="row" class:pending={!pendingOther && pendingHost === m.hostKey} data-testid="console-machine-row">
+            {@const cancelled = st === 'failed' && consoleStore.wasCancelled(m)}
+            {@const failure = st === 'failed' ? consoleStore.errorOf(m) : undefined}
+            <div class="row" role="row" class:pending={!pendingOther && pendingHost === m.hostKey}
+              data-testid="console-machine-row" data-status={st} data-label={m.label}>
               <button
                 type="button"
                 class="cell main"
                 role="gridcell"
-                aria-label={`${m.number} ${m.label}${st === 'connecting' ? ', connecting' : st === 'failed' ? ", couldn't connect" : ''}`}
+                aria-label={`${m.number} ${m.label}${st === 'connecting' ? ', connecting' : cancelled ? ', connect cancelled' : st === 'failed' ? ", couldn't connect" : ''}`}
+                title={failure && !cancelled ? failure : undefined}
                 onclick={() => chooseMachine(m)}
               >
                 <span class="num">{m.number}</span>
                 {#if st === 'failed'}<span class="off">⊘</span>{/if}
                 <span class="label">{m.label}</span>
                 <span class="state">
-                  {#if st === 'connecting'}connecting… · will start in ~{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
+                  {#if st === 'connecting'}connecting… · will start in ~{:else if cancelled}cancelled{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
                 </span>
               </button>
+              {#if !m.home && st === 'connecting'}
+                <span class="cell actions" role="gridcell" data-action>
+                  <button type="button" data-action data-testid="console-machine-cancel"
+                    title={`Stop connecting to ${m.label}. Its waiting commands fail; nothing runs elsewhere.`}
+                    onclick={() => consoleStore.cancelConnect(m)}>Cancel</button>
+                </span>
+              {:else if !m.home && st === 'failed'}
+                <span class="cell actions" role="gridcell" data-action>
+                  <button type="button" data-action data-testid="console-machine-retry"
+                    onclick={() => consoleStore.retry(m)}>Retry</button>
+                  {#if consoleUi.canDiagnose() && consoleStore.uriOf(m)?.startsWith('workspace://')}
+                    <button type="button" data-action data-testid="console-machine-test"
+                      onclick={() => { const uri = consoleStore.uriOf(m); close(); if (uri) consoleUi.diagnose(uri); }}>Test connection</button>
+                  {/if}
+                </span>
+              {/if}
               {#if !m.home}
                 <span class="cell actions" role="gridcell" data-action>
                   {#if confirmClose === m}

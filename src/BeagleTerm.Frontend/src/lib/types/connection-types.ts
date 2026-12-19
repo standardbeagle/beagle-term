@@ -70,6 +70,8 @@ export interface ProfileConnectingPayload {
   transportKind: TransportKind;
   host: string;
   desktopId?: string;
+  /** `console`: the connect joins the current desktop's console; no tab is opened for it. */
+  into?: 'console';
 }
 
 export interface ProfileWslResultPayload {

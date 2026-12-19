@@ -144,6 +144,10 @@
     capLines?: number;
     /** An inline terminal that needs you: amber bar and outline, never collapsed while it does. */
     needsYou?: boolean;
+    /** The console's card size for its inline terminal (InlinePtyTerminal `cardSize`); null leaves it as tall as it is. */
+    cardSize?: { size: 'focus' | 'glance'; focusPx: number } | null;
+    /** The user sized the inline terminal themselves (dragged its edge). */
+    onCardUserSized?: () => void;
   }
 
   let {
@@ -153,7 +157,8 @@
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
-    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false
+    autoCollapsed = false, onUserToggle, rowMachine = null, lastLine = '', failureTail = [], capLines = 0, needsYou = false,
+    cardSize = null, onCardUserSized
   }: Props = $props();
 
   // Drawn full size: the user's Fullscreen, a pane the block fills, or an agent terminal stretched to its pane.
@@ -767,6 +772,8 @@
             onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
             onFocus={onPtyFocus}
             onBlur={onPtyBlur}
+            cardSize={filled ? null : cardSize}
+            onUserSized={onCardUserSized}
           />
         {/if}
       {/each}

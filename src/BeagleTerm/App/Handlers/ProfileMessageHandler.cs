@@ -305,6 +305,10 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
         var desktopId = payload.TryGetProperty("desktopId", out var dEl) ? dEl.GetString() : null;
+        // `into: console`: the window adds the machine to the current desktop's console instead of opening a tab
+        // (docs/features/cli.md, Decision 7). Echoed so the window's tab-opening subscription can tell the two apart.
+        var intoConsole = payload.TryGetProperty("into", out var intoEl) && intoEl.ValueKind == JsonValueKind.String
+            && intoEl.GetString() == "console";
 
         if (string.IsNullOrEmpty(id))
         {
@@ -332,14 +336,16 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 UsedAt = DateTime.UtcNow,
             });
 
-            _sender.ReplyAs("profile:connecting", ids, new Dictionary<string, object?>
+            var reply = new Dictionary<string, object?>
             {
                 ["profileId"] = profile.Id,
                 ["name"] = profile.Name,
                 ["transportKind"] = profile.TransportKind,
                 ["host"] = sourceUri,
                 ["desktopId"] = desktopId,
-            });
+            };
+            if (intoConsole) reply["into"] = "console";
+            _sender.ReplyAs("profile:connecting", ids, reply);
         }
         catch (ArgumentException ex)
         {

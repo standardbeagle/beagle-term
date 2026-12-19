@@ -2,17 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args) }));
+const createSessionManager = vi.fn((..._args: unknown[]) => new Promise<{ sessionManagerId: string }>(() => {}));
+const disconnect = vi.fn(async (..._args: unknown[]) => ({ retained: false }));
 vi.mock('./session-manager.svelte', () => ({
   sessionManagerStore: {
-    createSessionManager: vi.fn(() => new Promise(() => {})),
-    disconnect: vi.fn(async () => ({ retained: false })),
+    createSessionManager: (...args: unknown[]) => createSessionManager(...args),
+    disconnect: (...args: unknown[]) => disconnect(...args),
     getSessionManager: () => undefined
   }
 }));
+const cancelConnect = vi.fn();
 vi.mock('./connection.svelte', () => ({
   LOCAL_CONNECTION_KEY: 'local',
-  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? `key:${p.source.uri}` : 'local')
+  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? `key:${p.source.uri}` : 'local'),
+  connectionStore: { cancelConnect: (key: string) => cancelConnect(key) }
 }));
+const showToast = vi.fn();
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...args: unknown[]) => showToast(...args) } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 
 import { cliOf, consoleStore } from './console.svelte';
@@ -25,7 +31,30 @@ const shell = (id: string, extra: Partial<DesktopProcess> = {}): DesktopProcess 
 beforeEach(() => {
   consoleStore._reset();
   tryRequest.mockReset();
+  createSessionManager.mockReset();
+  createSessionManager.mockImplementation(() => new Promise(() => {}));
+  disconnect.mockClear();
+  cancelConnect.mockClear();
+  showToast.mockClear();
 });
+
+/** A connect the test settles by hand. */
+function pendingConnect(): { resolve: (id: string) => void; reject: (msg: string) => void } {
+  let resolve!: (v: { sessionManagerId: string }) => void;
+  let reject!: (e: Error) => void;
+  createSessionManager.mockImplementationOnce(() => new Promise((res, rej) => { resolve = res; reject = rej; }));
+  return { resolve: (id) => resolve({ sessionManagerId: id }), reject: (msg) => reject(new Error(msg)) };
+}
+
+/** The daemon's answer to addMachineShell for machine 2 on `hostKey`. */
+function answerAdd(hostKey: string): void {
+  tryRequest.mockResolvedValueOnce({ ok: true, value: {
+    host: { hostKey, number: 2, processId: 'm2' },
+    console: { hosts: [{ hostKey: 'local', number: 1 }, { hostKey, number: 2, processId: 'm2' }], target: hostKey, shell: 'pwsh' }
+  } });
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('cliOf', () => {
   it('is the row the daemon marked, else (an older daemon) the first shell', () => {
@@ -73,5 +102,107 @@ describe('consoleStore', () => {
   it('answers a refusal with the owner\'s text and reason', async () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'x', payload: { error: 'That machine is not in this CLI', reason: 'unknown-machine' } } });
     expect(await consoleStore.setTarget(shell('cli'), 'nope', null)).toEqual({ message: 'That machine is not in this CLI', reason: 'unknown-machine' });
+  });
+});
+
+describe('a machine added to the console (the Connection picker, /wsl, /workspace)', () => {
+  const cli = shell('cli', { cliRole: 'cli' });
+  const machine = () => consoleStore.machinesOf(cli).find((m) => m.number === 2);
+
+  it('connects through the profile under the key the backend gave it, and is the target', async () => {
+    const c = pendingConnect();
+    answerAdd('beagle@box:22');
+    const r = await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://box', label: 'box', detail: 'SSH', profileId: 'p1', hostKey: 'beagle@box:22' });
+    expect(r).toEqual({ hostKey: 'beagle@box:22' });
+    expect(tryRequest.mock.calls[0][1]).toMatchObject({ hostKey: 'beagle@box:22' });
+    expect(createSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'm2', { profileId: 'p1' });
+    expect(consoleStore.targetOf(cli)?.hostKey).toBe('beagle@box:22');
+    expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
+    c.resolve('sm-2');
+    await flush();
+    expect(consoleStore.statusOf(machine(), cli)).toBe('ready');
+    expect(consoleStore.sessionManagerOf(machine(), cli)).toBe('sm-2');
+  });
+
+  it('a failed connect is said once (toast, onFailed), keeps the machine as failed, and Retry connects it again', async () => {
+    const c = pendingConnect();
+    const onFailed = vi.fn();
+    const settled = vi.fn();
+    consoleStore.onShellSettled(settled);
+    answerAdd('key:workspace://dead');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://dead', label: 'dead', detail: 'SSH' }, { onFailed });
+    c.reject('Host unreachable');
+    await flush();
+    expect(consoleStore.statusOf(machine(), cli)).toBe('failed');
+    expect(consoleStore.errorOf(machine())).toBe('Host unreachable');
+    expect(consoleStore.wasCancelled(machine())).toBe(false);
+    expect(showToast).toHaveBeenCalledWith('Connection failed', 'dead: Host unreachable', 'error', expect.anything());
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledWith('m2');
+
+    const again = pendingConnect();
+    expect(consoleStore.retry(machine())).toBe(true);
+    expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
+    again.resolve('sm-3');
+    await flush();
+    expect(consoleStore.statusOf(machine(), cli)).toBe('ready');
+    // The hook was for the first attempt only.
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('Cancel fails the machine at once, asks the transport to stop, and its late answer is not news', async () => {
+    const c = pendingConnect();
+    const settled = vi.fn();
+    consoleStore.onShellSettled(settled);
+    answerAdd('key:workspace://slow');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://slow', label: 'slow', detail: 'SSH' });
+    expect(consoleStore.cancelConnect(machine())).toBe(true);
+    expect(cancelConnect).toHaveBeenCalledWith('key:workspace://slow');
+    expect(consoleStore.statusOf(machine(), cli)).toBe('failed');
+    expect(consoleStore.wasCancelled(machine())).toBe(true);
+    // Its waiting commands are told now, not when the transport gets round to it.
+    expect(settled).toHaveBeenCalledWith('m2');
+    c.reject('Cancelled');
+    await flush();
+    expect(showToast).not.toHaveBeenCalled();
+    // A ready or failed machine has no connect to cancel.
+    expect(consoleStore.cancelConnect(machine())).toBe(false);
+  });
+
+  it('a Cancel from the Connection picker settles the machines connecting on that key', async () => {
+    pendingConnect();
+    answerAdd('beagle@box:22');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://box', label: 'box', detail: 'SSH', hostKey: 'beagle@box:22' });
+    consoleStore.cancelledOn('other:22');
+    expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
+    consoleStore.cancelledOn('beagle@box:22');
+    expect(consoleStore.statusOf(machine(), cli)).toBe('failed');
+    expect(consoleStore.wasCancelled(machine())).toBe(true);
+    // The picker already asked the transport.
+    expect(cancelConnect).not.toHaveBeenCalled();
+  });
+
+  it('a connect that lands after Cancel is not kept running', async () => {
+    const c = pendingConnect();
+    answerAdd('key:workspace://late');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://late', label: 'late', detail: 'SSH' });
+    consoleStore.cancelConnect(machine());
+    c.resolve('sm-late');
+    await flush();
+    expect(disconnect).toHaveBeenCalledWith('sm-late', { processId: 'm2', type: 'powershell' });
+    expect(consoleStore.statusOf(machine(), cli)).toBe('failed');
+  });
+
+  it('adding a machine the console already has, while it is failed, connects it again', async () => {
+    const c = pendingConnect();
+    answerAdd('key:workspace://flaky');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://flaky', label: 'flaky', detail: 'SSH' });
+    c.reject('nope');
+    await flush();
+    pendingConnect();
+    answerAdd('key:workspace://flaky');
+    await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://flaky', label: 'flaky', detail: 'SSH' });
+    expect(createSessionManager).toHaveBeenCalledTimes(2);
+    expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
   });
 });
