@@ -18,7 +18,8 @@ function setup() {
       const id = `viewer-${++n}`;
       processes.push({
         id, type: 'viewer', name: viewer.name, command: viewer.path, state: 'running', startedAt: '',
-        ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {})
+        ...(viewer.owner ? { viewerOwnerProcessId: viewer.owner } : {}),
+        ...(viewer.host ? { viewerHost: viewer.host } : {})
       } as DesktopProcess);
       return id;
     }),
@@ -59,6 +60,29 @@ describe('viewer panels', () => {
     expect(host.add).toHaveBeenCalledTimes(2);
     expect(processes.find((p) => p.id === first)?.command).toBe('/srv/clips/take2.mp4');
     expect(processes.find((p) => p.id === folder)?.command).toBe('/srv/clips');
+  });
+
+  it('a file opened from a remote folder panel is bound to the folder\'s HOST as well as its owner', () => {
+    // The reported bug: an agent on a remote host opened a folder panel; its owner could not name a
+    // host (gone, or not connected yet) while the folder listed through a session on the recorded
+    // host. A file opened from it took its host from the owner alone, recorded none, and read the
+    // path on this machine: "File not found".
+    const { host, panels, processes } = setup();
+    const hub = { kind: 'workspace' as const, uri: 'workspace://me@hub' };
+    const folder = panels.open('d1', '/home/me/mockups', { owner: 'gone-term', host: hub })!;
+    expect(processes.find((p) => p.id === folder)?.viewerHost).toEqual(hub);
+    const file = panels.openFromFolder('d1', folder, '/home/me/mockups/after-states.png')!;
+    expect(host.add).toHaveBeenLastCalledWith('d1',
+      { path: '/home/me/mockups/after-states.png', name: 'after-states.png', owner: 'gone-term', host: hub }, { beside: folder });
+    expect(processes.find((p) => p.id === file)?.viewerHost).toEqual(hub);
+  });
+
+  it('a panel on another host is not the same binding, even with the same owner and path', () => {
+    const { host, panels } = setup();
+    panels.open('d1', '/srv/a.png', { owner: 'term', host: { kind: 'workspace', uri: 'workspace://me@hub' } });
+    expect(panels.open('d1', '/srv/a.png', { owner: 'term', host: { kind: 'wsl', uri: 'wsl://Ubuntu' } })).toBe('viewer-2');
+    expect(panels.open('d1', '/srv/a.png', { owner: 'term', host: { kind: 'workspace', uri: 'workspace://me@hub' } })).toBe('viewer-1');
+    expect(host.add).toHaveBeenCalledTimes(2);
   });
 
   it('a folder whose file panel was closed opens the next file in a new one', () => {
