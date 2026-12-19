@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * The HTTP client: an editable request and its last response, as an `httpRequest` widget panel
-   * (opened by `beaglectl http` / the MCP `http_request` tool, or restored with its desktop). A typed
+   * (opened by `bctl http` / the MCP `http_request` tool, or restored with its desktop). A typed
    * curl never lands here: it runs the real program. It decides nothing about a request: parsing,
    * sending, copy-as-curl, variables, secrets and which credentials a persisted definition loses are
    * the daemon's (`http.*` on the panel's host). It edits a definition, renders a reply, says which

@@ -83,7 +83,7 @@ $binDir = Join-Path $env:USERPROFILE '.local\bin'
 #
 #   the GUI      — the user's call to close; refuse and say so (exit 3). A deploy that has
 #                  already closed it passes -CloseGui, and it is closed again before the swap.
-#   the web host — the optional add-on (beagle-web, `beaglectl web start`) runs from here too and
+#   the web host — the optional add-on (beagle-web, `bctl web start`) runs from here too and
 #                  outlives every window. Its command line is recorded, it is asked to stop through
 #                  its exit event, and it is NOT started again here: it is recorded for whoever starts
 #                  it in the user's desktop session once the window's daemon is up (see -WebLaunchesFile).
@@ -127,12 +127,12 @@ function Save-WebRestartRecord {
         return
     }
     if (-not (Test-Path -LiteralPath (Join-Path $appDir 'BeagleTerm.exe'))) {
-        Write-Warning "Not recording the web host add-on: there is no BeagleTerm.exe in $appDir. Start it with 'beaglectl web start' once BeagleTerm is installed."
+        Write-Warning "Not recording the web host add-on: there is no BeagleTerm.exe in $appDir. Start it with 'bctl web start' once BeagleTerm is installed."
         return
     }
     $hasAddon = (Test-Path -LiteralPath (Join-Path $appDir 'beagle-web.exe')) -or (Test-Path -LiteralPath (Join-Path $appDir 'beagle-web.dll'))
     if (-not $hasAddon) {
-        Write-Warning "Not recording the web host add-on: it is not in this version. Start it with 'beaglectl web start' once it is installed."
+        Write-Warning "Not recording the web host add-on: it is not in this version. Start it with 'bctl web start' once it is installed."
         if (-not $WebLaunchesFile) { Remove-Item -LiteralPath $installRecord -ErrorAction SilentlyContinue }
         return
     }
@@ -145,7 +145,7 @@ function Save-WebRestartRecord {
             Write-Host "Web host add-on recorded; $who once BeagleTerm's session server is up: BeagleTerm.exe $a" -ForegroundColor Green
         }
     } catch {
-        Write-Warning "Could not record the web host add-on ($($_.Exception.Message)). Start it again with 'beaglectl web start'."
+        Write-Warning "Could not record the web host add-on ($($_.Exception.Message)). Start it again with 'bctl web start'."
     }
 }
 

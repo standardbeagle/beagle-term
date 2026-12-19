@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The one way the daemon writes into a process's terminal on anyone's behalf: the window's keys
-/// (<c>process.input</c>, which tmux <c>send-keys</c> and <c>beaglectl term send</c> also ride), a
+/// (<c>process.input</c>, which tmux <c>send-keys</c> and <c>bctl term send</c> also ride), a
 /// typed message (<c>msg.send</c> typed), a note from BeagleTerm itself, and the idle mailbox ping.
 ///
 /// <para>

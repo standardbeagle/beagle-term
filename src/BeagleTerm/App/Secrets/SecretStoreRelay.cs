@@ -6,7 +6,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.App.Secrets;
 
 /// <summary>
-/// A WSL or SSH host asked to add secrets to the user's vault (<c>beaglectl secret set</c> /
+/// A WSL or SSH host asked to add secrets to the user's vault (<c>bctl secret set</c> /
 /// <c>import</c> there → the host's daemon <c>secret.storeRequested</c>). The vault is on this
 /// computer and the user is in this window, so this is where the question is asked and, on "Store",
 /// where the values are carried from that host's daemon to the local one.

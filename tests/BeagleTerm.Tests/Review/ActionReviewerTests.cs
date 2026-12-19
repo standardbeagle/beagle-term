@@ -188,6 +188,7 @@ public class ActionReviewerTests(ReviewProject project) : IClassFixture<ReviewPr
     [InlineData("env", "secrets")]
     [InlineData("python -c 'print(1)'", "script")]
     [InlineData("node evil.js", "script")]
+    [InlineData("bctl term list", "secrets or settings")]
     [InlineData("beaglectl term list", "secrets or settings")]
     // --- secrets, by any name ---
     [InlineData("cat .env", "secrets")]

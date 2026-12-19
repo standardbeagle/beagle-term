@@ -11,8 +11,8 @@
  *   4. The phone by touch (hasTouch, synthetic CDP touch drags): swipe left / right moves between panels, a swipe
  *      up dismisses an update and skips a question (never answering it), and a vertical drag still scrolls.
  *
- * The asker is a pwsh tile running beaglectl with the tile's own identity (`notice post --option`, which returns at
- * once); beaglectl is built from source, as in shared-attention.spec.ts.
+ * The asker is a pwsh tile running bctl with the tile's own identity (`notice post --option`, which returns at
+ * once); bctl is built from source, as in shared-attention.spec.ts.
  */
 
 import { test, expect, devices, type Page, type Browser, type Locator } from '@playwright/test';
@@ -24,7 +24,7 @@ import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
@@ -44,7 +44,7 @@ let bc = '';
 
 test.beforeAll(() => {
   const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-qadv-'));
-  bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+  bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
   execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
 });
 

@@ -6,7 +6,7 @@
  *
  * The agent is mock-claude (a `/claude` chat in the desktop window, BEAGLE_CLAUDE_PATH): its `/run` probe is
  * the real CLI's Bash tool, so the question is posted by the chat's own process with its own identity
- * (`beaglectl surface ask`, which waits on the answer), exactly as a real agent's `surface_ask` is. beaglectl
+ * (`bctl surface ask`, which waits on the answer), exactly as a real agent's `surface_ask` is. bctl
  * is built from source (as in interview.spec.ts and review-archive.spec.ts).
  *
  * The phone is a separate browser context with an iPhone 13's viewport, touch and scale, in Chromium. It
@@ -26,7 +26,7 @@ import { closeAllSessions, textarea, isWindows, claudeChat, chatHeader } from '.
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 
 /** An iPhone 13 in Chromium: its viewport, scale, touch and user agent, not its WebKit. */
 const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
@@ -52,7 +52,7 @@ test.describe('mobile inbox', () => {
     const token = randomUUID().slice(0, 8);
     const id = `ph-${token}`;
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-mobile-e2e-${token}-`));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
 
     // ---- the desktop window: a /claude chat on the mock ----------------------------------------

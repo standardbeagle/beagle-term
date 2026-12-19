@@ -25,7 +25,7 @@ internal interface ISecretConsentAsker
     Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct);
 
     /// <summary>
-    /// "Store these secrets from this host?" — a program there asked (<c>beaglectl secret set</c>).
+    /// "Store these secrets from this host?" — a program there asked (<c>bctl secret set</c>).
     /// Store, Deny or NotNow; <paramref name="replacing"/> names the ones already in the vault.
     /// </summary>
     Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names, IReadOnlyList<string> replacing,

@@ -39,7 +39,7 @@ internal sealed record SurfaceRecord(
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
-    /// <summary>beaglectl's interview app (<c>beaglectl interview</c>, the <c>interview_*</c> MCP tools).</summary>
+    /// <summary>bctl's interview app (<c>bctl interview</c>, the <c>interview_*</c> MCP tools).</summary>
     internal const string InterviewApp = "beagle-interview/1";
 
     /// <summary>

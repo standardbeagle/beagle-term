@@ -686,7 +686,7 @@ public sealed partial class FleetOveruseTests
         Assert.Contains("let it finish", note);
         Assert.Contains("fleet-run --cores 7", note);
         Assert.Contains("restart it fixed", note);
-        Assert.Contains($"beaglectl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user", note);
+        Assert.Contains($"bctl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user", note);
         Assert.Contains("fleet_overuse_reply", note);
     }
 

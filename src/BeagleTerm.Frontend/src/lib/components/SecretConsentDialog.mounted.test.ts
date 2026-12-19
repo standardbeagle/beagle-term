@@ -131,7 +131,7 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
   });
 });
 
-describe('a host asking to STORE secrets (beaglectl secret set / import)', () => {
+describe('a host asking to STORE secrets (bctl secret set / import)', () => {
   const askStore = (replacing: string[] = []) =>
     emit('secret:consentRequested', { correlationId: 's1', connectionKey: 'beagle@buildhost3:22', names: ['B2_KEY'],
       kind: 'store', replacing, timeoutMs: 60_000 });

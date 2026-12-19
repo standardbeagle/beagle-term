@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// lines. See <c>.claude/rules/fleet-is-a-plugin.md</c>.
 ///
 /// <para><b>What is scanned.</b> The daemon and GUI backend (<c>src/**/*.cs</c>), the frontend
-/// (<c>src/BeagleTerm.Frontend/src/**/*.{ts,js,svelte}</c>), beaglectl (<c>tools/beaglectl/**/*.go</c>),
+/// (<c>src/BeagleTerm.Frontend/src/**/*.{ts,js,svelte}</c>), bctl (<c>tools/bctl/**/*.go</c>),
 /// and the agent plugin's hooks (<c>hooks.json</c>) and fleet skill. The tests under <c>tests/</c> move
 /// with the code they test and are not scanned.</para>
 ///
@@ -22,7 +22,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// <c>cmdFleet</c>, <c>Fleet.FleetAllocations</c>;</item>
 /// <item>a string literal token that is a protocol or path name, not a word: <c>"fleet.lease"</c>,
 /// <c>"fleet:status"</c>, <c>"fleet-resources.json"</c>, <c>"BEAGLE_FLEET"</c>, <c>"fleetPanel"</c>;</item>
-/// <item>a string naming the CLI verb, <c>"beaglectl fleet …"</c>;</item>
+/// <item>a string naming the CLI verb, <c>"bctl fleet …"</c>;</item>
 /// <item>outside test files only, the bare word too (<c>case "fleet":</c>, <c>"fleet": true</c>). In a
 /// test file the bare word is a name (a desktop called "fleet"), which is not the feature.</item>
 /// </list></para>
@@ -42,16 +42,16 @@ public class CoreFleetBoundaryInvariantTests
 
     private static readonly Regex Identifier = new(@"[A-Za-z_$][\w$]*", RegexOptions.Compiled);
     private static readonly Regex StringToken = new(@"[A-Za-z0-9_$.:/\\-]+", RegexOptions.Compiled);
-    private static readonly Regex CliVerb = new(@"\bbeaglectl\s+fleet\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CliVerb = new(@"\bbctl\s+fleet\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex NameGoesOn = new(@"fleet[._:/\\-]?[A-Za-z]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BareWord = new(@"^fleets?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     [Theory]
     [InlineData("src/BeagleTerm.SessionServer/Fleet/FleetOveruse.cs", "src/BeagleTerm.SessionServer/Fleet")]
     [InlineData("src/BeagleTerm.Frontend/src/lib/components/fleet/FleetPanel.svelte", "src/BeagleTerm.Frontend/src/lib/components/fleet")]
-    [InlineData("tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-fleet/SKILL.md", "tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-fleet")]
+    [InlineData("tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet/SKILL.md", "tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet")]
     [InlineData("src/BeagleTerm.SessionServer/ProcessRpcHandler.Fleet.cs", null)]
-    [InlineData("tools/beaglectl/fleet_alloc.go", null)]
+    [InlineData("tools/bctl/fleet_alloc.go", null)]
     public void AFleetDirectory_IsKeyedWhole(string rel, string? dir) => Assert.Equal(dir, FleetDirectory(rel));
 
     [Fact]
@@ -112,12 +112,12 @@ public class CoreFleetBoundaryInvariantTests
     [InlineData("src/A.svelte", "<script>\n  // fleet\n</script>\n<!-- the fleet -->\n<div class=\"row\">{count}</div>", false)]
     [InlineData("src/A.svelte", "<script>\n  import F from './FleetPanel.svelte';\n</script>\n<F />", true)]
     [InlineData("src/A.svelte", "<div data-testid=\"fleet-panel\"></div>", true)]
-    [InlineData("tools/beaglectl/x.go", "func f() { // fleet\n\tcmdFleet(args) }", true)]
-    [InlineData("tools/beaglectl/x.go", "var u = `  beaglectl fleet lease   Take turns`", true)]
-    [InlineData("tools/beaglectl/x_test.go", "var m = map[string]string{\"fleet\": `{}`}", false)]
-    [InlineData("tools/beaglectl/tmux_test.go", "func TestTheFleetScript(t *testing.T) { r.paneTarget(\"beagle:fleet\"); if out != \"Main:%1:1\\nfleet:%5:0\\n\" {} }", false)]
-    [InlineData("tools/beaglectl/x_test.go", "func TestX(t *testing.T) { c.Call(\"fleet.lease\", nil); fleetMCPTools() }", true)]
-    [InlineData("tools/beaglectl/agent-plugin/beagleterm/hooks/hooks.json", "{\"command\": \"beaglectl fleet hook pre-agent\"}", true)]
+    [InlineData("tools/bctl/x.go", "func f() { // fleet\n\tcmdFleet(args) }", true)]
+    [InlineData("tools/bctl/x.go", "var u = `  bctl fleet lease   Take turns`", true)]
+    [InlineData("tools/bctl/x_test.go", "var m = map[string]string{\"fleet\": `{}`}", false)]
+    [InlineData("tools/bctl/tmux_test.go", "func TestTheFleetScript(t *testing.T) { r.paneTarget(\"beagle:fleet\"); if out != \"Main:%1:1\\nfleet:%5:0\\n\" {} }", false)]
+    [InlineData("tools/bctl/x_test.go", "func TestX(t *testing.T) { c.Call(\"fleet.lease\", nil); fleetMCPTools() }", true)]
+    [InlineData("tools/bctl/agent-plugin/beagleterm/hooks/hooks.json", "{\"command\": \"bctl fleet hook pre-agent\"}", true)]
     public void Matcher_TellsTheFeatureFromTheWord(string relPath, string source, bool expected)
         => Assert.Equal(expected, Matches(relPath, source).Count > 0);
 
@@ -172,10 +172,10 @@ public class CoreFleetBoundaryInvariantTests
         var files = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var f in Walk("src", ".cs")) files.Add(f);
         foreach (var f in Walk("src/BeagleTerm.Frontend/src", ".ts", ".js", ".svelte")) files.Add(f);
-        foreach (var f in Walk("tools/beaglectl", ".go"))
-            if (!f.StartsWith("tools/beaglectl/agent-plugin/", StringComparison.Ordinal)) files.Add(f);
+        foreach (var f in Walk("tools/bctl", ".go"))
+            if (!f.StartsWith("tools/bctl/agent-plugin/", StringComparison.Ordinal)) files.Add(f);
         // The agent plugin: its hooks run commands; its fleet skill is a fleet file. Other skills are prose.
-        foreach (var f in Walk("tools/beaglectl/agent-plugin"))
+        foreach (var f in Walk("tools/bctl/agent-plugin"))
             if (f.EndsWith("/hooks.json", StringComparison.Ordinal) || PathNamesFleet(f)) files.Add(f);
         return files;
     }
@@ -221,7 +221,7 @@ public class CoreFleetBoundaryInvariantTests
         for (var i = 0; i < strings.Length; i++) strings[i] = s.InString[i] ? s.Code[i] : '\n';
         var text = new string(strings);
         foreach (Match m in CliVerb.Matches(text))
-            hits.Add((m.Index, "the `beaglectl fleet` verb"));
+            hits.Add((m.Index, "the `bctl fleet` verb"));
         foreach (Match m in StringToken.Matches(text))
         {
             var token = m.Value.TrimEnd('.', ',', ':', ';', '!', '?', '-', '/');
@@ -266,8 +266,8 @@ public class CoreFleetBoundaryInvariantTests
     /// <summary>The rationale a pasted key starts with: the phase of the plan that moves it out.</summary>
     internal static string Phase(string rel) => rel switch
     {
-        _ when rel.StartsWith("tools/beaglectl/", StringComparison.Ordinal) =>
-            "phase 2: beaglectl verbs, MCP tools and skills become the plugin's",
+        _ when rel.StartsWith("tools/bctl/", StringComparison.Ordinal) =>
+            "phase 2: bctl verbs, MCP tools and skills become the plugin's",
         _ when rel.StartsWith("src/BeagleTerm.Frontend/", StringComparison.Ordinal)
                && Regex.IsMatch(rel, @"slot-?wait|InlinePtyTerminal|desktop\.svelte|App\.svelte", RegexOptions.IgnoreCase)
                && !rel.Contains("fleet", StringComparison.OrdinalIgnoreCase) =>

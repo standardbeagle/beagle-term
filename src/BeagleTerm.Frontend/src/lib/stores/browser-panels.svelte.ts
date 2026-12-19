@@ -156,7 +156,7 @@ const PANEL_COMMANDS = new Set(['open', 'list', 'navigate', 'close', 'focus', 'p
 /** Most events forwarded in one `browser:telemetry`; the page batches at most every 100ms. */
 const MAX_TELEMETRY_BATCH = 500;
 
-/** A panel some daemon watches (`beaglectl browser watch`): its telemetry is forwarded, else dropped. */
+/** A panel some daemon watches (`bctl browser watch`): its telemetry is forwarded, else dropped. */
 interface Watch {
   bodies: boolean;
 }
@@ -178,7 +178,7 @@ function summarise(p: BrowserPanel) {
 /**
  * The answer to `open` and `navigate`: the panel, the address it loaded (`url`, after any forward),
  * the one it was asked for (`originalUrl`), whether an existing panel took it (`reused`), and whether
- * the host's port had to be tunnelled. `beaglectl open --panel` prints it.
+ * the host's port had to be tunnelled. `bctl open --panel` prints it.
  */
 function opened(p: BrowserPanel, desktopId: string, originalUrl: string, reached: ReachedAddress, reused: boolean) {
   return {

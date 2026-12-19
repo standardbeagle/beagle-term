@@ -21,7 +21,7 @@
 #   procQueue           processor queue length (Windows), else null
 #   memTotalMb, memAvailMb
 #   commitPct           committed / commit limit, 0-100 (Windows), else null
-#   fleetSource         where the booked-work view came from: "beaglectl" | "tman" | "none"
+#   fleetSource         where the booked-work view came from: "bctl" | "tman" | "none"
 #   fleetBudgetCores    the host queue's core budget
 #   fleetOtherAdmitted  runs admitted on this host's queues that are not this run
 #   fleetOtherBookedCores  cores those runs booked
@@ -29,7 +29,7 @@
 #   fleetExclusive      this run holds its queue exclusively (tman run --exclusive)
 #
 # The fleet columns come from scripts/test-resources-fleet.ps1, the optional scheduler side: a
-# BeagleTerm fleet (beaglectl fleet top) or the host's tman. Without either they are null and
+# BeagleTerm fleet (bctl fleet top) or the host's tman. Without either they are null and
 # fleetSource is "none", and classification (scripts/perf-budgets.ps1) can only say "overloaded"
 # or "unknown", never "clean".
 param(

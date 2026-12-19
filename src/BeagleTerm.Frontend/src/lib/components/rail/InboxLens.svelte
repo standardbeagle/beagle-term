@@ -268,7 +268,7 @@
 
   /**
    * What a terminal waiting on you is asking, in its own words: the daemon's evidence for the wait (an agent's hook,
-   * `beaglectl activity report --evidence`). "terminal waits for input" said that something waited, not what.
+   * `bctl activity report --evidence`). "terminal waits for input" said that something waited, not what.
    */
   function askOf(entry: InboxEntry): string | null {
     if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;

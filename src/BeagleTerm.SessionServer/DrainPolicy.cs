@@ -70,7 +70,7 @@ internal static class DrainPolicy
 
     /// <summary>
     /// The words of the refusal: for a caller that cannot hold (an agent in one of this host's terminals running tmux
-    /// split-window or beaglectl run) — it must not wait, or the terminal it runs in never goes idle and the drain never
+    /// split-window or bctl run) — it must not wait, or the terminal it runs in never goes idle and the drain never
     /// ends — so it says what is happening and what to do.
     /// </summary>
     public static string Message(int working, int needsInput)
@@ -78,7 +78,7 @@ internal static class DrainPolicy
         var busy = working + needsInput;
         var what = busy == 1 ? "1 terminal finishes" : $"{busy} terminals finish";
         return $"This BeagleTerm session server is draining for an update: new terminals wait and start on the new server once {what} " +
-            "(running ones continue). Try again after the update (beaglectl events watch --type 'server.*'), or ask the user to start it now.";
+            "(running ones continue). Try again after the update (bctl events watch --type 'server.*'), or ask the user to start it now.";
     }
 }
 

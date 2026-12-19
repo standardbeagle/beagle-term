@@ -13,8 +13,8 @@
 #
 # The run points its creators at the root through a variable they already read
 # (BEAGLE_TEST_TEMP_ROOT for the .NET test host, BEAGLE_E2E_TEMP_ROOT for the Playwright specs).
-# TEMP/TMP themselves are deliberately NOT redirected for those processes: the daemon, beaglectl and
-# LocalServerDiscovery derive the session server's socket directory from TEMP, so a spec's beaglectl
+# TEMP/TMP themselves are deliberately NOT redirected for those processes: the daemon, bctl and
+# LocalServerDiscovery derive the session server's socket directory from TEMP, so a spec's bctl
 # would look for the E2E daemon inside the run root and not find it, and a daemon a test started
 # would bind (and outlive the run) in a directory about to be deleted.
 #

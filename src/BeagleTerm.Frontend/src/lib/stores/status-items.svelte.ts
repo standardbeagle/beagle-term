@@ -1,7 +1,7 @@
 /**
  * Status-bar items (docs/features/status-items.md): every connected host's items, as its daemon holds them.
  *
- * A mirror, never an owner: each host's daemon keeps the items terminals pushed (`beaglectl status set`) and runs the
+ * A mirror, never an owner: each host's daemon keeps the items terminals pushed (`bctl status set`) and runs the
  * commands configured in Settings; this store holds what it said (`status:list` on connect, then `status:changed`,
  * which always carries the host's whole list) and tells each host which commands this window configured for it
  * (`status:configure`) when it connects and whenever Settings change. A host that is not connected is told nothing and

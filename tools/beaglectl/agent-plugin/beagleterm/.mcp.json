@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "beagleterm": {
-      "command": "beaglectl",
-      "args": ["mcp"]
-    }
-  }
-}

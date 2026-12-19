@@ -86,7 +86,7 @@
     {/each}
   </div>
 
-  <!-- The user's own items: pushed by terminals (beaglectl status set) and configured in Settings → Status bar. -->
+  <!-- The user's own items: pushed by terminals (bctl status set) and configured in Settings → Status bar. -->
   <div class="middle">
     {@render middleSlot?.()}
     <StatusItems />

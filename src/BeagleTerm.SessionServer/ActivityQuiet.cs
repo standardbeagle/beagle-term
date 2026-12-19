@@ -3,7 +3,7 @@ namespace BeagleTerm.SessionServer;
 /// <summary>
 /// The ONE rule for "this working terminal has gone quiet" — the activity vocabulary's <c>stalled</c>
 /// (<c>activity-state.ts</c>), decided in the daemon and published with the activity (<c>process.activity {quiet}</c>),
-/// so every window, the phone and <c>beaglectl</c> say the same thing and none of them guesses from a timestamp.
+/// so every window, the phone and <c>bctl</c> say the same thing and none of them guesses from a timestamp.
 ///
 /// <para>
 /// Silence is the weakest evidence there is, so it is the last thing asked. A terminal is never quiet while:

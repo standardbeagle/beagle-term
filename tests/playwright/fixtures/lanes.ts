@@ -80,7 +80,7 @@ export function currentLane(env: NodeJS.ProcessEnv = process.env): Lane | null {
 /**
  * Points this process at its lane: BACKEND_PORT (closeAllSessions, backendHealthy, perf), BASE_URL
  * (the config's baseURL) and BEAGLE_E2E_INSTANCE (remote-layout.ts, the local daemon lookup, the
- * beaglectl specs). A single-stack run keeps whatever BACKEND_PORT / BASE_URL the caller exported,
+ * bctl specs). A single-stack run keeps whatever BACKEND_PORT / BASE_URL the caller exported,
  * as before, and its instance is `e2e`.
  */
 export function applyLane(env: NodeJS.ProcessEnv = process.env): Lane | null {

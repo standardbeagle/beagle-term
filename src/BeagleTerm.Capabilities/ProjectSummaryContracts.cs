@@ -16,7 +16,7 @@ public static class ProjectSummaryCapabilityMethods
 
     /// <summary>
     /// An agent's own hook reporting a turn event (<c>prompt</c>, <c>tool</c>, <c>stop</c>) for ITS terminal: the
-    /// caller is the terminal its token proves, never one it names. What <c>beaglectl turn hook</c> sends.
+    /// caller is the terminal its token proves, never one it names. What <c>bctl turn hook</c> sends.
     /// </summary>
     public const string ReportTurn = "turn.report";
 }

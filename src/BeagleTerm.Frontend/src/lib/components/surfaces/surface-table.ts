@@ -2,7 +2,7 @@
  * Rows of a `table` surface (docs/features/surfaces.md), read into one shape for SurfaceCard.
  *
  * Two spellings reach the window. An ordinary `surface.post` table sends each row as a plain record of
- * cells. A published widget (`surface.publish`, `beaglectl widget publish`) always sends the typed form
+ * cells. A published widget (`surface.publish`, `bctl widget publish`) always sends the typed form
  * the daemon rebuilt: `{id?, status?, cells}`. Pure, so it is tested without a DOM.
  */
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The user's status-bar items (docs/features/status-items.md): what terminals pushed with `beaglectl status set` and
+   * The user's status-bar items (docs/features/status-items.md): what terminals pushed with `bctl status set` and
    * what the commands configured in Settings → Status bar printed, from every connected host. They share the space the
    * bar has left: each shortens with an ellipsis (the whole text is in its tooltip), and what does not fit goes behind
    * a "+N" menu. The daemon decided each item's text, tone and what a click does; this renders and carries it out.

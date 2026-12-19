@@ -74,7 +74,7 @@ describe('helpers', () => {
     expect(chunks('abcde', 2)).toEqual(['ab', 'cd', 'e']);
   });
 
-  it('records in the first type beaglectl takes', () => {
+  it('records in the first type bctl takes', () => {
     expect(recordingType((t) => t === 'audio/mp4')).toBe('audio/mp4');
     expect(recordingType(() => true)).toBe('audio/webm;codecs=opus');
     expect(recordingType(() => false)).toBeNull();

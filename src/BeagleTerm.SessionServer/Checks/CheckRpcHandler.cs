@@ -11,7 +11,7 @@ namespace BeagleTerm.SessionServer.Checks;
 /// <list type="bullet">
 /// <item><c>check.list {repoRoot? | cwd?, history?, subscribe?}</c> — running runs and the latest finished run per
 /// (repoRoot, kind, tool); <c>subscribe</c> also sends this client every later change as <c>check.changed</c>
-/// for as long as it is connected (windows do; <c>beaglectl</c> does not).</item>
+/// for as long as it is connected (windows do; <c>bctl</c> does not).</item>
 /// <item><c>check.get {id}</c> — one run, with its diagnostics and failed tests.</item>
 /// <item><c>check.report {...}</c> — a tool or agent says what a run found, with counts, an optional report
 /// file the daemon parses itself, or explicit diagnostics.</item>
@@ -82,7 +82,7 @@ internal sealed class CheckRpcHandler : RpcHandlerBase
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var repo = request.GetStringParam("repoRoot");
-        // A directory instead of a root (beaglectl check list --repo .): the daemon decides which repository holds it.
+        // A directory instead of a root (bctl check list --repo .): the daemon decides which repository holds it.
         if (string.IsNullOrWhiteSpace(repo) && request.GetStringParam("cwd") is { Length: > 0 } cwd && Path.IsPathRooted(cwd))
         {
             try { repo = _repoRootOf?.Invoke(cwd); }

@@ -19,7 +19,7 @@ export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-no
 
 /**
  * `lend`: may secrets already in the vault go to this host? `store`: a program on this host
- * (`beaglectl secret set` / `import`) asked to ADD secrets to the vault — answered `store`, `deny`
+ * (`bctl secret set` / `import`) asked to ADD secrets to the vault — answered `store`, `deny`
  * or `not-now`.
  */
 export type SecretConsentKind = 'lend' | 'store';

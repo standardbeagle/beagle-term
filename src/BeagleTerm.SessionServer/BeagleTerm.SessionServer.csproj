@@ -115,7 +115,7 @@
   </Target>
 
   <!--
-    The dev daemon's tmux shim. In a package the shim is beaglectl copied to tmux-shim/tmux[.exe]
+    The dev daemon's tmux shim. In a package the shim is bctl copied to tmux-shim/tmux[.exe]
     (scripts/publish-windows.ps1, scripts/build.sh); the local daemon of a dev tree runs from this
     project's bin directory, which had no copy, so its terminals were never tmux panes
     (FakeTmuxEnvironment switches itself off without the shim). Debug builds on Windows only, with
@@ -123,25 +123,29 @@
     Go sources; a missing `go` is a warning, never a failed build. BEAGLE_SKIP_TMUX_SHIM=true skips it.
   -->
   <ItemGroup>
-    <_BeaglectlSource Include="..\..\tools\beaglectl\*.go;..\..\tools\beaglectl\go.mod" Exclude="..\..\tools\beaglectl\*_test.go" />
+    <_BctlSource Include="..\..\tools\bctl\*.go;..\..\tools\bctl\cmd\beaglectl\*.go;..\..\tools\bctl\go.mod" Exclude="..\..\tools\bctl\*_test.go;..\..\tools\bctl\cmd\beaglectl\*_test.go" />
   </ItemGroup>
   <Target Name="BuildDevTmuxShim" AfterTargets="Build"
           Condition="'$(Configuration)' == 'Debug' and '$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT' and '$(BEAGLE_SKIP_TMUX_SHIM)' != 'true'"
-          Inputs="@(_BeaglectlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe;$(OutDir)beaglectl.exe">
+          Inputs="@(_BctlSource)" Outputs="$(OutDir)tmux-shim\tmux.exe;$(OutDir)bctl.exe;$(OutDir)beaglectl.exe">
     <Exec Command="where go" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low" EchoOff="true">
       <Output TaskParameter="ExitCode" PropertyName="_GoProbeExit" />
     </Exec>
-    <Warning Condition="'$(_GoProbeExit)' != '0'" Text="go is not on PATH: the dev daemon has no tmux shim, so its terminals are not tmux panes (tools/beaglectl)." />
+    <Warning Condition="'$(_GoProbeExit)' != '0'" Text="go is not on PATH: the dev daemon has no tmux shim, so its terminals are not tmux panes (tools/bctl)." />
     <Exec Condition="'$(_GoProbeExit)' == '0'" Command="go build -trimpath -o &quot;$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', 'tmux-shim', 'tmux.exe'))&quot; ."
-          WorkingDirectory="$(MSBuildThisFileDirectory)..\..\tools\beaglectl"
+          WorkingDirectory="$(MSBuildThisFileDirectory)..\..\tools\bctl"
+          EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0" ContinueOnError="WarnAndContinue" />
+    <!-- The beaglectl shim (bctl's old name, which runs the bctl beside it), as a package ships it. -->
+    <Exec Condition="'$(_GoProbeExit)' == '0'" Command="go build -trimpath -o &quot;$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)', 'beaglectl.exe'))&quot; ./cmd/beaglectl"
+          WorkingDirectory="$(MSBuildThisFileDirectory)..\..\tools\bctl"
           EnvironmentVariables="GOOS=windows;GOARCH=amd64;CGO_ENABLED=0" ContinueOnError="WarnAndContinue" />
     <!-- The same binary as program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK). -->
     <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
           DestinationFiles="$(OutDir)program-ask.exe" ContinueOnError="WarnAndContinue" />
-    <!-- And as beaglectl itself (it dispatches on its own name), as a package ships it: an /acp chat is
-         offered `beaglectl mcp` from the daemon's tool directory (AcpMcpOffer), and a dev tree had none. -->
+    <!-- And as bctl itself (it dispatches on its own name), as a package ships it: an /acp chat is
+         offered `bctl mcp` from the daemon's tool directory (AcpMcpOffer), and a dev tree had none. -->
     <Copy Condition="Exists('$(OutDir)tmux-shim\tmux.exe')" SourceFiles="$(OutDir)tmux-shim\tmux.exe"
-          DestinationFiles="$(OutDir)beaglectl.exe" ContinueOnError="WarnAndContinue" />
+          DestinationFiles="$(OutDir)bctl.exe" ContinueOnError="WarnAndContinue" />
   </Target>
 
 </Project>

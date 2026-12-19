@@ -69,8 +69,8 @@ const isolatedRuntimeEnvironment = {
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.
-  // Published as BEAGLE_E2E_UID (above) so the specs that run beaglectl against this daemon
-  // (beaglectl-operations, events, window-commands) look in the same runtime directory: they
+  // Published as BEAGLE_E2E_UID (above) so the specs that run bctl against this daemon
+  // (bctl-operations, events, window-commands) look in the same runtime directory: they
   // defaulted to backend-e2e's `beagle-e2e`, so in CI every one of them reported "no running
   // session server found" while the daemon sat in beagle-term-playwright-<pid>-<instance>.
   UID: process.env.BEAGLE_E2E_UID,

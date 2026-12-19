@@ -5,7 +5,7 @@
    * from one panel kind to the next.
    *
    * What is used often stays on the header: Split right / Split down (a new terminal in the new
-   * half — tmux split-window's path through the desktop's pane layout, as `beaglectl desktop split`
+   * half — tmux split-window's path through the desktop's pane layout, as `bctl desktop split`
    * and the fake tmux use), Zoom while it is one of a layout's panes — herdr desktop's pane-header
    * buttons, in its order and with its glyphs (PaneSplitButtons), shown while the header is hovered
    * or focused — and Dock. What is used rarely is under ⋯: Move to another desktop, Show

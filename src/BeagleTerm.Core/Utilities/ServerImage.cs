@@ -132,7 +132,7 @@ public static class ServerImage
     }
 
     /// <summary>
-    /// Where this process's terminals find the install's tools (<c>beaglectl</c>, the tmux shim, the agent plugin):
+    /// Where this process's terminals find the install's tools (<c>bctl</c>, the tmux shim, the agent plugin):
     /// the install an image was copied from when this process runs from one and it is there — it outlives the image,
     /// which is swept once a newer build has taken over — else <see cref="AppContext.BaseDirectory"/>.
     /// </summary>

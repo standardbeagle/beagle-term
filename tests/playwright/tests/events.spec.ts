@@ -8,21 +8,21 @@ import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
- * `beaglectl events` and `beaglectl tag` against a real daemon (docs/features/events.md).
+ * `bctl events` and `bctl tag` against a real daemon (docs/features/events.md).
  *
- * As in beaglectl-operations.spec.ts, the CLI is built from source and run against the E2E instance's
+ * As in bctl-operations.spec.ts, the CLI is built from source and run against the E2E instance's
  * own local daemon; the page exists only to bring that daemon up. Nothing here races a subscription:
  * a watch resumes from an id read back first (`--since`), which is the resume contract under test.
  */
 
 const instance = E2E_INSTANCE;
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
-let beaglectl = '';
+const cliDir = resolve(__dirname, '../../../tools/bctl');
+let bctl = '';
 
 function run(args: string[], timeoutMs = 90_000) {
   // Not this shell's terminal identity: this test is not a process of the e2e daemon.
   const { BEAGLE_PROCESS_TOKEN: _t, BEAGLE_PROCESS_ID: _p, ...env } = process.env;
-  const r = spawnSync(beaglectl, args, {
+  const r = spawnSync(bctl, args, {
     encoding: 'utf8',
     timeout: timeoutMs,
     env: { ...env, BEAGLETERM_INSTANCE: instance, UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e' },
@@ -34,12 +34,12 @@ const jsonLines = (out: string) => out.trim().split('\n').filter(Boolean).map((l
 
 test.describe.configure({ mode: 'serial' });
 
-test.describe('beaglectl events: local daemon', () => {
+test.describe('bctl events: local daemon', () => {
   test.beforeAll(async ({ localPage }) => {
     void localPage; // the fixture brings the e2e instance's local daemon up
-    const dir = mkdtempSync(join(e2eTmpdir(), 'beaglectl-events-e2e-'));
-    beaglectl = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
-    execFileSync('go', ['build', '-o', beaglectl, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+    const dir = mkdtempSync(join(e2eTmpdir(), 'bctl-events-e2e-'));
+    bctl = join(dir, isWindows ? 'bctl.exe' : 'bctl');
+    execFileSync('go', ['build', '-o', bctl, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
   });
 
   test('a tagged command is seen starting and exiting, by its tag, resuming from an id', async () => {

@@ -17,33 +17,43 @@ SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 if [ -n "${BEAGLE_RIDS:-}" ]; then read -r -a RIDS <<< "$BEAGLE_RIDS"; fi
 if [ -n "${BEAGLE_SERVER_RIDS:-}" ]; then read -r -a SERVER_RIDS <<< "$BEAGLE_SERVER_RIDS"; fi
 
-# Builds the beaglectl command-line tool (tools/beaglectl, Go) for a .NET RID into $2. Static
+# Builds the bctl command-line tool (tools/bctl, Go) for a .NET RID into $2. Static
 # (CGO off), so the Linux build runs on any host the payload is deployed to. The daemon puts its
 # own directory on the PATH of the terminals it spawns (PtyEnvironment), so the tool needs no
-# install step wherever it sits beside the server or the app. BEAGLE_VERSION stamps `beaglectl version`.
-build_beaglectl() {
-    local rid="$1" out="$2" goos goarch
+# install step wherever it sits beside the server or the app. BEAGLE_VERSION stamps `bctl version`.
+# $3, when given, is the package to build instead of bctl itself (./cmd/beaglectl: the shim).
+build_bctl() {
+    local rid="$1" out="$2" pkg="${3:-.}" goos goarch
     case "$rid" in
         linux-x64)  goos=linux;   goarch=amd64 ;;
         win-x64)    goos=windows; goarch=amd64 ;;
         osx-x64)    goos=darwin;  goarch=amd64 ;;
         osx-arm64)  goos=darwin;  goarch=arm64 ;;
-        *) echo "ERROR: no beaglectl target for RID $rid" >&2; exit 1 ;;
+        *) echo "ERROR: no bctl target for RID $rid" >&2; exit 1 ;;
     esac
     local ldflags="-s -w"
     [ -n "${BEAGLE_VERSION:-}" ] && ldflags="$ldflags -X main.version=$BEAGLE_VERSION"
-    echo "==> Building beaglectl ($goos/$goarch) -> $out"
-    (cd "$REPO_ROOT/tools/beaglectl" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$out" .)
+    echo "==> Building bctl $pkg ($goos/$goarch) -> $out"
+    (cd "$REPO_ROOT/tools/bctl" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$out" "$pkg")
 }
 
-# Copies beaglectl's agent plugin (tools/beaglectl/agent-plugin: a Claude Code marketplace holding
+# Builds bctl into the directory $2 for RID $1, with the beaglectl compatibility shim beside it
+# (tools/bctl/cmd/beaglectl: runs the bctl next to it, for callers that still use the old name).
+build_bctl_and_shim() {
+    local rid="$1" dir="$2" exe=""
+    case "$rid" in win-*) exe=".exe" ;; esac
+    build_bctl "$rid" "$dir/bctl$exe"
+    build_bctl "$rid" "$dir/beaglectl$exe" ./cmd/beaglectl
+}
+
+# Copies bctl's agent plugin (tools/bctl/agent-plugin: a Claude Code marketplace holding
 # the beagleterm plugin) into $1/agent-plugin. The daemon names $1/agent-plugin/beagleterm in every
 # terminal's CLAUDE_CODE_PLUGIN_DIRS (AgentPluginEnvironment), so an agent started there finds the
-# skills and the MCP server with no setup. beaglectl embeds the same files for `plugin install`.
+# skills and the MCP server with no setup. bctl embeds the same files for `plugin install`.
 copy_agent_plugin() {
     rm -rf "$1/agent-plugin"
     mkdir -p "$1/agent-plugin"
-    cp -a "$REPO_ROOT/tools/beaglectl/agent-plugin/." "$1/agent-plugin/"
+    cp -a "$REPO_ROOT/tools/bctl/agent-plugin/." "$1/agent-plugin/"
 }
 
 # The third-party notices (NOTICE) travel with every package and every payload: Porta.Pty, ConPTY and
@@ -54,7 +64,7 @@ copy_notice() {
 }
 
 if ! command -v go >/dev/null 2>&1; then
-    echo "ERROR: go not found — beaglectl (tools/beaglectl) is part of every package, and shipping one without it fails verification." >&2
+    echo "ERROR: go not found — bctl (tools/bctl) is part of every package, and shipping one without it fails verification." >&2
     exit 1
 fi
 
@@ -256,22 +266,19 @@ for rid in "${RIDS[@]}"; do
         rm -rf "$web_stage"
     fi
 
-    # The command-line tool, beside the app (where the local daemon runs from).
-    case "$rid" in
-        win-*) build_beaglectl "$rid" "$outdir/beaglectl.exe" ;;
-        *)     build_beaglectl "$rid" "$outdir/beaglectl" ;;
-    esac
+    # The command-line tool, beside the app (where the local daemon runs from), and its old name's shim.
+    build_bctl_and_shim "$rid" "$outdir"
     # ...and its tmux shim: the same binary named tmux, which the daemon puts FIRST on a
     # terminal's PATH (FakeTmuxEnvironment). A copy, not a symlink.
     mkdir -p "$outdir/tmux-shim"
     case "$rid" in
-        win-*) cp -f "$outdir/beaglectl.exe" "$outdir/tmux-shim/tmux.exe" ;;
-        *)     cp -f "$outdir/beaglectl" "$outdir/tmux-shim/tmux" ;;
+        win-*) cp -f "$outdir/bctl.exe" "$outdir/tmux-shim/tmux.exe" ;;
+        *)     cp -f "$outdir/bctl" "$outdir/tmux-shim/tmux" ;;
     esac
     # ...and program-ask, the Program Question Protocol's helper (PROGRAM_QUESTION_ASK): the same binary again.
     case "$rid" in
-        win-*) cp -f "$outdir/beaglectl.exe" "$outdir/program-ask.exe" ;;
-        *)     cp -f "$outdir/beaglectl" "$outdir/program-ask" ;;
+        win-*) cp -f "$outdir/bctl.exe" "$outdir/program-ask.exe" ;;
+        *)     cp -f "$outdir/bctl" "$outdir/program-ask" ;;
     esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
@@ -357,15 +364,16 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         done
     fi
 
-    # beaglectl rides in both payload variants, BEFORE they are embedded and hashed (the hash
-    # covers every file), so a terminal on the host finds it.
-    build_beaglectl "$server_rid" "$server_outdir/beaglectl"
+    # bctl (and the beaglectl shim) ride in both payload variants, BEFORE they are embedded and
+    # hashed (the hash covers every file), so a terminal on the host finds it.
+    build_bctl_and_shim "$server_rid" "$server_outdir"
+    cp -f "$server_outdir/bctl" "$server_fd_outdir/bctl"
     cp -f "$server_outdir/beaglectl" "$server_fd_outdir/beaglectl"
     # The tmux shim (FakeTmuxEnvironment): the same binary as tmux-shim/tmux, a copy.
     for shim_dir in "$server_outdir" "$server_fd_outdir"; do
         mkdir -p "$shim_dir/tmux-shim"
-        cp -f "$server_outdir/beaglectl" "$shim_dir/tmux-shim/tmux"
-        cp -f "$server_outdir/beaglectl" "$shim_dir/program-ask"
+        cp -f "$server_outdir/bctl" "$shim_dir/tmux-shim/tmux"
+        cp -f "$server_outdir/bctl" "$shim_dir/program-ask"
         copy_agent_plugin "$shim_dir"
         copy_notice "$shim_dir"
     done

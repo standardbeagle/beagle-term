@@ -5,11 +5,11 @@ namespace BeagleTerm.Web;
 /// <summary>
 /// <c>beagle-web [--port N] [--allow-host name[:port]]... [--wwwroot dir] [--instance name]</c>. Exit codes:
 /// 0 stopped, 1 could not start (bad argument, port taken), 2 another web host holds this instance's lock. The
-/// app's <c>WebHostLauncher</c> and <c>beaglectl web</c> read these.
+/// app's <c>WebHostLauncher</c> and <c>bctl web</c> read these.
 /// <para>
 /// <c>--instance</c> is <c>BEAGLETERM_INSTANCE</c> said on the command line, so the command line alone says
 /// everything this host needs: an install that stops it starts it again from its recorded command line, and a
-/// log-in entry (<c>beaglectl web start --at-login</c>) has no environment to carry. The arguments are also
+/// log-in entry (<c>bctl web start --at-login</c>) has no environment to carry. The arguments are also
 /// published in web.json (<c>args</c>) for the app's own update path (<c>WebHostResume</c>).
 /// </para>
 /// </summary>
@@ -65,7 +65,7 @@ internal static class Program
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
-        // Windows has no SIGTERM: a stop (beaglectl web stop, an install, an app update) sets this event instead.
+        // Windows has no SIGTERM: a stop (bctl web stop, an install, an app update) sets this event instead.
         using var exitEvent = BeagleTerm.App.RemoteAccess.WebHostExitEvent.Listen(() => cts.Cancel());
         return WebHost.RunAsync(options, cts.Token, args).GetAwaiter().GetResult();
     }

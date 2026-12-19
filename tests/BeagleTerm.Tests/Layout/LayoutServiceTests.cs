@@ -410,7 +410,7 @@ public class LayoutServiceTests : IDisposable
 
     [Theory]
     [InlineData(false)] // the window re-adds it on the other desktop
-    [InlineData(true)]  // `beaglectl desktop move`
+    [InlineData(true)]  // `bctl desktop move`
     public void ADockedProcess_MovedToAnotherDesktop_IsDockedThere_AndTheOthersStay(bool byMove)
     {
         var svc = new LayoutService(_store);

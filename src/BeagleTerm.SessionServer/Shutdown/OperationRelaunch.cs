@@ -6,7 +6,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>
-/// The daemon's own re-run of the operations a replace cut off (<c>beaglectl op start</c>, <c>run_command</c>).
+/// The daemon's own re-run of the operations a replace cut off (<c>bctl op start</c>, <c>run_command</c>).
 ///
 /// <para>
 /// An operation is daemon-owned work that no desktop may show: nobody's window would restart it, so the daemon that
@@ -119,8 +119,8 @@ internal static class OperationRelaunch
         }
     }
 
-    /// <summary>The one session manager every <c>beaglectl op start</c> shares (beaglectl's <c>cliSessionKey</c>).</summary>
-    internal const string CliSessionKey = "beaglectl-cli";
+    /// <summary>The one session manager every <c>bctl op start</c> shares (bctl's <c>cliSessionKey</c>).</summary>
+    internal const string CliSessionKey = "bctl-cli";
 
     /// <summary>The re-run's <c>process.spawn</c>: the kept spawn, on this daemon's manager, naming the run it continues.</summary>
     internal static Dictionary<string, object?> SpawnParams(LedgerDecision d, string sessionManagerId)

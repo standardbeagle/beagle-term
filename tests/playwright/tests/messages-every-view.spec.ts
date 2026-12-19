@@ -1,7 +1,7 @@
 /**
  * Messages sent to a terminal show in every view until its agent reads them, and read notices leave the lists.
  *
- * Two tiles on desktop 1 run beaglectl with their own identity: a sender and a reader. What each runs is dropped into a
+ * Two tiles on desktop 1 run bctl with their own identity: a sender and a reader. What each runs is dropped into a
  * folder it watches, so the test decides when the agent reads its mailbox — the whole point is that nothing else does.
  *
  *   1. Two messages to the reader: the same mark and count in its pane, its rail row, its desktop's row folded and on
@@ -13,7 +13,7 @@
  *   4. Notices: a read one leaves the list once the column moves on and is behind Earlier; a read question stays until
  *      it is dismissed.
  *
- * beaglectl is built from source (as in question-advance.spec.ts). Screenshots of each view are attached for review.
+ * bctl is built from source (as in question-advance.spec.ts). Screenshots of each view are attached for review.
  */
 import { test, expect, devices, type Page, type Locator } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -24,7 +24,7 @@ import { closeAllSessions, textarea, isWindows, desktopSidebar, addDesktop, tabs
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
-const cliDir = resolve(__dirname, '../../../tools/beaglectl');
+const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const processRows = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const marks = (scope: Page | Locator) => scope.locator('[data-testid="message-mark"]');
@@ -79,7 +79,7 @@ test.describe('messages in every view', () => {
   test('an unread message is marked in every view until its agent reads it, and read notices leave the list', async ({ page, browser, baseURL }, testInfo) => {
     const token = randomUUID().slice(0, 6);
     const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-mail-'));
-    const bc = join(dir, isWindows ? 'beaglectl.exe' : 'beaglectl');
+    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     const repo = mkdtempSync(join(e2eTmpdir(), `bt-mail-${token}-`));
     execFileSync('git', ['init', '-q', repo]);

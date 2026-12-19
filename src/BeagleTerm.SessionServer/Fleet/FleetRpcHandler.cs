@@ -55,7 +55,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["bad-request"] = "That request is not well formed",
         ["no-incident"] = "No such over-use incident: use the id from BeagleTerm's message",
         ["no-identity"] = "This client is not a BeagleTerm terminal: run it inside the terminal that will hold the lease",
-        ["unknown"] = "No fleet resource has that name or kind (beaglectl fleet resources list)",
+        ["unknown"] = "No fleet resource has that name or kind (bctl fleet resources list)",
         ["busy"] = "Too many leases are held or waiting",
         ["not-found"] = "No such lease: it was released, it expired, or the daemon that held the table restarted",
         ["not-yours"] = "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
@@ -72,7 +72,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
-        ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (beaglectl fleet release <id>), or release them all (--all)",
+        ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
@@ -277,7 +277,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             return string.IsNullOrWhiteSpace(l.Reason) ? $"{l.Id} {where}" : $"{l.Id} {where}: {l.Reason}";
         });
         return $"Refused: this terminal holds {leases.Count} leases ({string.Join("; ", each)}), and other agents in it may be using them; "
-            + "name one: beaglectl fleet release <id>, or --all to release every one";
+            + "name one: bctl fleet release <id>, or --all to release every one";
     }
 
     /// <summary>Elsewhere: the caller's leases on the owner, read through the window, for an <c>ambiguous</c> refusal's message. Null if unreadable.</summary>

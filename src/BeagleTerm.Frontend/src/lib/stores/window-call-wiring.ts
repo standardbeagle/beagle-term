@@ -87,7 +87,7 @@ export function startWindowCalls(overlays: OverlayManager): () => void {
     chatState: (slot) => chatActivityState(slot.session, Date.now()),
     // A capture's switch away and back: the user's keyboard is held, not moved (focus.md §c).
     quietSwitch: (desktopId) => centerFocus.noteQuietSwitch(desktopId),
-    // desktop-sync's rule for `beaglectl desktop focus`: switch only when the window already has
+    // desktop-sync's rule for `bctl desktop focus`: switch only when the window already has
     // focus; otherwise light the tab, so a script never takes the keyboard.
     focus: (desktopId, processId) => {
       if (typeof document !== 'undefined' && document.hasFocus()) {

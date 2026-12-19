@@ -1,6 +1,6 @@
 // An agent's hooks arriving out of order (ManagedProcess.ReportLifecycle / ReportHook, AgentWork). Each Claude Code
-// hook is its own `beaglectl activity hook` process with its own connection, and process.reportActivity is unordered
-// on the daemon (DispatchOrdering), so a hook can land after one the agent fired later: a PostToolUse whose beaglectl
+// hook is its own `bctl activity hook` process with its own connection, and process.reportActivity is unordered
+// on the daemon (DispatchOrdering), so a hook can land after one the agent fired later: a PostToolUse whose bctl
 // was slow to dial, a PreToolUse of a parallel tool call, a hook Claude Code killed at its timeout after the request
 // had gone. Every hook says when it fired (`at`, the hook process's own clock — the same machine's as the daemon's),
 // and the daemon never lets an earlier hook overwrite a later one: an older lifecycle report is ignored, a tool's

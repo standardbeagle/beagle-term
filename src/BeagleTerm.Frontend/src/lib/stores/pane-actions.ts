@@ -3,7 +3,7 @@
  * desktop, dock — as data over the desktop and dock stores (PaneControls.svelte draws them).
  *
  * A process is placed by the layout, whatever it shows: a terminal tile, an agent chat, a browser
- * panel. These are the same acts the rail's menu, the keyboard and `beaglectl desktop` perform, so a
+ * panel. These are the same acts the rail's menu, the keyboard and `bctl desktop` perform, so a
  * panel's header buttons never grow their own notion of where a panel is (single-source-of-truth).
  * Pure over its deps; `paneActions` wires the real stores.
  */
@@ -70,7 +70,7 @@ export interface PaneActionDeps {
   merge?(desktopId: string, processId: string): boolean;
   /**
    * Opens a new terminal as a pane made by splitting `processId`'s (desktop-panes `addPane`, the
-   * layout tmux split-window and `beaglectl desktop split` change) and focuses it.
+   * layout tmux split-window and `bctl desktop split` change) and focuses it.
    */
   openTerminalSplit?(desktopId: string, processId: string, split: SplitOptions): void;
   /** The pane the desktop's layout is zoomed to, or null (desktop-panes, tmux resize-pane -Z). */

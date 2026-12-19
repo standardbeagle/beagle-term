@@ -182,7 +182,7 @@ internal sealed partial class SecretRpcHandler
     private static object? Wire(SecretBackupResult? r) =>
         r is null ? null : new { ok = r.Ok, file = r.File, failure = r.Failure, message = r.Message };
 
-    /// <summary>Everything Settings and <c>beaglectl secret backup-status</c> show. Never a value, never a key.</summary>
+    /// <summary>Everything Settings and <c>bctl secret backup-status</c> show. Never a value, never a key.</summary>
     private object Status(SecretVault vault, SecretBackupService backup)
     {
         var s = backup.Snapshot();
@@ -378,7 +378,7 @@ internal sealed partial class SecretRpcHandler
         }
         await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
             "Recovery keys, backups and the backup hook are set on the computer that runs BeagleTerm " +
-            "(Settings › Secrets, or beaglectl there)", new { reason = "not-here" }, ct);
+            "(Settings › Secrets, or bctl there)", new { reason = "not-here" }, ct);
         return null;
     }
 }

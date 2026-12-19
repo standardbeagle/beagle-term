@@ -9,7 +9,7 @@ namespace BeagleTerm.SessionServer.WindowsShells;
 /// restart keep, so every start — the first and every later one — looks for the program again, checks
 /// whose shell it would be, and maps the folder (<see cref="WindowsShellHost.ResolveAsync"/>). It goes
 /// wherever a command goes: <c>/x</c>, <c>/tile</c>, <c>process.spawn</c>, <c>pane.split</c>,
-/// <c>beaglectl op start</c>, the MCP tools.
+/// <c>bctl op start</c>, the MCP tools.
 /// </para>
 /// </summary>
 internal static class WindowsShellCommand

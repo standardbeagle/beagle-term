@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, acpChat, acpChatHeader, acpChatMessages, acpChatInput } from '../fixtures';
 
-// An /acp agent is given BeagleTerm's own MCP server (docs/features/acp-mcp-servers.md): `beaglectl mcp`, acting
+// An /acp agent is given BeagleTerm's own MCP server (docs/features/acp-mcp-servers.md): `bctl mcp`, acting
 // as the chat. The mock agent (Fixtures/mock-acp.js, BEAGLE_ACP_COMMAND) starts the stdio server it was offered and
 // calls a tool through it, the way a real agent does — so this proves the whole path: the offer on session/new,
 // the chat's minted identity, and the window attributing what the tool did to the chat.
@@ -43,7 +43,7 @@ test.describe('/acp agents get BeagleTerm tools', () => {
     const title = `MCP tool from chat ${Date.now()}`;
 
     await ask(page, `/mcp-notice ${title}`);
-    await expect(acpChatMessages(page), 'notice_post through beaglectl mcp failed')
+    await expect(acpChatMessages(page), 'notice_post through bctl mcp failed')
       .toContainText(/MCP-NOTICE: OK/, { timeout: 60_000 });
 
     // The window holds the notice, from the chat: its sender is the chat's identity, never a terminal or nobody.

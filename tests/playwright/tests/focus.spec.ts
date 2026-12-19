@@ -32,19 +32,19 @@ import { e2eTmpdir } from '../fixtures/temp';
 test.describe.configure({ mode: 'default' });
 
 const MOCK_TUI = resolve(__dirname, '../fixtures/mock-tui.js').replace(/\\/g, '/');
-const CLI_DIR = path.resolve(__dirname, '../../../tools/beaglectl');
-const CLI = path.join(CLI_DIR, 'beaglectl' + (process.platform === 'win32' ? '.exe' : ''));
+const CLI_DIR = path.resolve(__dirname, '../../../tools/bctl');
+const CLI = path.join(CLI_DIR, 'bctl' + (process.platform === 'win32' ? '.exe' : ''));
 const ctlEnv = {
   ...process.env,
   BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e',
   UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
 };
 
-/** beaglectl, asynchronously: the test types WHILE the agent's command lands. */
+/** bctl, asynchronously: the test types WHILE the agent's command lands. */
 function ctlAsync(...args: string[]): Promise<string> {
   return new Promise((ok, fail) =>
     execFile(CLI, args, { encoding: 'utf8', timeout: 20_000, env: ctlEnv }, (err, out, errOut) =>
-      err ? fail(new Error(`beaglectl ${args.join(' ')}: ${errOut || err.message}`)) : ok(out.trim())
+      err ? fail(new Error(`bctl ${args.join(' ')}: ${errOut || err.message}`)) : ok(out.trim())
     )
   );
 }
@@ -62,8 +62,8 @@ function ensureCli(): string | undefined {
     return undefined;
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: Buffer };
-    if (e.code === 'ENOENT') return 'Go is not on PATH, so tools/beaglectl cannot be built';
-    throw new Error(`go build failed for tools/beaglectl: ${e.stderr?.toString() ?? e.message}`);
+    if (e.code === 'ENOENT') return 'Go is not on PATH, so tools/bctl cannot be built';
+    throw new Error(`go build failed for tools/bctl: ${e.stderr?.toString() ?? e.message}`);
   }
 }
 

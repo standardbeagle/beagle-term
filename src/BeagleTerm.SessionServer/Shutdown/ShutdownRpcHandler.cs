@@ -10,7 +10,7 @@ namespace BeagleTerm.SessionServer.Shutdown;
 ///
 /// <para>
 /// <b>Who may start or end a plan.</b> The user's window, and the daemon's own operator path (a CLI or script on
-/// the host — <c>--stop-local</c>, <c>tman stop-daemon</c>, <c>beaglectl shutdown</c> from a shell that is not a
+/// the host — <c>--stop-local</c>, <c>tman stop-daemon</c>, <c>bctl shutdown</c> from a shell that is not a
 /// terminal of this daemon). A request that presents a terminal's process token is refused, and so is any
 /// connection that has ever presented one: an agent must not be able to postpone, trigger or cancel the stop of the
 /// server it runs under (AGENTS.md "Security requirements" 6). <c>server.shutdownStatus</c> is a read of facts the
@@ -30,7 +30,7 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
     public ShutdownRpcHandler(ShutdownPlanner planner)
     {
         _planner = planner;
-        // Literal names, beside the consts: beaglectl's capability test reads the daemon's source for them.
+        // Literal names, beside the consts: bctl's capability test reads the daemon's source for them.
         Register("server.announceShutdown", RpcWork.Plumbing, HandleAnnounce);
         Register("server.cancelShutdown", RpcWork.Plumbing, HandleCancel);
         Register("server.shutdownStatus", RpcWork.Plumbing, HandleStatus);

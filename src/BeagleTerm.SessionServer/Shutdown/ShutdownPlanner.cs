@@ -692,7 +692,7 @@ internal sealed class ShutdownPlanner : IDisposable
         ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, BeagleTerm restarts " +
           "this terminal by itself (an agent resumes its conversation), and if you were in the middle of work it types a message " +
           "telling you to continue. Leave notes so you can pick up from them. "
-        : "Watch for the outcome: beaglectl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
+        : "Watch for the outcome: bctl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
 
     /// <summary>
     /// The note for a terminal a live upgrade hands over: it keeps running, so there is nothing to finish, save or park.
@@ -705,7 +705,7 @@ internal sealed class ShutdownPlanner : IDisposable
            (comesBack
                ? "If the upgrade cannot be done live after all, BeagleTerm restarts this terminal by itself (an agent resumes its conversation). "
                : "") +
-           "Read it again any time: beaglectl shutdown status.";
+           "Read it again any time: bctl shutdown status.";
 
     /// <summary>The note for a plan that waits for every terminal: nothing is cut short, so it asks for nothing to be.</summary>
     private static string UntilIdleNoteText(string action, string reason, bool comesBack)
@@ -713,12 +713,12 @@ internal sealed class ShutdownPlanner : IDisposable
         var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
         return $"[beagleterm shutdown] This BeagleTerm session server will be {what} ({reason}) once no terminal on this host " +
             "is working or waiting for input. There is no deadline: nothing will be cut short, so finish your current task normally. " +
-            "Until then the server drains: new terminals wait for the update (tmux split-window, beaglectl run and new agent chats " +
+            "Until then the server drains: new terminals wait for the update (tmux split-window, bctl run and new agent chats " +
             "are refused with 'draining'), while running terminals - this one included - continue as usual. " +
             "When you are done, go idle rather than starting long new work; the server (and every terminal on it) is replaced " +
             "as soon as every terminal is idle. " +
             AfterText(action, comesBack) +
-            "Read it again any time: beaglectl shutdown status.";
+            "Read it again any time: bctl shutdown status.";
     }
 
     private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds, bool comesBack)
@@ -730,7 +730,7 @@ internal sealed class ShutdownPlanner : IDisposable
             "Reach a stopping point now: finish or park what you are doing, save your work and whatever you need to resume (commit, write notes), " +
             "then stop and go idle. Do not start long new work. " +
             AfterText(action, comesBack) +
-            "Read it again any time: beaglectl shutdown status.";
+            "Read it again any time: bctl shutdown status.";
     }
 
     // ---- cancel -------------------------------------------------------------------------------------------

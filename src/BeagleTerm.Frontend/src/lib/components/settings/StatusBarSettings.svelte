@@ -2,7 +2,7 @@
   Settings → Status bar: commands whose output is shown on the status bar (docs/features/status-items.md). Each runs on
   its host's session server — no shell profile, a hard timeout, never two at once — and the item shows the last line it
   printed; an error shows in the warning colour with the error output in the tooltip. Clicking the item runs it again.
-  Programs in a terminal can put their own items there too: `beaglectl status set <key> <text>`.
+  Programs in a terminal can put their own items there too: `bctl status set <key> <text>`.
 -->
 <script lang="ts">
   import { statusCommands } from '$lib/stores/status-commands.svelte';
@@ -102,7 +102,7 @@
 
 {#snippet emptyState()}
   No status-bar commands. Add one to keep a value in view — the last line a command prints, refreshed on a timer or
-  when you click it. Programs can also put their own items there with <code>beaglectl status set</code>.
+  when you click it. Programs can also put their own items there with <code>bctl status set</code>.
 {/snippet}
 
 {#snippet commandRow(c: StatusCommandSetting)}

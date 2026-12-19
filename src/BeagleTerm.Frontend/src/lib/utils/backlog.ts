@@ -57,7 +57,7 @@ export interface BacklogItem {
 }
 
 export interface BacklogItemSource {
-  /** `window`, `client`, `beaglectl`, or an adapter's kind (`worktrack`). */
+  /** `window`, `client`, `bctl`, or an adapter's kind (`worktrack`). */
   kind: string;
   /** The tracker's id for it. */
   ref: string | null;
@@ -205,7 +205,8 @@ function parseLease(raw: unknown): BacklogLease | null {
 }
 
 /** Kinds a person or a tool typed in, as opposed to a tracker the item was imported from. */
-const LOCAL_SOURCE_KINDS = new Set(['window', 'client', 'beaglectl', 'mcp']);
+// 'beaglectl' is bctl's old name, which items queued before the rename still carry.
+const LOCAL_SOURCE_KINDS = new Set(['window', 'client', 'bctl', 'beaglectl', 'mcp']);
 
 /** The imported-from badge ("worktrack 019b2…"), or null for an item added here. */
 export function sourceBadge(item: Pick<BacklogItem, 'source'>): { kind: string; text: string; url: string | null } | null {

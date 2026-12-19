@@ -160,7 +160,7 @@ internal sealed partial class DesktopRpcHandler
 
     /// <summary>
     /// <c>desktop.split {process, beside?, dir?, off?, desktop?}</c>: show a process beside another.
-    /// Thin on purpose — it hands the window the same split <c>beaglectl term split</c> drives
+    /// Thin on purpose — it hands the window the same split <c>bctl term split</c> drives
     /// (<c>window-commands.ts</c>); the pane tree belongs to the layout work, not to this RPC.
     /// </summary>
     private async Task HandleSplit(ServerClient client, JsonRpcRequest request, CancellationToken ct)

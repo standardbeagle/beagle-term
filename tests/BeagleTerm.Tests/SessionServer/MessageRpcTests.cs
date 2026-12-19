@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Messaging;
 /// <summary>
 /// <c>msg.*</c> — processes listing and messaging each other through the daemon. The rig is a lead
 /// pane and a teammate pane in one window, held by a window client, plus a pipes process (a /claude
-/// chat) with no pane; <c>Cli</c> and <c>Other</c> are beaglectl connections.
+/// chat) with no pane; <c>Cli</c> and <c>Other</c> are bctl connections.
 /// </summary>
 public partial class MessageRpcTests
 {
@@ -144,7 +144,7 @@ public partial class MessageRpcTests
     }
 
     /// <summary>
-    /// Sends from <paramref name="peer"/>. Cli and Other are beaglectl inside the terminal the request
+    /// Sends from <paramref name="peer"/>. Cli and Other are bctl inside the terminal the request
     /// names in <c>from</c>/<c>as</c>, so they carry that terminal's token, as the real one does; the
     /// Window never carries one.
     /// </summary>

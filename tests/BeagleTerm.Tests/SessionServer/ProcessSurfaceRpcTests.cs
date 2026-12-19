@@ -173,7 +173,7 @@ public class ProcessSurfaceRpcTests
     }
 
     // process.waitActivity: the daemon owns the wait - which words are states, that a terminal no
-    // longer live has exited, after-change - which beaglectl used to decide by polling listActivity.
+    // longer live has exited, after-change - which bctl used to decide by polling listActivity.
 
     private static Task<JsonElement> StartWait(ProcessRpcHandler h, ServerClient c, MemoryStream sink, object args)
     {

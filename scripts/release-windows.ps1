@@ -58,7 +58,7 @@ if ($signing) {
     $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-nupkg-$([guid]::NewGuid().ToString('N'))"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($nupkg.FullName, $inside)
-    $check = @($setup.FullName) + @(Get-ChildItem $inside -Recurse -Include 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'beaglectl.exe', 'beagle-web.exe' | ForEach-Object FullName)
+    $check = @($setup.FullName) + @(Get-ChildItem $inside -Recurse -Include 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe' | ForEach-Object FullName)
     if ($check.Count -lt 5) { throw "expected Setup.exe and four executables in $($nupkg.Name), found $($check.Count - 1)" }
     foreach ($f in $check) {
         $sig = Get-AuthenticodeSignature $f

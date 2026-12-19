@@ -4,8 +4,8 @@ using System.Globalization;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>
-/// What a terminal's whole process tree costs on this host — the same reading <c>beaglectl top</c> takes from
-/// <c>/proc</c> (tools/beaglectl/procstat.go), taken here so the window and the mobile client get it from the daemon:
+/// What a terminal's whole process tree costs on this host — the same reading <c>bctl top</c> takes from
+/// <c>/proc</c> (tools/bctl/procstat.go), taken here so the window and the mobile client get it from the daemon:
 /// cumulative CPU ticks, resident memory, process count, and the TCP ports its processes listen on. The CPU rate
 /// is two readings apart (<see cref="ResourceSampler"/>).
 ///
@@ -117,7 +117,7 @@ internal static class ProcessTreeProbe
 
     /// <summary>
     /// Where the work in a terminal is: the working directory of its deepest process (an agent, an editor or a server in
-    /// a subdirectory), falling back to shallower ones — the rule <c>beaglectl top</c> and <c>process.resolvePath</c> use.
+    /// a subdirectory), falling back to shallower ones — the rule <c>bctl top</c> and <c>process.resolvePath</c> use.
     /// Null without <c>/proc</c>.
     /// </summary>
     public static string? DeepestCwd(int rootPid, HostSnapshot? host)
@@ -249,7 +249,7 @@ internal static class ProcessTreeProbe
 }
 
 /// <summary>
-/// Turns successive tree readings into a CPU rate per terminal (percent of one core, as <c>beaglectl top</c> shows
+/// Turns successive tree readings into a CPU rate per terminal (percent of one core, as <c>bctl top</c> shows
 /// it), keeping each terminal's previous reading. A terminal read for the first time — or not for longer than
 /// <see cref="MaxAge"/> — has no rate yet: the caller may take a second reading shortly after
 /// (<see cref="NeedsBaseline"/>) rather than show a rate it did not measure.

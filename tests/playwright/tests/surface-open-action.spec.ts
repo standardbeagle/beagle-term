@@ -6,10 +6,10 @@
  * dead button. Now a path on the posting terminal's host opens in the window's viewer through that
  * terminal, a web address goes through the page opener, and a target that is neither is an error on
  * the card (`surface-open.ts`; the matrix is pinned in surface-open.test.ts). Only this proves a
- * real `beaglectl surface post` reaches a card whose buttons do those things.
+ * real `bctl surface post` reaches a card whose buttons do those things.
  *
  * No real browser is launched: an init script answers `browser:openExternal` in the page and records
- * it (as browser-open-target.spec.ts does). `beaglectl` is the tmux shim under another name (see
+ * it (as browser-open-target.spec.ts does). `bctl` is the tmux shim under another name (see
  * process-messaging.spec.ts). A second desktop exists throughout and must gain no viewer
  * (`.claude/rules/test-multi-desktop.md`).
  */
@@ -98,7 +98,7 @@ test.describe('surface open actions', () => {
       // ---- a terminal that posts the surface -------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'poster-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+        `Write-Output 'poster-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
         + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
         + `$data = ${psQuote(data)}; $actions = ${psQuote(actions)}`,
         'utf16le').toString('base64');
@@ -110,7 +110,7 @@ test.describe('surface open actions', () => {
         .toContain(`poster-${token}`);
       const term = terminals(page).last();
       await typeIn(page, term, `& $bc surface post ${id} --kind markdown --data $data --actions $actions; "post=$LASTEXITCODE"`);
-      await expect.poll(() => screens(page), { timeout: 30_000, message: 'beaglectl surface post failed' }).toMatch(/post=0/);
+      await expect.poll(() => screens(page), { timeout: 30_000, message: 'bctl surface post failed' }).toMatch(/post=0/);
 
       const card = page.locator(`${active} [data-testid="surface-${id}"]`);
       await expect(card, 'the surface was not drawn beside its terminal').toBeVisible({ timeout: 30_000 });

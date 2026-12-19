@@ -135,13 +135,18 @@ public sealed class FakeTmuxEnvironmentTests : IDisposable
     public void MakeToolsExecutable_RestoresTheBitAnArchiveDropped()
     {
         Skip.If(OperatingSystem.IsWindows(), "Unix file modes");
-        var ctl = Path.Combine(_dir, "beaglectl");
+        var ctl = Path.Combine(_dir, "bctl");
         File.WriteAllText(ctl, "");
         var readable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
         File.SetUnixFileMode(ctl, readable);
         File.SetUnixFileMode(FakeTmuxEnvironment.ShimPath(_dir), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        // The beaglectl shim (bctl's old name) rides in the payload too, and an archive drops its bit alike.
+        var legacy = Path.Combine(_dir, "beaglectl");
+        File.WriteAllText(legacy, "");
+        File.SetUnixFileMode(legacy, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
-        Assert.Equal(2, PtyEnvironment.MakeToolsExecutable(_dir));
+        Assert.Equal(3, PtyEnvironment.MakeToolsExecutable(_dir));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(legacy));
         Assert.Equal(readable | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute,
             File.GetUnixFileMode(ctl));
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,

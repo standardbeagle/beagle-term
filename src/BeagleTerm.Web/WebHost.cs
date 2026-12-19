@@ -24,7 +24,7 @@ internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHos
 }
 
 /// <summary>
-/// <c>beagle-web</c> (<c>BeagleTerm --serve</c> and <c>beaglectl web start</c> launch it): the headless web host
+/// <c>beagle-web</c> (<c>BeagleTerm --serve</c> and <c>bctl web start</c> launch it): the headless web host
 /// that relays the user's paired phone or browser (docs/design/web-client/DESIGN.md, W3-contract.md). It is a
 /// second GUI backend on the instance, and nothing it does may take what belongs to the desktop window.
 ///
@@ -83,7 +83,7 @@ internal sealed class WebHost : IAsyncDisposable
     /// window can use (<see cref="LocalDaemonPlacement"/>: the user's desktop session, not elevated). Anywhere else —
     /// an ssh login's session 0, an elevated task — it attaches only and waits for the window's daemon; its pages say
     /// "BeagleTerm is not running on this computer yet". Attach-only everywhere was the alternative, and it would break
-    /// the start-at-log-in entry (<c>beaglectl web start --at-login</c>), which runs before any window and in the right
+    /// the start-at-log-in entry (<c>bctl web start --at-login</c>), which runs before any window and in the right
     /// place, where starting the daemon is exactly what the window would have done.
     /// </summary>
     internal static MessageRouterOptions RouterOptionsHere()
@@ -129,7 +129,7 @@ internal sealed class WebHost : IAsyncDisposable
     /// <summary>
     /// The builder's options. The content root is the install directory, never the working directory: the builder
     /// watches its content root for appsettings changes, recursively, and the working directory is whatever started
-    /// the host — the home directory for the log-in entry, a checkout for <c>beaglectl web start</c>. Started from a
+    /// the host — the home directory for the log-in entry, a checkout for <c>bctl web start</c>. Started from a
     /// home directory on Linux it took 44,000 of the user's 65,536 inotify watches (every directory under the tree),
     /// which starves every other watcher the user runs and fails the host's start once the limit is reached.
     /// Config reload is off as well: the host reads no configuration files.
@@ -307,7 +307,7 @@ internal sealed class WebHost : IAsyncDisposable
         using var hostLock = WebHostLock.TryAcquire(BeagleTermPaths.WebLockPathFor(instance, settings));
         if (hostLock is null)
         {
-            Console.Error.WriteLine($"A web host is already running for instance '{instance}' (beaglectl web status).");
+            Console.Error.WriteLine($"A web host is already running for instance '{instance}' (bctl web status).");
             return 2;
         }
 

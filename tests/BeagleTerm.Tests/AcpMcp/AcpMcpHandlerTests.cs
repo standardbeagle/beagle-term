@@ -29,7 +29,7 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
     public Task InitializeAsync()
     {
         Directory.CreateDirectory(Path.Combine(_root, "tools"));
-        File.WriteAllText(Path.Combine(_root, "tools", OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+        File.WriteAllText(Path.Combine(_root, "tools", OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
         _store = new TranscriptStore(Path.Combine(_root, "transcripts"));
         _handler = new AcpRpcHandler(_clients, _store)
         {

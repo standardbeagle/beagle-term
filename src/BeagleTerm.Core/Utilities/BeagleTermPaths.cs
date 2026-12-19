@@ -91,7 +91,7 @@ public static class BeagleTermPaths
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
     /// <summary>
-    /// The fleet's resources (<c>beaglectl fleet resources</c>): the machines agents take turns on. Read
+    /// The fleet's resources (<c>bctl fleet resources</c>): the machines agents take turns on. Read
     /// and written only by the LOCAL daemon, which owns the lease table; per instance, like the vault,
     /// so an E2E or dev instance never books the installed app's machines.
     /// </summary>
@@ -223,8 +223,8 @@ public static class BeagleTermPaths
     /// <para>
     /// It used to be one directory for every instance, so the last window to start - the installed
     /// app, a dev build, an E2E backend - overwrote the others' <c>control.json</c>, and
-    /// <c>beaglectl</c> under one instance drove another's window. The default instance keeps the
-    /// historical path. beaglectl mirrors this (<c>stateDir</c>, paths.go).
+    /// <c>bctl</c> under one instance drove another's window. The default instance keeps the
+    /// historical path. bctl mirrors this (<c>stateDir</c>, paths.go).
     /// </para>
     /// </summary>
     public static string StateDirectoryFor(string? instance, PathSettings settings)
@@ -243,7 +243,7 @@ public static class BeagleTermPaths
 
     /// <summary>
     /// What a running web host publishes about itself (pid, port, url) beside its lock, for
-    /// <c>beaglectl web status|stop</c> (<c>tools/beaglectl/web.go</c> reads the same path).
+    /// <c>bctl web status|stop</c> (<c>tools/bctl/web.go</c> reads the same path).
     /// </summary>
     public static string WebInfoPathFor(string? instance, PathSettings settings)
         => Path.Combine(StateDirectoryFor(instance, settings), "web.json");

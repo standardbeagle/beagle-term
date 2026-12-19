@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { viewerOwnerState, type ViewerHostLookup } from './viewer-owner';
 
 /**
- * After a reload a viewer opened from a terminal (`beaglectl viewer open logo.png`) mounted before
+ * After a reload a viewer opened from a terminal (`bctl viewer open logo.png`) mounted before
  * its owner's session was bound, asked for the file with no session, and got a media URL the
  * file server refuses — "Could not load logo.png". It waits for the owner now.
  */

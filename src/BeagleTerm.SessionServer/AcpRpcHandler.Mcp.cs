@@ -14,7 +14,7 @@ internal sealed class AcpMcpOfferException(string message, Exception inner) : Ex
 /// </summary>
 internal sealed partial class AcpRpcHandler
 {
-    /// <summary>Where <c>beaglectl</c> is found; a test points it at a directory of its own.</summary>
+    /// <summary>Where <c>bctl</c> is found; a test points it at a directory of its own.</summary>
     internal string McpToolDirectory { get; set; } = ServerImage.ToolDirectory;
 
     /// <summary>The leases user servers' secrets resolve from; a test gives its own.</summary>

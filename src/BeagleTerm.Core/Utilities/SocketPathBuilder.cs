@@ -65,7 +65,7 @@ public static class SocketPathBuilder
 
     /// <summary>
     /// Everything a socket path depends on, so the rule can be computed for inputs other than this
-    /// process's (the shared vectors in <c>tests/fixtures/paths-vectors.json</c>, which beaglectl's
+    /// process's (the shared vectors in <c>tests/fixtures/paths-vectors.json</c>, which bctl's
     /// Go mirror is held to as well).
     /// </summary>
     /// <param name="XdgRuntimeDir">Only when it exists; null otherwise.</param>
@@ -222,7 +222,7 @@ public static class SocketPathBuilder
     /// one, a named instance's compact one, and — unless the runtime root is configured — the
     /// short-folder fallback. Discovery enumerates these rather than re-deriving the rules.
     /// A configured root is never second-guessed: falling back from it would put the daemon
-    /// somewhere the user did not choose and other tools (beaglectl, host scripts) do not look.
+    /// somewhere the user did not choose and other tools (bctl, host scripts) do not look.
     /// </summary>
     public static IReadOnlyList<string> CandidateDirectories(PathSettings settings) => CandidateDirectories(CurrentInputs(settings));
 

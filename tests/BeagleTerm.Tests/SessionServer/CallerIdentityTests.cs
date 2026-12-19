@@ -16,7 +16,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// Who is asking (<see cref="CallerIdentity"/>) and what the user's window lets others do
 /// (<see cref="OwnershipGuard"/>, <see cref="UserConsent"/>). The rig is the daemon's process and
 /// surface handlers over one client table: a declared window that holds a terminal, a terminal's
-/// beaglectl (<c>Agent</c>, carrying its process token) and an outside client (<c>Stranger</c>, none).
+/// bctl (<c>Agent</c>, carrying its process token) and an outside client (<c>Stranger</c>, none).
 /// Process ids are unique per rig because <see cref="ProcessTokens"/> is process-wide.
 /// </summary>
 public class CallerIdentityTests

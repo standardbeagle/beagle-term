@@ -1,7 +1,7 @@
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>
-/// Each agent's turns, as its own hooks report them (<c>turn.report</c>, sent by <c>beaglectl turn hook</c> from
+/// Each agent's turns, as its own hooks report them (<c>turn.report</c>, sent by <c>bctl turn hook</c> from
 /// Claude Code's UserPromptSubmit, PostToolUse and Stop): the prompt the user submitted, the files its tools
 /// wrote, and when it stopped. The project a turn belongs to is decided once, when its prompt is reported, from
 /// where its terminal stands then — so a turn stays filed under its project after the terminal moves on or ends.

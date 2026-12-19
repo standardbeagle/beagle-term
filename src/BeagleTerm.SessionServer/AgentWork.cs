@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer;
 /// with no hook) is dropped by the turn's end (<see cref="TurnEnded"/>), or when the agent goes (<see cref="Gone"/>).
 /// </para>
 /// <para>
-/// Order-tolerant: hooks of one event run in parallel and each is its own <c>beaglectl</c> process, so an end can
+/// Order-tolerant: hooks of one event run in parallel and each is its own <c>bctl</c> process, so an end can
 /// arrive before its start. An id that ended is remembered (a bounded tombstone) and a late start for it is ignored —
 /// otherwise a tool would read as running until the turn ended. Every change is stamped with the hook's own time
 /// (<see cref="Heard"/>), never older than one already heard.
@@ -157,7 +157,7 @@ internal sealed class AgentWork
 }
 
 /// <summary>
-/// One agent hook as <c>beaglectl activity hook</c> relays it (<c>process.reportActivity {event, toolUseId, toolName,
+/// One agent hook as <c>bctl activity hook</c> relays it (<c>process.reportActivity {event, toolUseId, toolName,
 /// agentId, agentType}</c>): the Claude Code event that fired, and the ids it names. <paramref name="AgentId"/> is set
 /// when the hook fired inside a subagent.
 /// </summary>

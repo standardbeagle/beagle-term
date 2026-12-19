@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// Who decides an /acp chat's level (AGENTS.md security requirement 6): the user, through a window (the desktop or a
-/// paired phone). An agent or beaglectl may ask for Ask or Accept edits; Allow all from one is refused at create and
+/// paired phone). An agent or bctl may ask for Ask or Accept edits; Allow all from one is refused at create and
 /// at set, and from <c>chat open</c> it goes to the user as a consent question first.
 /// </summary>
 public class AcpPermissionAuthorityTests

@@ -4,7 +4,7 @@
  *
  * NOT its tool calls. A turn's calls are reduced by the session daemon into the turn's work fold
  * (`acp:turnFold`, chat-turn-fold.ts, design §4.6) — this store used to reduce them here as well,
- * which no other client (the phone, beaglectl) could share.
+ * which no other client (the phone, bctl) could share.
  *
  * A `plan` update REPLACES the plan wholesale. The agent re-sends every entry each time, so merging
  * plans instead of replacing them leaves completed work on screen forever.

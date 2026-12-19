@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.ActivityPush;
 /// <summary>
 /// An agent's lifecycle hooks are the authority on its activity (<see cref="AgentLifecycle"/>): each report holds until
 /// the next, through the repaints that used to expire it a second later; the screen speaks only where a hook cannot.
-/// Through the handler (<c>process.reportActivity {lifecycle}</c>, what <c>beaglectl activity hook</c> sends), the
+/// Through the handler (<c>process.reportActivity {lifecycle}</c>, what <c>bctl activity hook</c> sends), the
 /// process and its verdict, plus the rule itself.
 /// </summary>
 public class AgentLifecycleTests
@@ -110,7 +110,7 @@ public class AgentLifecycleTests
         return JsonDocument.Parse(rig.Sink.ToArray()).RootElement.Clone();
     }
 
-    /// <summary>What <c>beaglectl activity hook &lt;event&gt;</c> sends from inside the terminal.</summary>
+    /// <summary>What <c>bctl activity hook &lt;event&gt;</c> sends from inside the terminal.</summary>
     private static Task<JsonElement> HookAsync(Rig rig, string hook, string state, string? evidence = null) =>
         CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), state, lifecycle = "hook:" + hook, evidence });
 
@@ -333,7 +333,7 @@ public class AgentLifecycleTests
 
     // ---- quiet: silence is the last thing asked (ActivityQuiet) --------------------------------------------------
 
-    /// <summary>What <c>beaglectl activity hook</c> sends for an event that names a tool call or a subagent.</summary>
+    /// <summary>What <c>bctl activity hook</c> sends for an event that names a tool call or a subagent.</summary>
     private static Task<JsonElement> EventAsync(Rig rig, string hook, string? state = null, string? toolUseId = null,
         string? toolName = null, string? agentId = null, string? agentType = null) =>
         CallAsync(rig, new
@@ -487,7 +487,7 @@ public class AgentLifecycleTests
 
     // ---- order: a hook that fired earlier never overwrites one that fired later --------------------------------------
 
-    /// <summary>A hook as beaglectl sends it, stamped with when it fired (<c>at</c>, unix ms).</summary>
+    /// <summary>A hook as bctl sends it, stamped with when it fired (<c>at</c>, unix ms).</summary>
     private static Task<JsonElement> FiredAsync(Rig rig, string hook, string? state, DateTime fired, string? toolUseId = null) =>
         CallAsync(rig, new
         {
@@ -497,8 +497,8 @@ public class AgentLifecycleTests
         });
 
     /// <summary>
-    /// Each hook is its own beaglectl on its own connection, and process.reportActivity is unordered: a PostToolUse
-    /// whose beaglectl was slow to dial lands after the Stop it preceded. Stamped on arrival, it was the newest word and
+    /// Each hook is its own bctl on its own connection, and process.reportActivity is unordered: a PostToolUse
+    /// whose bctl was slow to dial lands after the Stop it preceded. Stamped on arrival, it was the newest word and
     /// held the terminal "working" until the next turn's Stop. Ordered by when it fired, it is older news.
     /// </summary>
     [Fact]

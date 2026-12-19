@@ -152,7 +152,7 @@ sealed class ProgramStatusDriver : IScenarioDriver
         _publisher.Poll(Now);
     }
 
-    /// <summary>A Claude Code hook as beaglectl's activity hook sends it; a refusal, or null.</summary>
+    /// <summary>A Claude Code hook as bctl's activity hook sends it; a refusal, or null.</summary>
     private async Task<Reply?> HookAsync(Peer peer, string? token, string state, string lifecycle, JsonArray? tasks)
     {
         var args = new JsonObject

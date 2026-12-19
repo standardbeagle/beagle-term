@@ -69,12 +69,12 @@ public sealed class PtyEnvironmentTests
         var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         if (withTool)
-            File.WriteAllText(Path.Combine(dir, OperatingSystem.IsWindows() ? "beaglectl.exe" : "beaglectl"), "");
+            File.WriteAllText(Path.Combine(dir, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
         return dir;
     }
 
     [Fact]
-    public void ADirectoryThatShipsBeaglectl_IsAppendedToPath_SoTheUsersToolsWin()
+    public void ADirectoryThatShipsBctl_IsAppendedToPath_SoTheUsersToolsWin()
     {
         var dir = ToolDirectory(withTool: true);
         try
@@ -88,7 +88,7 @@ public sealed class PtyEnvironmentTests
     }
 
     [Fact]
-    public void BeaglectlsDirectory_IsNotAddedTwice()
+    public void BctlsDirectory_IsNotAddedTwice()
     {
         var dir = ToolDirectory(withTool: true);
         try
@@ -105,12 +105,12 @@ public sealed class PtyEnvironmentTests
     {
         var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "beaglectl"), "");
+        File.WriteAllText(Path.Combine(dir, "bctl"), "");
         return dir;
     }
 
     [Fact]
-    public void OnAPosixHost_BrowserIsBeaglectl_SoAPagesOpensInTheWindowsBrowser()
+    public void OnAPosixHost_BrowserIsBctl_SoAPagesOpensInTheWindowsBrowser()
     {
         var dir = PosixToolDirectory();
         try
@@ -118,7 +118,7 @@ public sealed class PtyEnvironmentTests
             var env = new Dictionary<string, string>();
             PtyEnvironment.SetBrowser(env, overlay: null, dir, posix: true);
             // The path alone: Vite and the `open` package spawn $BROWSER as one executable name.
-            Assert.Equal(Path.Combine(dir, "beaglectl"), env["BROWSER"]);
+            Assert.Equal(Path.Combine(dir, "bctl"), env["BROWSER"]);
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -163,7 +163,7 @@ public sealed class PtyEnvironmentTests
     }
 
     [Fact]
-    public void ADirectoryWithoutBeaglectl_LeavesPathAlone()
+    public void ADirectoryWithoutBctl_LeavesPathAlone()
     {
         var dir = ToolDirectory(withTool: false);
         try
@@ -177,7 +177,7 @@ public sealed class PtyEnvironmentTests
 
     /// <summary>
     /// A terminal names the daemon that owns it, over whatever it inherited: a daemon started from
-    /// another daemon's terminal must not hand its children the outer one's socket (beaglectl would
+    /// another daemon's terminal must not hand its children the outer one's socket (bctl would
     /// then send $BROWSER's page to a daemon that does not know the terminal's process id).
     /// </summary>
     [Fact]

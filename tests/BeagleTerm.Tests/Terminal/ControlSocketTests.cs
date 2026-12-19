@@ -229,7 +229,7 @@ public class ControlSocketInfoTests
     public void WriteAndRead_RoundTrips()
     {
         // Use a temp XDG_STATE_HOME to avoid polluting the real one
-        var tempDir = Path.Combine(Path.GetTempPath(), $"beaglectl-test-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"bctl-test-{Guid.NewGuid():N}");
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", tempDir);
 
         try

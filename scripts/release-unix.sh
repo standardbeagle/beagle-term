@@ -4,7 +4,7 @@
 #   scripts/release-unix.sh <version> <rid>      # rid: linux-x64 | osx-x64 | osx-arm64
 #
 # Produces releases/BeagleTerm-<rid>.tar.gz: the app directory scripts/build.sh publishes for <rid>
-# (app, local session server beside it, the linux-x64 host payloads, beaglectl, the agent plugin),
+# (app, local session server beside it, the linux-x64 host payloads, bctl and its beaglectl shim, the agent plugin),
 # under a top-level BeagleTerm/ directory. build.sh has already run scripts/verify-package.ps1 on it
 # before this packs it, and refuses to finish if that fails.
 #
@@ -56,7 +56,7 @@ elif [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 # macOS on Apple silicon refuses to load code with no signature at all. The SDK ad-hoc signs the
-# apphosts and the Go linker signs beaglectl, but a native library from a package may arrive
+# apphosts and the Go linker signs bctl, but a native library from a package may arrive
 # unsigned; ad-hoc sign whatever does not verify, so the archive never ships a binary the loader
 # rejects. This is NOT a Developer ID signature: Gatekeeper still treats the download as
 # unidentified (see the install guide), it only keeps the kernel from killing the process.

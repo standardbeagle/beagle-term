@@ -11,7 +11,7 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Panes;
 
 /// <summary>
-/// <c>pane.*</c>, what the fake tmux answers from. The caller is beaglectl on its own connection; the
+/// <c>pane.*</c>, what the fake tmux answers from. The caller is bctl on its own connection; the
 /// window holding the leader is told about every change to the leader's window so it can show a
 /// teammate as a tile beside it.
 /// </summary>
@@ -427,7 +427,7 @@ public class PaneRpcTests
     // -- Layout: split placement, new-window, break/join, layout commands, windows ------------------
 
     /// <summary>
-    /// A split from a template (<c>beaglectl term split --template</c>): the daemon expands it, the
+    /// A split from a template (<c>bctl term split --template</c>): the daemon expands it, the
     /// template's program is argv (never PaneCommand's one-string shell line), the task is one
     /// argument, and the pane is named from the template and tagged with it.
     /// </summary>
@@ -775,7 +775,7 @@ public class PaneRpcTests
     [Fact]
     public async Task AnUnheldPaneOfAnotherSession_IsRefusedToo()
     {
-        // Somebody's headless work: beaglectl term kill is the deliberate way to end it by id.
+        // Somebody's headless work: bctl term kill is the deliberate way to end it by id.
         var rig = NewRig();
         var mate = await SplitAsync(rig); // unheld, in p1's session
         var (stranger, _) = OtherTerminal(rig, rig.Window, "p8");

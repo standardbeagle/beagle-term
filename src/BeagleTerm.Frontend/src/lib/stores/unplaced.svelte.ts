@@ -3,7 +3,7 @@
  *
  * "Background work never fully leaves the UI" (docs/design/process-model §2.5). A terminal can end
  * up with nowhere to be drawn and still be running: a tmux `split-window` made while no window held
- * the leader, a terminal started by `beaglectl` or a script, a pane left behind when its desktop was
+ * the leader, a terminal started by `bctl` or a script, a pane left behind when its desktop was
  * shut down from another client. Each host's daemon DECIDES which of its terminals those are
  * (`process.unplaced`); this window passes the one fact the daemon cannot see — the daemon process
  * ids it is showing, which may sit on a desktop another host owns — and draws the answer.

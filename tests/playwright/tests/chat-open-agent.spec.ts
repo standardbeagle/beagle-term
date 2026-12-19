@@ -1,18 +1,18 @@
 /**
- * `chat open` with a named agent starts THAT agent, end to end: a terminal's `beaglectl chat open acp
+ * `chat open` with a named agent starts THAT agent, end to end: a terminal's `bctl chat open acp
  * --agent <name>` crosses the daemon's `window.call`, the window's chat.open, the overlay manager and
  * the chat, and the chat's `acp:create` carries the agent the caller named.
  *
  * The hub, 2026-12-13: `ui {domain:"chat", cmd:"open", args:{kind:"acp", agent:"agy"}}` launched the
- * user's default agent (opencode) twice. The MCP server answering it was a beaglectl from before
+ * user's default agent (opencode) twice. The MCP server answering it was a bctl from before
  * chat.open took `agent`, and it dropped arguments it did not know without a word, so the window was
- * asked for an acp chat with no agent at all. beaglectl now refuses an unknown argument
- * (tools/beaglectl/window_test.go) and the window's reply names the agent it opened
+ * asked for an acp chat with no agent at all. bctl now refuses an unknown argument
+ * (tools/bctl/window_test.go) and the window's reply names the agent it opened
  * (window-command-handlers.test.ts); this spec proves the whole path carries the name.
  *
  * No agent is launched: an init script records each `acp:create` the page sends and swallows it, so
  * the frame the app sends is what the test reads and no real agent CLI on the box is started.
- * `beaglectl` is the tmux shim under its own name (see process-messaging.spec.ts). A second desktop
+ * `bctl` is the tmux shim under its own name (see process-messaging.spec.ts). A second desktop
  * exists throughout and must gain no chat (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -61,7 +61,7 @@ const AGENTS = ['copilot', 'agy', 'opencode', 'codex', 'cursor'];
 test.describe('chat open names its agent', () => {
   test.setTimeout(240_000);
 
-  test('beaglectl chat open acp --agent <name> starts that agent, for every built-in one', async ({ browser }) => {
+  test('bctl chat open acp --agent <name> starts that agent, for every built-in one', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
     const context = await browser.newContext();
     await context.addInitScript(() => {
@@ -97,10 +97,10 @@ test.describe('chat open names its agent', () => {
       await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-      // ---- a terminal, and beaglectl beside it --------------------------------------------------
+      // ---- a terminal, and bctl beside it --------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'chatter-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'beaglectl-${token}.exe'; `
+        `Write-Output 'chatter-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
         + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -117,7 +117,7 @@ test.describe('chat open names its agent', () => {
       await typeIn(page, term,
         `foreach ($a in ${list}) { $r = & $bc chat open acp --agent $a | ConvertFrom-Json; "$a=$LASTEXITCODE agent=$($r.agent)" | Add-Content '${results}' }; `
         + `$null = & $bc chat open acp --agnet agy 2>&1; "typo=$LASTEXITCODE" | Add-Content '${results}'`);
-      await expect.poll(() => readFile(results, 'utf8').catch(() => ''), { timeout: 90_000, message: 'beaglectl chat open did not finish' })
+      await expect.poll(() => readFile(results, 'utf8').catch(() => ''), { timeout: 90_000, message: 'bctl chat open did not finish' })
         .toMatch(/typo=/);
       const lines = (await readFile(results, 'utf8')).split(/\r?\n/).filter(Boolean);
       expect(lines, 'every chat open must succeed and name the agent it started').toEqual([

@@ -73,13 +73,13 @@ internal sealed record FleetChange(string Type, FleetLeaseView Lease, string? Wh
 /// and reads them back (<see cref="Restore"/>) in their order, each with at least
 /// <see cref="RestoreGrace"/> to be renewed. A holder that is alive renews and keeps its place; one
 /// that is gone stops renewing and its lease expires as any other — nothing is handed to a holder that
-/// cannot prove it is alive for longer than that grace. They used to be dropped: every <c>beaglectl</c>
+/// cannot prove it is alive for longer than that grace. They used to be dropped: every <c>bctl</c>
 /// then asked again by name, and a waiter that had been first in line could find someone else ahead.
 /// </para>
 /// <para>
 /// <b>A waiter that leaves loses its place.</b> A request that the client waiting on it asked to tie to
 /// its connection (<see cref="ShortenQueued"/>) expires shortly after that connection closes, unless the
-/// holder renews it from another — a killed <c>beaglectl fleet lease</c> no longer keeps a queue
+/// holder renews it from another — a killed <c>bctl fleet lease</c> no longer keeps a queue
 /// position, and then a machine, for a full TTL.
 /// </para>
 /// </summary>

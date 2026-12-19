@@ -147,7 +147,7 @@ public sealed class RemoteHostLayoutShellTests
 
     /// <summary>
     /// The layout a host script is built from names the server directory the shared vectors give
-    /// (beaglectl's relay is held to the same vectors), and a script that spells it - the deploy lock -
+    /// (bctl's relay is held to the same vectors), and a script that spells it - the deploy lock -
     /// expands to it in a real sh.
     /// </summary>
     [SkippableTheory]

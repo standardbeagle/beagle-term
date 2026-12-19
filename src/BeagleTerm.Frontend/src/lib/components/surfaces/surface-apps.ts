@@ -8,7 +8,7 @@
  * This is the ONE place that decides. It looks at the surface's data only, never at the host or the
  * transport: a WSL or SSH interview is drawn the same as a local one. Anything it does not accept
  * (an unknown app, a question kind this build does not know, a renderer that fails to load) falls
- * back to the page, which every build of beaglectl still sends.
+ * back to the page, which every build of bctl still sends.
  */
 import type { Component } from 'svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';

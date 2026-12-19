@@ -2,7 +2,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// What a terminal is called — THE rule; every surface (the window's panes, rail, Inbox, dock and status bar,
-/// the phone, <c>beaglectl term list</c>, MCP <c>terminal_list</c> / <c>process_list</c>, mailbox senders,
+/// the phone, <c>bctl term list</c>, MCP <c>terminal_list</c> / <c>process_list</c>, mailbox senders,
 /// consent questions) shows the name this returns and never makes its own (docs/design/terminal-names.md).
 ///
 /// <para>Precedence, first that says something:</para>

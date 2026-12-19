@@ -10,7 +10,7 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/lease-waiter-race.kdl: runner-a is held by h0; t1's lease l1 waits behind it, asked from connection c1 with
-/// whileConnected (as <c>beaglectl fleet lease</c> asks). c1 broke: its cleanup (FleetRpcHandler.CleanupClient) runs
+/// whileConnected (as <c>bctl fleet lease</c> asks). c1 broke: its cleanup (FleetRpcHandler.CleanupClient) runs
 /// as actor c1 and parks at <c>fleet.waiter.untied</c>, inside the waiter lock; the waiter's renew from its new
 /// connection c2 (waitMs 60 s, whileConnected) is r1. Ten seconds pass between the lease and the renew, so a renew
 /// shows in l1's expiry. lapse moves the clock 35 s: the grace and one sweep.

@@ -10,7 +10,7 @@ namespace BeagleTerm.Tests.Events;
 
 /// <summary>
 /// What the daemon puts on the wire is held to <c>tests/fixtures/event-schema.v1.json</c>, the file
-/// <c>events_schema_test.go</c> holds beaglectl to. Events come from the real producers, serialised as the
+/// <c>events_schema_test.go</c> holds bctl to. Events come from the real producers, serialised as the
 /// wire serialises them. This validator implements only the subset the fixture's <c>$comment</c> lists.
 /// </summary>
 public sealed class EventSchemaTests

@@ -115,7 +115,7 @@ jobs:
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
 
-  # The one-line installers (scripts/install.sh, install-beaglectl.sh) against a fake curl, the install
+  # The one-line installers (scripts/install.sh, install-bctl.sh) against a fake curl, the install
   # links in the docs, and the E2E spec platform manifest, offline. Seconds; no network, no build.
   installers:
     needs: changes
@@ -125,11 +125,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: POSIX sh syntax
-        run: for s in scripts/install.sh scripts/install-beaglectl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
+        run: for s in scripts/install.sh scripts/install-bctl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
       - name: install.sh
         run: bash scripts/tests/install.test.sh
-      - name: install-beaglectl.sh
-        run: bash scripts/tests/install-beaglectl.test.sh
+      - name: install-bctl.sh
+        run: bash scripts/tests/install-bctl.test.sh
       - name: push-windows.sh target lock
         run: bash scripts/tests/push-windows-lock.test.sh
       - name: Install links in the docs
