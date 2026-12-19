@@ -238,3 +238,7 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   open is reached from the target dialog's `Connect to another machine…`. A host chosen in the picker still opens a
   desktop on it (as `New desktop on …` does); adding it to the current console instead is not done yet — the target
   dialog's *Other machines* rows and `/wsl`, `/workspace` do that.
+
+A page opened with a local `?auto-session` uses the desktop's console (brought to the front) when the desktop has
+one; only a desktop without a console gets a new shell. A remote `?auto-session=wsl://…` still opens a tab on that
+machine.

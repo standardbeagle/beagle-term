@@ -677,7 +677,11 @@
       if (did) {
         autoSessionDone = true;
         if (!autoSessionUri) {
-          desktopStore.createPowerShellProcess(did);
+          // One console per desktop (docs/features/cli.md): a desktop that has its console uses it — brought to the
+          // front — instead of growing a second shell beside it. Only a desktop with no console gets one.
+          const cli = cliOf(desktopStore.desktops.find((d) => d.id === did));
+          if (cli) desktopStore.foregroundProcess(did, cli.id);
+          else desktopStore.createPowerShellProcess(did);
         } else {
           // Derive the kind from the URI's own scheme through the shared helper, rather than
           // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so
