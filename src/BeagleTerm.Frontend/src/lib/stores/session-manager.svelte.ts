@@ -7,6 +7,7 @@ import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
 import type { PlaceDelivery } from '$lib/types/session-models';
+import { parseCommandFailure, type CommandFailure } from '$lib/types/session-models';
 import { learnConnectionKey, managerConnectionKey } from '$lib/utils/connection';
 import type { EndingProcess } from '$lib/stores/desktop-shared';
 import { recordDiagnostic } from '$lib/utils/client-diagnostics';
@@ -61,6 +62,8 @@ interface SmCompletePayload {
   cwd?: string;
   repo?: RepoIdentity;
   repoSeq?: number;
+  /** `{ kind, exitCode, command?, cwd? }` when the command failed (the daemon's CommandFailureVerdict); null otherwise. */
+  commandFailure?: unknown;
 }
 
 /** Hosts already told about each setup gap in this page, so a desktop per connect is not a toast per connect. */
@@ -132,6 +135,10 @@ export const EPHEMERAL_SESSION = Symbol('ephemeral-session');
 
 function createSessionManagerStore() {
   let managers = $state<Map<string, SessionManagerModel>>(new Map());
+  /** The executions started on each session, oldest first (bounded): which completion is the latest command's. */
+  const startedOrder = new Map<string, string[]>();
+  const STARTED_KEPT = 32;
+
   /**
    * Connect progress text, SCOPED — never one global string.
    *
@@ -442,6 +449,7 @@ function createSessionManagerStore() {
         const next = new Map(managers);
         next.delete(id);
         managers = next;
+        startedOrder.delete(id);
         clearConnecting(undefined, id);
         clearCancelTimer(id);
         flushSync();
@@ -451,15 +459,19 @@ function createSessionManagerStore() {
     unsubscribes.push(
       on<SmCompletePayload>('sm:complete', (payload) => {
         const existing = managers.get(payload.sessionId);
-        if (!existing || payload.cwd === undefined) return;
+        if (!existing) return;
+        // The bar's failed state first: it does not depend on the cwd or its sequence below.
+        noteCompletion(payload.sessionId, payload.executionId, payload.commandFailure);
+        if (payload.cwd === undefined) return;
+        const current = managers.get(payload.sessionId)!;
         // Overtaken (B1): a later completion or connect reply already said where the session is.
         const seq = typeof payload.repoSeq === 'number' ? payload.repoSeq : undefined;
-        if (seq !== undefined && existing.repoSeq !== undefined && seq < existing.repoSeq) return;
+        if (seq !== undefined && current.repoSeq !== undefined && seq < current.repoSeq) return;
 
         // The identity describes THIS cwd, so it is replaced along with it — and dropped when
         // the message carries none, rather than left describing the directory before.
-        const { repo: _repo, repoSeq: _seq, ...rest } = existing;
-        const keptSeq = seq ?? existing.repoSeq;
+        const { repo: _repo, repoSeq: _seq, ...rest } = current;
+        const keptSeq = seq ?? current.repoSeq;
         const next = new Map(managers);
         next.set(payload.sessionId, {
           ...rest,
@@ -472,6 +484,60 @@ function createSessionManagerStore() {
       })
     );
 
+    // A command starting on a session ends the previous command's failed state: the state belongs to the most recent
+    // command run from the bar. A command routed to a terminal (`claude`) is a start too; it has no daemon execution.
+    unsubscribes.push(
+      on<{ sessionId?: string; executionId?: string }>('sm:exec:started', (payload) => {
+        if (payload.sessionId && payload.executionId) noteStarted(payload.sessionId, payload.executionId);
+      }),
+      on<{ sessionId?: string }>('sm:exec:routed', (payload) => {
+        if (payload.sessionId) noteStarted(payload.sessionId, null);
+      })
+    );
+
+  }
+
+  function setLastFailure(sessionManagerId: string, failure: CommandFailure | undefined) {
+    const existing = managers.get(sessionManagerId);
+    if (!existing || existing.lastFailure === failure) return;
+    const { lastFailure: _old, ...rest } = existing;
+    const next = new Map(managers);
+    next.set(sessionManagerId, failure ? { ...rest, lastFailure: failure } : rest);
+    managers = next;
+    flushSync();
+  }
+
+  function remember(sessionManagerId: string, executionId: string) {
+    const order = startedOrder.get(sessionManagerId) ?? [];
+    if (!order.includes(executionId)) {
+      order.push(executionId);
+      if (order.length > STARTED_KEPT) order.splice(0, order.length - STARTED_KEPT);
+    }
+    startedOrder.set(sessionManagerId, order);
+  }
+
+  /**
+   * A command started (`executionId` null: one routed to a terminal, which the daemon does not run). Clears the
+   * failed state unless it is THIS command's — a completion can reach the page before its own `sm:exec:started`
+   * (early-execution-events), and that start must not wipe the failure it just reported.
+   */
+  function noteStarted(sessionManagerId: string, executionId: string | null) {
+    if (executionId) remember(sessionManagerId, executionId);
+    const failure = managers.get(sessionManagerId)?.lastFailure;
+    if (failure && failure.executionId !== executionId) setLastFailure(sessionManagerId, undefined);
+  }
+
+  /**
+   * A command completed with the daemon's verdict. Applied only when it is the session's latest command: a command
+   * typed while another ran is started (and acknowledged) first, so the earlier one's late failure is not the bar's.
+   * An execution never seen starting is taken as the latest (its start is still on the way).
+   */
+  function noteCompletion(sessionManagerId: string, executionId: string, raw: unknown) {
+    const order = startedOrder.get(sessionManagerId);
+    const known = order?.includes(executionId) ?? false;
+    if (known && order!.at(-1) !== executionId) return;
+    if (!known) remember(sessionManagerId, executionId);
+    setLastFailure(sessionManagerId, parseCommandFailure(raw, executionId));
   }
 
   /**
@@ -496,6 +562,7 @@ function createSessionManagerStore() {
     unsubscribes = [];
     for (const id of [...cancelTimers.keys()]) clearCancelTimer(id);
     managers = new Map();
+    startedOrder.clear();
     connectingByManager = new Map();
     connectingByCorrelation = new Map();
   }
