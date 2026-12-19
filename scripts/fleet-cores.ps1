@@ -12,11 +12,44 @@
 #
 # No param() block: the forwarded dotnet arguments carry `--flags` pwsh would try to bind.
 
-function Get-FleetMsBuildArgs {
+# The booked core count, or 0 when no fleet runner booked this run.
+function Get-FleetCores {
     $n = 0
-    if ([int]::TryParse("$env:FLEET_RUN_CORES", [ref]$n) -and $n -gt 0) { return @("-m:$n") }
+    if ([int]::TryParse("$env:FLEET_RUN_CORES", [ref]$n) -and $n -gt 0) { return $n }
+    return 0
+}
+
+function Get-FleetMsBuildArgs {
+    $n = Get-FleetCores
+    if ($n -gt 0) { return @("-m:$n") }
     return @()
 }
+
+# xUnit's parallelism under a booking: `dotnet test` runsettings (they follow a bare `--`), or nothing.
+# xunit.runner.json's "0.5x" multiplies Environment.ProcessorCount, which is the booking only while
+# DOTNET_PROCESSOR_COUNT says so (Use-FleetProcessorCount); an explicit count needs neither.
+function Get-FleetXunitSettings {
+    $n = Get-FleetCores
+    if ($n -gt 0) { return @("xUnit.MaxParallelThreads=$n") }
+    return @()
+}
+
+# Every .NET process this script starts (MSBuild nodes, each csc's parallel compile, the test host's
+# thread pool and xUnit's "0.5x", the pwsh and daemons the tests spawn) sizes itself from
+# Environment.ProcessorCount, i.e. from DOTNET_PROCESSOR_COUNT when it is set. fleet-run exports it for a
+# queued run, but a run under `fleet-run hold` gets FLEET_RUN_CORES alone, and there every one of them saw
+# the whole machine. Lowered to the booking, never raised; nothing without one. Applied as this file loads,
+# dot-sourced or run, so every script that takes -m:N from it gets this too.
+function Use-FleetProcessorCount {
+    $n = Get-FleetCores
+    if ($n -le 0) { return }
+    $have = 0
+    if (-not ([int]::TryParse("$env:DOTNET_PROCESSOR_COUNT", [ref]$have) -and $have -gt 0 -and $have -le $n)) {
+        $env:DOTNET_PROCESSOR_COUNT = "$n"
+    }
+}
+
+Use-FleetProcessorCount
 
 if ($MyInvocation.InvocationName -ne '.' -and $args.Count -gt 0) {
     # Before a bare `--`: what follows it is `dotnet test`'s runsettings, not MSBuild's.
