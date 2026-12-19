@@ -8,6 +8,7 @@ import {
   runCommand,
   checkSshFixture,
   checkWorkspaceServer,
+  statusMenu,
 } from '../fixtures';
 
 /**
@@ -24,20 +25,22 @@ import {
  * `forward:detected` through to the right desktop's DOM.
  *
  * Selectors from the real components:
- *   App.svelte        → .status-btn.ports-btn, .ports-badge, .ports-panel
+ *   App.svelte        → status ⋯ → status-menu-ports, status-port-prompt, .ports-panel
  *   PortsDrawer.svelte → [data-testid=ports-panel|ports-empty|ports-elsewhere|forward-prompt|port-row]
  */
 
 const active = '.desktop-content:not(.hidden) ';
 
-const portsToggle = (page: Page) => page.locator('.status-btn.ports-btn');
+// The PORTS button moved into the status bar's ⋯ (core-state UI, Decision 6); a waiting prompt is a status item.
+const togglePorts = (page: Page) => statusMenu(page, 'ports');
+const portPrompt = (page: Page) => page.getByTestId('status-port-prompt');
 const drawer = (page: Page) => page.locator(`${active}[data-testid="ports-panel"]`);
 const prompts = (page: Page) => drawer(page).locator('[data-testid="forward-prompt"]');
 const elsewhereNote = (page: Page) => drawer(page).locator('[data-testid="ports-elsewhere"]');
 
 async function openDrawer(page: Page): Promise<void> {
   if (!(await drawer(page).isVisible().catch(() => false))) {
-    await portsToggle(page).click();
+    await togglePorts(page);
   }
   await expect(drawer(page)).toBeVisible({ timeout: 5_000 });
 }
@@ -61,7 +64,7 @@ test('the toggle opens a drawer for the active desktop', async ({ page }) => {
   // A local session forwards nothing, so the drawer states that rather than rendering blank.
   await expect(drawer(page).locator('[data-testid="ports-empty"]')).toBeVisible({ timeout: 5_000 });
 
-  await portsToggle(page).click();
+  await togglePorts(page);
   await expect(drawer(page)).toHaveCount(0);
 });
 
@@ -127,7 +130,7 @@ test.describe('port detected on a remote session', () => {
     await expect(drawer(page).locator(`[data-remote-port="${port}"]`)).toHaveCount(0);
 
     // ...but it is still accounted for, rather than silently vanishing.
-    await expect(elsewhereNote(page).or(portsToggle(page).locator('.ports-badge')).first())
+    await expect(elsewhereNote(page).or(portPrompt(page)).first())
       .toBeVisible({ timeout: 10_000 });
 
     // Clean up the listener on the SSH host.

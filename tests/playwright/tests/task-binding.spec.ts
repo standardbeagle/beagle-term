@@ -12,7 +12,7 @@ import {
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop, statusMenu} from '../fixtures';
+  unfoldActiveDesktop, statusMenu, foregroundHostLabel } from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
@@ -146,7 +146,7 @@ async function addProcess(page: Page, uri: string, hostLabel: string): Promise<v
   await expect(entry, `${uri} is not among the listed connections`).toBeVisible({ timeout: 30_000 });
   await entry.click();
   await expect(processTabs(page)).toHaveCount(Math.max(before + 1, 2), { timeout: 30_000 });
-  await expect(page.locator('.status-bar .connection-indicator .connection-label')).toContainText(hostLabel, { timeout: 150_000 });
+  await expect(foregroundHostLabel(page)).toContainText(hostLabel, { timeout: 150_000 });
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 150_000 });
 }
 
