@@ -273,6 +273,8 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
+            // A window's facts about what terminals wait on: a store with its own lock, no stream.
+            "process.reportWaits",
             // A window's look: a fact handed to InboxFollow under its own lock; its seq orders one viewer's reports.
             "process.look",
             // The user pressed a badge: an event on the bus, nothing of the process's stream.

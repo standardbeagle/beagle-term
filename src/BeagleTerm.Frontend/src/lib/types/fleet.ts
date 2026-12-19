@@ -232,6 +232,8 @@ export interface FleetAllocation {
   repo?: string;
   /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
   origin?: FleetOrigin;
+  /** Why a waiting run is not admitted yet, in the daemon's words ("memory full", "cores full", "behind earlier runs"). */
+  waitReason?: string;
 }
 
 /** Where a run or hold came from: the terminal that started it and how that was found. */

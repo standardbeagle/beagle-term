@@ -24,6 +24,7 @@
   import { hostViews } from './fleet-host-view';
   import FleetAllocations from './FleetAllocations.svelte';
   import FleetAgentTree from './FleetAgentTree.svelte';
+  import FleetAgentRows from './FleetAgentRows.svelte';
   import FleetStats from './FleetStats.svelte';
   import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
   import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
@@ -168,6 +169,11 @@
     <div class="panel-body">
       <!-- The daemon's over-use questions that no terminal of this window carries (a run nobody here started). -->
       <SurfaceStrip processId={FLEET_OVERUSE_OWNER} />
+      <!-- Every agent on every host, blocked and possibly stuck first: what each waits on, in the daemon's words. -->
+      <section aria-labelledby="fleet-agent-rows" class="agent-rows-section">
+        <h3 id="fleet-agent-rows" class="section-label">Agents</h3>
+        <FleetAgentRows {snapshot} onFocus={onFocusAgent} />
+      </section>
       {#if !snapshot}
         <p class="empty" data-testid="fleet-empty">
           {fleetAllocationStore.error
@@ -207,7 +213,7 @@
             <FleetAllocations allocations={snapshot.allocations} {now} {busy} onCancel={cancel} onUnreserve={unreserve} />
           </section>
           <section aria-labelledby="fleet-agents-title" class="agents-section">
-            <h3 id="fleet-agents-title" class="section-label">Agents</h3>
+            <h3 id="fleet-agents-title" class="section-label">Bookings by agent</h3>
             <FleetAgentTree {roots} onFocus={onFocusAgent} />
           </section>
         </div>

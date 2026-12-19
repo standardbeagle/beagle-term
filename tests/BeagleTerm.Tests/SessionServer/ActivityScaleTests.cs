@@ -214,8 +214,10 @@ public sealed class ActivityScaleTests : IDisposable
 
         Report("claude turn", f, 4, before, ticks);
         var perTerminal = Frames(f.Window) / (double)n;
-        // working; resting on 2 shells; working again; finished (idle with its outcome) — and nothing else.
-        Assert.InRange(perTerminal, 3, 5);
+        // working; resting on 2 shells; working again; finished (idle with its outcome) — plus, for each tool call that
+        // ran silent past the quiet threshold (the minute of Bash, the 23 s Edit), the moment its silence began and
+        // ended: the why-line's "running Bash · last activity 20s ago" (ActivityWhy). Never a frame per hook.
+        Assert.InRange(perTerminal, 3, 9);
         Assert.InRange(f.Events.GetValueOrDefault("process.state") / (double)n, 2, 4);
         // The process table is read at most once a tick for all forty terminals, never once per terminal.
         Assert.True(Work().Snapshots - before.Snapshots <= ticks + 1, $"{Work().Snapshots - before.Snapshots} snapshots in {ticks} ticks");

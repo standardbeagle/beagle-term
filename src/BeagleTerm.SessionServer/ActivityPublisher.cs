@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -290,13 +290,16 @@ internal sealed class ActivityPublisher : IDisposable
                 var mail = _processes.UnreadMailOf?.Invoke(process);
                 // Gone quiet while working, decided here (ActivityQuiet): stable while it holds, so it is news once.
                 var quiet = process.QuietOf(verdict, now);
+                // Is it stuck, and on what (ActivityWhy): decided once here for every window, kept for the listings.
+                var why = _processes.WhyOf(process, verdict, quiet, now);
+                process.LastWhy = why;
                 // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
                 // it is kept as it was, so the next comparison is against what the window was told.
                 if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet;
+                    && previous.Mail == mail && previous.Quiet == quiet && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
@@ -313,7 +316,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -333,6 +336,9 @@ internal sealed class ActivityPublisher : IDisposable
                     // Gone quiet while working (ActivityQuiet): {since, why}, or null. The window's "no output for a while"
                     // is this and only this — lastOutputAt above is as of this frame, and frames are sent on change.
                     quiet = ActivityQuiet.Wire(quiet),
+                    // Is it stuck, and on what (ActivityWhy): level, headline, detail, and the time its age is measured
+                    // from — the window formats the age on its own shared tick, so this is sent on change only.
+                    why = why?.Wire(now),
                     status = surface.Status,
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
@@ -405,6 +411,7 @@ internal sealed class ActivityPublisher : IDisposable
                 _sent.Remove(id);
             }
             Ledger?.Retain(seen);
+            _processes.Waits.Retain(seen);
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
             foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)

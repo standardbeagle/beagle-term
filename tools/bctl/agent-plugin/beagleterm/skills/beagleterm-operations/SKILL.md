@@ -134,6 +134,11 @@ BeagleTerm shows each terminal as `needs-input` (blocked on the user), `working`
     bctl activity list [--needs-input]
     bctl term wait <id> --until needs-input|working|idle|exited [--timeout <s>] [--after-change]
 
+Each row of `bctl activity list` (and of the `process_list` MCP tool, as `why`) carries the daemon's
+one-line answer to "is it stuck, and on what?" — `why.text`, e.g. `Working · 2 subagents running ·
+last activity 40s ago`, `Waiting on you: permission prompt`, or `Quiet 12m · no tools running, no
+busy processes, nothing queued, so it may be stuck`. Read it before deciding another agent is hung.
+
 ### Report it in-band: the Program Status Protocol (OSC 7501) — recommended
 
 A program or script tells the terminal what it is doing by writing one escape sequence to its own

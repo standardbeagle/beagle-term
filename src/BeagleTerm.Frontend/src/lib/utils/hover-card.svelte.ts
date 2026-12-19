@@ -7,11 +7,19 @@
  * Call it during component initialisation (it registers effects). Transient view state on purpose:
  * a hover does not survive a desktop switch.
  */
-import { createHoverIntent, type HoverSource } from './hover-intent';
+import { createHoverIntent, HOVER_SHOW_DELAY_MS, type HoverSource } from './hover-intent';
 import { activityClock } from '$lib/stores/activity-clock.svelte';
+
+/** How soon a brief card (`brief: true`) shows its one line: the "is it stuck?" glance. */
+export const HOVER_BRIEF_DELAY_MS = 100;
 
 export interface HoverCard {
   readonly open: boolean;
+  /**
+   * The whole card is due: at once for an ordinary card; for a brief one (`brief: true`) only once the pointer has
+   * rested as long as an ordinary card waits — until then it shows its one line (the why-line) and nothing else.
+   */
+  readonly full: boolean;
   readonly anchor: { top: number; left: number; right: number; bottom: number };
   readonly id: string;
   enter(source: HoverSource): void;
@@ -40,12 +48,20 @@ if (typeof window !== 'undefined') {
 const still = (at: { x: number; y: number }, e: PointerEvent) =>
   Math.abs(at.x - e.clientX) <= 1 && Math.abs(at.y - e.clientY) <= 1;
 
-export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix = 'dock-hover'): HoverCard {
+export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix = 'dock-hover', opts: { brief?: boolean } = {}): HoverCard {
   let open = $state(false);
+  let full = $state(false);
+  let fullTimer: ReturnType<typeof setTimeout> | null = null;
+  const brief = opts.brief === true;
   let anchor = $state({ top: 0, left: 0, right: 0, bottom: 0 });
   const id = `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
   const intent = createHoverIntent({
+    ...(brief ? { showDelay: HOVER_BRIEF_DELAY_MS } : {}),
     onChange: (next) => {
+      if (fullTimer !== null) { clearTimeout(fullTimer); fullTimer = null; }
+      if (!next) full = false;
+      else if (!brief) full = true;
+      else fullTimer = setTimeout(() => { fullTimer = null; if (open) full = true; }, HOVER_SHOW_DELAY_MS - HOVER_BRIEF_DELAY_MS);
       const el = anchorEl();
       if (next && el) {
         const r = el.getBoundingClientRect();
@@ -74,13 +90,14 @@ export function createHoverCard(anchorEl: () => HTMLElement | undefined, prefix 
     el.addEventListener('pointermove', moved);
     stopWaiting = () => el.removeEventListener('pointermove', moved);
   }
-  $effect(() => () => { forgetWait(); intent.dispose(); });
+  $effect(() => () => { forgetWait(); intent.dispose(); if (fullTimer !== null) clearTimeout(fullTimer); });
   $effect(() => {
     if (!open) return;
     return activityClock.acquire();
   });
   return {
     get open() { return open; },
+    get full() { return full; },
     get anchor() { return anchor; },
     id,
     enter: (s) => intent.enter(s),

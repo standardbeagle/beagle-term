@@ -337,6 +337,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.reportActivity", RpcWork.Plumbing, HandleReportActivity);
         Register("process.openUrl", RpcWork.Plumbing, HandleOpenUrl);
         Register("process.listActivity", RpcWork.Plumbing, HandleListActivity);
+        RegisterWhyMethods();
         Register("process.waitActivity", RpcWork.Plumbing, HandleWaitActivity);
         Register("process.settleOutcome", RpcWork.Plumbing, HandleSettleOutcome);
         Register("process.pressBadge", RpcWork.Plumbing, HandlePressBadge);
@@ -841,6 +842,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var where = CwdFactsOf(managed);
         var project = projects is null ? null : ProjectOfRow(cwd, projects);
         var surface = managed.CurrentSurface();
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        var quiet = managed.QuietOf(verdict, now);
+        var why = WhyOf(managed, verdict, quiet, now);
+        var whyFacts = managed.WhyFacts(verdict, now);
         // The listing has read the project for this folder already: the name uses that read, never a second one.
         var name = TerminalNameOf(managed, projects is null ? null
             : (project?.Key, project?.Name, project is null ? TerminalPlaceFacts.FolderLabel(cwd, HomeDirectory) : null));
@@ -870,7 +875,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             lastOutputAt = managed.LastOutputAt?.ToString("O"),
             // Gone quiet while working, as the daemon decides it (ActivityQuiet): when the last sign of life was and what
             // was checked. Null when it is not quiet. A window never decides this from lastOutputAt.
-            quiet = ActivityQuiet.Wire(managed.QuietOf(verdict, ActivityClock.GetUtcNow().UtcDateTime)),
+            quiet = ActivityQuiet.Wire(quiet),
+            // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
+            why = why?.Wire(now),
+            lastActivityAt = whyFacts.LastActivityAt is { } act
+                ? new DateTimeOffset(DateTime.SpecifyKind(act, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
             // A read-only terminal (process.createReadonly), and whether its feed has ended.
             @readonly = ReadonlyFlag(managed),

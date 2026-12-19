@@ -753,6 +753,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityQuiet.Decide(verdict, facts, SampleChildCpu(utcNow), utcNow);
     }
 
+    /// <summary>
+    /// What the why-line reads of this terminal beyond its verdict and quiet (<see cref="ActivityWhy.Facts"/>): the
+    /// newest sign of life (output, a hook of its agent's, the report behind its verdict), what its hooks say runs,
+    /// and whether a process under it used CPU in the quiet rule's last sample.
+    /// </summary>
+    internal (DateTime? LastActivityAt, string? RunningTool, int Tools, int Subagents, bool ChildBusy) WhyFacts(
+        ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        lock (_activityLock)
+        {
+            DateTime? last = _pump.LastOutputAt;
+            if (_work.LastHeardAt is { } heard && (last is null || heard > last)) last = heard;
+            if (verdict?.ReportedAt is { } reported && (last is null || reported > last)) last = reported;
+            var busy = _childBusyAt is { } b && utcNow - b < ChildBusyHold;
+            return (last, _work.Running()?.What, _work.ToolCount, _work.SubagentCount, busy);
+        }
+    }
+
+    /// <summary>The why-line the activity tick last decided for this terminal (<see cref="ActivityWhy"/>); null before.</summary>
+    internal ActivityWhy.Why? LastWhy { get => Volatile.Read(ref _lastWhy); set => Volatile.Write(ref _lastWhy, value); }
+    private ActivityWhy.Why? _lastWhy;
+
     // When a process under this terminal was last seen using CPU (ActivityQuiet): busy holds for ChildBusyHold after
     // it, so a build that pauses on the network for a second does not flip the terminal quiet and back.
     private DateTime? _childBusyAt;

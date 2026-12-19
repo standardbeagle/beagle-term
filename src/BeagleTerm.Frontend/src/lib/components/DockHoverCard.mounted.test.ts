@@ -82,4 +82,23 @@ describe('DockHoverCard', () => {
     expect(onEnter).toHaveBeenCalledOnce();
     expect(onLeave).toHaveBeenCalledOnce();
   });
+
+describe('the why-line', () => {
+  const why = { level: 'waiting', rank: 2, headline: 'Working', detail: 'waiting on 2 fleet runs queued on build-a (memory full, #4 in line)', ageStyle: 'trailing', ageFrom: Date.now() - 3 * 60_000 };
+
+  it('leads the card, and is all the brief glance shows', async () => {
+    render({ why, full: false });
+    await tick();
+    expect(document.querySelector('[data-testid="dock-hover-why"]')?.textContent)
+      .toBe('Working · waiting on 2 fleet runs queued on build-a (memory full, #4 in line) · last activity 3m ago');
+    expect(document.querySelector('[data-row]')).toBeNull();
+  });
+
+  it('stays above the rows once the whole card is due', async () => {
+    render({ why, full: true });
+    await tick();
+    expect(document.querySelector('[data-testid="dock-hover-why"]')).not.toBeNull();
+    expect(document.querySelector('[data-row="state"]')).not.toBeNull();
+  });
+});
 });
