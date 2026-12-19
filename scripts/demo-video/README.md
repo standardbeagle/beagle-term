@@ -1,56 +1,96 @@
 # Promo videos
 
 Scripted, re-recordable promo videos of BeagleTerm. Each video is a directory with a `demo.json`
-for the agnt demo engine (`~/work/core/agnt/docs-site/screenshots/engine`). The engine renders
-title cards, records browser segments that drive the real UI with Playwright, adds narration and
-burned-in captions, puts the logo on, and writes `out/<name>.webm` + `.vtt`.
+for agnt's scripted demo engine (`site/screenshots/engine` in github.com/standardbeagle/agnt,
+fetched and pinned by `fetch-engine.sh`). The engine renders title cards, records browser segments
+that drive the real UI with Playwright, records terminal segments with VHS, adds narration and
+burned-in captions, puts the Standard Beagle logo on, and writes `out/<name>.webm` + `.vtt`.
 
 ```
 scripts/demo-video/
+  fleet.sh               record (or rehearse) on a fleet runner and copy the result back
+  record.sh              record + assemble + deliver one video on THIS machine
+  fetch-engine.sh        the pinned agnt engine + Playwright, cached under ~/.cache/bt-demo-engine
   start-demo-stack.mjs   the app under demo: an isolated backend + daemon + Vite (setup.upstream)
+  stack/Dockerfile       the box the stack runs in: hostname devbox, user demo
   rehearse.mjs           run segments without recording; a screenshot at every d.mark()
-  finish.sh              poster still + animated webp from an assembled video
+  finish.sh              poster still + animated webp from an assembled video (record.sh does this)
   lib/beagle.mjs         segment helpers: cursor dot, human-paced typing, readiness waits, desktops
+  lib/stack.mjs          act inside the running stack from a segment: stackSh, beaglectl
+  lib/phone.mjs          a phone-sized frame around the mobile client, with touch input
   lib/imgdemo.py         prints a sixel card and an iTerm2 card (the `show-images` command)
+  lib/demo-tman.mjs      a stand-in tman + lib/demo-fleet.kdl: the Fleet views' one machine (off until enableFleet())
+  lib/fetch-loopback.py  bridgeLoopback(page): loads the stack's loopback servers (viewer files, browser panels)
   assets/                logo for the brand overlay
   tour/                  the first video: demo.json + segments/*.mjs
+  latest/                what's new: dock columns, rail lenses, status bar, project chips, exited tiles
+  <name>/                one directory per video (see "The videos" below)
+  powershell/            PowerShell / Windows feature videos (a separate body of work)
 ```
 
 ## Requirements (the recording host)
 
-ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, Playwright's chromium (the engine's
-`docs-site/node_modules/playwright`), and `edge-tts` on PATH for narration (`pip install edge-tts`;
-without it the engine assembles silent and there are no captions). `python3` with Pillow gives the
-image cards a title; without Pillow a pure-Python fallback draws them untitled. `htop` is used by the
-tour. Record on a machine that has these.
+ffmpeg/ffprobe, node, dotnet 10 SDK, pnpm, go, git, docker, `vhs` (terminal segments) and
+`edge-tts` on PATH for narration (`pip install edge-tts`; narration is `"optional": true`, so
+without it the engine assembles silent and there are no captions). `fetch-engine.sh` installs
+Playwright and its Chromium beside the engine. The fleet runners have all of these; the agent hub
+records nothing (it builds nothing), so use `fleet.sh` from there.
+
+Without docker (or with `BEAGLE_DEMO_CONTAINER=0`) the stack runs natively. That works, but the
+backend and daemon then report the recording machine's real name and user to the UI, which a
+public video must not show.
 
 ## Record a video
 
 ```bash
-# once per checkout (and after source changes): .NET build, frontend deps, beaglectl
-node scripts/demo-video/start-demo-stack.mjs --prepare
+# from any checkout, on a fleet runner chosen by fleet-run; the result lands in out/deliver/<name>/
+scripts/demo-video/fleet.sh survival
+scripts/demo-video/fleet.sh survival --only=detach            # re-record one segment (needs KEEP_TAKES=1 before)
+scripts/demo-video/fleet.sh --rehearse survival/segments/detach.mjs   # screenshots at each d.mark(), no video
 
-# record every segment and assemble (run from the engine's directory)
-cd ~/work/core/agnt/docs-site/screenshots
-node engine/demo.mjs <beagle-term>/scripts/demo-video/tour
-
-node engine/demo.mjs <beagle-term>/scripts/demo-video/tour --only=images   # re-record one segment
-node engine/demo.mjs <beagle-term>/scripts/demo-video/tour --assemble-only # re-cut from existing takes
-node engine/demo.mjs <beagle-term>/scripts/demo-video/tour --inspect       # contact sheets for picking cuts
-
-# poster + README animation
-<beagle-term>/scripts/demo-video/finish.sh tour
+# or on a machine that has the requirements
+scripts/demo-video/record.sh survival
 ```
 
-Output: `tour/out/tour.webm`, `tour.vtt`, `tour-poster.webp`, `tour-demo.webp` (all gitignored).
+`record.sh` runs `start-demo-stack.mjs --prepare` (incremental .NET build, frontend deps, a static
+`beaglectl`, the stack image), records and assembles with the engine, then writes
+`<name>.webm`, `<name>.vtt`, `<name>-poster.webp`, `<name>-demo.webp` (README animation) and
+`<name>.timing.txt` to `BEAGLE_DEMO_DELIVER/<name>/` and deletes the raw takes and mezzanines
+(`KEEP_TAKES=1` keeps them for `--only` / `--assemble-only`). The engine's own flags pass through:
+`--inspect` renders contact sheets for choosing `keep` cuts.
+
+Two recordings on one machine wait for each other (a lock per frontend port). `fleet.sh` keeps its
+fleet-run worktree (`FLEET_NAME`, default `bt-demo-videos`) so the next build is incremental; use
+your own `FLEET_NAME` when another agent is recording, and `fleet-run done --name <it>` at the end.
+
+Branding: every demo declares `"brand": {"image": "../assets/sb-logo-light.png", "position": "band"}`
+with a `captionBand`, so the logo sits in the caption strip for the whole video and never over the
+app. Without a band the engine shows it on cards only, which is not enough for a delivered video.
+Say "BeagleTerm" in at least one narration line: the band's wordmark lights up when the name is
+spoken, and with no line saying it the engine's final mux hangs at full CPU instead of finishing
+(`record.sh` refuses such a spec, and bounds every take at `BEAGLE_DEMO_TAKE_TIMEOUT`, 35m).
+
+Pace a take on its narration: leave `at` off a line and call `say(d, 'n3')` (lib/beagle.mjs) where
+it should be spoken. The take holds for the line, so lines never talk over each other.
 
 ## The stack under demo
 
 `start-demo-stack.mjs` is the engine's `setup.upstream`: the engine spawns it, waits for the
-frontend URL, records, and sends SIGTERM. It never touches a real database, daemon or host:
+frontend URL, records, and sends SIGTERM. It never touches a real database, daemon or host.
 
-- one root (`$TMPDIR/beagleterm-demo`, or a fresh `mkdtemp` one if that is taken) holds HOME, every XDG dir, TMPDIR, and every BeagleTerm path setting
-  (`BEAGLE_PATHS_FILE` plus each `BEAGLE_*_DIR`);
+By default it runs inside the `stack/Dockerfile` image: it starts `docker run` on itself with the
+checkout mounted at `/opt/beagleterm`, hostname `devbox`, the user `demo` (the host's uid, so files
+it writes in the checkout stay yours) and HOME `/home/demo`, publishes only the frontend port, and
+turns the engine's SIGTERM into `docker stop`. The container is capped at `BEAGLE_DEMO_STACK_CPUS`
+(3) and `BEAGLE_DEMO_STACK_MEM` (4g), because docker runs it outside the caller's cgroup. The box
+has git, htop, vim, less, man, tmux and python3-pil for the terminals to use. Inside it:
+
+- one root (`$TMPDIR/beagleterm-demo`, or a fresh `mkdtemp` one if that is taken) holds TMPDIR
+  and every BeagleTerm path setting (`BEAGLE_PATHS_FILE` plus each `BEAGLE_*_DIR`), and HOME with
+  every XDG dir (natively; in the container HOME is the demo user's `/home/demo`);
+- `USER`/`LOGNAME` are `demo` and bash's prompt is `demo@devbox:~$`, wherever it runs;
+- `env.sh` in the root exports exactly this environment; `lib/stack.mjs` sources it, so a segment
+  can run `beaglectl` against the demo daemon (`await beaglectl('notice', 'post', ...)`);
 - `BEAGLETERM_INSTANCE=demo` and a run-unique `UID` give it its own socket namespace;
 - the SSH config and known_hosts it is given are empty files in that root, and the tour connects
   to no remote host;
@@ -85,14 +125,21 @@ streamed command repeats a few lines across a reload).
    export default async (d) => {
      await installCursor(d.page);
      await openApp(d.page, d.env.UPSTREAM_URL);   // + '?auto-session' in a video's first segment
-     d.mark('ready');            // keep: [["mark:ready", "end"]] cuts the load
+     d.mark('go');               // keep: [["mark:go-0.2", "end"]] cuts the setup
      await runCommand(d.page, 'Get-ChildItem');
      await d.sleep(2500);
    };
    ```
 
+   Never name a mark `ready`: the engine marks `ready` itself when the page has loaded, before the
+   segment runs, and a keep endpoint resolves to the FIRST mark of its name, so `mark:ready` kept the
+   whole setup and every narration line landed seconds after what it describes.
+
    `runCommand` types at ~55 ms a key and waits for the command to finish (`wait: 'started'` for a
-   program you drive next, such as `htop`). `clickOn` glides the cursor dot to an element and
+   program you drive next, such as `htop`). `openTile(page, cmd, args, cwd)` opens a tile in a
+   directory (`/tile` starts in the home directory, so its tile is named by the home folder, not
+   the project); `spotlight` rings a small control for a beat and `keycap` shows a key press.
+   `clickOn` glides the cursor dot to an element and
    clicks; `clickButton(page, 'Close')` presses an overlay's button by its label. `newDesktop`,
    `selectDesktop`, `reload`, `waitForPty`, `waitText`, `typeSlow` cover the rest. An editor or
    viewer overlay covers the command bar: close it before the next `runCommand`.
@@ -114,14 +161,20 @@ streamed command repeats a few lines across a reload).
 4. Rehearse until it reads well, without recording:
 
    ```bash
-   node scripts/demo-video/rehearse.mjs <name>/segments/one.mjs <name>/segments/two.mjs
+   scripts/demo-video/fleet.sh --rehearse <name>/segments/one.mjs <name>/segments/two.mjs
+   node scripts/demo-video/rehearse.mjs <name>/segments/one.mjs     # on a recording host
    ```
 
    Screenshots land in `scripts/demo-video/out/rehearsal/`, one per `d.mark()`.
-5. Record, `--inspect` to choose `keep` cuts, `--assemble-only` to re-cut, `finish.sh` for the
-   poster and webp.
+5. Record with `fleet.sh <name>`; `KEEP_TAKES=1` and `--inspect` to choose `keep` cuts,
+   `--assemble-only` to re-cut.
 
-Narration lines anchor to segments (`"<seg>+<sec>"`). A segment with `keep` ranges cannot use
-`mark:` anchors (mark times are take-relative), so anchor to seconds after the segment starts.
-Keep `"optional": true` on narration so a host without edge-tts still assembles.
+Narration lines anchor to segments (`"<seg>+<sec>"`) or, better, to a mark in the take
+(`"<seg>+mark:<name>+0.3"`): the engine carries marks through `keep` ranges, so a re-record on a
+slower machine moves the voice with the action. `await d.say('n3')` instead paces the take to the
+line. Keep `"optional": true` on narration so a host without edge-tts still assembles.
+
+Never record a real credential, hostname, user name or email. The container gives the box its
+names; agents on camera are deterministic stand-ins (`/claude` is the mock, `lib/` scripts fake
+the rest), and anything typed is the demo's own.
 

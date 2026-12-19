@@ -1,0 +1,52 @@
+{
+  "name": "live-upgrade",
+  "viewport": {"width": 1440, "height": 900},
+  "fps": 25,
+  "captionBand": 90,
+  "poster": 16,
+  "brand": {"image": "../assets/sb-logo-light.png", "position": "band"},
+  "cardBrand": {"name": "BeagleTerm", "sub": "standard beagle"},
+  "setup": {
+    "upstream": "../start-demo-stack.mjs",
+    "waitFor": "http://127.0.0.1:5373/",
+    "upstreamReadyMs": 180000
+  },
+  "segments": [
+    {
+      "id": "card-intro",
+      "type": "card",
+      "dur": 3.2,
+      "kicker": "BeagleTerm · live upgrade (Linux)",
+      "title": "Upgrade the server. Keep every terminal.",
+      "sub": "The session server hands its running terminals to its successor. Nothing restarts."
+    },
+    {
+      "id": "upgrade",
+      "type": "browser",
+      "raw": true,
+      "contentFrame": "top",
+      "url": "http://127.0.0.1:5373/",
+      "script": "./segments/upgrade.mjs",
+      "keep": [["mark:go-0.2", "end"]]
+    },
+    {
+      "id": "card-outro",
+      "type": "card",
+      "dur": 3,
+      "kicker": "BeagleTerm",
+      "title": "Upgrades without a restart",
+      "sub": "Same processes, same screens, a new server underneath"
+    }
+  ],
+  "narration": {
+    "voice": "en-US-AndrewNeural",
+    "rate": "+4%",
+    "optional": true,
+    "segments": [
+      {"id": "n1", "at": "upgrade+0.4", "text": "Three BeagleTerm terminals on one desktop: a shell, htop, and a counter that never resets."},
+      {"id": "n2", "at": "upgrade+mark:upgrade-1.2", "text": "From the shell, upgrade the session server they all run under."},
+      {"id": "n3", "at": "upgrade+mark:upgraded+0.2", "text": "The old server hands every terminal to the new one, and exits."},
+      {"id": "n4", "at": "upgrade+mark:same-pid+0.2", "text": "Same shell, same process id. htop and the counter never stopped."}
+    ]
+  }
+}

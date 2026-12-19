@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Record one video end to end on THIS machine: fetch the engine, build the stack, record every
+# segment, assemble (narration, captions, logo), then deliver the finished files and drop the raw
+# takes. Normally run on a fleet runner through fleet.sh; works on any host with the requirements
+# in README.md.
+#
+#   scripts/demo-video/record.sh survival                    # record + assemble + deliver
+#   scripts/demo-video/record.sh survival --only=detach      # re-record one segment, re-assemble
+#   scripts/demo-video/record.sh survival --assemble-only    # re-cut from kept takes (KEEP_TAKES=1 earlier)
+#   scripts/demo-video/record.sh powershell/objects          # a demo in a subdirectory
+#
+# Env: BEAGLE_DEMO_DELIVER (default scripts/demo-video/out/deliver) — <name>/ under it gets
+#      <name>.webm, <name>.vtt, <name>-poster.webp, <name>-demo.webp, <name>.timing.txt
+#      KEEP_TAKES=1 — keep out/.work (raw takes, mezzanines) for --only / --assemble-only
+#      POSTER_AT=<sec> — where the poster still is taken (default: the demo's "poster" key, else 6)
+#      BEAGLE_DEMO_SKIP_PREPARE=1 — skip the build (it is incremental, but not free)
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+demo_arg="${1:?usage: record.sh <demo-dir> [engine flags]}"; shift
+demo="$here/${demo_arg%/}"
+[ -f "$demo/demo.json" ] || { echo "no $demo/demo.json" >&2; exit 2; }
+name=$(node -e "console.log(require(process.argv[1]).name)" "$demo/demo.json")
+deliver="${BEAGLE_DEMO_DELIVER:-$here/out/deliver}/$name"
+
+engine=$("$here/fetch-engine.sh")
+
+# Narration: edge-tts on PATH, else a private venv beside the engine cache (a runner without it
+# would otherwise assemble silent, since every demo marks its narration optional).
+if ! command -v edge-tts >/dev/null; then
+  venv="${XDG_CACHE_HOME:-$HOME/.cache}/bt-demo-engine-tts"
+  if [ ! -x "$venv/bin/edge-tts" ]; then
+    echo "[record] installing edge-tts into $venv" >&2
+    python3 -m venv "$venv" >&2 && "$venv/bin/pip" install -q edge-tts >&2 || echo "[record] edge-tts unavailable: silent" >&2
+  fi
+  [ -x "$venv/bin/edge-tts" ] && export PATH="$venv/bin:$PATH"
+fi
+
+# A port (and container) of this run's own: two recordings on one machine never collide.
+. "$here/lib/port.sh"
+claim_demo_port
+run_dir=$(node "$here/lib/run-spec.mjs" "$demo" "$BEAGLE_DEMO_FRONTEND_PORT")
+
+assemble_only=0
+for a in "$@"; do [ "$a" = "--assemble-only" ] && assemble_only=1; done
+if [ "$assemble_only" = 0 ] && [ "${BEAGLE_DEMO_SKIP_PREPARE:-}" != 1 ]; then
+  node "$here/start-demo-stack.mjs" --prepare
+fi
+
+# The engine's final mux hangs (ffmpeg spinning at full CPU, forever) when a demo has a caption band
+# but no narration line says the product name: the band's wordmark then feeds a looped image into a
+# nullsink that never ends. Refuse that up front rather than holding a runner for hours.
+node -e '
+  const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  const name = (s.cardBrand && s.cardBrand.name) || "";
+  const lines = ((s.narration || {}).segments || []).map((l) => l.text || "");
+  if (s.captionBand && s.wordmark !== false && name && lines.length && !lines.some((t) => t.includes(name))) {
+    console.error(`[record] no narration line says "${name}": the engine would hang on the band wordmark; say it once, or set "wordmark": false`);
+    process.exit(1);
+  }' "$run_dir/demo.json"
+
+echo "[record] $name: engine $engine" >&2
+# A bound on the whole take: a good one is minutes; anything near this is a hang, not a slow encode.
+(cd "$engine" && timeout --kill-after=30s "${BEAGLE_DEMO_TAKE_TIMEOUT:-35m}" node engine/demo.mjs "$run_dir" "$@")
+
+out="$run_dir/out"
+src="$out/$name.webm"
+[ -f "$src" ] || { echo "[record] no $src after assembly" >&2; exit 1; }
+mkdir -p "$deliver"
+cp "$src" "$deliver/$name.webm"
+for vtt in "$out/$name.webm.vtt" "$out/$name.vtt"; do [ -f "$vtt" ] && cp "$vtt" "$deliver/$name.vtt" && break; done
+[ -f "$out/$name.timing.txt" ] && cp "$out/$name.timing.txt" "$deliver/"
+at="${POSTER_AT:-$(node -e "console.log(require(process.argv[1]).poster ?? 6)" "$demo/demo.json")}"
+ffmpeg -y -v error -ss "$at" -i "$src" -frames:v 1 -vf scale=960:-1 "$deliver/$name-poster.webp"
+# README animation: loops like a gif; 8 fps at 720 wide keeps it README-sized.
+ffmpeg -y -v error -i "$src" -vf "fps=8,scale=720:-1:flags=lanczos" -loop 0 \
+  -c:v libwebp -quality 70 -compression_level 6 "$deliver/$name-demo.webp"
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$deliver/$name.webm")
+
+# Bounded storage: the takes and mezzanines are only needed to re-cut. The voice cache stays
+# (small, and a re-render then reuses the approved read).
+if [ "${KEEP_TAKES:-}" != 1 ]; then
+  find "$out/.work" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} + 2>/dev/null || true
+fi
+rm -f "$src"
+ls -la "$deliver"
+echo "DELIVERED host=$(hostname) dir=$deliver duration=${dur%.*}s"
