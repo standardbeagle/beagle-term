@@ -642,6 +642,26 @@ public sealed partial class FleetOveruseTests
         Assert.Single(rig.Sent);
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(FleetOveruse.NeedsUser, false)]                 // the agent wants the user: that does not end with the harm
+    public async Task TheHarmEnding_WithdrawsTheUsersQuestion_UnlessTheAgentAskedForThem(string? lateReply, bool withdrawn)
+    {
+        var rig = await OffendingAsync(ActivityClassifier.Idle);
+        await rig.PollForAsync(FleetOveruse.EscalateAfter + Poll);
+        var q = Assert.Single(rig.Asked);
+        if (lateReply is not null) Assert.True(rig.Check.Reply(rig.Check.Episodes[0].Incident, lateReply, null, null).Ok);
+        rig.Pressure = new TmanPressure(false, false);
+        await rig.PollForAsync(Poll * 2);
+        Assert.Equal(withdrawn, rig.Withdrawn.Contains(q.Id));
+        Assert.Equal(withdrawn ? "told" : "asked", rig.Check.Episodes[0].Stage);
+        Assert.Equal(!withdrawn, rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.LeaveChoice));
+        if (!withdrawn) return;
+        await rig.SlowedAsync();                                  // back again: the agent first, as before
+        Assert.Equal(2, rig.Sent.Count);
+        Assert.Single(rig.Asked);
+    }
+
     [Fact]
     public async Task TheMachineRecovering_StandsTheEscalationDown()
     {

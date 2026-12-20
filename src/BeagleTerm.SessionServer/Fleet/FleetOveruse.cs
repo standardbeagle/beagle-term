@@ -461,8 +461,8 @@ internal sealed class OveruseMeter
 /// waits because of it, the machine is slowed, or it is about to run out of memory): with which of these it is and its
 /// numbers, what the run booked and uses, the options (kill it, let it finish, fix the booking for future runs, restart it
 /// fixed) and how to answer (<c>bctl fleet overuse reply</c>). The user is asked only when that fails
-/// (<see cref="EscalationOf"/>). One incident is one question, with a recommended choice; it is taken down when the run ends or
-/// drops back under. An incident that harms nothing is left running and watched (<see cref="AutoHandlingOf"/>). Load nobody booked (tman's
+/// (<see cref="EscalationOf"/>). One question at a time, with a recommended choice; it is taken down when the run ends or
+/// drops back under, or when nobody has to step in any more (<see cref="StandDown"/>). An incident that harms nothing is left running and watched (<see cref="AutoHandlingOf"/>). Load nobody booked (tman's
 /// <c>unattributed</c>) has no one to tell and nothing to decide: it is logged and announced, never asked about.
 /// </summary>
 internal sealed class FleetOveruse : IDisposable
@@ -932,6 +932,27 @@ internal sealed class FleetOveruse : IDisposable
         Announce(ep, "ended");
     }
 
+    /// <summary>
+    /// Takes the user's question down once nobody has to step in any more: it asked for help with a harm that is gone. One the
+    /// agent asked for stays until the user answers it or the run is back under. If the harm returns the agent is told first again.
+    /// </summary>
+    private void StandDown(Episode ep)
+    {
+        string? question, owner;
+        lock (_gate)   // an answer takes the question under the same lock: it is either decided already, or finds none
+        {
+            if (!ep.Asked || ep.Decision is not null || ep.RunId is null || ep.Need is not null
+                || ep.Escalated == NeedsUser || ep.Reply?.Action == NeedsUser) return;
+            (question, owner) = (ep.QuestionId, ep.QuestionOwner);
+            (ep.Asked, ep.Escalated, ep.QuestionId, ep.QuestionOwner) = (false, null, null, null);
+            // A booking raised before the user was asked still stands.
+            if (ep.Auto && _bookings.ContainsKey(ep.Key)) ep.Decision = RaiseChoice;
+        }
+        if (question is not null && owner is not null) _host.Withdraw(owner, question);
+        ServerLog.Log($"fleet.overuse: {ep.Incident} harms nothing any more: the question about {ep.Machine}/{ep.RunId} is withdrawn");
+        Announce(ep, "withdrawn");
+    }
+
     /// <summary>One episode's next step: find its agent, tell it, nudge it once it is idle, or ask the user.</summary>
     private async Task AdvanceAsync(Episode ep, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
     {
@@ -953,6 +974,7 @@ internal sealed class FleetOveruse : IDisposable
                 await ScanCapsAsync(ep, runId, ct).ConfigureAwait(false);
             }
 
+            StandDown(ep);
             if (ep.Owner is { } owner && !ep.Asked)
             {
                 var activity = _host.ActivityOf(owner);
@@ -1018,7 +1040,7 @@ internal sealed class FleetOveruse : IDisposable
                 if (!ep.Asked && EscalationOf(ep, now) is { } escalation)
                 {
                     why = escalation;
-                    ep.Asked = true; // once per incident, whether or not the window takes the question
+                    ep.Asked = true; // once per harm, whether or not the window takes the question
                     ep.Decision = null; // a booking raised automatically stays (and keeps following the excess); the rest is the user's
                 }
             }
@@ -1158,7 +1180,7 @@ internal sealed class FleetOveruse : IDisposable
                     ? new OveruseChoice(c.Id, c.Label + " (recommended)", "primary")
                     : new OveruseChoice(c.Id, c.Label, c.Style)).ToList());
         }
-        ep.Asked = true; // once per incident, whether or not the window took it
+        ep.Asked = true; // once per harm, whether or not the window took it
         // Answerable before it is visible: posting the question broadcasts it at once, and an answer that came
         // back before these were set matched no incident and was refused.
         lock (_gate) (ep.QuestionId, ep.QuestionOwner) = (id, owner);
@@ -1459,6 +1481,7 @@ internal sealed class FleetOveruse : IDisposable
             if (ep is null) return _ended.Contains(incident) ? new(true, null, "ended", false) : new(false, "not-found");
             if (ep.RunId is null) return new(false, "not-found");
             ep.Reply = new AgentReply(action, string.IsNullOrEmpty(clean) ? null : clean, _time.GetUtcNow(), by);
+            if (action == NeedsUser && ep is { Asked: true, Decision: null }) ep.Escalated = NeedsUser;   // now the agent wants the user: the question stays up (StandDown)
         }
         ServerLog.Log($"fleet.overuse: {incident} agent replied {action}{(by is null ? "" : " by " + by)}");
         Announce(ep, "replied", new { action });

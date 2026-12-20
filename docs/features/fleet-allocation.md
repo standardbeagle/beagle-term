@@ -470,7 +470,8 @@ through; a reply to an incident that has ended is accepted and changes nothing.
 | `no-agent` | nothing traces the run to a terminal BeagleTerm can reach |
 
 All but `needs-user` hold only while somebody has to step in (`need`): an agent that stays silent about a run that
-no longer harms anything is not escalated. Harm that comes back gives the agent its 5 minutes again, and the note
+no longer harms anything is not escalated, and a question already up is withdrawn when the harm ends (one the agent
+asked for with `needs-user` stays). Harm that comes back gives the agent its 5 minutes again, and the note
 again when the last one is that old. `finishing`, `fixed-future` and `restarting` are the agent handling it: the
 user is not asked (unless severe).
 One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
