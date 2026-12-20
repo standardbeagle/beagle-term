@@ -44,7 +44,7 @@ A session server that survives the window still has to be upgraded. The obvious 
 
 A terminal survives its server on Linux as long as some process keeps the PTY master open. The PTY child is spawned with `forkpty`, so it leads its own session and process group, and the server's exit does not signal it. What kills it is the last close of the master, which hangs up the line and sends `SIGHUP`.
 
-So the old server starts the new one and passes it each PTY master, plus a pidfd for each child, over a Unix socket with `SCM_RIGHTS`. With them it sends the serialized screen, the geometry, the process id and the per-process token that the `beaglectl` CLI uses to prove which terminal it runs in. The old server keeps its own copies of the descriptors until the new one confirms it is serving. A failure before that point rolls back, and no terminal is lost.
+So the old server starts the new one and passes it each PTY master, plus a pidfd for each child, over a Unix socket with `SCM_RIGHTS`. With them it sends the serialized screen, the geometry, the process id and the per-process token that the `bctl` CLI uses to prove which terminal it runs in. The old server keeps its own copies of the descriptors until the new one confirms it is serving. A failure before that point rolls back, and no terminal is lost.
 
 We rejected `execve` in place. It keeps children as children, but after the exec there is nothing to roll back to, and a new build that fails to start would close every master. The demo for this shows a shell, htop and a counter on one desktop. The server is upgraded from the shell. The shell has the same process id afterwards, and htop and the counter never stop.
 

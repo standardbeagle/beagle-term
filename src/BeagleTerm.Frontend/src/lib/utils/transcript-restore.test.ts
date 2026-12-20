@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rebuildExecutionsFromHistory, isStillRunning, type HistoryEntryWire } from './transcript-restore';
+import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, type HistoryEntryWire } from './transcript-restore';
 
 /**
  * Rebuilding a PowerShell tab's transcript from the daemon's console history. The daemon
@@ -241,5 +241,66 @@ describe('a command the daemon kept only part of', () => {
 
     expect(isStillRunning(exec)).toBe(true);
     expect((exec.outputs.at(-1) as { message: string }).message).toContain('The rest are not kept');
+  });
+});
+
+/**
+ * A clear is a line under the view (sm:mark-cleared), never a deletion: every entry comes back, and
+ * the executions before the line open folded — except one still running, which a clear never hides.
+ */
+describe('rebuildExecutionsFromHistory with the user\'s last clear', () => {
+  it('folds what ran before the clear, shows what ran after, and keeps every execution', () => {
+    seq = 1;
+    const entries = [
+      entry('command', 'echo before', 'x1'),
+      entry('output', { content: 'before' }, 'x1'),
+      entry('complete', 0, 'x1'),
+      entry('system', { event: 'view-cleared' }, null),
+      entry('command', 'echo after', 'x2'),
+      entry('complete', 0, 'x2')
+    ];
+    const clearAt = entries[3].seq;
+
+    const rebuilt = rebuildExecutionsFromHistory(entries, 'sm-1', 'sm-1', null, clearAt);
+
+    expect(rebuilt.map((e) => [e.command, !!e.clearedFromView])).toEqual([
+      ['echo before', true],
+      ['echo after', false]
+    ]);
+    expect(rebuilt[0].outputs).toHaveLength(1);
+  });
+
+  it('a command still running across the clear stays in view', () => {
+    seq = 1;
+    const entries = [
+      entry('command', 'echo done', 'x1'),
+      entry('complete', 0, 'x1'),
+      entry('command', 'sleep 600', 'x2'),
+      entry('system', { event: 'view-cleared' }, null)
+    ];
+
+    const rebuilt = rebuildExecutionsFromHistory(entries, 'sm-1', 'sm-1', null, entries[3].seq);
+
+    expect(rebuilt.find((e) => e.id === 'x1')!.clearedFromView).toBe(true);
+    const running = rebuilt.find((e) => e.id === 'x2')!;
+    expect(isStillRunning(running)).toBe(true);
+    expect(running.clearedFromView).toBeUndefined();
+  });
+
+  it('no clear (or a host that predates it) folds nothing', () => {
+    seq = 1;
+    const rebuilt = rebuildExecutionsFromHistory([
+      entry('command', 'ls', 'x1'),
+      entry('complete', 0, 'x1')
+    ], 'sm-1', 'sm-1');
+    expect(rebuilt[0].clearedFromView).toBeUndefined();
+  });
+
+  it('clearedThroughOf reads only a positive number', () => {
+    expect(clearedThroughOf({ clearedThroughSeq: 12 })).toBe(12);
+    expect(clearedThroughOf({ clearedThroughSeq: 0 })).toBe(0);
+    expect(clearedThroughOf({ clearedThroughSeq: null })).toBe(0);
+    expect(clearedThroughOf({})).toBe(0);
+    expect(clearedThroughOf(undefined)).toBe(0);
   });
 });

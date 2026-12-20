@@ -10,12 +10,12 @@ shows it beside the terminals.
 - Failing tests and lint errors are **findings**: the run did its job and delivered a verdict, so they are
   shown, never as a failure of the terminal. Only a run the machinery failed (a missing tool, a kill, a
   harness that could not read its results) is red and asks for attention. See *The outcome* below.
-- For agents: `beaglectl check` and the `checks_get` / `check_report` MCP tools.
+- For agents: `bctl check` and the `checks_get` / `check_report` MCP tools.
 
 ## Who decides: the daemon
 
 Everything is decided by the session daemon of the host the command ran on (`SessionServer/Checks/`).
-The GUI, the page and `beaglectl` only pass facts and render. The daemon sees every byte a terminal
+The GUI, the page and `bctl` only pass facts and render. The daemon sees every byte a terminal
 writes, whether or not a window is attached. The GUI's old watch rules saw only what reached that one
 window, and matched any line that contained "error". The build, test, compile-error and cargo rules have
 been removed from `BuiltInWatchRules`. The dev-server and Vite HMR rules stay, because they are not checks.
@@ -37,7 +37,7 @@ A command is recognised when it reaches the daemon's spawn path. That covers:
 
 - a native command typed in a PowerShell tab, which runs in an inline terminal;
 - a desktop terminal tile;
-- `beaglectl op start`;
+- `bctl op start`;
 - an adopted command terminal.
 
 The program is matched by its bare name. A path and `.exe` / `.cmd` are stripped, and leading
@@ -105,7 +105,7 @@ a run takes the kind of the `match` line it fits (a line without `kind=` takes t
 
 Within one config, files apply in name order and entries in file order. The first pattern that matches
 wins. A project can therefore change how `go test` is read in that repository, and the user's config can
-add a tool everywhere. Neither can be reached by an untrusted repository. `beaglectl project config`
+add a tool everywhere. Neither can be reached by an untrusted repository. `bctl project config`
 lists the recognizers in effect in this order.
 
 A recognizer names one of three parsers:
@@ -128,7 +128,7 @@ ends, the daemon runs the adapter and the adapter's record replaces those findin
 | Working directory | The run's cwd. |
 | stdin | The command's output after secret redaction: the bytes the terminal's ring holds. Only the last 4 MB is passed. If nothing streamed, the end of the screen is passed. |
 | Environment | `BEAGLE_CHECK_EXIT_CODE`, `BEAGLE_CHECK_KIND` (the kind of the `match` line the run fit), `BEAGLE_CHECK_TOOL`, `BEAGLE_CHECK_ARGV` (a JSON array), `BEAGLE_CHECK_CWD`. |
-| stdout | One check record: exactly the `check.report` params, the same document `beaglectl check report --format beagle-json` reads. It is validated by the same function (`CheckRpcHandler.ValidateReport`) and read by the same reader (`ReadFindings`). |
+| stdout | One check record: exactly the `check.report` params, the same document `bctl check report --format beagle-json` reads. It is validated by the same function (`CheckRpcHandler.ValidateReport`) and read by the same reader (`ReadFindings`). |
 | Bounds | 30 s, after which the process tree is killed. At most 1 MB on stdout, after which it is killed. stderr is cut off at 16 KB. |
 | State | The record's `passed` or `failed` wins over the exit code. A cancelled run stays cancelled, and its adapter is not run. |
 
@@ -283,10 +283,10 @@ table tman and fleet-run use): `passed`, `failed-verdict`, `infra-failed`, `canc
 ## Agents
 
 ```
-beaglectl check list [--repo <dir>] [--history] [--json]
-beaglectl check get <id> [--json]
-beaglectl check report --kind test --tool pytest --state failed --file report.xml
-mytool check --json | beaglectl check report --format beagle-json --file -
+bctl check list [--repo <dir>] [--history] [--json]
+bctl check get <id> [--json]
+bctl check report --kind test --tool pytest --state failed --file report.xml
+mytool check --json | bctl check report --format beagle-json --file -
 ```
 
 `--format beagle-json` reads one check record, exactly the `check.report` params, from stdin (`--file -`)
@@ -303,5 +303,5 @@ The MCP tools are `checks_get` (with `id`, or with `repo` and `history`) and `ch
 
 - Commands run inside PowerShell's own pipeline, such as `& dotnet build | Out-String`, produce console
   output, not a terminal. The daemon does not see them as checks.
-- There is no OSC form for a program to report its own checks; `beaglectl check report` covers that.
+- There is no OSC form for a program to report its own checks; `bctl check report` covers that.
 - The left rail's desktop rows do not show the summary yet. Only the dock card does.

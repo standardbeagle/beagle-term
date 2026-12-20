@@ -13,4 +13,6 @@ export const redirects = {
   '/guide/compare/multiplexers': '/compare/multiplexers/',
   '/guide/compare/shells': '/compare/shells/',
   '/guide/compare/agent-clis': '/compare/agent-clis/',
+  // The command-line tool was renamed from bctl to bctl.
+  '/guide/reference/bctl': '/guide/reference/bctl/',
 };

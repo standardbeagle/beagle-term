@@ -86,6 +86,55 @@ public class CommandAliasResolverTests
         Assert.Equal("Invoke-BashSort", CommandAliasResolver.Resolve("sort"));
     }
 
+    // --- A bash line that changes the session is never a program ---
+
+    [Theory]
+    [InlineData("VAR=x", true)]
+    [InlineData("A=\"a b\" B='c d'", true)]
+    [InlineData("P=/tmp/btbin:$PATH", true)]
+    [InlineData("X=$(date +%s)", true)]
+    [InlineData("X=", true)]
+    [InlineData("X=1 vim", false)]
+    [InlineData("X=1; vim", false)]
+    [InlineData("X=1 > out.txt", false)]
+    [InlineData("export X=1", false)]
+    [InlineData("$x = 1", false)]
+    [InlineData("1X=2", false)]
+    public void IsAssignmentOnly_IsALineOfNothingButAssignments(string command, bool expected)
+    {
+        Assert.Equal(expected, CommandAliasResolver.IsAssignmentOnly(command));
+    }
+
+    [Theory]
+    [InlineData("VAR=x")]
+    [InlineData("A=\"a b\" B='c d'")]
+    public void TryResolveWithoutRunspace_AnAssignmentLine_RunsInTheSession(string command)
+    {
+        // Was null (look it up), then "not found" — a terminal for a program named "VAR=x".
+        Assert.False(CommandAliasResolver.TryResolveWithoutRunspace(command));
+    }
+
+    [Theory]
+    [InlineData("export")]
+    [InlineData("readonly")]
+    [InlineData("declare")]
+    [InlineData("local")]
+    [InlineData("exit")]
+    [InlineData("unset")]
+    public void IsShellBuiltin_KnowsTheBuiltinsPsBashImplementsInline(string name)
+    {
+        Assert.True(CommandAliasResolver.IsShellBuiltin(name));
+    }
+
+    [Theory]
+    [InlineData("vim")]
+    [InlineData("claude")]
+    [InlineData("Export")]
+    public void IsShellBuiltin_IsNotAProgram(string name)
+    {
+        Assert.False(CommandAliasResolver.IsShellBuiltin(name));
+    }
+
     // --- TryResolveWithoutRunspace tests ---
 
     [Theory]

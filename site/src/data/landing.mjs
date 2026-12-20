@@ -43,7 +43,7 @@ export const landing = {
       },
       {
         title: 'Agents ask, you answer',
-        body: 'With the bundled agent plugin and `beaglectl mcp`, coding agents ask for decisions as option cards in one Inbox and show tables, plans or diffs beside their terminal.',
+        body: 'With the bundled agent plugin and `bctl mcp`, coding agents ask for decisions as option cards in one Inbox and show tables, plans or diffs beside their terminal.',
         href: '/guide/features/agents-in-beagleterm/',
       },
       {
@@ -63,7 +63,7 @@ export const landing = {
       },
       {
         title: 'A dock for background work',
-        body: 'Backgrounded terminals show their activity state, progress and a live miniature, and raise attention when an agent needs input. `beaglectl op start` runs jobs with the window closed.',
+        body: 'Backgrounded terminals show their activity state, progress and a live miniature, and raise attention when an agent needs input. `bctl op start` runs jobs with the window closed.',
         href: '/guide/features/background-and-dock/',
       },
       {

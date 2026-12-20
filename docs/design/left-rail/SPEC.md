@@ -1452,7 +1452,7 @@ report, a direct answer to a question, "your action is needed" — to the projec
 host whose terminal posted, keyed by that host's project key; unread notices survive reloads and
 daemon restarts.
 
-**Posting.** `beaglectl notice post` / the `notice_post` MCP tool → `notice.post`. The caller is
+**Posting.** `bctl notice post` / the `notice_post` MCP tool → `notice.post`. The caller is
 proven by its token (`callerToken`; no token is `no-identity`, a window cannot post), and the notice
 records the terminal's name and the agent running in it. The project is `project` (a key, a name, or
 a path — an ambiguous name answers `ambiguous` with the candidates), else the caller's `cwd`, else
@@ -1471,7 +1471,7 @@ its terminal's launch directory; resolving it records it in the registry. A reco
 
 **The user's acts** are a window's only (`window-only` otherwise): `notice.read`, `notice.dismiss`
 (by ids, or a whole project), and `notice.action` — a press, recorded on the notice and reported to
-the poster, which may be waiting on it (`notice.waitAction`, `beaglectl notice wait`). Of the
+the poster, which may be waiting on it (`notice.waitAction`, `bctl notice wait`). Of the
 effects the window performs only `open-file` (in the viewer, through the posting terminal's host);
 `command:` is **never run by the window** — the poster hears the press and runs it — and
 `open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key.
@@ -1510,7 +1510,7 @@ label and accessible hint, so the store and the lens never name a source, and a 
 started while a lens is shown. Sources today:
 
 - **check runs** (`utils/check-run-lines.ts`, core; docs/features/checks.md): what the daemon recognised in a
-  terminal, including `beaglectl op start` and `beaglectl check report`; attributed by the run's
+  terminal, including `bctl op start` and `bctl check report`; attributed by the run's
   `repoRoot`/`cwd` on its host, resolved through the same `launchIdentity` a tile's path uses
   (asked of the host when unknown). Enter opens the Checks panel for that repository.
 - **fleet runs** (`components/fleet/fleet-run-lines.ts`, registered from fleet's own code — fleet is a

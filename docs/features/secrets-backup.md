@@ -35,7 +35,7 @@ are in [`docs/design/secrets/SPEC.md`](../design/secrets/SPEC.md) §4.4 and §4.
 From the command line:
 
 ```sh
-beaglectl secret backup-status        # recovery key, folder, last good backup, any failure (exit 2 if failing)
+bctl secret backup-status        # recovery key, folder, last good backup, any failure (exit 2 if failing)
 ```
 
 ### What gets written
@@ -78,12 +78,12 @@ A restore never deletes a secret that the backup does not have.
 From the command line:
 
 ```sh
-beaglectl secret restore ~/OneDrive/Backups/beagleterm-secrets-default-PC-20261211-090000Z.btbackup
+bctl secret restore ~/OneDrive/Backups/beagleterm-secrets-default-PC-20261211-090000Z.btbackup
 # asks for the recovery key without echo, then which copy to keep for each secret that differs;
 # without a terminal, pass --keep newer|local|backup
 ```
 
-On a WSL or SSH host, `beaglectl secret restore` decrypts the backup on that host. It then asks the
+On a WSL or SSH host, `bctl secret restore` decrypts the backup on that host. It then asks the
 BeagleTerm window to approve storing the secrets, exactly as `secret set` does. Those secrets are
 allowed on this computer and that host, and you can widen that in Settings. Only do this on a host you
 trust, because you type the recovery key there.
@@ -97,12 +97,12 @@ file.
 Set it in Settings › Secrets › *After each backup, run*, or:
 
 ```sh
-beaglectl secret backup-hook set ~/bin/upload-backup.sh --secret B2_APPLICATION_KEY_ID --secret B2_APPLICATION_KEY --timeout 5m
-beaglectl secret backup-hook show | test | log | clear
+bctl secret backup-hook set ~/bin/upload-backup.sh --secret B2_APPLICATION_KEY_ID --secret B2_APPLICATION_KEY --timeout 5m
+bctl secret backup-hook show | test | log | clear
 ```
 
 You can only set it on the computer that runs BeagleTerm, because it runs commands as you there. A
-WSL or SSH host's `beaglectl` is refused.
+WSL or SSH host's `bctl` is refused.
 
 **What it gets:** environment variables, and nothing on the command line.
 
@@ -141,7 +141,7 @@ does not start, and Settings says which one.
 - Exit 0 is success. Anything else, a timeout included, shows in Settings ("Last upload failed 2
   hours ago: exit 1") and as an Inbox notice.
 
-**Test hook** (or `beaglectl secret backup-hook test`) runs it now against the newest backup, with
+**Test hook** (or `bctl secret backup-hook test`) runs it now against the newest backup, with
 `BEAGLE_BACKUP_REASON=test`.
 
 ### Example: upload to Backblaze B2 and DigitalOcean Spaces

@@ -36,7 +36,7 @@ agent author, contributor) map onto the ranked segments; the role column says wh
 | 2 | Developers running several agents in parallel | daily user | 1. See which agent is waiting on them. 2. Answer questions without cycling terminals. 3. Run agent teams as tiles. | `/use/parallel-coding-agents/`, `/guide/inbox/` | `/guide/first-agent/` → `/guide/agents/plugin/` |
 | 3 | Developers with agents on a remote Linux box over SSH | daily user | 1. Run the agent next to the code on the host. 2. Reach the host's dev server from the local browser. 3. Drop files onto the host. | `/use/claude-code-over-ssh/` | `/guide/features/remoting/` → `/guide/features/port-forwarding/` |
 | 4 | PowerShell power users | evaluator → daily user | 1. Get objects as grids they can sort, filter and group. 2. Use bash syntax on the same prompt. 3. Keep long jobs alive. | `/use/powershell-objects/` | `/guide/features/live-output/` → `/download/` |
-| — | Agent authors (`beaglectl`, MCP) | agent author | 1. Give an agent the MCP server and skills. 2. Script terminals and long operations. 3. Have agents ask the user and message each other. | `/guide/agents/plugin/`, `/guide/reference/mcp-tools/` | `/guide/reference/beaglectl/` → `/guide/agents/teams/` |
+| — | Agent authors (`bctl`, MCP) | agent author | 1. Give an agent the MCP server and skills. 2. Script terminals and long operations. 3. Have agents ask the user and message each other. | `/guide/agents/plugin/`, `/guide/reference/mcp-tools/` | `/guide/reference/bctl/` → `/guide/agents/teams/` |
 | — | Contributors | contributor | 1. Build and test from source with `tman`. 2. Understand the session server and transports. 3. Find the protocol or plugin contract. | `/docs/` | `/docs/contributing/` → GitHub |
 | — | Phone users (subset of 1-3) | daily user | 1. Pair a phone over Tailscale. 2. Answer agents away from the desk. 3. Limit what each device may do. | `/guide/features/phone-access/` (P0); `/use/claude-code-on-phone/` from P1 | `/guide/features/phone-access/` |
 
@@ -115,7 +115,7 @@ guide/                                 REWRITE P0  site/src/content/docs/guide/i
   agents/plugin/                       NEW     P0  site/src/content/docs/guide/agents/plugin.md
   agents/hooks/                        NEW     P1  site/src/content/docs/guide/agents/hooks.md
   agents/teams/                        NEW     P1  site/src/content/docs/guide/agents/teams.md
-  reference/beaglectl/                 NEW     P0  site/src/content/docs/guide/reference/beaglectl.md (hand-written + drift check, §5.3)
+  reference/bctl/                 NEW     P0  site/src/content/docs/guide/reference/bctl.md (hand-written + drift check, §5.3)
   reference/mcp-tools/                 NEW     P0  site/src/content/docs/guide/reference/mcp-tools.md (hand-written at P0)
   reference/limitations/               REWRITE P0  site/src/content/docs/guide/reference/limitations.md
   reference/slash-commands/            NEW     P1  site/src/content/docs/guide/reference/slash-commands.md
@@ -231,7 +231,7 @@ the sidebar. Every nav, sidebar and footer entry appears only once its page ship
 | 4 | Agents | Coding agents · Inbox · Agents in BeagleTerm · Agent plugin and MCP · Agent hooks · Agent teams |
 | 5 | Output and shell | Live output · Cross-platform bash |
 | 6 | More features | Secrets · Phone access |
-| 7 | Reference | beaglectl · MCP tools · Slash commands · Configuration · Environment variables · Paths · Auto-update · Limitations · Problem report |
+| 7 | Reference | bctl · MCP tools · Slash commands · Configuration · Environment variables · Paths · Auto-update · Limitations · Problem report |
 | 8 | Compare (collapsed) | Overview · tmux and Zellij · Warp · Agent CLIs · Other terminals · Multiplexers and remote tools · Shells · (from P1) Claude Code Remote Control · Windows Terminal · Conductor and Claude Squad · (P2) herdr · Wave · WezTerm |
 | 9 | Help | Troubleshooting · Privacy · Changelog (link) · (from P1) FAQ |
 
@@ -316,7 +316,7 @@ available; validate before locking titles.
 | 26 | beagleterm mcp server, let an AI agent control the terminal | informational | `/guide/agents/plugin/` |
 | 27 | claude code hooks status | informational | `/guide/agents/hooks/` |
 | 28 | claude code agent teams tmux panes | informational | `/guide/agents/teams/` |
-| 29 | beaglectl commands | navigational | `/guide/reference/beaglectl/` |
+| 29 | bctl commands | navigational | `/guide/reference/bctl/` |
 | 30 | beagleterm mcp tools | navigational | `/guide/reference/mcp-tools/` |
 | 31 | wsl ssh remote terminal sessions (connection kinds) | informational | `/guide/features/remoting/` |
 | 32 | upload folder to ssh host drag and drop | informational | `/guide/features/file-transfer/` |
@@ -397,7 +397,7 @@ claude code running, persistent terminal WSL SSH.
 - T: `Download BeagleTerm for Windows and Linux x64 - free` (no macOS, no version; macOS is an H2 only)
 - M: `Download BeagleTerm for Windows 11 or Linux x64, check the SHA256 sums, and get past the SmartScreen warning. Free and open source under Apache-2.0.`
 - H2: Windows (Setup.exe, Portable.zip) · Linux x64 (archive, .NET 10 runtime, WebKitGTK 4.1) · macOS
-  (preview: no archive in the current release) · beaglectl on its own · Verify the download (`SHA256SUMS`)
+  (preview: no archive in the current release) · bctl on its own · Verify the download (`SHA256SUMS`)
   · Why Windows warns (no Authenticode yet; the update feed is signed) · Next: install steps.
 - Media: still of SmartScreen "More info → Run anyway".
 - Out: `/guide/install/`, `/guide/first-session/`, `/changelog/`, `/guide/reference/auto-update/`,
@@ -498,11 +498,11 @@ frontmatter already names this URL as canonical (dev.to cross-post with `canonic
   (BeagleTerm) · Using tmux inside BeagleTerm (`/ssh` then attach; built-in tmux answers for agent
   teams) · Which to choose · Sources (dated).
 - Media: none required; optional side-by-side diagram. Out: `/compare/tmux-zellij/`,
-  `/guide/features/persistence/`, `/guide/reference/beaglectl/` (the `tmux` verb); (from P1)
+  `/guide/features/persistence/`, `/guide/reference/bctl/` (the `tmux` verb); (from P1)
   `/guide/agents/teams/`. "Which to choose" stays a short table that links to `/compare/tmux-zellij/`
   for the detail.
 - Src: `site/src/content/docs/guide/compare/multiplexers.md`; fact pack addendum (built-in tmux
-  commands; `tools/beaglectl/agent-plugin/beagleterm/skills/beagleterm-agent-teams/SKILL.md`).
+  commands; `tools/bctl/agent-plugin/beagleterm/skills/beagleterm-agent-teams/SKILL.md`).
   NEEDS SOURCE: dated upstream check of Zellij's Windows support (LP Positioning says "Zellij added
   Windows and a browser client in 2026"; cite its release notes).
 
@@ -564,15 +564,15 @@ frontmatter already names this URL as canonical (dev.to cross-post with `canonic
 **`/guide/` overview** · REWRITE · P0. File `site/src/content/docs/guide/index.mdx`. Drop the splash
 template (it duplicates `/`); make it a "Start here" index: what the guide covers, the three
 behaviours (persistence, remoting, agents), a card per sidebar group.
-- T: `BeagleTerm user guide - start here and find a page` (docs form) · M `Find your way around the BeagleTerm guide: install it, run a first session, start an agent, connect WSL and SSH hosts, and look up beaglectl and MCP tools.`
+- T: `BeagleTerm user guide - start here and find a page` (docs form) · M `Find your way around the BeagleTerm guide: install it, run a first session, start an agent, connect WSL and SSH hosts, and look up bctl and MCP tools.`
 - Fix "Where it stands" (§8, item 2).
 
 **`/guide/install/`** · REWRITE · P0 · installer · KW: install beagleterm (transactional); sec: beagleterm
-linux, beaglectl install.
+linux, bctl install.
 - T: `Install BeagleTerm on Windows 11 and Linux - step by step` (no macOS, no version)
-- M: `Install BeagleTerm on Windows 11 with the self-updating installer, or unpack the Linux x64 archive. Covers beaglectl and optional pieces. Then verify a session.`
-- H2: Requirements · Windows (Setup.exe or Portable) · Linux · macOS (preview) · beaglectl on its own ·
-  Optional pieces (agent plugin, web host, beaglectl) · Verify (`Get-Location`) · Build from source
+- M: `Install BeagleTerm on Windows 11 with the self-updating installer, or unpack the Linux x64 archive. Covers bctl and optional pieces. Then verify a session.`
+- H2: Requirements · Windows (Setup.exe or Portable) · Linux · macOS (preview) · bctl on its own ·
+  Optional pieces (agent plugin, web host, bctl) · Verify (`Get-Location`) · Build from source
   (one line → `/docs/contributing/`).
 - Media: SmartScreen still; first-window still. Out: `/guide/first-session/`,
   `/guide/reference/auto-update/`, `/guide/agents/plugin/`, `/guide/features/phone-access/`,
@@ -658,19 +658,19 @@ chats.
 - T: `BeagleTerm MCP server - let agents drive terminals`
 - M: `Give Claude Code, Codex, opencode, Gemini or Copilot BeagleTerm's skills and MCP server, so agents read terminals, split panes and ask you questions. Set it up.`
 - H2: Inside a BeagleTerm terminal (nothing to install) · Claude Code elsewhere (marketplace) · Offline
-  (`beaglectl plugin install`) · Other CLIs (`beaglectl agents setup --agent ...`, `--dry-run`) · Any
-  MCP client (`claude mcp add beagleterm -- beaglectl mcp`) · The 15 skills · Holding and `force` ·
+  (`bctl plugin install`) · Other CLIs (`bctl agents setup --agent ...`, `--dry-run`) · Any
+  MCP client (`claude mcp add beagleterm -- bctl mcp`) · The 15 skills · Holding and `force` ·
   Turn it off (`BEAGLE_AGENT_PLUGIN=off`).
-- Media: `beaglectl agents setup --dry-run` output (text). Out: `/guide/reference/mcp-tools/`,
-  `/guide/reference/beaglectl/`; (from P1) `/guide/agents/teams/`.
+- Media: `bctl agents setup --dry-run` output (text). Out: `/guide/reference/mcp-tools/`,
+  `/guide/reference/bctl/`; (from P1) `/guide/agents/teams/`.
 - Src: `guide/features/coding-agents.md` (plugin section), `background-and-dock.md` (MCP section),
-  `tools/beaglectl/agent-plugin/beagleterm/` (`.mcp.json`, `skills/`).
+  `tools/bctl/agent-plugin/beagleterm/` (`.mcp.json`, `skills/`).
 
 **`/guide/agents/hooks/`** · NEW · P1 · daily user · KW: claude code hooks status.
 - T: `Claude Code hooks - report needs-input | BeagleTerm`
 - M: `Make Claude Code, Codex or Gemini report working, needs-input and idle to BeagleTerm with one command, or emit an OSC sequence from any program. Preview first.`
 - H2: Automatic detection (which CLIs, which hosts) · `hooks print` / `hooks install` (`--dry-run`,
-  backup) · `beaglectl activity report` · OSC sequences (table) · Precedence.
+  backup) · `bctl activity report` · OSC sequences (table) · Precedence.
 - Out: `/guide/inbox/`, `/guide/features/background-and-dock/`, `/docs/guides/ai-cli-hooks/` (full
   spec), `/docs/features/program-status/`. Src: `coding-agents.md`, `background-and-dock.md` (OSC
   table), `docs/guides/ai-cli-hooks.md`.
@@ -707,7 +707,7 @@ state (→ hooks). Move the MCP section to `/guide/agents/plugin/`. Merge `docs/
 
 **`/guide/features/bash/`** · KEEP · P2 · KW: bash commands in powershell. T `Bash commands in PowerShell - one prompt | BeagleTerm` · M `Type bash or PowerShell on the same prompt on Windows, WSL and SSH hosts. Each line is tried as bash first through PsBash, then PowerShell. See where it stops.` Src: `bash.md`.
 
-**`/guide/features/secrets/`** · NEW · P1 · agent author · KW: api keys for coding agents. T `Secrets - API keys agents use without seeing | BeagleTerm` · M `Store API keys in BeagleTerm and run commands with them on the hosts they are allowed on. Agents never see the values. Back them up with a recovery key.` H2: Store a secret · Run with secrets (`beaglectl secret ...`) · What agents see ·
+**`/guide/features/secrets/`** · NEW · P1 · agent author · KW: api keys for coding agents. T `Secrets - API keys agents use without seeing | BeagleTerm` · M `Store API keys in BeagleTerm and run commands with them on the hosts they are allowed on. Agents never see the values. Back them up with a recovery key.` H2: Store a secret · Run with secrets (`bctl secret ...`) · What agents see ·
 Backup, recovery key and restore. Src: `docs/features/secrets-backup.md`, skill `beagleterm-secrets`.
 NEEDS SOURCE: exact `secret run` syntax (only `secret list` is in the usage list; the skill names
 `list`, `has`, `run`). Update the link in `docs/design/secrets/SPEC.md`.
@@ -715,14 +715,14 @@ NEEDS SOURCE: exact `secret run` syntax (only `secret list` is in the usage list
 **`/guide/features/phone-access/`** · KEEP · P1 · KW: pair phone with beagleterm. T `Phone access - answer agents over Tailscale | BeagleTerm` · M `Pair a phone over your tailnet to answer agent questions, approve prompts and watch terminals. Choose what each device may do, and revoke it at once. Set it up.` Add "What leaves your machine" → `/privacy/`. NEEDS SOURCE: what `agy` is (used in the
 Start agents permission row) or say "supported agent CLIs".
 
-**`/guide/reference/beaglectl/`** · NEW · P0 · agent author · KW: beaglectl commands.
-- T: `beaglectl commands - reference and exit codes | BeagleTerm`
-- M: `Look up every beaglectl command for terminals, operations, desktops, messages, fleet, secrets and the web host, with --host and exit codes. Find yours fast.`
+**`/guide/reference/bctl/`** · NEW · P0 · agent author · KW: bctl commands.
+- T: `bctl commands - reference and exit codes | BeagleTerm`
+- M: `Look up every bctl command for terminals, operations, desktops, messages, fleet, secrets and the web host, with --host and exit codes. Find yours fast.`
 - H2: Where it is installed and how it finds the server · `--host` · one H2 per family (term, op,
   desktop/dock, activity/hooks, msg/ask/notice/interview/surface/widget, agents/plugin/skill/mcp, web,
   fleet/provenance/backlog, secret, the rest) · Exit codes. One anchor per verb (LP Docs SEO).
-- Src (v2): at P0 the page is hand-written (drafted, `reference/beaglectl.md`) from the usage text in
-  `tools/beaglectl/main.go` **and** its `commandNames` list (every verb it dispatches). The usage text is
+- Src (v2): at P0 the page is hand-written (drafted, `reference/bctl.md`) from the usage text in
+  `tools/bctl/main.go` **and** its `commandNames` list (every verb it dispatches). The usage text is
   not complete: `msg` is dispatched (`{name: "msg", run: cmdMsg}`) but has no usage line, so the msg
   family comes from `beagleterm-messaging` `SKILL.md` and `cmdMsg`. (`web start|stop|status` and
   `secret list|has|run` are in the usage text today.) P1 engineering task, owner to name: a check that
@@ -732,11 +732,11 @@ Start agents permission row) or say "supported agent CLIs".
 
 **`/guide/reference/mcp-tools/`** · NEW · P0 · agent author · KW: beagleterm mcp tools.
 - T: `BeagleTerm MCP tools - every tool for agents, by group`
-- M: `Look up every tool the beaglectl mcp server gives a coding agent: terminals, operations, messages, notices, surfaces, desktops and fleet. Browse by group.`
+- M: `Look up every tool the bctl mcp server gives a coding agent: terminals, operations, messages, notices, surfaces, desktops and fleet. Browse by group.`
 - H2: Register the server · one H2 per family (terminal_*, operation_* + run_command, message_*,
   notice_*, interview_*, surface_*/widget_*, desktop_*, events_*, backlog_*, fleet_*, the rest) ·
   Holding and `force` · The `host` argument.
-- Src: hand-written at P0 (drafted) from the fact pack MCP list and the tool schemas in `tools/beaglectl`;
+- Src: hand-written at P0 (drafted) from the fact pack MCP list and the tool schemas in `tools/bctl`;
   generating it from the schemas at build is a P1 engineering task with an owner.
 
 **`/guide/reference/limitations/`** · REWRITE · P0 · evaluator · KW: beagleterm limitations.
@@ -755,13 +755,13 @@ Start agents permission row) or say "supported agent CLIs".
 **`/guide/reference/configuration/`** · NEW · P1 · KW: beagleterm settings. T `BeagleTerm configuration - settings and project files` · M `Configure BeagleTerm with app settings, per-repository .beagleterm/*.kdl files and ~/.psbashrc. See where each setting lives and which host reads it. Find one.` Src: `docs/getting-started/configuration.md` (verify), links `/docs/features/project-config/`.
 NEEDS SOURCE: current settings key list.
 
-**`/guide/reference/environment/`** · KEEP · P1. T `Environment variables for BeagleTerm and beaglectl`
-· M `Look up every environment variable that BeagleTerm, its session server and beaglectl read, from BEAGLE_UPDATE to BEAGLETERM_INSTANCE, with defaults and effects.` Add `BEAGLE_AGENT_PLUGIN`,
-`BEAGLE_WEB`, `BEAGLECTL_VERSION`, `BEAGLECTL_INSTALL_DIR`, `BEAGLE_NO_WEB` (build), `BEAGLE_*_DIR`.
+**`/guide/reference/environment/`** · KEEP · P1. T `Environment variables for BeagleTerm and bctl`
+· M `Look up every environment variable that BeagleTerm, its session server and bctl read, from BEAGLE_UPDATE to BEAGLETERM_INSTANCE, with defaults and effects.` Add `BEAGLE_AGENT_PLUGIN`,
+`BEAGLE_WEB`, `BCTL_VERSION`, `BCTL_INSTALL_DIR`, `BEAGLE_NO_WEB` (build), `BEAGLE_*_DIR`.
 
-**`/guide/reference/paths/`** · NEW · P1 · KW: beagleterm file locations. T `BeagleTerm paths - where data, logs and sockets live` · M `Find where BeagleTerm keeps its data, logs, sockets and transcripts on each host, how named instances change them, and how to move one. Run beaglectl paths.` Src: AGENTS.md "Every location has one owner" (`BeagleTermPaths`, `paths.conf`,
-`BEAGLE_*_DIR`), `beaglectl paths`, `BeagleTerm.SessionServer --paths`. NEEDS SOURCE: a captured
-`beaglectl paths` output per OS.
+**`/guide/reference/paths/`** · NEW · P1 · KW: beagleterm file locations. T `BeagleTerm paths - where data, logs and sockets live` · M `Find where BeagleTerm keeps its data, logs, sockets and transcripts on each host, how named instances change them, and how to move one. Run bctl paths.` Src: AGENTS.md "Every location has one owner" (`BeagleTermPaths`, `paths.conf`,
+`BEAGLE_*_DIR`), `bctl paths`, `BeagleTerm.SessionServer --paths`. NEEDS SOURCE: a captured
+`bctl paths` output per OS.
 
 **`/guide/reference/auto-update/`** · KEEP · P1. T `Auto-update - how BeagleTerm updates itself safely` · M
 `Learn how BeagleTerm checks for, verifies and applies updates, which channel an install follows, and
@@ -823,7 +823,7 @@ CTA on each: Edit this page + Contributing. Every page that moved to the guide i
 - T: `BeagleTerm developer docs - architecture and protocols`
 - M: `Understand how BeagleTerm is built: a .NET session server, a Svelte window, WSL and SSH transports, protocols and a plugin API. Read this before contributing.`
 - H2: What is here · The session server model (new diagram: window ↔ GUI backend ↔ session server ↔
-  WSL/SSH daemons; `beaglectl`, `beagle-web`) · Build and contribute · Protocols and APIs · Plugins ·
+  WSL/SSH daemons; `bctl`, `beagle-web`) · Build and contribute · Protocols and APIs · Plugins ·
   Design records (repo-only link to `docs/design/`).
 - Remove "a modern PowerShell terminal", the old diagram, the Claude+Copilot-only AI list. Src:
   `README.md`, AGENTS.md (Architecture).
@@ -929,7 +929,7 @@ branch `feat/astro-hub`, an Astro rebuild that already carries `src/content/tool
 Apply the change to whichever is live when the BeagleTerm site ships; both are specified.
 
 **Section:** AI agents & MCP (unanimous in the council; the hub's audience comes for agent tooling,
-and `beaglectl mcp` belongs there). On `feat/astro-hub` the entry's `category` is `terminal`; keep it
+and `bctl mcp` belongs there). On `feat/astro-hub` the entry's `category` is `terminal`; keep it
 if that build renders a terminals section, else set it to the agents category.
 
 ### 7.1 Static hub (`main`)
@@ -941,7 +941,7 @@ if that build renders a terminals section, else set it to the agents category.
   <h3>BeagleTerm</h3>
   <p>
     The terminal where your shells and coding agents keep running after you close it, on Windows,
-    in WSL and over SSH. Agents ask you in one Inbox; beaglectl and an MCP server let them drive it.
+    in WSL and over SSH. Agents ask you in one Inbox; bctl and an MCP server let them drive it.
   </p>
   <span class="meta"><span>C#</span><span>MCP</span><span>Beta</span></span>
 </a>
@@ -999,7 +999,7 @@ Fix before any launch post (LP Top 10, item 1). Items 1-7, 21 and 22 are P0.
 | 3 | `limitations.md`, `compare/index.md` | "No DCS handling, so no Sixel" | Sixel and iTerm2 inline images are supported and survive reattach while on screen; keep the OSC 52 and OSC 133 gaps | AGENTS.md "Inline images survive a reattach"; `third_party/XTerm.NET` `EMULATOR-GAPS.md` |
 | 4 | `limitations.md` (Interface), `live-output.mdx` | "Object tables do not sort or filter" | Grids sort, filter and group inline; the selection is `$sel`. Label `LiveTable.astro` as sample data or replace with a capture | `object-grid/grid-view.ts`, `ObjectTable.svelte` |
 | 5 | `features/persistence.md` | "Transcripts are kept 7 days by default" (contradicts `reference/environment.md`) | Nothing deletes a transcript by age or size; the live file is capped at 8 MB and its older half moves to a `.archive` file | AGENTS.md "What a restart keeps"; `environment.md` |
-| 6 | `compare/agent-clis.md` | "No MCP server" | `beaglectl mcp` is an MCP server; the agent plugin adds 15 skills | `tools/beaglectl/agent-plugin/beagleterm/.mcp.json`, `skills/` |
+| 6 | `compare/agent-clis.md` | "No MCP server" | `bctl mcp` is an MCP server; the agent plugin adds 15 skills | `tools/bctl/agent-plugin/beagleterm/.mcp.json`, `skills/` |
 | 7 | `site/src/data/landing.mjs` | Card "Built-in coding agents"; title "a desktop terminal whose sessions outlive the window" | "Coding agents you bring" (no model of its own); title and pitch from §5.1 | `compare/agent-clis.md` "What it does not add"; LP pitch |
 | 8 | `docs/index.mdx` | "a modern PowerShell terminal"; diagram without the session server; AI = Claude + Copilot | §5.5 rewrite | `README.md`; AGENTS.md Architecture |
 | 9 | `features/background-and-dock.md` | MCP server "offers" ten tools | It exposes many more tool groups (messages, notices, interviews, surfaces, desktops, fleet, backlog, events); link `/guide/reference/mcp-tools/` | fact pack MCP list |
@@ -1017,8 +1017,8 @@ Fix before any launch post (LP Top 10, item 1). Items 1-7, 21 and 22 are P0.
 | 21 | P0 drafts in the worktree (`2ea97c01`, unreviewed): `download.md`, `privacy.md`, `compare/tmux-zellij.md` | `download.md` title tag "…Windows, Linux and macOS preview" and a version in body sentences not wired to `release.mjs`; `privacy.md` meta "See exactly what BeagleTerm sends…" (the blocked claim); `tmux-zellij.md` cites Zellij 0.44 and 0.45 | §5.1 titles and metas; wire versions per §3; one Zellij version, dated | this plan; fact pack §Telemetry |
 | 22 | drafts `compare/index.md`, `compare/tmux-zellij.md`, `guide/troubleshooting.md` | "On Linux, live server upgrade hands terminals to the new server without stopping them"; "live-upgradeable servers hand terminals over" | **Resolved (v2.1).** `docs/design/live-upgrade.md` status: phase 1 (the Linux handover, used by the redeploy of WSL/SSH hosts) is built, Windows follows; commit `56a6d6ca` is contained in tag `v1.2.0-beta.1`. The drafts' "Linux only" wording matches. Still owed: a user-facing note in the guide and the release notes | `docs/design/live-upgrade.md`, `src/BeagleTerm/Pty/Transport/AutoLiveUpgrade.cs` |
 
-Not a correction (checked): the council flagged `beaglectl web status/stop` in `phone-access.md` as
-undocumented in the usage list; both exist (`tools/beaglectl/web.go`, `case "status"`, `case "stop"`).
+Not a correction (checked): the council flagged `bctl web status/stop` in `phone-access.md` as
+undocumented in the usage list; both exist (`tools/bctl/web.go`, `case "status"`, `case "stop"`).
 
 ---
 
@@ -1035,14 +1035,14 @@ Show HN Tue 2027-01-12).
 | 4 | `/use/` index, `/use/keep-claude-code-running/` (publish article 1 as drafted) | the top nav links `/use/`; LP: article 1 must be indexed before Show HN |
 | 5 | `/guide/first-session/`, `/guide/install/`, `/guide/first-agent/`, `/guide/troubleshooting/` | the evaluator's path after download, and where install errors land |
 | 6 | `/guide/inbox/`, `/guide/features/coding-agents/`, `/guide/agents/plugin/` | second differentiator; MCP is the hub audience's hook |
-| 7 | `/guide/reference/beaglectl/`, `/guide/reference/mcp-tools/` (hand-written), `/guide/reference/limitations/` | reference that every other page links to |
+| 7 | `/guide/reference/bctl/`, `/guide/reference/mcp-tools/` (hand-written), `/guide/reference/limitations/` | reference that every other page links to |
 | 8 | `/compare/`, `/compare/tmux-zellij/`, `/compare/warp/`, `/compare/agent-clis/` (and the rows they take out of the round-ups); `/use/tmux-for-windows/` | LP: comparison pages over the holiday weeks; article 4 before Show HN |
 | 9 | `/privacy/` (variant (b) now; (a) with the release that carries the opt-out, §10.2), `/changelog/` (tag + link, interim M) | trust pages linked from Show HN comments |
 | 10 | `/docs/` rewrite; docs title/meta clamping in `repo-docs-meta.mjs` | stale positioning on the contributor front door; over-long generated titles |
 | 11 | P1 batch A, launch week: `/use/claude-code-on-phone/` (article 3), `/use/parallel-coding-agents/`, `/compare/claude-code-remote-control/` (only with dated research) | LP: article 3 in launch week for r/ClaudeAI |
 | 12 | P1 batch B, week 2: `/use/claude-code-over-ssh/`, `/use/claude-code-wsl/`, `/use/powershell-objects/`, guide remoting/ports/file-transfer/dock (with their redirects), agents hooks/teams, `/compare/windows-terminal/`, `/compare/conductor-claude-squad/`, round-up refresh | LP articles 5-7 in week 2 |
 | 13 | `/blog/` index + article 2 (remove `'/blog'` redirect; add Blog to the nav), `/docs/architecture/session-server/`, `/docs/contributing/` | LP: 1-2 weeks after Show HN, as a regular HN story |
-| 14 | P1 reference and help: slash commands, configuration, secrets (with their redirects), environment, paths, auto-update, FAQ; beaglectl drift check and MCP generation | fills NEEDS SOURCE items as they are verified |
+| 14 | P1 reference and help: slash commands, configuration, secrets (with their redirects), environment, paths, auto-update, FAQ; bctl drift check and MCP generation | fills NEEDS SOURCE items as they are verified |
 | 15 | P2: `/use/claude-code-without-tmux/`, herdr, Wave, WezTerm, shells refresh, `/videos/`, docs merges (with their redirects) | LP week 3-4 and later |
 
 Every step that ships a target page also adds the back-links the §2 link rule held back ("from P1" entries).
@@ -1097,7 +1097,7 @@ remoting page, quick-start slug and so on) is unchanged, and both critics listed
 | agent-clis title | "…a host, not an agent" | "BeagleTerm vs Claude Code, Codex CLI and Gemini CLI" | the "vs" title (`BeagleTerm vs Claude Code, Codex CLI and Gemini CLI`), with "a host, not an agent" as the page's first line |
 | first-agent keyword | "start claude code in beagleterm" | "beagleterm claude code setup" | "beagleterm claude code setup" |
 | Privacy fix | state the SDK per version; gate on the release | a second meta for fallback (b) | both |
-| beaglectl reference | hand-write at P0, generate at P1 (should-fix) | generate from dispatch or fix the usage text, fail the build on drift (must-fix) | hand-write at P0 from usage + `commandNames`; drift check at P1 |
+| bctl reference | hand-write at P0, generate at P1 (should-fix) | generate from dispatch or fix the usage text, fail the build on drift (must-fix) | hand-write at P0 from usage + `commandNames`; drift check at P1 |
 | Beta wording | the version in the `/download/` meta only | channel and version everywhere, winget, the hub tag | fable's scope: beta and stable variants, nothing channel-specific in T/M |
 | `/blog/` at P0 | keep the index, out of the nav | not raised | moved to P1 with article 2; the redirect stays until then |
 
@@ -1110,7 +1110,7 @@ remoting page, quick-start slug and so on) is unchanged, and both critics listed
   - Link rule and its violations (fable 2): checked brief by brief; now a §2 rule.
   - Duplicate pairs: `powershell-objects`/`live-output` and `without-tmux`/`teams` (fable 5). Checked
     against v1's own H2 lists; they now split by depth.
-  - beaglectl source (fable 6), partly. In the worktree the usage text already lists
+  - bctl source (fable 6), partly. In the worktree the usage text already lists
     `web start|stop|status` and `secret list|has|run`, but `msg` is dispatched with no usage line.
   - `llms.txt` (fable 8): `origin/main` serves `site/guide/src/pages/llms{,-full}.txt.ts`, and the paths
     are missing from `old-urls.txt`.
@@ -1152,7 +1152,7 @@ input; astra reviewed v2 (sections 1-4, 6, 8-10). Its must-fix items and their s
 | 8 | Corrections 14-16 and 20 had no P0 owner | Adopted: winget and Linux `beagle-web` belong to the install rewrite (done in this branch); README migration and the hub's 404 note ship with the unified-site deploy. |
 
 Should-fix items adopted: `ResearchNote` carries an explicit `verifiedOn` date separate from Starlight's
-`lastUpdated`; the beaglectl drift check (names against dispatch, including `msg`) is P0, generation P1;
+`lastUpdated`; the bctl drift check (names against dispatch, including `msg`) is P0, generation P1;
 phone access and Agents in BeagleTerm join step 11; `/use/claude-code-without-tmux/` owns the decision
 and `/guide/agents/teams/` owns configuration.
 

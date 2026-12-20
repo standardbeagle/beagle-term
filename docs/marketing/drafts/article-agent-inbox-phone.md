@@ -23,7 +23,7 @@ States are ordered by what they ask of you. Disconnected outranks everything, an
 
 ## Questions as cards, not scrollback
 
-An agent in a BeagleTerm terminal gets the `beagleterm` plugin: skills plus an MCP server. Claude Code loads it on its own inside a BeagleTerm terminal. `beaglectl agents setup` registers it with Codex, opencode, Gemini and Copilot. With it, an agent can:
+An agent in a BeagleTerm terminal gets the `beagleterm` plugin: skills plus an MCP server. Claude Code loads it on its own inside a BeagleTerm terminal. `bctl agents setup` registers it with Codex, opencode, Gemini and Copilot. With it, an agent can:
 
 - Ask one decision as an option card, with its recommended option marked and a one-line consequence on each choice.
 - Ask several things at once as an interview: choices, yes/no, sliders, rankings, side-by-side mockups.

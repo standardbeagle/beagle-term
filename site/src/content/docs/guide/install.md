@@ -2,13 +2,13 @@
 title: Install BeagleTerm
 sidebar:
   label: Install
-description: "Install BeagleTerm with one line on Windows 11, Linux x64 or macOS, or by hand from a release. It needs no admin rights, and you can add beaglectl on its own."
+description: "Install BeagleTerm with one line on Windows 11, Linux x64 or macOS, or by hand from a release. It needs no admin rights, and you can add bctl on its own."
 head:
   - tag: title
     content: Install BeagleTerm on Windows, Linux or macOS - setup steps
 ---
 
-Install BeagleTerm with [one line](#install-with-one-line) on Windows 11, Linux x64 or the macOS preview, or [by hand from a release](#install-from-a-release-by-hand). You can also [install `beaglectl` on its own](#beaglectl-on-its-own) to drive sessions from a machine without the app.
+Install BeagleTerm with [one line](#install-with-one-line) on Windows 11, Linux x64 or the macOS preview, or [by hand from a release](#install-from-a-release-by-hand). You can also [install `bctl` on its own](#bctl-on-its-own) to drive sessions from a machine without the app.
 
 ## Install with one line
 
@@ -26,13 +26,13 @@ irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/in
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
 ```
 
-Both installers pick the newest release (a beta included), download it with the release's `SHA256SUMS`, refuse it if the checksum does not match, install it for your user, put `beaglectl` on your `PATH`, and start BeagleTerm. They ask nothing.
+Both installers pick the newest release (a beta included), download it with the release's `SHA256SUMS`, refuse it if the checksum does not match, install it for your user, put `bctl` on your `PATH`, and start BeagleTerm. They ask nothing.
 
 | | Windows (`install.ps1`) | Linux and macOS (`install.sh`) |
 | --- | --- | --- |
 | App | `%LOCALAPPDATA%\BeagleTerm`, through the Velopack `Setup.exe` (silent) | `~/.local/opt/BeagleTerm` |
 | Launch | Start Menu, or `BeagleTerm` | App menu (`.desktop` entry; `~/Applications/BeagleTerm.app` on macOS), or `beagleterm` |
-| `beaglectl` | `%LOCALAPPDATA%\BeagleTerm\current` is added to your user `PATH` | `~/.local/bin/beaglectl`; `~/.local/bin` is added to `PATH` in your shell's startup file if it is not there |
+| `bctl` | `%LOCALAPPDATA%\BeagleTerm\current` is added to your user `PATH` | `~/.local/bin/bctl`; `~/.local/bin` is added to `PATH` in your shell's startup file if it is not there |
 | Updates | The app updates itself from the signed feed | Run the line again; the app tells you when a newer release exists |
 
 On **Linux** the window needs WebKitGTK 4.1. Most desktops have it; the installer tells you when it is missing, and it is one command to add (`sudo apt install libwebkit2gtk-4.1-0 libnotify4` on Ubuntu and Debian, `sudo dnf install webkit2gtk4.1 libnotify` on Fedora). The installer never runs `sudo` itself.
@@ -171,9 +171,9 @@ Unpacked by hand, the app has no `.app` bundle (the one-line installer makes one
 
 `winget install StandardBeagle.BeagleTerm`, `scoop install beagleterm` (from the `standardbeagle` bucket) and `brew install standardbeagle/tap/beagleterm` work once the first stable release is listed there. Until then, use the one-line installers.
 
-## beaglectl on its own
+## bctl on its own
 
-`beaglectl` ships inside the desktop app and inside every WSL and SSH host payload, and BeagleTerm adds it to `PATH` in its own terminals. Install it standalone only when you want to drive sessions from a shell or machine without the app.
+`bctl` ships inside the desktop app and inside every WSL and SSH host payload, and BeagleTerm adds it to `PATH` in its own terminals. Install it standalone only when you want to drive sessions from a shell or machine without the app.
 
 On Linux or macOS:
 
@@ -183,21 +183,21 @@ curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/downl
 
 The script downloads the binary for your OS and architecture, verifies it against `SHA256SUMS`, and installs it to `~/.local/bin`. Set `BEAGLECTL_INSTALL_DIR` to choose another directory. The v1.2.0-beta.1 script requires `BEAGLECTL_VERSION`, because without it the script queries `releases/latest`, which returns 404 while every release is a beta. Later scripts pick the newest release automatically.
 
-Each release also includes standalone binaries: `beaglectl-linux-amd64`, `beaglectl-linux-arm64`, `beaglectl-darwin-amd64`, `beaglectl-darwin-arm64`, and `beaglectl-windows-amd64.exe`.
+Releases up to v1.2.0-beta.1 name the tool `beaglectl`; later releases ship it as `bctl` (`install-bctl.sh`, `bctl-<os>-<arch>`), with a `beaglectl` link for scripts that still use the old name. Each release also includes standalone binaries: `bctl-linux-amd64`, `bctl-linux-arm64`, `bctl-darwin-amd64`, `bctl-darwin-arm64`, and `bctl-windows-amd64.exe`.
 
 With Go 1.22 or later:
 
 ```bash
-go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest
+go install github.com/standardbeagle/beagle-term/tools/bctl@latest
 ```
 
 ## Optional pieces
 
 All three ship with the app and none is required to use it:
 
-- **Agent plugin.** Skills and an MCP server (`beaglectl mcp`) that let a coding agent read terminals, split panes, post notices, and ask questions. Inside a BeagleTerm terminal, Claude Code loads it automatically. To install it elsewhere, see [Coding agents](../features/coding-agents/#the-agent-plugin).
+- **Agent plugin.** Skills and an MCP server (`bctl mcp`) that let a coding agent read terminals, split panes, post notices, and ask questions. Inside a BeagleTerm terminal, Claude Code loads it automatically. To install it elsewhere, see [Coding agents](../features/coding-agents/#the-agent-plugin).
 - **Web host (`beagle-web`).** Lets you answer agent questions from a phone over your tailnet. It ships beside the app binary on Windows and Linux and stays off until you start it. It needs the ASP.NET Core 10 runtime (`Microsoft.AspNetCore.App`), which the desktop app itself does not; on Linux, install it with Microsoft's install script and `--runtime aspnetcore --channel 10.0`. See [Phone access](../features/phone-access/).
-- **`beaglectl`.** The command-line tool for terminals, background operations, hooks, and the web host. See [beaglectl on its own](#beaglectl-on-its-own).
+- **`bctl`.** The command-line tool for terminals, background operations, hooks, and the web host. See [bctl on its own](#bctl-on-its-own).
 
 ## Verify the install
 
@@ -205,10 +205,10 @@ Start BeagleTerm and run `Get-Location` in the first tab.
 
 <!-- SCREENSHOT: first-window-verify.png | BeagleTerm desktop window after first launch with Get-Location returning the current working directory path in the first tab, 1280x800, fresh local session -->
 
-A directory path in the output confirms the local session server started. If something fails to connect or launch, type `/report` or run `beaglectl report` to save a redacted [problem report](../reference/problem-report/).
+A directory path in the output confirms the local session server started. If something fails to connect or launch, type `/report` or run `bctl report` to save a redacted [problem report](../reference/problem-report/).
 
 Continue with [Quick start](../first-session/).
 
 ## Build from source
 
-Building from source requires the .NET 10 SDK, Node with pnpm, PowerShell 7, Go (for `beaglectl`), and `tman`. On Windows, run `tman publish-win` and then `tman install-win`; the result is separate from an installer-based install. For Linux and macOS, see the [developer docs](../../docs/) and [CONTRIBUTING.md](https://github.com/standardbeagle/beagle-term/blob/main/CONTRIBUTING.md) for the full build workflow.
+Building from source requires the .NET 10 SDK, Node with pnpm, PowerShell 7, Go (for `bctl`), and `tman`. On Windows, run `tman publish-win` and then `tman install-win`; the result is separate from an installer-based install. For Linux and macOS, see the [developer docs](../../docs/) and [CONTRIBUTING.md](https://github.com/standardbeagle/beagle-term/blob/main/CONTRIBUTING.md) for the full build workflow.

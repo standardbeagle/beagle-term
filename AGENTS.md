@@ -290,8 +290,8 @@ it in a `finally`, pass or fail; each run first sweeps roots whose owner is prov
 anything still open (nothing is force-closed). Test code reaches it through `TestTemp.Root`
 (`BEAGLE_TEST_TEMP_ROOT`; a host started outside the wrapper makes its own
 `beagle-run-testhost-<pid>`) and specs through `e2eTmpdir()` (`BEAGLE_E2E_TEMP_ROOT`). **TEMP itself
-is never redirected**: socket paths, daemon discovery and beaglectl are derived from it, so a
-redirected TEMP sends a spec's beaglectl looking for the daemon inside the run root. A new temp
+is never redirected**: socket paths, daemon discovery and bctl are derived from it, so a
+redirected TEMP sends a spec's bctl looking for the daemon inside the run root. A new temp
 file or directory in a test goes through those two, never `Path.GetTempPath()` / `tmpdir()`.
 Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
 files a day on a Windows box.
@@ -410,7 +410,7 @@ Socket paths fall back in a fixed order (`SocketPathBuilder.Build`/`CandidateDir
 A configured runtime root is never fallen back from. Three implementations must agree:
 
 - the C# rules;
-- `beaglectl`'s Go mirror (`tools/beaglectl/paths.go`);
+- `bctl`'s Go mirror (`tools/bctl/paths.go`);
 - the host prologue (`RemoteHostLayout.BuildSocketPathPrologue`), which reads the host's own `runtime` key with `sed` and computes the `bt-` digest with `sha256sum`.
 
 All three are held to `tests/fixtures/paths-vectors.json`:
@@ -422,7 +422,7 @@ All three are held to `tests/fixtures/paths-vectors.json`:
 Change the rule, the vectors and all three together. The test assembly and the Go `TestMain` point
 `BEAGLE_PATHS_FILE` at a missing file, so a developer's own `paths.conf` can't steer the suite.
 To see where every location is and which setting decided it, run `BeagleTerm.SessionServer --paths`
-or `beaglectl paths`.
+or `bctl paths`.
 
 **Tests must never construct `SessionStore()` or `ServiceContainer(sm)` without a store.** The
 parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessions.db` and runs
@@ -465,26 +465,33 @@ then cannot reach it — every test fails at `waitForSession` as if the app were
 (a per-user named pipe on Windows; `ProgramQuestionListener`), and every `process.*` terminal gets
 `PROGRAM_QUESTION_SOCKET`, its own `PROGRAM_QUESTION_TOKEN` (`ProcessTokens.IssueQuestion` — a different secret from
 `BEAGLE_PROCESS_TOKEN`, same redaction, revoked with the process) and `PROGRAM_QUESTION_ASK` (the `program-ask` copy of
-beaglectl). A round IS a post (`PostRound` on `Post.Round`): filed, marked and dismissed by the post store, answered by
+bctl). A round IS a post (`PostRound` on `Post.Round`): filed, marked and dismissed by the post store, answered by
 the window through `post:answer` (`answers` / `edit`), its protocol state read off the post by `RoundState.Of` — the
 one mapping. `ProgramQuestionService` owns only the protocol: token, strict wire (`QuestionRound`), round ids,
 key-replace per owner, binding (connection / process with start time), expiry, waits and limits. There is no answer
-method on the wire, and the recommendation is never preselected. Clients: `program-ask` / `beaglectl ask`,
-`beaglectl notice post` and the MCP `notice_post` / `notice_wait` for a plain question (same fallback to a notice),
-`beaglectl edit --wait` (an `$EDITOR`), and `beaglectl edit --against PATH | --git REV` (a diff offer: `EditDiff`
+method on the wire, and the recommendation is never preselected. Clients: `program-ask` / `bctl ask`,
+`bctl notice post` and the MCP `notice_post` / `notice_wait` for a plain question (same fallback to a notice),
+`bctl edit --wait` (an `$EDITOR`), and `bctl edit --against PATH | --git REV` (a diff offer: `EditDiff`
 reads both sides only when the window asks, through `post.roundDiff`, the other path through the same checked open
 and a revision with `git show` under hook/fsmonitor/optional-lock switches that change nothing). The window's editor
 reports `conflict` when the user ends a round from a save conflict (`FileEditor` `onEndRound`), and the editor's link
 to its round (`edit-rounds`) rides in the editor attachment's `payload.round`, so a reload reopens the editor still
 answering the round instead of leaving it open with nobody to close it.
 
-**Agent skills have one source: `tools/beaglectl/agent-plugin/`** — a Claude Code marketplace
-holding the `beagleterm` plugin (skills + `beaglectl mcp`). `beaglectl` embeds it (`skill`, `plugin
+**Agent skills have one source: `tools/bctl/agent-plugin/`** — a Claude Code marketplace
+holding the `beagleterm` plugin (skills + `bctl mcp`). `bctl` embeds it (`skill`, `plugin
 install`, `agents setup` for claude/codex/opencode/gemini/copilot), the repo-root
 `.claude-plugin/marketplace.json` points at it, and packages ship it as `agent-plugin/` beside
-`beaglectl` so the daemon can name it in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`
+`bctl` so the daemon can name it in each terminal's `CLAUDE_CODE_PLUGIN_DIRS`
 (`AgentPluginEnvironment`; session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`). Edit the
 SKILL.md files, never a Go string; `agent_plugin_test.go` fails on drift or a verb main.go lacks.
+
+**The CLI is `bctl`; `beaglectl` is a shim for its old name** (`tools/bctl/cmd/beaglectl`): it runs the
+`bctl` beside it with the same arguments and exit code, prints one deprecation line a day on stderr and
+none for `beaglectl mcp`, and ships next to `bctl` in every package and host payload. Name the tool in
+code through `CliTool` (C#) or `cliName` (Go), never a literal; `legacyCLIName` / `CliTool.LegacyName`
+exist only so configs an older release wrote are recognised and rewritten to `bctl`. Never write the old
+name into anything new. The shim goes once nothing calls `beaglectl`.
 
 **Claude Code runs on its fullscreen renderer in every terminal** (`ClaudeRendererEnvironment`,
 beside `AgentPluginEnvironment` in `PtyEnvironment.Build`; session-only, writes no config). Claude
@@ -732,7 +739,7 @@ Ubuntu 26.04 has none, so the daemon start and the staged server's check ask for
 (`GlobalizationFallback`). The daemon takes those variables out of its own environment before any
 child exists, and gives them back only to itself started again (a live upgrade's successor, a runspace
 host): a new place that starts the session server must call `GlobalizationFallback.ApplyTo`. The
-relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `beaglectl`'s) always run without cultures.
+relays (`--attach`, `--tcp-relay`, `--upgrade-daemon`, and `bctl`'s) always run without cultures.
 
 `HostPreflight` is the one place that asks what a host has: one script and one judge for SSH and WSL,
 run under the deploy lock before anything is uploaded, after a start that failed, by the doctor, and
@@ -782,7 +789,7 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
-**A read-only terminal is a process with a screen and no child** (`beaglectl term create --readonly
+**A read-only terminal is a process with a screen and no child** (`bctl term create --readonly
 --from-stdin`, docs/features/readonly-terminals.md). It is a `ManagedProcess` over a `FeedConnection`
 instead of a PTY, so the fed bytes take the pump's path — ring, screen, redaction, attach painting,
 `term read`/`watch` — and nothing in that path knows the difference. What differs is decided in three
@@ -985,9 +992,9 @@ it can. A legacy Copilot transcript's notice offers **Start an ACP chat** instea
 **Every resume is a resume record, and there is one path that consumes them.** A record is the
 daemon's answer to "how is this brought back" (`ProgramResumeStore`, `transcripts/resume/`, keyed by
 the attachment's id): an OSC 7577 report from the program itself (claude's SessionStart hook,
-`beaglectl resume set`, nvim), or one the daemon synthesised — a `/claude` chat's
+`bctl resume set`, nvim), or one the daemon synthesised — a `/claude` chat's
 `claude … --resume <id>` built from the CLI's init line (`ClaudeInitScanner`, `ClaudeResumeArgv`, the
-rule shared with beaglectl by `tests/fixtures/claude-resume-vectors.json`), a terminal whose argv named
+rule shared with bctl by `tests/fixtures/claude-resume-vectors.json`), a terminal whose argv named
 its conversation, or an ACP agent's `session/new` id (kind `acp`; old kind `copilot` records from the
 retired Copilot SDK chat are ignored). A program's own report beats a synthesised one. The frontend
 reads them from `resumeFor` (terminals, `/claude` chats), `process:transcript`/`process:interrupted`
@@ -1086,7 +1093,7 @@ it relied on the broadcast — the Detached entry vanished and no tab appeared.
 
 **The daemon's `desktop.shutdown` ends the work its rows record on its own host, then forgets them**
 (`DesktopWorkStop`). It used to forget the rows only, trusting the caller to have stopped the work
-— true of the GUI, false of `beaglectl desktop shutdown` and the MCP `desktop_shutdown`, which left
+— true of the GUI, false of `bctl desktop shutdown` and the MCP `desktop_shutdown`, which left
 every terminal, shell and chat running with no tab, no Detached entry and nothing pointing at it.
 What it names is `DesktopStopNames` (`BeagleTerm.Services/Layout`), the one copy the GUI's
 `DesktopShutdown` also asks: the desktop's daemon process ids, inline-PTY and `/claude` attachment
@@ -1192,7 +1199,7 @@ each write as `desktop.changed` (`DesktopChangeFeed`: a per-daemon revision mint
 `desktop.subscribe`. `DaemonDesktopBackend` subscribes each bridge as a window and relays
 `desktop:changed`; `desktop-sync.ts` applies it, skips its own echoes (the `originRequestId`
 `sendLayoutCommand` mints), and re-lists a host on a revision gap or a new daemon instance. This is
-what makes `beaglectl desktop` (any host, `tools/beaglectl/desktop.go`) show up in the window. An
+what makes `bctl desktop` (any host, `tools/bctl/desktop.go`) show up in the window. An
 edit of another host's desktop is forwarded through ONE window (`desktop.forward`), never daemon to
 daemon; with no window it fails naming the owner.
 
@@ -1200,13 +1207,13 @@ daemon; with no window it fails naming the owner.
 (`DesktopReference` in `BeagleTerm.Services/Layout`: exact id, then a process's daemon id, then a
 case-insensitive name, then an id prefix of 4+). It looks at the daemon's own desktops AND the
 directory windows report for other hosts together, so a name on two hosts answers `ambiguous` with
-every candidate and its owner, never "this host's first". `beaglectl desktop` and the MCP tools
+every candidate and its owner, never "this host's first". `bctl desktop` and the MCP tools
 pass the raw ref, act on the resolved id (here, or forwarded naming it) and print the daemon's
 answer; the window's relayed requests go through the same resolver. The directory
 (`desktop.directory`) is PER WINDOW, merged by id and dropped when its window leaves (the last
 window's list stays, to name an owner), the daemon filters its own ids out of it, and
 `DaemonDesktopBackend` forgets rows a full listing no longer has (`ForgetUnlisted`). Each of those
-was half of a duplicate desktop in `beaglectl desktop list`: a desktop shut down while a backend
+was half of a duplicate desktop in `bctl desktop list`: a desktop shut down while a backend
 was not subscribed stayed in its rows, and so in the directory it republished, forever.
 
 Dock placement is the daemon's too
@@ -1234,7 +1241,7 @@ message pair (`desktop:recordAttachment`/`desktop:forgetAttachment`), one wire a
 
 **A session attachment lives on its owner process's desktop.** Moving a process
 (`LayoutService.MoveProcess`, or `AddProcess` onto another desktop — the frontend's move, tmux
-`break-pane` / `join-pane`, `beaglectl desktop move`) carries the session kinds it owns (`pty`,
+`break-pane` / `join-pane`, `bctl desktop move`) carries the session kinds it owns (`pty`,
 `acp`, `claude`, and a legacy `copilot`) in the same transaction; a re-record naming the old desktop follows the
 owner instead; and `Load` repairs (and logs) a session row whose owner is recorded on another
 desktop. A cross-host move does the same in two writes, new owner first
@@ -1292,7 +1299,7 @@ the calm orb, the rail never calls stalled (silence is expected), and no turn ou
 until the work ends (plus `BackgroundEndGrace`, the moment before the wake). It is a phase of
 `working`, not a sixth state, because the vocabulary answers "must I act?" and the answer is the same
 no. The work comes from the agent's own word first: the beagleterm plugin's Stop / SubagentStop
-hooks run `beaglectl activity hook`, which relays Claude Code's `background_tasks` to
+hooks run `bctl activity hook`, which relays Claude Code's `background_tasks` to
 `process.reportActivity {background}` (token-checked: only the terminal itself may say it); a new turn
 retires the report. The footer is the fallback, and its wording changes (`7 shells · ← 2 agents`
 became `9 background tasks`, which matched nothing and read as finished). The process tree was rejected: Claude's
@@ -1392,7 +1399,7 @@ placed by the one project of its repository's name) — never a `source === '…
 `posts.db`, `post.*`; SPEC §6.5). A notice and a question are the same `Post` with optional parts —
 `question` (options, recommended, multiple, freeText), `surface` (a surface its emitter waited on:
 `surface_ask`, a form, an interview round), `answer`, `state` (`open` / `answered` / `dismissed` /
-`withdrawn`), `thread`. An agent posts with `beaglectl notice post` / `notice_post`; its token proves who
+`withdrawn`), `thread`. An agent posts with `bctl notice post` / `notice_post`; its token proves who
 it is and the post records it; the project defaults to the caller's. `key` replaces, `category` and the
 reserved `routing` are for routing. The window never runs a `command:` effect — it only opens
 `open-file:` in the viewer — and only a window may read, dismiss, press or answer. An unread `action`
@@ -1524,7 +1531,7 @@ UNORDERED (the command holds its manager's chain while it waits — ordered, the
 itself) and accepted only from the manager's owner. Esc/Ctrl+C and silence for the person's budget
 (`BEAGLE_CONSOLE_PROMPT_TIMEOUT`, 10 min) stop the command through the cancel path with a reason
 (`SmExecutionRecord.CancelReason`). Everything else — `ps.execute` (MCP `powershell_exec`,
-`beaglectl exec`), an older GUI, a runspace host — has no answerer and fails AT ONCE with
+`bctl exec`), an older GUI, a runspace host — has no answerer and fails AT ONCE with
 `BeagleHostUserInterface.NoAnswererMessage`: never leave an automated caller waiting on a question
 nobody can see. A masked field's value exists only on its way to the host's `SecureString`: the
 timeline, the transcript, `sm.promptClosed` and the page all say `[hidden input]`. A prompt left 15s
@@ -1559,6 +1566,16 @@ When an `ls`/`grep`/`ps` pipeline renders as text, print what the transpiler mad
 looking anywhere else:
 `[PsBash.Core.Transpiler.BashTranspiler]::Transpile('...')` after `Add-Type` on the two
 `PsBash.*.dll` beside the backend.
+
+A transpilation counts as bash when it runs a ps-bash builtin (`Invoke-Bash*`,
+`[PsBash.Cmdlets.BashVariableStore]` / `BashShellState`, `Enter-BashNativeStdin`) or the line starts
+with `NAME=value`. Word-expansion helpers alone (`Resolve-BashCommand`, `ConvertTo-BashGlob`) are
+what a PowerShell line that parses as bash produces, and do not count; nor does a lone `cd`'s
+`[PsBash.Cmdlets.BashRuntime]`, which must reach the session's own (smart) `cd`. Builtins the transpiler implements inline (`export`,
+`readonly`, `declare`, `(exit N)`) name no `Invoke-Bash`, so they were refused and ran as text.
+Routing has the matching rule: Get-Command finds no `export`, so a bash builtin
+(`CommandAliasResolver.IsShellBuiltin`, ps-bash's own list) or an assignment-only line
+(`IsAssignmentOnly`) runs in the session and is never handed to a terminal as a program.
 
 **No private infrastructure names in the tree.** This repository is public: a machine name, a
 tailnet address, a personal mailbox or a client project in a comment, doc or test fixture is
@@ -1619,7 +1636,7 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    Still watch for plain **version drift** (`7.5.9` → `7.5.10`): a restore picks up newer patch
    versions, it is not your change, and it does not belong in a feature diff.
 6. **A caller is who its token proves, never who it says it is.** Each terminal is spawned with
-   `BEAGLE_PROCESS_TOKEN` (`ProcessTokens`, revoked when the process goes); `beaglectl` sends it
+   `BEAGLE_PROCESS_TOKEN` (`ProcessTokens`, revoked when the process goes); `bctl` sends it
    as `callerToken` on `msg.*`, `surface.*`, `process.*`, `pane.*` and `operation.*`, only to the
    daemon its terminal runs under. The daemon maps it to a process id (`CallerIdentity.Self`): a
    claimed `as` / `from` / `caller` naming another process is `not-you`, a claim with no token is

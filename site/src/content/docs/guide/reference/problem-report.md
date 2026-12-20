@@ -13,7 +13,7 @@ anything is saved.
 
 - In the **≡** menu at the top left of the rail, choose **Report a problem…** (it is also in Settings, General).
 - Type `/report` in a terminal.
-- From a shell, run `beaglectl report`. This opens the form in the running window.
+- From a shell, run `bctl report`. This opens the form in the running window.
 
 ## What it does
 

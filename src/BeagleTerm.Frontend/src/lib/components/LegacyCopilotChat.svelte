@@ -35,7 +35,7 @@
     icon: '♦',
     assistantLabel: 'Copilot',
     accentColor: 'accent-cyan',
-    emptyStateText: 'Reading the recovered Copilot transcript...'
+    emptyStateText: 'Reading the saved Copilot transcript...'
   };
 
   let notice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>({
@@ -58,7 +58,7 @@
         if (disposed) return;
         if (outcome.ok && outcome.value.found) {
           sess.messages = legacyTranscriptMessages(outcome.value.messages);
-          sess.updateStatus('Recovered (read-only)', sess.lastResponse);
+          sess.updateStatus('Saved record (read-only)', sess.lastResponse);
         } else {
           sess.updateStatus('Transcript unavailable', sess.lastResponse);
           notice = {
@@ -72,7 +72,7 @@
         flushSync();
       });
     } else {
-      sess.updateStatus('Recovered (read-only)', sess.lastResponse);
+      sess.updateStatus('Saved record (read-only)', sess.lastResponse);
     }
 
     return () => {

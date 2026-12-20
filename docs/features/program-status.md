@@ -11,12 +11,12 @@ works in the others unmodified.
 OSC 7501 ; state=blocked:kind=permission:app=terraform:msg=QXBwbHkgMyB0byBhZGQ/ ST
 ```
 
-`beaglectl activity status` writes it for scripts:
+`bctl activity status` writes it for scripts:
 
 ```sh
-beaglectl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
-beaglectl activity status blocked --kind question --msg "Which branch should I rebase onto?"
-beaglectl activity status done --app cargo --msg "Built in 41s"
+bctl activity status working --app cargo --msg "Compiling 12 crates" --progress 40
+bctl activity status blocked --kind question --msg "Which branch should I rebase onto?"
+bctl activity status done --app cargo --msg "Built in 41s"
 ```
 
 ## Where it is implemented
@@ -33,7 +33,7 @@ facts along:
 | Push, list and event | `ActivityPublisher` (`process.activity`, `process.programStatus`), `ProcessRpcHandler` (`process.listActivity`) |
 | Dock card, task lines | `DockCard.svelte`, `lib/terminal/program-status.ts` |
 | Projects info lines | `lib/utils/program-status-run-lines.ts` (a run-line source) |
-| Script helper | `beaglectl activity status` (`tools/beaglectl/program_status.go`) |
+| Script helper | `bctl activity status` (`tools/bctl/program_status.go`) |
 
 The daemon parses the sequence from the same byte stream that feeds its screen, so the records
 are in the session server. They survive a GUI reload, a reattach and a second window, and every
@@ -148,7 +148,7 @@ from this event: in the daemon with `EventBus.Watch` on `ActivityPublisher.Progr
 or out of process with:
 
 ```sh
-beaglectl events watch --type process.programStatus --json
+bctl events watch --type process.programStatus --json
 ```
 
 Such a record is report-only, and so is any post made from it. OSC 7501 carries no answer channel:
@@ -178,7 +178,7 @@ One function writes the precedence: `ProgramStatusActivity` (called from
 
 1. A question the daemon itself holds open on the terminal (a surface `ask`). This is `needs-input`.
 2. The program's own word. The newest of its program-status records and an RPC report
-   (`process.reportActivity`, `beaglectl activity report`) wins. `blocked` and `working` records
+   (`process.reportActivity`, `bctl activity report`) wins. `blocked` and `working` records
    hold until they are replaced, cleared or dropped by the lifecycle, even while the program prints.
    `idle`, `done` and `error` decide only while fresh, meaning there has been no output more than 1s
    after them. A `done` record survives the next prompt by design, and it must not call the next
@@ -245,19 +245,19 @@ and interruption marker already report what was lost. Records are not written to
 
 ```sh
 # One program
-beaglectl activity status working --app brew --msg "Installing updates"
-beaglectl activity status blocked --kind auth --app brew --msg "Password required to install updates"
-beaglectl activity status done --app brew --msg "Upgraded 12 packages"
+bctl activity status working --app brew --msg "Installing updates"
+bctl activity status blocked --kind auth --app brew --msg "Password required to install updates"
+bctl activity status done --app brew --msg "Upgraded 12 packages"
 
 # Several records: a deploy with one child per region
-beaglectl activity status working --app deploy --msg "Deploying v2.4.1"
-beaglectl activity status working --id us-east --title "US East" --progress 40 --msg "Pushing image"
-beaglectl activity status blocked --id eu-west --kind permission --title "EU West" --msg "Approve deploy to eu-west (production)?"
-beaglectl activity status done --id us-east --title "US East" --msg "Healthy"
-beaglectl activity status clear --id us-east
-beaglectl activity status done --app deploy --msg "Deployed to 3 regions"
+bctl activity status working --app deploy --msg "Deploying v2.4.1"
+bctl activity status working --id us-east --title "US East" --progress 40 --msg "Pushing image"
+bctl activity status blocked --id eu-west --kind permission --title "EU West" --msg "Approve deploy to eu-west (production)?"
+bctl activity status done --id us-east --title "US East" --msg "Healthy"
+bctl activity status clear --id us-east
+bctl activity status done --app deploy --msg "Deployed to 3 regions"
 
-# No beaglectl: a shell function, as the spec gives it
+# No bctl: a shell function, as the spec gives it
 status() {
   printf '\e]7501;state=%s:msg=%s\e\\' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')" > /dev/tty
 }
@@ -268,7 +268,7 @@ rsync -a ~/Photos backup:/photos && status done "Photos synced" || status error 
 Feature detection works only for a program that can read its own tty:
 
 ```sh
-beaglectl activity status --query --print   # writes OSC 7501 ; ? ST; the reply arrives on your input
+bctl activity status --query --print   # writes OSC 7501 ; ? ST; the reply arrives on your input
 ```
 
 Send `CSI c` right after it. If the device-attributes reply arrives first, the terminal does not

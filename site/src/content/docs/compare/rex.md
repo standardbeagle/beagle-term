@@ -41,7 +41,7 @@ BeagleTerm's limits sit in the same table. "Not documented in the sources checke
 | Remote hosts | Linux x64 WSL and SSH hosts; deployed for you on first connect. | Rex Server installed on Mac, Linux, FreeBSD, or Windows. |
 | WSL | Persistent sessions inside the distro. | WSL tabs from the Windows server. |
 | Agent status | Detects 13 agent CLIs with no setup; also reads OSC 7501. | Authored OSC 7501; Activity view and unread badges. |
-| Agent automation | `beaglectl`, MCP server, 15-skill plugin, tmux shim. | `rex` CLI, Lua scripting, Server API, agent skill. |
+| Agent automation | `bctl`, MCP server, 15-skill plugin, tmux shim. | `rex` CLI, Lua scripting, Server API, agent skill. |
 | Ports and files | Automatic SSH port forwarding; drag-and-drop upload. | Not documented in the sources checked. |
 
 ## Upgrades: live handover versus relaunch and resume

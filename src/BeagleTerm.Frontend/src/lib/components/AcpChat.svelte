@@ -737,7 +737,7 @@
           });
           if (inClaude) {
             recoveredNotice = {
-              message: 'Recovered transcript — this Claude chat ran through an ACP adapter, which BeagleTerm no longer '
+              message: 'Saved record — this Claude chat ran through an ACP adapter, which BeagleTerm no longer '
                 + 'starts. Continue in /claude resumes the same conversation in a /claude chat.',
               ...(onContinueInClaude ? {
                 onRestart: () => onContinueInClaude(inClaude),
@@ -752,7 +752,7 @@
             ...((payload.cwd ?? cwd) ? { cwd: payload.cwd ?? cwd } : {})
           });
           recoveredNotice = {
-            message: 'Recovered transcript — this agent ended when the session daemon restarted. '
+            message: 'Saved record from before restart — this agent ended when the background service restarted. '
               + (restart.resumes
                 ? 'Resume asks the agent to continue this conversation.'
                 : 'Close this chat to discard it, or Start over for a new conversation.'),

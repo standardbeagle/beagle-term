@@ -21,7 +21,7 @@ Each host's session server answers `project.summary` (capability `projectsummary
 | Features | each working tree (branch or linked worktree) with terminals in it, agent count, last commit | `RepoIdentityCache`; `git log -1` in detail mode only (cached 60s, 3s budget) |
 | Prompts | each prompt an agent was given, how its turn ended, the files it wrote, the checks and operations that started while it ran; a jump to the terminal | `TurnLedger`, fed by `turn.report` |
 
-Counts also include unread notices (`PostStore`) and operations started with `beaglectl op start` /
+Counts also include unread notices (`PostStore`) and operations started with `bctl op start` /
 `run_command` (`OperationStore`, only those launched as operations).
 
 **What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
@@ -44,15 +44,15 @@ last 6 hours. A listing carries no turns and reads no commits; `project.summary 
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every
-WSL/SSH payload carries beside `beaglectl` (`agent-plugin/beagleterm/hooks/hooks.json`). The daemon names that
+WSL/SSH payload carries beside `bctl` (`agent-plugin/beagleterm/hooks/hooks.json`). The daemon names that
 plugin in each terminal's `CLAUDE_CODE_PLUGIN_DIRS` (`AgentPluginEnvironment`, applied by `PtyEnvironment.Build` to
 every PTY and pipes process), so every Claude Code 2.1.280+ started in a BeagleTerm terminal on that host loads
 them for that session only. Nothing is written to the user's config. `agent_plugin_hooks_test.go` holds the file
-to the CLI: each command is a real `beaglectl <verb> hook <event>`, under the event it was written for, and the
+to the CLI: each command is a real `bctl <verb> hook <event>`, under the event it was written for, and the
 activity and turn hooks are all there. `verify-package` refuses a package or payload whose plugin has no turn
-hooks. An older Claude Code ignores the variable; `beaglectl plugin install` covers that case.
+hooks. An older Claude Code ignores the variable; `bctl plugin install` covers that case.
 
-The agent plugin's hooks (`hooks.json`) run `beaglectl turn hook user-prompt-submit | post-tool-use |
+The agent plugin's hooks (`hooks.json`) run `bctl turn hook user-prompt-submit | post-tool-use |
 stop`, which send `turn.report {event: "prompt", prompt}` / `{event: "tool", files}` / `{event:
 "stop"}` with the terminal's process token. The daemon refuses a report without a token that names a
 live terminal (`no-identity`), files the turn under the project the terminal stands in at the prompt,

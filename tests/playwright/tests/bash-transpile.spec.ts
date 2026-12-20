@@ -103,6 +103,29 @@ test('bash mode: PS passes through, bash pipelines transpile, objects stay rich'
   await expect.soft(page.locator(`${active}.execution-block`), 'one block per command').toHaveCount(5, SOFT);
 });
 
+test('bash mode: export and VAR=x set the session variable, for the next command and the programs it launches', async ({ localPage: page }) => {
+  // These went to a terminal as a program named `export` ("'export' was not found on the host's
+  // PATH") and set nothing.
+  const exp = await run(page, 'export BT_E2E_FOO=bar', 0);
+  await expect.soft(exp.locator('.error-message'), 'export did not error').toHaveCount(0, SOFT);
+  await expect.soft(exp, 'export is not a program').not.toContainText("was not found on the host's PATH", SOFT);
+
+  const echo = await run(page, 'echo "foo=$BT_E2E_FOO"', 1);
+  await expect.soft(echo, 'echo $FOO').toContainText('foo=bar', SOFT);
+
+  // A real program started from the session sees it: /usr/bin/env, or cmd's `set` on Windows.
+  const launched = process.platform === 'win32'
+    ? 'cmd /c set BT_E2E_FOO | findstr BT_E2E_FOO'
+    : '/usr/bin/env | grep BT_E2E_FOO';
+  const env = await run(page, launched, 2);
+  await expect.soft(env, 'a launched program has it').toContainText('BT_E2E_FOO=bar', SOFT);
+
+  const assign = await run(page, 'BT_E2E_PLAIN="a b"', 3);
+  await expect.soft(assign.locator('.error-message'), 'VAR=x did not error').toHaveCount(0, SOFT);
+  const echoAssign = await run(page, 'echo "plain=$BT_E2E_PLAIN"', 4);
+  await expect.soft(echoAssign, 'echo $VAR').toContainText('plain=a b', SOFT);
+});
+
 test('PS mode: PS runs, bash is not transpiled', async ({ localPage: page }) => {
   const toggle = modeToggle(page);
   await toggleShell(page);

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// The read-only <c>sm:*</c> relays: history, clear-history, the process list, completions,
+/// The read-only <c>sm:*</c> relays: history, mark-cleared, the process list, completions,
 /// tree children and the active-manager list. Each is one RPC to the host that owns the session
 /// manager, its answer stamped with the manager and the request's ids. Split out of
 /// <see cref="SmHandler"/> so the relays are not interleaved with the connect and execution paths.
@@ -31,7 +31,7 @@ internal sealed class SmQueryRelay : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("sm:get-history", HandleSmGetHistoryAsync);
-        register("sm:clear-history", HandleSmClearHistoryAsync);
+        register("sm:mark-cleared", HandleSmMarkClearedAsync);
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
@@ -43,6 +43,8 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:form-read", p => RelayGridAsync(p, "sm:form-read", "sm.form.read", "command", "line", "positional"));
         register("sm:form-build", p => RelayGridAsync(p, "sm:form-build", "sm.form.build", "command", "set", "values"));
         register("sm:form-explain", p => RelayGridAsync(p, "sm:form-explain", "sm.form.explain", "line"));
+        // One step of the command bar's history search (Up with text typed, Ctrl+R), decided on the session's host.
+        register("sm:history-search", p => RelayGridAsync(p, "sm:history-search", "sm.historySearch", "mode", "query", "from", "direction", "shown"));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
@@ -100,33 +102,39 @@ internal sealed class SmQueryRelay : IMessageHandler
                 && recoveredEl.ValueKind == JsonValueKind.Object
                 ? recoveredEl.Clone()
                 : null,
+            // The user's last clear (sm.markCleared): executions before it open folded. 0 = none,
+            // and an older daemon that does not send it is read as none.
+            ["clearedThroughSeq"] = result.TryGetProperty("clearedThroughSeq", out var clearedEl)
+                && clearedEl.ValueKind == JsonValueKind.Number && clearedEl.TryGetInt64(out var cleared)
+                ? cleared
+                : 0L,
         });
     }
 
     /// <summary>
-    /// "Clear" that holds across a reload. The frontend's clear only emptied the view, and
-    /// <c>sm:get-history</c> rebuilds the view from the daemon's console timeline — so everything
-    /// the user cleared came back on the next reload. This forwards the cut to the owner of that
-    /// timeline. Answers <c>sm:clear-history:result { throughSeq }</c>: entries at or below it
-    /// that belong to no still-running execution are gone on the host.
+    /// "Clear" that holds across a reload without deleting anything. The frontend's clear folds the
+    /// view, and <c>sm:get-history</c> rebuilds the view from the daemon's console timeline — so the
+    /// daemon is told where the user cleared (<c>sm.markCleared</c>), and its history reply names the
+    /// line (<c>clearedThroughSeq</c>). Answers <c>sm:mark-cleared:result { throughSeq }</c>. Every
+    /// entry stays on the host: a clear is a view act, never the end of a session.
     /// </summary>
-    private async Task HandleSmClearHistoryAsync(JsonElement payload)
+    private async Task HandleSmMarkClearedAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         var sessionManagerId = ResolveSessionManagerId(ids);
-        var scope = MethodScope("sm:clear-history", ids, sessionManagerId);
+        var scope = MethodScope("sm:mark-cleared", ids, sessionManagerId);
 
-        // The daemon clears a timeline only for a caller that names its shell (the stop rule's
+        // The daemon marks a timeline only for a caller that names its shell (the stop rule's
         // `processIds`). The page says only WHICH process asks (`ending`); what that names is read
         // from the layout record by DesktopStopNames, and the daemon decides. Naming nothing is the
-        // safe side: the daemon refuses a clear that does not name the shell.
+        // safe side: the daemon refuses a mark that does not name the shell.
         var rpcParams = SessionParams(sessionManagerId);
         if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearHistory", rpcParams, scope);
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.markCleared", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "sm.clearHistory failed");
+            scope.Error(reply.Refusal!.Message ?? "sm.markCleared failed");
             return;
         }
         if (!reply.TryGetResult(out var result)
@@ -134,8 +142,8 @@ internal sealed class SmQueryRelay : IMessageHandler
             || throughEl.ValueKind != JsonValueKind.Number
             || !throughEl.TryGetInt64(out var throughSeq))
         {
-            // Not a silent success: without throughSeq the caller cannot know what was cut.
-            scope.Error(BridgeRefusals.NoResult("sm.clearHistory"));
+            // Not a silent success: without throughSeq the caller cannot know the line was drawn.
+            scope.Error(BridgeRefusals.NoResult("sm.markCleared"));
             return;
         }
 

@@ -230,6 +230,29 @@ public static class CommandAliasResolver
         };
     }
 
+    /// <summary>A bash builtin by ps-bash's own list (the one <c>type</c> answers "shell builtin" from).</summary>
+    public static bool IsShellBuiltin(string token) => PsBash.Core.Parser.BashBuiltins.Names.Contains(token);
+
+    /// <summary>
+    /// A line that is one simple command made only of <c>NAME=value</c> words — <c>VAR=x</c>,
+    /// <c>A="a b" B='c d'</c>, <c>P=/x:$PATH</c> — which in bash sets variables and runs nothing.
+    /// <c>X=1 vim</c> is not one: it runs vim. Read with the PowerShell parser, which keeps a quoted
+    /// or <c>$( )</c> value inside its word, as <see cref="IsCompoundCommandLine"/> does.
+    /// </summary>
+    public static bool IsAssignmentOnly(string command)
+    {
+        var trimmed = command.Trim();
+        if (!EnvAssignment.IsMatch(trimmed)) return false;
+        var ast = SmaLang.Parser.ParseInput(trimmed, out _, out var errors);
+        if (errors.Length > 0 || ast.EndBlock?.Statements is not { Count: 1 } statements) return false;
+        if (statements[0] is not SmaLang.PipelineAst { PipelineElements: { Count: 1 } elements }
+            || elements[0] is not SmaLang.CommandAst { Redirections.Count: 0 } cmd) return false;
+        return cmd.CommandElements.All(e => EnvAssignment.IsMatch(e.Extent.Text));
+    }
+
+    /// <summary>Whether the line's first word is a <c>NAME=value</c> assignment (bash syntax PowerShell has no reading of).</summary>
+    public static bool StartsWithAssignment(string command) => EnvAssignment.IsMatch(command.TrimStart());
+
     private static bool IsPowerShellCmdletName(string token)
     {
         var dashIdx = token.IndexOf('-');
@@ -262,6 +285,8 @@ public static class CommandAliasResolver
             if (PowerShellKeywords.Contains(token)) continue;
             if (AliasToCmdlet.ContainsKey(token)) continue;
             if (IsPowerShellCmdletName(token)) continue;
+            // `VAR=x` sets a variable in the session; there is no program to give a terminal.
+            if (IsAssignmentOnly(trimmed)) continue;
 
             // Shell -c "..." is a one-shot command, not a TUI — route to PS SDK
             if (IsNonInteractiveShellInvocation(trimmed, token)) continue;
@@ -417,6 +442,15 @@ public static class CommandAliasResolver
         var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
 
         if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token))
+            return new PtyRoutingDecision(false, null);
+
+        // A bash builtin (`export`, `readonly`, `declare`, `exit` …) or a line of nothing but
+        // assignments (`VAR=x`) changes the SESSION, and only the session can run it. ps-bash
+        // implements most builtins in the transpiler, not as commands, so Get-Command finds no
+        // `export` and the line used to be handed to a terminal as a program: "'export' was not
+        // found on the host's PATH", and nothing was set. After the alias check, as in bash, where
+        // an alias outranks a builtin.
+        if (IsShellBuiltin(token) || IsAssignmentOnly(trimmed))
             return new PtyRoutingDecision(false, null);
 
         var found = FindCommand(token, runspace);
