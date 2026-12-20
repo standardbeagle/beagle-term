@@ -42,15 +42,6 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>The clock of the courier's retries. Test seam.</summary>
     internal TimeProvider CourierTime { get; init; } = TimeProvider.System;
 
-    /// <summary>Every host this window can reach now: this computer, each subscribed bridge, each desktop's owner.</summary>
-    private List<string?> MessageHostCandidates()
-    {
-        var hosts = new HashSet<string?> { null };
-        foreach (var h in _desktopHost.Values) hosts.Add(h);
-        lock (_liveGate) foreach (var k in _live.Keys) hosts.Add(k == LocalKey ? null : k);
-        return [.. hosts];
-    }
-
     private async Task PerformMessageForwardAsync(string? host, ISessionBridge from, JsonElement p)
     {
         var forwardId = Str(p, "forwardId");
@@ -91,7 +82,7 @@ internal sealed partial class DaemonDesktopBackend
     private (string? Host, string? Reason) ResolveMessageHost(string? reference) =>
         string.IsNullOrEmpty(reference)
             ? (null, "no-host")
-            : MessageHosts.Resolve(MessageHostCandidates(), reference, MachineName) switch
+            : MessageHosts.Resolve(ReachableHosts(), reference, MachineName) switch
             {
                 (MessageHosts.Match.One, var h) => (h, null),
                 (MessageHosts.Match.Many, _) => (null, "ambiguous-host"),
@@ -173,14 +164,14 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>Every reachable host's processes, labelled; a host that cannot be asked says why instead.</summary>
     private async Task<object> AllDirectoriesAsync(string? arrivedOn)
     {
-        var self = arrivedOn is null || arrivedOn == LocalKey ? null : arrivedOn;
-        var tasks = MessageHostCandidates().Select(async host =>
+        var self = SameHostKey(arrivedOn);
+        var tasks = ReachableHosts().Select(async host =>
         {
             var row = new JsonObject
             {
                 ["host"] = MessageHosts.Label(host, MachineName),
                 ["label"] = host is null ? MachineName : TryHostLabel(host),
-                ["self"] = host == self,
+                ["self"] = SameHostKey(host) == self,
             };
             var (ok, result, reason, _) = await MessageCallAsync(host, "msg.directory", new Dictionary<string, object?>(StringComparer.Ordinal))
                 .ConfigureAwait(false);

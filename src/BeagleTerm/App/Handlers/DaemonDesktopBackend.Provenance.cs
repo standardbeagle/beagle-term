@@ -76,8 +76,8 @@ internal sealed partial class DaemonDesktopBackend
         List<string?> hosts;
         lock (_liveGate) hosts = _live.Keys.Select(k => k == LocalKey ? null : k).ToList();
         if (!hosts.Contains(null)) hosts.Add(null);
-        var asker = arrivedOn == LocalKey ? null : arrivedOn;
-        hosts.RemoveAll(h => h == asker);
+        var asker = SameHostKey(arrivedOn);
+        hosts = [.. hosts.Where(h => SameHostKey(h) != asker).DistinctBy(SameHostKey, StringComparer.Ordinal)];
 
         var pending = hosts.Select(async h =>
         {
