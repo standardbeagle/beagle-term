@@ -285,8 +285,11 @@ public partial class MessageRpcTests
             Join(courier, Far, new Link(far));
             await clock.Held.Task.WaitAsync(Bound);
 
-            courier.Dispose();
-            near.Dispose(); // on Windows: posts.db is being used by another process
+            var closing = Task.Run(courier.Dispose);
+            await Task.WhenAny(closing, Task.Delay(200));
+            Assert.False(closing.IsCompleted, "the courier was disposed with a pass still in a host's database");
+            clock.Release();
+            await closing.WaitAsync(Bound);
         }
         finally { clock.Release(); }
     }

@@ -30,6 +30,12 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private readonly Dictionary<(End From, End To), Runner> _pairs = [];
     private bool _disposed;
 
+    /// <summary>How long <see cref="Dispose"/> waits for the passes it cancels. They end at once unless a bridge keeps its thread.</summary>
+    internal static readonly TimeSpan StopWait = TimeSpan.FromSeconds(5);
+    /// <summary>The passes that run; its own lock. Null once the courier is disposed: none starts any more.</summary>
+    private HashSet<Task>? _running = [];
+    private readonly object _runningGate = new();
+
     /// <summary>One connected host. <c>Id</c> is null until its daemon has said it.</summary>
     private sealed class End(string key, ISessionBridge bridge, string label, IReadOnlyList<string> names, bool local)
     {
@@ -58,7 +64,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             if (was is not null) DropLocked(was);
             var names = MessageHosts.Names(host, machineName);
             _ends[key] = end = new End(key, bridge, MessageHosts.Label(host, machineName), names, host is null);
-            end.Introduce = new Runner(ct => IntroduceAsync(end, ct), _time, end.Gone.Token);
+            end.Introduce = new Runner(ct => IntroduceAsync(end, ct), _time, end.Gone.Token, Start);
         }
         end.Introduce.Kick();
     }
@@ -94,12 +100,32 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in kick) runner.Kick();
     }
 
+    /// <summary>Ends the passes and waits for them, so that nothing is carried or asked of a host once this returns.</summary>
     public void Dispose()
     {
         lock (_gate)
         {
             _disposed = true;
             foreach (var end in _ends.Values.ToList()) DropLocked(end);
+        }
+        Task[] running;
+        lock (_runningGate)
+        {
+            running = [.. _running ?? []];
+            _running = null;
+        }
+        if (!Task.WaitAll(running, StopWait)) Log($"disposed with {running.Count(t => !t.IsCompleted)} pass(es) still running");
+    }
+
+    private void Start(Func<Task> run)
+    {
+        lock (_runningGate)
+        {
+            if (_running is null) return;
+            var task = Task.Run(run, CancellationToken.None);
+            _running.Add(task);
+            task.ContinueWith(ended => { lock (_runningGate) _running?.Remove(ended); },
+                CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
     }
 
@@ -174,7 +200,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (!_pairs.TryGetValue((from, to), out var runner))
                 {
                     var both = CancellationTokenSource.CreateLinkedTokenSource(from.Gone.Token, to.Gone.Token);
-                    _pairs[(from, to)] = runner = new Runner(ct => CarryAsync(from, to, ct), _time, both.Token);
+                    _pairs[(from, to)] = runner = new Runner(ct => CarryAsync(from, to, ct), _time, both.Token, Start);
                 }
                 pairs.Add(new((from, to), runner));
             }
@@ -403,7 +429,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     /// Runs <paramref name="pass"/> one at a time. A kick during a pass runs it once more after, and one during a wait ends the wait.
     /// A pass that returns false or throws is tried again, later each time.
     /// </summary>
-    private sealed class Runner(Func<CancellationToken, Task<bool>> pass, TimeProvider time, CancellationToken stop)
+    private sealed class Runner(Func<CancellationToken, Task<bool>> pass, TimeProvider time, CancellationToken stop, Action<Func<Task>> start)
     {
         private readonly object _gate = new();
         private bool _running, _again;
@@ -418,7 +444,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (_running) { _wait?.TrySetResult(); return; }
                 _running = true;
             }
-            _ = Task.Run(RunAsync, CancellationToken.None);
+            start(RunAsync);
         }
 
         private async Task RunAsync()
