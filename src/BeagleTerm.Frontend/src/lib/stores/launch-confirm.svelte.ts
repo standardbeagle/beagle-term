@@ -25,6 +25,8 @@ export interface LaunchConfirm {
   cwd: string;
   /** Start, for a launch that is not a command line (`/claude`, `/x`): absent, Start resends the pending exec. */
   start?: () => void;
+  /** Drops what waits on the answer, when a newer question takes this one's place. */
+  drop?: () => void;
 }
 
 /** Reads `sm:exec:confirm` off the wire; anything malformed is no question at all. */
@@ -88,12 +90,12 @@ function createLaunchConfirmStore() {
     of(sessionManagerId: string | null | undefined): LaunchConfirm | undefined {
       return sessionManagerId ? bySession[sessionManagerId] : undefined;
     },
-    /** Opens a question; returns the one it replaced (a second launch while the first was asked), for the caller to drop. */
-    open(confirm: LaunchConfirm): LaunchConfirm | undefined {
+    /** Opens a question; one it replaces (a second launch while the first was asked) is dropped. */
+    open(confirm: LaunchConfirm): void {
       const previous = bySession[confirm.sessionManagerId];
       bySession = { ...bySession, [confirm.sessionManagerId]: confirm };
       flushSync();
-      return previous && previous.executionId !== confirm.executionId ? previous : undefined;
+      if (previous && previous.executionId !== confirm.executionId) previous.drop?.();
     },
     /** Whether a question is open for `executionId`. */
     has(executionId: string): boolean {

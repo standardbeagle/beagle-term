@@ -601,8 +601,8 @@ import type { Execution } from '$lib/types';
     label?: string;
     initialPrompt?: string;
     host?: string;
-  }): void {
-    const ctx = getActiveContext();
+  }, target: ExecutionTarget | null = desktopStore.captureExecutionTarget()): void {
+    const ctx = getContextFor(target);
     dispatchPtyRequest({
       type: params.type,
       command: params.command,
@@ -620,12 +620,13 @@ import type { Execution } from '$lib/types';
    * the keypress — the tab may change during the await), and the agent is started there.
    */
   async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string): Promise<void> {
-    const ctx = getContextFor(desktopStore.captureExecutionTarget());
+    const target = desktopStore.captureExecutionTarget();
+    const ctx = getContextFor(target);
     const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
     if (!dir.ok) {
       // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
       // user is looking (a blocking alert took the keyboard from the bar).
-      desktopStore.addSystemError(line, dir.error);
+      desktopStore.addSystemError(line, dir.error, target ?? undefined);
       return;
     }
     // The line named the folder, so nothing is asked; it is still the session's latest launch.
@@ -722,13 +723,13 @@ import type { Execution } from '$lib/types';
    * The tile lands on the host the current tab is connected to: a WSL or SSH tab's session
    * manager supplies the connection, so `/tile htop` from a WSL tab runs htop on that distro.
    */
-  async function openPtyTile(command: string, tile: TileArgv): Promise<void> {
-    const desktopId = desktopStore.activeDesktopId;
+  async function openPtyTile(command: string, tile: TileArgv, target: ExecutionTarget | null): Promise<void> {
+    const desktopId = target?.desktopId ?? desktopStore.activeDesktopId;
     if (!desktopId) {
       desktopStore.addSystemError(command, 'No desktop to open the tile on');
       return;
     }
-    const { sessionManagerId } = getActiveContext();
+    const { sessionManagerId } = getContextFor(target);
     const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
@@ -792,17 +793,22 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // The tab the line was typed in, captured now: the daemon may be asked first (launchAsking), and the launch must land
+    // here even when another tab is in front by then.
+    const target = desktopStore.captureExecutionTarget();
+    const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
+
     const tile = parseTileCommand(command);
     if (tile) {
-      void launchAsking(getActiveContext().sessionManagerId, programNamed(tile.command, 'a shell'), () => void openPtyTile(command, tile));
+      ask(programNamed(tile.command, 'a shell'), () => void openPtyTile(command, tile, target));
       return true;
     }
 
     const bareAcp = parseAcpCommand(command);
     if (bareAcp?.kind === 'bare') {
       if (bareAcp.cwdError) alert(`${bareAcp.cwdError}\nUsage: /acp --cwd <directory> [agent]`);
-      else if (bareAcp.cwd) void startBareAcp(bareAcp.cwd);
-      else void launchAsking(getActiveContext().sessionManagerId, 'an agent', () => void startBareAcp());
+      else if (bareAcp.cwd) void startBareAcp(target, bareAcp.cwd);
+      else ask('an agent', () => void startBareAcp(target));
       return true;
     }
 
@@ -835,18 +841,18 @@ import type { Execution } from '$lib/types';
         return true;
       }
       if (parsed.type === 'edit') launchPty(parsed);
-      else void launchAsking(getActiveContext().sessionManagerId, programNamed(parsed.command, 'an agent'), () => launchPty(parsed));
+      else ask(programNamed(parsed.command, 'an agent'), () => launchPty(parsed, target));
       return true;
     }
 
     // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
     if (parsed.type === 'shell' && parsed.command) {
-      void launchAsking(getActiveContext().sessionManagerId, programNamed(parsed.command, 'a shell'), () => void startShellCommand(command, parsed));
+      ask(programNamed(parsed.command, 'a shell'), () => void startShellCommand(command, parsed, target));
       return true;
     }
 
     // A bare /x: the tab's default shell, inline.
-    void launchAsking(getActiveContext().sessionManagerId, 'a shell', () => { createInlinePtyExecution(command, parsed); });
+    ask('a shell', () => { createInlinePtyExecution(command, parsed, target); });
     return true;
   }
 
@@ -862,8 +868,7 @@ import type { Execution } from '$lib/types';
    * captured before asking, so the chat opens where `/acp` was typed. A host that cannot answer gets a bare create,
    * which it resolves the same way (env, else last agent, else its default).
    */
-  async function startBareAcp(typedCwd?: string): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
+  async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string): Promise<void> {
     const { sessionManagerId } = getContextFor(target);
     // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
     // agent the picker preselects.
@@ -925,8 +930,7 @@ import type { Execution } from '$lib/types';
    * `~`, `$VAR`, globs (launch.ts) — not the browser's split of the text. The tab is captured
    * before asking, so the answer lands where the command was typed.
    */
-  async function startShellCommand(command: string, parsed: ParsedPtyCommand): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
+  async function startShellCommand(command: string, parsed: ParsedPtyCommand, target: ExecutionTarget | null): Promise<void> {
     const { sessionManagerId } = getContextFor(target);
     const run = await launchArgv(stripShellPrefix(command), { sessionManagerId });
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);

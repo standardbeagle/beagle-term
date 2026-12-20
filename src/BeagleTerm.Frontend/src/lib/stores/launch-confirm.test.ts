@@ -1,5 +1,16 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { launchConfirms, launchConfirmText, parseLaunchConfirm, programOf, whereWords } from './launch-confirm.svelte';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+const host = vi.hoisted(() => ({
+  tryRequest: vi.fn(),
+  noteLaunched: vi.fn(),
+  failure: undefined as { kind: string } | undefined
+}));
+vi.mock('./rpc', () => ({ tryRequest: host.tryRequest }));
+vi.mock('./session-manager.svelte', () => ({
+  sessionManagerStore: { getSessionManager: () => ({ lastFailure: host.failure }), noteLaunched: host.noteLaunched }
+}));
+
+import { launchAsking, launchConfirms, launchConfirmText, parseLaunchConfirm, programOf, whereWords } from './launch-confirm.svelte';
 
 describe('sm:exec:confirm off the wire', () => {
   const wire = { route: 'confirm', reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev/work/core/agnt', sessionId: 'sm-1', clientExecutionId: 'pending-1' };
@@ -56,7 +67,7 @@ describe('the question per session', () => {
 
   it('is held per session manager until closed', () => {
     expect(launchConfirms.of('sm-1')).toBeUndefined();
-    expect(launchConfirms.open(q('p1'))).toBeUndefined();
+    launchConfirms.open(q('p1'));
     expect(launchConfirms.of('sm-1')?.executionId).toBe('p1');
     expect(launchConfirms.of('sm-2')).toBeUndefined();
     expect(launchConfirms.close('p1')?.executionId).toBe('p1');
@@ -64,11 +75,55 @@ describe('the question per session', () => {
     expect(launchConfirms.close('p1')).toBeUndefined();
   });
 
-  it('a second launch on the same session replaces the first, and says which one to drop', () => {
-    launchConfirms.open(q('p1'));
-    expect(launchConfirms.open(q('p2'))?.executionId).toBe('p1');
+  it('a second launch on the same session replaces the first, which is dropped', () => {
+    const drop = vi.fn();
+    launchConfirms.open({ ...q('p1'), drop });
+    launchConfirms.open(q('p3', 'sm-2'));
+    expect(drop).not.toHaveBeenCalled();
+    launchConfirms.open(q('p2'));
+    expect(drop).toHaveBeenCalledTimes(1);
     expect(launchConfirms.of('sm-1')?.executionId).toBe('p2');
-    // Other sessions are their own.
-    expect(launchConfirms.open(q('p3', 'sm-2'))).toBeUndefined();
+  });
+});
+
+describe('a launch that is no command line (/claude, /x)', () => {
+  const confirm = { reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev' };
+  const start = vi.fn();
+  beforeEach(() => {
+    launchConfirms.reset();
+    vi.clearAllMocks();
+    host.failure = { kind: 'folder-change' };
+    host.tryRequest.mockResolvedValue({ ok: true, value: { confirm } });
+  });
+
+  it.each([undefined, { kind: 'failed' }])('starts at once, asking no one, when the last verdict is %o', async (failure) => {
+    host.failure = failure;
+    await launchAsking('sm-1', 'claude', start);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(host.tryRequest).not.toHaveBeenCalled();
+  });
+
+  it('asks when the daemon says so, and starts only on Start', async () => {
+    await launchAsking('sm-1', 'claude', start);
+    expect(start).not.toHaveBeenCalled();
+    const open = launchConfirms.of('sm-1')!;
+    expect(open).toMatchObject({ program: 'claude', cwd: '/home/dev' });
+    open.start!();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(host.tryRequest).toHaveBeenLastCalledWith('sm:launch-check', { sessionManagerId: 'sm-1', launchConfirmed: true }, expect.anything());
+    expect(host.noteLaunched).toHaveBeenCalledWith('sm-1');
+  });
+
+  it.each([{ ok: true, value: { confirm: null } }, { ok: false, error: 'Unknown method' }])('starts when there is nothing to ask: %o', async (reply) => {
+    host.tryRequest.mockResolvedValue(reply);
+    await launchAsking('sm-1', 'claude', start);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(launchConfirms.of('sm-1')).toBeUndefined();
+  });
+
+  it('never asks when the line named the folder', async () => {
+    await launchAsking('sm-1', 'claude', start, { confirmed: true });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(launchConfirms.of('sm-1')).toBeUndefined();
   });
 });

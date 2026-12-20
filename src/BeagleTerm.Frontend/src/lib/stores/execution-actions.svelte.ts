@@ -1422,8 +1422,7 @@ export function createExecutionActions(ctx: DesktopContext) {
           cancelLaunch(pendingId);
           return;
         }
-        const replaced = launchConfirms.open({ ...parsed, sessionManagerId });
-        if (replaced) cancelLaunch(replaced.executionId);
+        launchConfirms.open({ ...parsed, sessionManagerId, drop: () => cancelLaunch(pendingId) });
       })
     );
 
