@@ -149,6 +149,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_runningGate) running = [.. _running];
         try { await Task.WhenAll(running).WaitAsync(StopWait).ConfigureAwait(false); }
         catch (TimeoutException) { Log($"disposed with {running.Count(t => !t.IsCompleted)} pass(es) still running"); }
+        // A pass catches what it throws (Runner.RunAsync). Should one end otherwise, the owner's cleanup goes on all the same.
+        catch (Exception ex) { Log($"disposed; a pass had failed: {ex.GetType().Name}"); }
     }
 
     private void Start(Func<Task> run)
