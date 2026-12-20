@@ -45,7 +45,8 @@ export interface ConnectFailure {
   setup?: HostSetup;
   /** The host's name for that card. */
   host?: string;
-  retry: () => void;
+  /** `byUser`: somebody pressed Retry, so a host they had disconnected is connected again (user-open.ts). */
+  retry: (byUser?: boolean) => void;
 }
 
 /**
@@ -166,11 +167,11 @@ function createRestoreStatusStore() {
     },
 
     /** Re-runs a process's `sm:connect` under the same session key and clears the marker. */
-    retryConnect(processId: string) {
+    retryConnect(processId: string, byUser = false) {
       const entry = connectFailures.get(processId);
       if (!entry) return;
       this.clearConnectFailure(processId);
-      entry.retry();
+      entry.retry(byUser);
     },
 
     reset() {

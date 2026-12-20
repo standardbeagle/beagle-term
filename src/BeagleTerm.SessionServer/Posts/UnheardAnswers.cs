@@ -15,8 +15,8 @@ namespace BeagleTerm.SessionServer.Posts;
 ///
 /// <para>
 /// The table is additive and the schema version is not raised, so an older daemon opens the file and ignores it.
-/// Rows are addressed by process id. A row whose process has ended stays (a later link from a resumed agent to the
-/// one it continues can re-address it) until the table is full; then the oldest such rows go, each logged. A row a
+/// Rows are addressed by process id. A row whose process has ended stays (the process that resumes its agent is given it:
+/// <see cref="Follow"/>) until the table is full; then the oldest such rows go, each logged. A row a
 /// live terminal has not heard is never removed for room: the new one is refused instead, logged.
 /// </para>
 /// <para>Every commit is synced to disk (<c>synchronous = FULL</c>): the user is told "answered" on the strength of it.</para>
@@ -134,6 +134,33 @@ internal sealed class UnheardAnswers
             pruned.Add($"unheard answers: over the bound; removed {h.Id} for {h.Owner}/{h.Surface}, whose terminal has ended (its post keeps the answer)");
         }
         return Fits();
+    }
+
+    /// <summary>
+    /// Gives what <paramref name="from"/> has not heard to <paramref name="to"/>, the process that resumed its agent, with
+    /// whatever <paramref name="also"/> writes, in one synced transaction. What belongs to a surface in
+    /// <paramref name="except"/> is removed instead: <paramref name="to"/> asks something else under that id now.
+    /// </summary>
+    internal bool Follow(string from, string to, IReadOnlyCollection<string> except, Action<SqliteConnection, SqliteTransaction>? also)
+    {
+        if (_open is null) return true;
+        try
+        {
+            Fault?.Invoke("follow");
+            using var db = _open();
+            Run(db, null, "PRAGMA synchronous = FULL");
+            using var tx = db.BeginTransaction();
+            foreach (var surface in except) Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND surface = $v", surface, from);
+            Run(db, tx, "UPDATE unheard_answers SET owner = $o WHERE owner = $v", from, to);
+            also?.Invoke(db, tx);
+            tx.Commit();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"unheard answers: {from}'s could not be given to {to} ({ex.GetType().Name}); tried again later");
+            return false;
+        }
     }
 
     /// <summary>The acts <paramref name="owner"/> has not acknowledged, oldest first; null when they cannot be read now.</summary>

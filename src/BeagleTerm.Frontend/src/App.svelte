@@ -319,7 +319,7 @@
     if (kind === 'local') {
       desktopStore.createPowerShellProcess(desktopId);
     } else {
-      desktopStore.createAndConnectProcess(desktopId, kind, connection.uri ?? '', connection.name);
+      desktopStore.createAndConnectProcess(desktopId, kind, connection.uri ?? '', connection.name, { byUser: true });
     }
     // The user chose it, so it has the keyboard from now on. Its input is disabled until the session is up; the
     // request holds what is typed meanwhile and hands it over (center-focus), where it used to go nowhere.
@@ -445,7 +445,7 @@
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     desktopStore.createPtyProcess(desktop.id, 'pwsh', [], undefined, {
-      name: 'pwsh', ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+      name: 'pwsh', byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
     });
     return true;
   }

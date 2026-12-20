@@ -112,6 +112,12 @@ public sealed class BridgeSessionContext : ISessionContext
         SubscribeNotifications(OnCwdCarryingNotification);
     }
 
+    /// <summary>The user opened something in this session (<see cref="ISessionBridgeManager.OpenedByUser"/>).</summary>
+    internal void OpenedByUser(IReadOnlyCollection<string> seenDisconnects)
+    {
+        if (_config.ConnectionKey is { } key) _bridgeManager.OpenedByUser(key, seenDisconnects);
+    }
+
     /// <summary>
     /// Absorbs the cwd from any notification that reports one for THIS session.
     ///

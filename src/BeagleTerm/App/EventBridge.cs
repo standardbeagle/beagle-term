@@ -221,7 +221,9 @@ internal sealed class EventBridge : IDisposable
                         // The host outlasted the reconnect ramp and is probed until it is back: shown calmly, with
                         // when it was last there, never as a failure.
                         away = e.Away,
-                        lastSeen = e.LastSeen?.ToUnixTimeMilliseconds()
+                        lastSeen = e.LastSeen?.ToUnixTimeMilliseconds(),
+                        // Which disconnect of the user's this is: an open pressed after it names it (UserOpen).
+                        disconnectId = e.DisconnectId
                     });
                     EmitSmStateChanged(e);
                 }

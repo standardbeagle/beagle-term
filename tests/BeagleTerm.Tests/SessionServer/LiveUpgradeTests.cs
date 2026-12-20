@@ -376,6 +376,124 @@ public sealed class LiveUpgradeTests
     }
 
     /// <summary>
+    /// An agent is closed, and resumed on the other side of the upgrade: what waited for it crosses with nobody holding it,
+    /// and reaches the process that resumed its conversation. Nothing but the daemon's own start of the command says so.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task Upgrade_KeepsWhatWaitsForAnEndedAgent_ForTheOneThatResumesIt(string? fault)
+    {
+        SkipUnlessLinux();
+        using var claude = new FakeClaude();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (senderId, senderPid, smId) = await StartTickingTerminalAsync(donor);
+            var sender = ProcessTokens.TokenOf(senderId);
+            string question;
+            await using (var client = await DaemonWireClient.ConnectAsync(donor))
+            {
+                var old = await claude.StartAsync(client, smId, "--session-id");
+                Result(await client.RequestAsync("msg.send", new { to = old, text = "one", callerToken = sender }), "msg.send");
+                question = Result(await client.RequestAsync("notice.post", new
+                {
+                    callerToken = ProcessTokens.TokenOf(old), kind = "action", title = "Ship it?", scope = "host",
+                    question = new { options = new[] { new { id = "yes", label = "Yes" }, new { id = "no", label = "No" } } },
+                }), "notice.post").GetProperty("post").GetProperty("id").GetString()!;
+                await client.RequestAsync("process.kill", new { processId = old });
+                await GoneAsync(old);
+            }
+
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = fault;
+            try { outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.Equal(fault is null, outcome.Upgraded);
+            if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+            if (fault is null) await donor.DisposeAsync();
+
+            var owner = fault is null ? successor : donor;
+            await using var after = await DaemonWireClient.ConnectAsync(owner);
+            await using (var window = await DaemonWireClient.ConnectAsync(owner))
+            {
+                Result(await window.RequestAsync("surface.list", new { window = true }), "surface.list");
+                Result(await window.RequestAsync("post.answer", new { id = question, choices = new[] { "yes" } }), "post.answer");
+            }
+            var resumed = await claude.StartAsync(after, smId, "--resume");
+            await owner.ConversationsSettledForTestsAsync();
+            var token = ProcessTokens.TokenOf(resumed);
+            async Task<string[]> MailAsync() => [.. Result(await after.RequestAsync("msg.recv", new { callerToken = token }), "msg.recv")
+                .GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
+            Assert.Single(await MailAsync(), t => t == "one");
+            Assert.Empty(await MailAsync());
+            var heard = Result(await after.RequestAsync("surface.waitEvent", new { callerToken = token, waitMs = 0, ack = Array.Empty<string>() }), "surface.waitEvent");
+            Assert.Equal(1, heard.GetProperty("events").GetArrayLength());
+
+            await after.RequestAsync("process.kill", new { processId = resumed });
+            EndTree(senderPid);
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>The terminal has ended and the daemon has begun telling everyone: its secret is the first thing to go.</summary>
+    private static async Task GoneAsync(string processId)
+    {
+        var sw = Stopwatch.StartNew();
+        while (ProcessTokens.TokenOf(processId) is not null)
+        {
+            if (sw.Elapsed > TestTimeouts.Hang) Assert.Fail($"{processId} never ended");
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>
+    /// Ends a ticking terminal for certain. <c>process.kill</c> hangs up its job-control parent, and an interactive bash that
+    /// is running a loop's child at that moment is not in the foreground group the hangup reaches: it loops on.
+    /// </summary>
+    internal static void EndTree(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            process.Kill(entireProcessTree: true);
+        }
+        catch (ArgumentException) { /* already gone */ }
+    }
+
+    /// <summary>A program called <c>claude</c> that only runs: the daemon judges by the command it starts, not by what it prints.</summary>
+    internal sealed class FakeClaude : IDisposable
+    {
+        internal const string Conversation = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+        private readonly string _dir = Directory.CreateTempSubdirectory("bt-claude-").FullName;
+
+        internal FakeClaude()
+        {
+            var path = Path.Combine(_dir, "claude");
+            File.WriteAllText(path, "#!/bin/bash\nwhile :; do sleep 0.2; done\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        internal async Task<string> StartAsync(DaemonWireClient client, string sessionManagerId, string option) =>
+            Result(await client.RequestAsync("process.spawn", new
+            {
+                sessionManagerId, command = Path.Combine(_dir, "claude"), args = new[] { option, Conversation }, cols = 80, rows = 24,
+            }), "process.spawn").GetProperty("processId").GetString()!;
+
+        public void Dispose() => Directory.Delete(_dir, recursive: true);
+    }
+
+    /// <summary>
     /// A plain restart takes the terminal down with the daemon. Its mail is not dropped as "exited": the next daemon
     /// holds it, unread, for a process whose fate it cannot know.
     /// </summary>

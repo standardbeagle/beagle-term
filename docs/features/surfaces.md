@@ -91,6 +91,8 @@ of an answer are generated from the model that tests them: [answers](../states/a
 - Two waits that acknowledge, running at once for one terminal, may both receive an event.
 - A wait returns unheard events at once and does not mark the surface as a question again.
 - When the event cannot be written, the user's action is refused (`not-saved`) and can be repeated.
+- The events and open questions of an agent that ended go to the process that resumes its conversation
+  ([process-messaging.md](process-messaging.md), "An agent that is closed and resumed").
 - Interview upload parts are kept in memory only. The value of a form field with `type: "password"`/`"secret"`, or
   `secret`, `masked` or `sensitive: true`, reaches the waiting terminal from memory; on disk it is null, and an event read
   back from disk names the field in `withheld`.

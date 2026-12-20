@@ -139,6 +139,48 @@ internal sealed class MailboxStore
         _settledSinceTrim = 0;
     }
 
+    /// <summary>
+    /// Gives queued messages to another process (the one that resumed their recipient's agent), in one synced transaction:
+    /// the rows keep their place in the order. Returns the ids whose new recipient already had them (those rows go), or
+    /// null (logged) when nothing was changed.
+    /// </summary>
+    public IReadOnlyCollection<string>? Readdress(IReadOnlyCollection<(ProcessMailboxes.Message Was, ProcessMailboxes.Message Now)> messages)
+    {
+        try
+        {
+            using var db = Open();
+            PayOwed(db);
+            using var tx = db.BeginTransaction();
+            var twice = new List<string>();
+            foreach (var (was, now) in messages)
+            {
+                using var cmd = db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    UPDATE OR IGNORE inbox SET to_process = $n, envelope_json = $e, pinged = 0
+                    WHERE id = $i AND to_process = $p AND origin_host = '' AND state = $s
+                    """;
+                cmd.Parameters.AddWithValue("$n", KeyOf(now));
+                cmd.Parameters.AddWithValue("$e", JsonSerializer.Serialize(Envelope(now), Json));
+                cmd.Parameters.AddWithValue("$i", was.Id);
+                cmd.Parameters.AddWithValue("$p", KeyOf(was));
+                cmd.Parameters.AddWithValue("$s", ProcessMailboxes.Queued);
+                if (cmd.ExecuteNonQuery() > 0) continue;
+                twice.Add(was.Id);
+                cmd.CommandText = "DELETE FROM inbox WHERE id = $i AND to_process = $p AND origin_host = '' AND state = $s";
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return twice;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _ready = false;
+            ServerLog.Log($"Mailboxes: {messages.Count} message(s) could not be given to the process that resumed their agent ({ex.GetType().Name}); tried again later");
+            return null;
+        }
+    }
+
     /// <summary>These messages were announced to their idle reader: a successor does not announce them again. Best effort.</summary>
     public void MarkPinged(IReadOnlyCollection<ProcessMailboxes.Message> messages)
     {

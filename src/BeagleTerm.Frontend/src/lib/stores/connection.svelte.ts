@@ -1,4 +1,5 @@
 import { flushSync } from 'svelte';
+import { heardDisconnect } from './user-open';
 import {
   send,
   on,
@@ -181,6 +182,8 @@ interface ConnectionStateChangedPayload {
   stageMessage?: string;
   away?: boolean;
   lastSeen?: number | null;
+  /** With `disconnected`: the user's disconnect that holds the host (user-open.ts). */
+  disconnectId?: string | null;
 }
 
 export { connectionKeyFromUri };
@@ -491,8 +494,30 @@ function createConnectionStore() {
    * whether the backend accepted it; the host's state still arrives as ordinary connection state.
    */
   async function disconnect(connectionKey: string): Promise<boolean> {
-    const r = await tryRequest('connection:detach', { connectionKey });
+    // Named here, so whatever the user opens next can say it came after this press (user-open.ts).
+    const disconnectId = crypto.randomUUID();
+    heardDisconnect(connectionKey, disconnectId);
+    const r = await tryRequest('connection:detach', { connectionKey, disconnectId });
     return r.ok;
+  }
+
+  /**
+   * Hosts already disconnected when this page came to hear of them (it was reloaded, or its link was down): shown as
+   * disconnected, with Reconnect, and what the user opens on one connects it.
+   */
+  async function readDisconnects(): Promise<void> {
+    const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[] }>('connection:disconnects', {});
+    if (!r.ok || !Array.isArray(r.value?.held)) return;
+    const next = new Map(connectionStates);
+    for (const { connectionKey, disconnectId } of r.value.held) {
+      if (typeof connectionKey !== 'string' || typeof disconnectId !== 'string') continue;
+      heardDisconnect(connectionKey, disconnectId);
+      if (next.get(connectionKey)?.state !== 'disconnected') {
+        next.set(connectionKey, { state: 'disconnected', since: Date.now(), stages: [] });
+      }
+    }
+    connectionStates = next;
+    flushSync();
   }
 
   /**
@@ -544,6 +569,7 @@ function createConnectionStore() {
    */
   function initialize(): void {
     cleanup();
+    void readDisconnects();
 
     // Track the transport-link status so the UI has one authoritative place to read it.
     unsubscribes.push(
@@ -556,11 +582,13 @@ function createConnectionStore() {
         if (change.status === 'disconnected') {
           settleInProgress(null, 'disconnected', 'The link to the backend dropped during the connect.');
         }
+        if (change.status === 'connected' && change.reconnected) void readDisconnects();
       })
     );
 
     unsubscribes.push(
       on<ConnectionStateChangedPayload>('connection:stateChanged', (payload) => {
+        if (payload.disconnectId) heardDisconnect(payload.connectionKey, payload.disconnectId);
         flushSync(() => {
           const now = Date.now();
           const newStates = new Map(connectionStates);

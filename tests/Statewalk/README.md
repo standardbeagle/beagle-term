@@ -59,7 +59,13 @@ daemon process has no test clock a client can move. The model's fixture picks th
   `RemoteConnectionManagerBase` over the unit tests' fake host and jumping clock (`FakeHostManager`,
   `JumpingTimeProvider`, compiled from tests/BeagleTerm.Tests/Helpers). Every wait ends at once, so anything the manager
   would do later it does now: it is always either asking the host for a connect or doing nothing.
+- `ssh-host-connected` (`Hosts/HostConnectionDriver` over `ModelHost.Ssh`): the real `WorkspaceConnectionManager`;
+  nothing is dialled, the scenario answers each connect (`HostForTest`).
 - the concurrency models' fixtures: see "Concurrency models and the pause points" below.
+- `one-conversation-three-agents`, `a-question-of-an-ended-agent` and `daemon-taking-terminals-back` (`Follow/`): the
+  process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
+  daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
+  which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
@@ -132,7 +138,10 @@ the poll inside `FleetMachinePoller.Run`.
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
+| `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
+| `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
+| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 
@@ -144,7 +153,7 @@ daemon); a kind target over several resources and capacity above 1; FIFO among m
 booking, a busy agent's mailbox and nudge, an agent on another host, nested runs and unattributed load.
 
 Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then
-skips), a mate that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
+skips), broadcast and remote addresses, peek and render "agent".
 
 Durable answers and mail: an answer or an acknowledgement that reaches the old daemon of a live upgrade after the new one
 has read the file; mail whose process never comes back; dismissed and withdrawn posts; masked values.

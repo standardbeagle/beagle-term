@@ -454,7 +454,7 @@ export interface DesktopContext {
    * manager (a restart this page outlived). Resolves to the new manager id, or null on failure.
    * Optional so test contexts that never exercise it need not stub it.
    */
-  rebindProcess?(processId: string): Promise<string | null>;
+  rebindProcess?(processId: string, byUser?: boolean): Promise<string | null>;
 
   // Inline PTY correlations
   registerInlinePtyCorrelation(correlationId: string): void;

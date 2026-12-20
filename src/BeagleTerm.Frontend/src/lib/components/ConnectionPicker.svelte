@@ -166,7 +166,7 @@
       return;
     }
     const desktopId = desktopStore.createDesktop();
-    desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, { onConnected, onFailed });
+    desktopStore.createAndConnectProcess(desktopId, connectionKindFromString(kind), uri, name, { onConnected, onFailed, byUser: true });
     onClose();
   }
 
@@ -273,7 +273,7 @@
           kind: machineKind, uri: reply.host, label: reply.name, detail: machineKind === 'wsl' ? 'WSL' : 'SSH',
           profileId, ...(profile.connectionKey ? { hostKey: profile.connectionKey } : {})
         })) {
-          desktopStore.createAndConnectProcess(desktopStore.createDesktop(), machineKind, reply.host, reply.name, { profileId });
+          desktopStore.createAndConnectProcess(desktopStore.createDesktop(), machineKind, reply.host, reply.name, { profileId, byUser: true });
         }
       });
       return;

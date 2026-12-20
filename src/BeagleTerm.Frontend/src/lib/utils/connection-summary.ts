@@ -330,6 +330,8 @@ export interface HostReconnectDeps {
    * and the backend has no loop to restart. Answers how many were retried.
    */
   retryFailedConnectsOn?(key: string): number;
+  /** The host is back with nothing of this window's open on it: what it has is read again, so the rail shows it. */
+  relist?(key: string): void;
   /** The backend half of Cancel. */
   cancelBackend(key: string, managerId: string | undefined, state: ConnectionStateName | undefined): void;
   /** `connection:detach`: whether the backend accepted it. */
@@ -481,8 +483,11 @@ export function createHostReconnect(deps: HostReconnectDeps) {
           return outcome;
         }
       } else {
+        // A host the user disconnected refuses every connect until this reaches the backend, the panes' included.
+        const lifted = deps.connectionState(key) === 'disconnected'
+          ? await deps.connectionReconnect(key).catch(() => false) : null;
         const retried = deps.retryFailedConnectsOn?.(key) ?? 0;
-        const triggered = retried > 0 || await deps.connectionReconnect(key).catch(() => false);
+        const triggered = retried > 0 || (lifted ?? await deps.connectionReconnect(key).catch(() => false));
         if (!triggered) {
           outcome = 'nothing-to-reconnect';
           views.set(key, { phase: 'nothing-to-reconnect' });
@@ -491,6 +496,7 @@ export function createHostReconnect(deps: HostReconnectDeps) {
       }
       if (ctl.cancelled) return (outcome = 'cancelled');
       outcome = await sequence(key, first, ctl);
+      if (outcome === 'connected' && deps.heldManagersOn(key).length === 0) deps.relist?.(key);
       return outcome;
     } finally {
       inFlight.delete(key);
@@ -637,7 +643,7 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       const uri = hostUriOf(key);
       if (!uri) return;
       acts.clearOutcome(key);
-      void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null });
+      void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null }, true);
       return;
     }
     case 'copy-command': {
@@ -680,6 +686,10 @@ export function hostReconnect(): HostReconnect {
     async smReconnect(id) {
       const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
       return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+    },
+    relist(key) {
+      const uri = hostUriOf(key);
+      if (uri) void hostDesktopsStore.refresh(key, { uri, label: null });
     },
     retryFailedConnectsOn(key) {
       let n = 0;

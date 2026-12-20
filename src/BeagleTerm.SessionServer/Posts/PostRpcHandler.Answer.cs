@@ -17,7 +17,8 @@ namespace BeagleTerm.SessionServer.Posts;
 /// from BeagleTerm on the user's behalf, as <c>message_send</c> would put it there.</item>
 /// </list>
 /// Then the post is answered and resolved. Only a window may answer (an agent can never answer another's
-/// question), only once, and only while the terminal that asked is alive to hear it.
+/// question), only once, and only while the terminal that asked is alive to hear it, or its agent can still be resumed
+/// (<see cref="ConversationFollow"/>): then the answer is kept for the process that resumes it.
 /// </summary>
 internal sealed partial class PostRpcHandler
 {
@@ -85,12 +86,15 @@ internal sealed partial class PostRpcHandler
                 await RefuseAsync(client, request, closed.Message, closed.Data, ct);
                 return;
             }
-            if (post.From.ProcessId is not { } poster || (post.Surface is null && DescribeProcess(poster) is null))
+            if (post.From.ProcessId is not { } poster || (post.Surface is null && !Reaches(post.Id, poster)))
             {
                 await RefuseAsync(client, request, "The terminal that asked has ended, so nobody can hear the answer",
                     new { reason = "poster-gone" }, ct);
                 return;
             }
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("post.answer.addressed");
+#endif
 
             if (post.Round is not null)
             {
@@ -120,7 +124,7 @@ internal sealed partial class PostRpcHandler
                     return;
                 }
                 var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, actionId, values,
-                    partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True });
+                    partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, postId: post.Id);
                 if (!await DeliveredAsync(client, request, result, ct)) return;
                 answered = recorded;
             }
@@ -131,7 +135,7 @@ internal sealed partial class PostRpcHandler
                 if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
                 var answer = new PostAnswer("answer", picked, clean, null, via, DateTime.UtcNow);
                 var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
-                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer);
+                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer, postId: post.Id);
                 if (!await DeliveredAsync(client, request, result, ct)) return;
                 answered = recorded;
             }
@@ -146,8 +150,14 @@ internal sealed partial class PostRpcHandler
                 var (_, clean, invalid) = PostAsks.Check(post, choices, text);
                 if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
                 var about = post.Title ?? post.Summary ?? "your notice";
-                var delivered = MailReply is not null
-                    && await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{clean}", ct);
+                var delivered = false;
+                while (MailReply is not null)
+                {
+                    delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{clean}", ct);
+                    // Not taken because its agent was resumed meanwhile: the notice is the resumed one's now.
+                    if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
+                    poster = now;
+                }
                 if (!delivered)
                 {
                     await RefuseAsync(client, request, "The reply could not be delivered to the terminal that asked",
@@ -156,7 +166,7 @@ internal sealed partial class PostRpcHandler
                 }
                 var answer = new PostAnswer("answer", [], clean, null, via, DateTime.UtcNow);
                 var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
-                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer);
+                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer, postId: post.Id);
                 // The mailbox has it already: a full event queue must not lose the record of what the user said.
                 answered = result == AnswerDelivery.Result.Delivered ? recorded : Store.RecordAnswer(post.Id, answer);
                 if (result != AnswerDelivery.Result.Delivered && answered is not null)
@@ -174,6 +184,13 @@ internal sealed partial class PostRpcHandler
         var reply = answered is null ? null : Store.Wire(answered, withHtml: false);
         await client.ReplyAsync(request, new { delivered = true, via, notice = reply, post = reply, archiveId = answered?.Id }, ct);
     }
+
+    /// <summary>
+    /// Whether an answer reaches the agent that asked: it runs, or it ended and can be resumed (the answer waits), or the
+    /// post became the resumed one's since <paramref name="poster"/> was read.
+    /// </summary>
+    private bool Reaches(string postId, string poster) =>
+        DescribeProcess(poster) is not null || Store.AwaitsResume(poster) || Store.Get(postId)?.From.ProcessId != poster;
 
     /// <summary>The <c>updatedAt</c> of the copy the user answered (<c>seen</c>), when the client sent it.</summary>
     private static DateTime? SeenOf(JsonRpcRequest request) =>

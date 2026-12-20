@@ -1,0 +1,76 @@
+// A link that drops at the instant the user presses Disconnect (RemoteConnectionManagerBase: OnConnectionDisconnected,
+// StartReconnect, Disconnect). The drop and the press are two threads of the window. The drop takes the dead connection
+// out of the registry and then starts the reconnect loop; a press between the two finds neither a connection nor a loop.
+//
+// The drop `d` is parked between its two steps (the manager's own call out, OnConnectionDropped). Disconnect is two
+// steps: the host is marked as left and whatever runs for it is cancelled; the tab is told.
+//
+// Safety: after Disconnect the tab reads disconnected and no loop runs (`left-stays-left`), and what waited on the link
+// has been told (`nobody-waits-for-a-host-left`). The unprotected variant (unprotected/host-drop-race.kdl) is the old
+// rule, a press that finds nothing does nothing: statewalk check finds disconnect alone.
+model "host-drop-race"
+fixture "host-link-dropping"
+
+actor "window" role="window"
+
+machine "Drop" {
+    state "Evicted" initial=#true observe="(the dead connection is out of the registry; no reconnect loop is started)" description="The link has just dropped, and nothing brings the host back yet."
+    state "Looping" terminal=#true observe="(the reconnect loop is running)" description="BeagleTerm is trying to reach the host again."
+    state "Ended" terminal=#true observe="(no reconnect loop is running, and none will start)" description="Nothing is trying to reach the host."
+    instance "d"
+
+    action "startLoop" environment=#true description="the drop starts the reconnect loop" {
+        move from="Evicted" to="Looping"
+        roles "window"
+        requires "u is Idle" bound=#true
+        effect instance="w" from="Connected" to="Trying"
+    }
+    action "giveWay" environment=#true description="the drop sees that the user left, starts nothing, and releases whoever waits" {
+        move from="Evicted" to="Ended"
+        roles "window"
+        requires "u in (Held, Left)" bound=#true
+        effect instance="q" from="Waiting" to="Released"
+    }
+}
+
+machine "Press" {
+    state "Idle" initial=#true terminal=#true observe="(the user has pressed nothing)" description="The user has pressed nothing yet."
+    state "Held" observe="(Disconnect: the host is marked as left; the tab has not been told)" description="Disconnect has begun."
+    state "Left" terminal=#true observe="(Disconnect has returned)" description="The user left the host."
+    instance "u"
+
+    action "disconnect" environment=#true description="Disconnect before the loop is started: mark the host as left" {
+        move from="Idle" to="Held"
+        roles "window"
+        requires "d is Evicted" bound=#true
+    }
+    action "disconnectLoop" environment=#true description="Disconnect with the loop running: mark the host as left and cancel the loop" {
+        move from="Idle" to="Held"
+        roles "window"
+        requires "d is Looping" bound=#true
+        effect instance="d" from="Looping" to="Ended"
+        effect instance="q" from="Waiting" to="Released"
+    }
+    action "tell" environment=#true description="Disconnect: tell the tab" {
+        move from="Held" to="Left"
+        roles "window"
+        effect instance="w" from="Connected" to="Disconnected"
+        effect instance="w" from="Trying" to="Disconnected"
+    }
+}
+
+machine "Tab" {
+    state "Connected" initial=#true observe="the last state the tab heard is connected" description="The tab has not heard of the drop yet."
+    state "Trying" terminal=#true observe="the last state the tab heard is reconnecting" description="The tab says BeagleTerm is trying."
+    state "Disconnected" terminal=#true observe="the last state the tab heard is disconnected" description="The tab says the host is disconnected."
+    instance "w"
+}
+
+machine "Waiter" {
+    state "Waiting" initial=#true terminal=#true observe="(a terminal on the host waits for the link)" description="A terminal waits to hear whether the host comes back."
+    state "Released" terminal=#true observe="(that terminal was told the user left)" description="The terminal knows the host is not coming back by itself."
+    instance "q"
+}
+
+invariant "left-stays-left" "u is Left => (w is Disconnected and not (d is Looping))"
+invariant "nobody-waits-for-a-host-left" "(u is Left and d is Ended) => q is Released"

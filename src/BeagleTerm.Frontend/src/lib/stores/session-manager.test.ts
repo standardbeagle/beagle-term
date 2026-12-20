@@ -39,6 +39,7 @@ function emit(type: string, payload: unknown) {
   if (set) set.forEach((h) => h(payload));
 }
 
+import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
 import { connectionKeyFromUri, resetLearnedConnectionKeys } from '$lib/utils/connection';
 import { parseCommandFailure } from '$lib/types/session-models';
@@ -120,6 +121,15 @@ describe('sessionManagerStore', () => {
       sessionManagerStore.createSessionManager('ssh', 'workspace://u@h', undefined, EPHEMERAL_SESSION)
         .catch(() => {});
       expect(mockSend.mock.calls[0][1]).not.toHaveProperty('profileId');
+    });
+
+    it('names the disconnects the window heard of only when the user asked for the connect', () => {
+      heardDisconnect('u@h:22', 'press-1');
+      sessionManagerStore.createSessionManager('ssh', 'workspace://u@h', undefined, EPHEMERAL_SESSION).catch(() => {});
+      sessionManagerStore.createSessionManager('ssh', 'workspace://u@h', undefined, EPHEMERAL_SESSION, { byUser: true }).catch(() => {});
+      resetHeardDisconnects();
+      expect(mockSend.mock.calls[0][1]).not.toHaveProperty('userOpened');
+      expect(mockSend.mock.calls[1][1].userOpened).toEqual({ seenDisconnects: ['press-1'] });
     });
 
     it('carries a saved profile id to the backend and onto the manager it connects', async () => {

@@ -313,6 +313,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 cts.CancelAfter(ConnectionSilenceTimeout);
                 _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
             });
+            UserOpen.Tell(payload, manager, transport!.ConnectionKey);
             if (transport!.ConnectionKey is { } askedKey) manager.AskedFor(askedKey);
             var bridge = await RunConnectWithSilenceDeadlineAsync(
                 manager, transport!, cts, ConnectionSilenceTimeout, UserWaitPollInterval,

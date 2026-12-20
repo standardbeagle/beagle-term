@@ -70,6 +70,7 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
   mockGetSessionManager.mockImplementation((smId: string) => map.get(smId));
 }
 
+import { resetHeardDisconnects, userOpened } from './user-open';
 import {
   connectionStore,
   connectionKeyFromUri,
@@ -593,11 +594,37 @@ describe('connectionStore', () => {
   });
 
   describe('disconnect', () => {
+    beforeEach(() => resetHeardDisconnects());
+
     it('asks for connection:detach by key, never sm:disconnect (§4.2)', async () => {
       mockTryRequest.mockClear();
       await expect(connectionStore.disconnect('user@host:22')).resolves.toBe(true);
-      expect(mockTryRequest).toHaveBeenCalledWith('connection:detach', { connectionKey: 'user@host:22' });
+      expect(mockTryRequest).toHaveBeenCalledWith('connection:detach', { connectionKey: 'user@host:22', disconnectId: expect.any(String) });
       expect(mockSend).not.toHaveBeenCalledWith('sm:disconnect', expect.anything());
+      // What is opened next can say it came after this press.
+      expect(userOpened().userOpened!.seenDisconnects).toEqual([mockTryRequest.mock.calls[0][1].disconnectId]);
+    });
+
+    it('hears of a disconnect pressed in another window', () => {
+      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'disconnected', disconnectId: 'elsewhere' });
+      expect(userOpened().userOpened!.seenDisconnects).toEqual(['elsewhere']);
+    });
+
+    it('a page that loads, or whose link comes back, learns which hosts are held', async () => {
+      const held = (id: string) => ({ ok: true, value: { held: [{ connectionKey: 'user@host:22', disconnectId: id }] } });
+      mockTryRequest.mockResolvedValueOnce(held('before-load'));
+      connectionStore.initialize();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mockTryRequest).toHaveBeenLastCalledWith('connection:disconnects', {});
+      expect(connectionStore.getConnectionState('user@host:22')?.state).toBe('disconnected');
+      expect(userOpened().userOpened!.seenDisconnects).toEqual(['before-load']);
+
+      mockTryRequest.mockResolvedValueOnce(held('while-away'));
+      emit('__connectionChange', { status: 'connected', reconnected: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(userOpened().userOpened!.seenDisconnects).toEqual(['while-away']);
     });
 
     it('reports a refused detach', async () => {

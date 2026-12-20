@@ -266,6 +266,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             });
         }
 
+        // A chat the user opened on a host they had disconnected: the spawn's own connect is refused without this.
+        if (_pipeline.RouteFor(sessionManagerId) is { IsKnown: true } openedOn)
+            UserOpen.Tell(payload, openedOn.Manager, openedOn.Config.ConnectionKey);
+
         var rpcParams = new Dictionary<string, object?>
         {
             ["command"] = command,

@@ -1,0 +1,173 @@
+// What waits for an agent follows the agent when it is closed and resumed (docs/features/process-messaging.md, "An agent
+// that is closed and resumed"; AgentConversations, ConversationFollow). A resumed agent is a new process with a new id, so
+// the mail, the answers and the open questions of the one it continues are given to it, by the daemon.
+//
+// Three agents of one conversation, in time: a1 runs first; a2 and a3 are resumed later (`claude --resume <id>`). At any
+// moment at most one of them HOLDS the conversation: the first one that resumed it and still runs it. It is offered
+// everything that waits. One resumed while another holds it is a SECOND one: it is offered nothing, the Inbox says so,
+// and it takes over when the holder ends. While nobody holds it, everything stays on disk, the Inbox says what waits and how
+// to resume it, and a question stays answerable.
+//
+// What must hold:
+//   - each message and each answer is offered to the holder and to no other process, once, in the order sent;
+//   - nothing that waits is lost: whatever ends, in whatever order, it is offered to the next holder;
+//   - a process that only says it continues the conversation, and one that forks it, get nothing (Stranger).
+//
+// The proof is the daemon's own: the conversation id in the command it started the agent with, or the agent's own report over
+// the terminal's secret. `continueOf`, which any client can send, proves nothing.
+//
+// `coldRestart` is a computer (or a daemon) that goes down with its terminals; `crashRecovery` a daemon that dies and starts
+// again over its files with the terminals still running; `liveUpgrade` the hand-over to a newer daemon.
+//
+// What a window that is already open shows is observed too, from the post.changed it was sent: it never asks again by itself.
+// Observed over the wire: msg.recv {peek} and surface.waitEvent {waitMs: 0, ack: []} as every agent that runs, post.get for the
+// question, and post.list for what the Inbox says.
+// Not modelled: an agent that leaves the conversation while its terminal goes on (/clear, or quitting to the shell), surfaces,
+// agents whose conversation id the daemon cannot prove (they behave as in `answers` and `mailbox-durable`), the 90 days after which
+// what nobody resumed is let go.
+model "follow-resumed-agent"
+fixture "one-conversation-three-agents"
+
+actor "user" role="user"
+actor "peer" role="sender"
+actor "claude" role="agent"
+actor "host" role="host"
+
+machine "Daemon" {
+    state "Serving" initial=#true observe="the daemon answers"
+    instance "daemon"
+
+    action "coldRestart" environment=#true description="the daemon goes down with every terminal, and starts again over its files" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Agent" from="Holding" to="Ended"
+        effect machine="Agent" from="Second" to="Ended"
+        effect machine="Mail" from="Offered" to="Kept"
+        effect machine="Question" from="Open" to="OpenKept"
+        effect machine="Question" from="AnswerOffered" to="AnswerKept"
+    }
+    action "crashRecovery" environment=#true description="the daemon dies and starts again over its files; the terminals kept running and are taken back" {
+        move from="Serving" to="Serving"
+        roles "host"
+    }
+    action "liveUpgrade" environment=#true description="a newer daemon takes the terminals over" {
+        move from="Serving" to="Serving"
+        roles "host"
+    }
+}
+
+machine "Agent" {
+    state "NotStarted" unborn=#true observe="no such process"
+    state "Holding" observe="it runs, and is offered all that waits for the conversation"
+    state "Second" observe="it runs, is offered nothing, and the Inbox says another terminal has the conversation"
+    state "Ended" terminal=#true observe="no such process"
+
+    instance "a1" initial="Holding"
+    instance "a2" initial="NotStarted"
+    instance "a3" initial="NotStarted"
+
+    action "resume" environment=#true creates=#true description="claude --resume in a new terminal, when nobody holds the conversation: what waited is its" {
+        move from="NotStarted" to="Holding"
+        roles "host"
+        requires "count(Agent, Holding) == 0" bound=#true
+        effect machine="Mail" from="Kept" to="Offered"
+        effect machine="Question" from="OpenKept" to="Open"
+        effect machine="Question" from="AnswerKept" to="AnswerOffered"
+    }
+    action "resumeSecond" environment=#true creates=#true description="the same while another terminal holds it: it gets nothing, and the Inbox says so" {
+        move from="NotStarted" to="Second"
+        roles "host"
+        requires "count(Agent, Holding) == 1 and count(Agent, Second) == 0" bound=#true
+    }
+    action "exits" environment=#true description="the holder ends, and nobody else runs the conversation: what waits stays on disk" {
+        move from="Holding" to="Ended"
+        roles "host"
+        requires "count(Agent, Second) == 0" bound=#true
+        effect machine="Mail" from="Offered" to="Kept"
+        effect machine="Question" from="Open" to="OpenKept"
+        effect machine="Question" from="AnswerOffered" to="AnswerKept"
+    }
+    action "exitsToSecond" environment=#true description="the holder ends while a second one runs: the second takes over" {
+        move from="Holding" to="Ended"
+        roles "host"
+        requires "count(Agent, Second) == 1" bound=#true
+        effect machine="Agent" from="Second" to="Holding"
+    }
+    action "secondExits" environment=#true description="the second one ends: nothing changes for the holder" {
+        move from="Second" to="Ended"
+        roles "host"
+    }
+    action "readMail" description="msg.recv: everything waiting, in the order it was sent" {
+        move from="Holding" to="Holding"
+        roles "agent"
+        requires "count(Mail, Offered) >= 1" bound=#true
+        effect machine="Mail" from="Offered" to="Read"
+        no-route "user" "sender" "host"
+    }
+}
+
+machine "Mail" {
+    state "Unsent" unborn=#true observe="not sent"
+    state "Offered" observe="the holder's msg.recv {peek} has it once; nobody else's has"
+    state "Kept" observe="nobody is offered it; the Inbox says mail waits for the conversation"
+    state "Read" terminal=#true observe="nobody is offered it"
+
+    instance "m1" initial="Unsent"
+    instance "m2" initial="Unsent"
+
+    action "send" creates=#true description="msg.send to the holder" {
+        move from="Unsent" to="Offered"
+        roles "sender"
+        requires "count(Agent, Holding) == 1" bound=#true
+        no-route "user" "agent" "host"
+    }
+}
+
+machine "Question" {
+    state "Unasked" unborn=#true observe="no post"
+    state "Open" observe="post.get: open and answerable, posted by the holder; an open window was told the same"
+    state "OpenKept" observe="post.get: open and answerable, and it says its agent has ended and may be resumed; an open window was told the same"
+    state "AnswerOffered" observe="post.get: answered; the holder's surface.waitEvent offers the answer once, nobody else's does"
+    state "AnswerKept" observe="post.get: answered; nobody is offered it; the Inbox says an answer waits for the conversation"
+    state "Heard" terminal=#true observe="post.get: answered; nobody is offered it"
+
+    instance "q1" initial="Unasked"
+
+    action "ask" creates=#true description="notice.post with a question, as the holder" {
+        move from="Unasked" to="Open"
+        roles "agent"
+        requires "count(Agent, Holding) == 1" bound=#true
+        no-route "user" "sender" "host"
+    }
+    action "answer" description="post.answer from the window" {
+        move from="Open" to="AnswerOffered"
+        move from="OpenKept" to="AnswerKept"
+        roles "user"
+        refusal "answered" from="AnswerOffered,AnswerKept,Heard" reason="state" text="Already answered"
+        no-route "sender" "agent" "host"
+    }
+    action "hear" description="surface.ack as the holder, once it was offered the answer" {
+        move from="AnswerOffered" to="Heard"
+        roles "agent"
+        no-route "user" "sender" "host"
+    }
+}
+
+machine "Stranger" {
+    state "WithNothing" initial=#true observe="it runs, and is offered no mail and no answer"
+    instance "stranger"
+
+    action "claim" environment=#true description="a process that names a holder or an ended agent as itself (`as`), with its own token: refused" {
+        move from="WithNothing" to="WithNothing"
+        roles "host"
+    }
+    action "fork" environment=#true description="claude --resume <id> --fork-session: a new conversation, so nothing of this one is its" {
+        move from="WithNothing" to="WithNothing"
+        roles "host"
+    }
+}
+
+invariant "one-holder" "count(Agent, Holding) <= 1"
+invariant "offered-only-to-a-holder" "count(Agent, Holding) == 0 => count(Mail, Offered) + count(Question, Open, AnswerOffered) == 0"
+invariant "nothing-kept-from-a-holder" "count(Agent, Holding) == 1 => count(Mail, Kept) + count(Question, OpenKept, AnswerKept) == 0"
+invariant "a-second-has-a-holder" "count(Agent, Second) >= 1 => count(Agent, Holding) == 1"

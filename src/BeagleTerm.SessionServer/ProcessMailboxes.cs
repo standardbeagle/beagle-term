@@ -23,7 +23,8 @@ namespace BeagleTerm.SessionServer;
 /// upgrade or a crash recovery the process arrives a moment later and takes it; after a restart its fate is
 /// unknown (the daemon took it down, and its agent may resume as another process), so it stays, outside the
 /// limits on live mail, within <see cref="MaxHeldChars"/> and <see cref="MaxHeldAge"/>. Only a process this
-/// daemon had, and saw end, loses its mail.
+/// daemon had, and saw end, loses its mail, unless the agent it ran can be resumed (<see cref="Keeps"/>): then it is
+/// held as well, and goes to the process that resumes it (<see cref="Follow"/>).
 /// </para>
 /// <para>
 /// Reading does not remove. A reader is <b>offered</b> messages (<see cref="OfferAsync"/>); they leave once it
@@ -189,6 +190,15 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal Action? Changed { get; set; }
 
+    /// <summary>
+    /// Whether what waits for this process is kept once it has ended: the agent it ran may be resumed as another process
+    /// (<see cref="ConversationFollow.AwaitsResume"/>). Asked under the lock; must not call back here.
+    /// </summary>
+    internal Func<string, bool> Keeps { get; set; } = _ => false;
+
+    /// <summary>Raised, outside the lock, when held mail that was on its way to a reader is nobody's again.</summary>
+    internal Action? HeldReleased { get; set; }
+
     public EnqueueResult Enqueue(Message message)
     {
         var result = EnqueueCore(message);
@@ -332,8 +342,19 @@ internal sealed class ProcessMailboxes
     {
         if (messages.Count == 0) return;
         lock (_lock)
-            foreach (var box in _boxes.Values)
-                RemoveLocked(box, i => i.InReply && i.OfferedTo == readerId && messages.Contains(i.Message), Read, "recv");
+        {
+            bool Reached(Item i) => i.InReply && i.OfferedTo == readerId && messages.Contains(i.Message);
+            foreach (var box in _boxes.Values) RemoveLocked(box, Reached, Read, "recv");
+            foreach (var (process, items) in _held.ToArray())
+            {
+                var gone = items.FindAll(Reached);
+                if (gone.Count == 0) continue;
+                items.RemoveAll(gone.Contains);
+                if (items.Count == 0) _held.Remove(process);
+                foreach (var i in gone) _totalChars += i.Message.Text.Length; // held text is not counted; settling takes it off
+                SettleLocked(gone, Read, "recv");
+            }
+        }
         Changed?.Invoke();
     }
 
@@ -344,7 +365,14 @@ internal sealed class ProcessMailboxes
     public void Release(string readerId, IReadOnlyList<Message>? only = null)
     {
         var released = 0;
+        var held = 0;
         lock (_lock)
+        {
+            foreach (var i in _held.Values.SelectMany(h => h).Where(i => i.OfferedTo == readerId && (only is null || only.Contains(i.Message))))
+            {
+                (i.OfferedTo, i.WillAck) = (null, false);
+                held++;
+            }
             foreach (var box in _boxes.Values)
             {
                 var back = box.Items.Where(i => i.OfferedTo == readerId && (only is null || only.Contains(i.Message))).ToList();
@@ -354,6 +382,8 @@ internal sealed class ProcessMailboxes
                 released += back.Count;
                 Wake(box);
             }
+        }
+        if (held > 0) HeldReleased?.Invoke();
         if (released == 0) return;
         ServerLog.Log($"Mailboxes: {released} message(s) handed to a reader that went away before taking them; they are unread again");
         Changed?.Invoke();
@@ -409,7 +439,7 @@ internal sealed class ProcessMailboxes
     /// before it became a pane, which then made its pane id its address). Its messages MOVE to that
     /// mailbox, in order and ahead of anything that arrived there since; the count cap may be exceeded
     /// by that one move rather than lose a message, and the total-size bound is unchanged.</item>
-    /// <item>Null: the process exited. Dropped, with what it held, and logged.</item>
+    /// <item>Null: the process exited. Dropped, with what it held, and logged; what <see cref="Keeps"/> names is held.</item>
     /// </list>
     /// Mail held from disk is only ever claimed here, by a process this daemon now has: "no such process" proves
     /// nothing about one it never had. While handing over or going down nothing is pruned at all.
@@ -421,6 +451,7 @@ internal sealed class ProcessMailboxes
         var dropped = 0;
         var moved = 0;
         long droppedMessages = 0;
+        var kept = 0;
         if (_unread) SyncFromStore();
         var claimed = 0;
         lock (_lock)
@@ -446,14 +477,23 @@ internal sealed class ProcessMailboxes
                     moved++;
                     continue;
                 }
+                foreach (var i in box.Items.Where(i => Keeps(MailboxStore.KeyOf(i.Message))).ToList())
+                {
+                    box.Items.Remove(i);
+                    _totalChars -= i.Message.Text.Length;
+                    HoldLocked(i);
+                    kept++;
+                }
                 if (box.Items.Count > 0) SettleLocked(box.Items, Dropped, null);
                 droppedMessages += box.Items.Count;
                 dropped++;
             }
+            if (kept > 0) BoundHeldLocked();
         }
         foreach (var w in wake) w.TrySetResult();
         if (claimed > 0) ServerLog.Log($"Mailboxes: {claimed} saved message(s) back in the mailboxes of processes that kept running");
         if (dropped > 0 || moved > 0 || claimed > 0) Changed?.Invoke();
+        if (kept > 0) ServerLog.Log($"Mailboxes: {kept} unread message(s) of an ended process kept for the agent that resumes it");
         if (dropped > 0 || moved > 0)
             ServerLog.Log($"Mailboxes: dropped {dropped} of exited processes ({droppedMessages} unread message(s)); " +
                 $"moved {moved} to the address their process goes by now");
@@ -482,25 +522,135 @@ internal sealed class ProcessMailboxes
             if (_store.Load() is not { } rows) return;
             _unread = false;
             var queued = rows.Where(r => r.State == Queued).ToList();
-            var onDisk = queued.Select(r => r.Seq).ToHashSet();
+            // By process too: another daemon may have given a message to the process that resumed its recipient.
+            var onDisk = queued.Select(r => (r.Seq, MailboxStore.KeyOf(r.Message))).ToHashSet();
+            bool OnDisk(Item i) => onDisk.Contains((i.Seq, MailboxStore.KeyOf(i.Message)));
             foreach (var r in rows)
             {
                 if (!_recent.ContainsKey(r.Message.Id)) RememberLocked(r.Message.Id, r.Message.Thread, r.Message.From);
                 if (r.State != Queued || StateLocked(r.Message) is null) NoteLocked(r.Message, r.State, r.Via, r.At);
             }
             foreach (var box in _boxes.Values)
-                _totalChars -= box.Items.Where(i => !onDisk.Contains(i.Seq)).Sum(i => (long)i.Message.Text.Length);
-            foreach (var items in _boxes.Values.Select(b => b.Items).Concat(_held.Values)) items.RemoveAll(i => !onDisk.Contains(i.Seq));
+                _totalChars -= box.Items.Where(i => !OnDisk(i)).Sum(i => (long)i.Message.Text.Length);
+            foreach (var items in _boxes.Values.Select(b => b.Items).Concat(_held.Values)) items.RemoveAll(i => !OnDisk(i));
             var known = _boxes.Values.SelectMany(b => b.Items).Concat(_held.Values.SelectMany(h => h)).Select(i => i.Seq).ToHashSet();
             foreach (var r in queued.Where(r => !known.Contains(r.Seq) && StateLocked(r.Message) is not (Read or Dropped)))
             {
-                var key = MailboxStore.KeyOf(r.Message);
-                if (!_held.TryGetValue(key, out var items)) _held[key] = items = [];
-                items.Add(new Item(r.Message, r.Seq) { Pinged = r.Pinged });
+                HoldLocked(new Item(r.Message, r.Seq) { Pinged = r.Pinged });
             }
             BoundHeldLocked();
         }
         Changed?.Invoke();
+    }
+
+    private void HoldLocked(Item item)
+    {
+        var key = MailboxStore.KeyOf(item.Message);
+        if (!_held.TryGetValue(key, out var items)) _held[key] = items = [];
+        items.Add(item);
+    }
+
+    // ---- an agent that is resumed as another process (ConversationFollow) --------------------------------
+
+    /// <summary>
+    /// Mail for a process that has ended, when it is <see cref="Keeps">kept</see>: saved and held for whoever resumes its
+    /// agent. Null when nobody will (the caller says the process ended), judged in the same step as <see cref="LetGo"/>.
+    /// </summary>
+    internal EnqueueResult? EnqueueKept(Message message)
+    {
+        EnqueueResult result;
+        lock (_lock)
+        {
+            var process = MailboxStore.KeyOf(message);
+            if (!Keeps(process)) return null;
+            if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
+            if (_frozen || _stopping) return EnqueueResult.Upgrading;
+            if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
+            var seq = ++_order;
+            if (_store is not null)
+            {
+                var saved = _store.Save(message);
+                if (saved.Result == MailboxStore.SaveResult.Failed) return EnqueueResult.NotSaved;
+                if (saved.Result == MailboxStore.SaveResult.Duplicate) return EnqueueResult.Duplicate;
+                seq = saved.Seq;
+            }
+            HoldLocked(new Item(message, seq));
+            NoteLocked(message, Queued, null);
+            BoundHeldLocked();
+            result = EnqueueResult.Ok;
+        }
+        Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>Messages waiting for a process that has ended; null when the file could not be read, so nobody can say.</summary>
+    internal int? WaitingFor(string process)
+    {
+        lock (_lock) return _unread ? null : ItemsOfLocked(process).Count;
+    }
+
+    private List<Item> ItemsOfLocked(string process) =>
+        [.. _boxes.Values.SelectMany(b => b.Items).Concat(_held.GetValueOrDefault(process) ?? [])
+            .Where(i => MailboxStore.KeyOf(i.Message) == process).OrderBy(i => i.Seq)];
+
+    /// <summary>
+    /// Runs <paramref name="forget"/> when nothing waits for <paramref name="process"/>, in one step with
+    /// <see cref="EnqueueKept"/>: no message can be kept for a process nobody follows any more. False when something does.
+    /// </summary>
+    internal bool LetGo(string process, Action forget)
+    {
+        lock (_lock)
+        {
+            if (_unread || ItemsOfLocked(process).Count > 0) return false;
+            forget();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Everything waiting for <paramref name="from"/> becomes <paramref name="to"/>'s, whose mailbox is at
+    /// <paramref name="address"/>: on disk first, in one transaction, then here, in the order it was sent. A message
+    /// <paramref name="to"/> was also sent itself is not given twice. False when some of it stays for now: the file did not
+    /// take it, or a reader is being handed it (<see cref="HeldReleased"/> says when that ended).
+    /// </summary>
+    internal bool Follow(string from, string to, string address, Func<string, string?> currentAddress, out int moved)
+    {
+        moved = 0;
+        bool complete;
+        lock (_lock)
+        {
+            if (_frozen || _stopping || _unread) return false;
+            var all = ItemsOfLocked(from);
+            var free = all.FindAll(i => i.OfferedTo is null);
+            complete = free.Count == all.Count;
+            if (free.Count == 0) return complete;
+            List<(Item Item, Message Now)> now = [.. free.Select(i => (i, i.Message with { To = address, ToProcessId = to }))];
+            var twice = now.Where(n => StateLocked(n.Now) is not null).Select(n => n.Item.Message.Id).ToHashSet(StringComparer.Ordinal);
+            if (_store is not null)
+            {
+                if (_store.Readdress([.. now.Select(n => (n.Item.Message, n.Now))]) is not { } onDisk) return false;
+                twice.UnionWith(onDisk);
+            }
+            foreach (var box in _boxes.Values)
+                _totalChars -= box.Items.Where(free.Contains).Sum(i => (long)i.Message.Text.Length);
+            foreach (var items in _boxes.Values.Select(b => b.Items)) items.RemoveAll(free.Contains);
+            if (_held.TryGetValue(from, out var held))
+            {
+                held.RemoveAll(free.Contains);
+                if (held.Count == 0) _held.Remove(from);
+            }
+            foreach (var (item, message) in now)
+            {
+                if (_receipts.TryGetValue(message.Id, out var by)) by.Remove(from);
+                item.Message = message;
+                item.Pinged = false;
+            }
+            var given = now.Where(n => !twice.Contains(n.Now.Id)).Select(n => n.Item).ToList();
+            GiveLocked(address, given, currentAddress);
+            moved = given.Count;
+        }
+        if (moved > 0) Changed?.Invoke();
+        return complete;
     }
 
     /// <summary>Held mail whose process this daemon has goes into that process's mailbox, in the order it was sent.</summary>
@@ -511,24 +661,29 @@ internal sealed class ProcessMailboxes
         {
             if (currentAddress(process) is not { } address) continue;
             _held.Remove(process);
-            if (items.Count == 0) continue;
-            foreach (var i in items)
-            {
-                // Saved by process id (MailboxStore); shown by the address each goes by in this daemon.
-                var sender = i.Message.From;
-                if (sender is { Host: null, ProcessId: { } pid } && currentAddress(pid) is { } at)
-                    sender = sender with { Address = at, PaneId = at.StartsWith('%') ? at : null };
-                i.Message = i.Message with { From = sender, To = address };
-                _totalChars += i.Message.Text.Length;
-                NoteLocked(i.Message, Queued, null);
-            }
-            if (!_boxes.TryGetValue(address, out var box)) _boxes[address] = box = new Box();
-            MergeLocked(box, items);
-            box.PingArmed |= items.Exists(i => i.Message.Ping && !i.Pinged);
-            Wake(box);
+            GiveLocked(address, items, currentAddress);
             claimed += items.Count;
         }
         return claimed;
+    }
+
+    private void GiveLocked(string address, List<Item> items, Func<string, string?> currentAddress)
+    {
+        if (items.Count == 0) return;
+        foreach (var i in items)
+        {
+            // Saved by process id (MailboxStore); shown by the address each goes by in this daemon.
+            var sender = i.Message.From;
+            if (sender is { Host: null, ProcessId: { } pid } && currentAddress(pid) is { } at)
+                sender = sender with { Address = at, PaneId = at.StartsWith('%') ? at : null };
+            i.Message = i.Message with { From = sender, To = address };
+            _totalChars += i.Message.Text.Length;
+            NoteLocked(i.Message, Queued, null);
+        }
+        if (!_boxes.TryGetValue(address, out var box)) _boxes[address] = box = new Box();
+        MergeLocked(box, items);
+        box.PingArmed |= items.Exists(i => i.Message.Ping && !i.Pinged);
+        Wake(box);
     }
 
     private void BoundHeldLocked()

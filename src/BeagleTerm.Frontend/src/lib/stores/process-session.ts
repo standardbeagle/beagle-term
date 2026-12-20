@@ -65,7 +65,7 @@ export interface SessionCreatedPayload {
 export interface ProcessSessionDeps {
   ctx: DesktopContext;
   /** Reconnects one process under its own key (restore's rebind). */
-  rebindProcess(processId: string): Promise<string | null>;
+  rebindProcess(processId: string, byUser?: boolean): Promise<string | null>;
 }
 
 type ConnectFailureKind = 'workspace' | 'session';
@@ -121,13 +121,13 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     const reportedAs = proc.sessionId ?? processId;
     // Set now, not on surface: a quiet retry that binds is what clears it (`clearFailedConnect`).
     failedConnects.set(processId, reportedAs);
-    const retry = () => deps.rebindProcess(processId);
+    const retry = (byUser?: boolean) => deps.rebindProcess(processId, byUser);
     // The tab's failed mark and the restore banner appear with the marker, after quiet recovery
     // has had its turn — until then the tab keeps saying it is connecting, which it is.
     const showFailure = () => {
       if (failedConnects.get(processId) !== reportedAs) return;
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
-      restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry: () => { void retry(); } });
+      restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry: (byUser) => { void retry(byUser); } });
     };
     interruptions.report({
       sessionManagerId: proc.sessionManagerId ?? '',

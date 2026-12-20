@@ -40,6 +40,11 @@ internal interface IDesktopBackend
     /// </summary>
     Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null);
     Task CreateAsync(string? host, string? name, string? id);
+    /// <summary>
+    /// The user opened a desktop on <paramref name="host"/>, or the one named, wherever its owner is
+    /// (<see cref="Pty.Transport.ISessionBridgeManager.OpenedByUser"/>). Called before the request that needs the host.
+    /// </summary>
+    void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects) { }
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
     /// <summary>
@@ -249,6 +254,15 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// or wait on one: a host that misses the budget is greyed out and asked again later.
     /// </summary>
     private readonly TimeSpan _listBudget;
+
+    /// <summary>Told the host the user opened something on and the disconnects their window had heard of. Null: no host is ever held.</summary>
+    public Action<string, IReadOnlyCollection<string>>? HostOpenedByUser { get; init; }
+
+    public void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects)
+    {
+        if ((desktopId is null ? Normalize(host) : OwnerOfDesktop(desktopId)) is { } owner)
+            HostOpenedByUser?.Invoke(owner, seenDisconnects);
+    }
 
     private async Task<JsonElement> CallAsync(string? host, string method, object? args, TimeSpan? budget = null)
     {

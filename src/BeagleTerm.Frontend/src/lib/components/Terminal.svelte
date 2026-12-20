@@ -369,7 +369,7 @@ import type { Execution } from '$lib/types';
         // One CLI per desktop (docs/features/cli.md): the machine joins the CLI and becomes its target. A daemon
         // without console ops keeps the old tab.
         if (addMachineToCli(command, { kind: 'wsl', uri, label: distro ?? 'WSL', detail: 'WSL' })) return true;
-        desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL');
+        desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL', { byUser: true });
         return true;
       }
 
@@ -396,7 +396,7 @@ import type { Execution } from '$lib/types';
         // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
         // every time — and with no failure handler, silently. See the /wsl case above.
         if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${rest}`, label: rest, detail: 'SSH' })) return true;
-        desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest);
+        desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest, { byUser: true });
         return true;
       }
 
@@ -740,6 +740,7 @@ import type { Execution } from '$lib/types';
       ? await launchArgv(command.trim().slice('/tile'.length).trim(), { sessionManagerId })
       : tile;
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
+      byUser: true,
       ...(source ? { source } : {})
     });
   }

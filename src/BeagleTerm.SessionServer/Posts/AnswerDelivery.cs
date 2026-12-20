@@ -34,6 +34,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>Whether a terminal is alive (a terminal that never posted a surface has no event queue yet).</summary>
     internal Func<string, bool> IsLive { get; set; } = _ => false;
 
+    /// <summary>Whether what an ended terminal asked is kept for the agent that resumes it: see <see cref="PostStore.AwaitsResume"/>.</summary>
+    internal Func<string, bool> AwaitsResume
+    {
+        get => Posts.AwaitsResume;
+        set { Posts.AwaitsResume = value; Surfaces.Awaits = value; }
+    }
+
     /// <summary>The agent running in a terminal, for a post's <see cref="PostFrom.Agent"/>.</summary>
     internal Func<string, string?> AgentOf { get; set; } = _ => null;
 
@@ -69,20 +76,32 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// (<see cref="PostStore.SaveAnswer"/>); the asker hears it last, when the question is already settled, and hears
     /// it again until it acknowledges it.
     /// </para>
+    /// <para>
+    /// <paramref name="postId"/>: the post being answered. Its poster may have been closed and resumed since the caller
+    /// looked; the answer goes to whoever has the question when it is saved. A terminal that ended and may be resumed
+    /// (<see cref="AwaitsResume"/>) gets its answer saved for then, unless a masked value would be lost on the way.
+    /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
-        PostAnswer? answer = null, bool partial = false)
+        PostAnswer? answer = null, bool partial = false, string? postId = null)
     {
         var live = IsLive(ownerId);
         Post? post = null;
-        var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial ? null : e =>
+        string OwnerNow() => ownerId = OwnerOf(postId) ?? ownerId;
+        var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
+            if (partial) return Posts.Answers.Add(ownerId, e, IsLive);
             var open = Posts.OpenIn(ownerId, thread);
             var (kept, withheld) = MaskedValues.Withhold(Surfaces.Get(ownerId, thread)?.Data ?? open?.Surface?.Data, values);
+            if (withheld is { Count: > 0 } && AwaitsResume(ownerId))
+            {
+                ServerLog.Log($"answer delivery: {ownerId}/{thread} not answered: its terminal has ended and a masked value is never saved");
+                return UnheardAnswers.AddResult.Failed;
+            }
             return Posts.SaveAnswer(ownerId, e with { Values = kept?.Clone(), Withheld = withheld }, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
                 IsLive, out post);
-        }, wake: partial);
+        }, wake: partial, ownerNow: OwnerNow);
         switch (raised)
         {
             case SurfaceStore.RaiseResult.Queued: break;
@@ -108,6 +127,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         return (Result.Delivered, post);
     }
 
+    private string? OwnerOf(string? postId) => postId is null ? null : Posts.Get(postId)?.From.ProcessId;
+
     /// <summary>
     /// A button press on a post that is not an answer (a notice's event action): queued for the poster as an event
     /// under its thread, beside the press the store records.
@@ -116,7 +137,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         if (pressed.From.ProcessId is { } owner)
         {
-            Tell(owner, pressed.AnswerThread, "action", actionId);
+            Tell(owner, pressed.AnswerThread, "action", actionId, pressed.Id);
             Settle(owner, pressed.AnswerThread);
         }
         Settled?.Invoke(pressed);
@@ -133,7 +154,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var open = Posts.OpenIn(ownerId, thread);
         if (!removed && open is null) return false;
         Settle(ownerId, thread);
-        Tell(ownerId, thread, "dismissed", null);
+        Tell(ownerId, thread, "dismissed", null, open?.Id);
         if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
             Closed(closed);
         return true;
@@ -143,10 +164,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
     /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.
     /// </summary>
-    private void Tell(string ownerId, string thread, string type, string? actionId)
+    private void Tell(string ownerId, string thread, string type, string? actionId, string? postId)
     {
         var raised = Surfaces.Raise(ownerId, thread, type, actionId, null, IsLive(ownerId), e =>
-            Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added, mustSave: false);
+            Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added,
+            mustSave: false, ownerNow: () => ownerId = OwnerOf(postId) ?? ownerId);
         if (raised == SurfaceStore.RaiseResult.Full)
             ServerLog.Log($"answer delivery: {type} on {ownerId}/{thread} not queued: the terminal has {SurfaceStore.MaxEventsPerOwner} unread acts");
     }
@@ -162,11 +184,15 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>
     /// The terminal ended: nobody is left to hear an answer to what it asked, so its open questions are resolved
     /// <c>poster-gone</c> — kept, as the record of the question (<see cref="InboxRule"/>'s PosterGone, said at once).
+    /// One whose agent can be resumed leaves them open (<see cref="AwaitsResume"/>); only a program's own round ends with it.
+    /// Nothing in those posts changed, but what is true of them did, so the windows that show them are told.
     /// </summary>
     internal void OwnerGone(string ownerId)
     {
-        var open = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).Select(p => p.Id).ToArray();
-        foreach (var p in Posts.Resolve(open, InboxRule.PosterGoneReason)) Closed(p);
+        var kept = AwaitsResume(ownerId);
+        var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.Round is null);
+        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason)) Closed(p);
+        foreach (var p in asked[true]) Posts.Announce(p);
     }
 
     /// <summary>The question in (owner, thread) is settled: see <see cref="QuestionSettled"/>.</summary>

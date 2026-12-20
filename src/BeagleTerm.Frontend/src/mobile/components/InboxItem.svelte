@@ -18,7 +18,7 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { asks, type Post } from '$lib/stores/post-model';
   import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
@@ -289,6 +289,8 @@
 
       {#if answerElsewhere}
         <p class="note">Answer this one on your computer.</p>
+      {:else if awaitsWord(post)}
+        <p class="note" data-testid="mobile-awaits">{awaitsWord(post)}</p>
       {/if}
     {:else if row.section === 'notice'}
       <!-- A project's message that only informs: read or not is the daemon's readAt, which looking at the sheet sets. -->

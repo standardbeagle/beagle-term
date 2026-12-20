@@ -483,6 +483,26 @@ public sealed partial class SessionServer : IAsyncDisposable
         _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler);
     }
 
+    /// <summary>What waits for an agent that is closed and resumed follows it to its new process (docs/features/process-messaging.md).</summary>
+    private readonly ConversationFollow _follow;
+
+    /// <summary>False in a daemon that was started to take another's terminals, until it has them: "not here" is not "ended" before.</summary>
+    private volatile bool _hasHandedTerminals;
+
+    private ConversationFollow WireConversationFollow()
+    {
+        var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
+        follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
+            && NothingLeft && _heldElsewhere.IsEmpty;
+        follow.LetGo = pid =>
+        {
+            _noticeHandler.Delivery.OwnerGone(pid);
+            _inboxFollow?.ProcessGone(pid);
+        };
+        if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
+        return follow;
+    }
+
     /// <summary>
     /// Opens the Program Question endpoint beside this daemon's socket and names it to its terminals. A production
     /// daemon only — like <see cref="PtyEnvironment.DaemonSocketPath"/>, the endpoint is process-wide. A failure
@@ -521,6 +541,9 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+
+    /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
+    internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
 
     /// <summary>Test seam: every transcript write so far has landed (or <c>""</c> without a store).</summary>
     internal async Task FlushTranscriptsForTestsAsync()
@@ -577,6 +600,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.OnProcessGone();
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
+            _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
         };
@@ -624,6 +648,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        _follow = WireConversationFollow();
         WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
@@ -707,6 +732,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _messageHandler.OnProcessGone();
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
+            _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
         };
@@ -754,6 +780,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireChatPlaces();
         _inboxFollow = WireInboxFollow();
         WireNoticeAnswers();
+        _follow = WireConversationFollow();
         WireAcpLastAgents();
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
@@ -1235,10 +1262,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         _backlogHandler.Service.StartLoop();
         _backlogHandler.Sources?.StartLoop();
+        _follow.Schedule();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
             SweepAbandonedSessionManagers();
             SweepExitedProcesses();
+            _follow.Schedule();
         }, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
     }
 
@@ -1463,6 +1492,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
+        _follow.Freeze();
         _messageHandler.Mailboxes.KeepAll();
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
@@ -2517,6 +2547,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             return;
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
         // Nothing this teardown ends is mail: not a killed child's exit report, not the mailbox of a process killed here.
+        _follow.Freeze();
+        _follow.Dispose();
         _messageHandler.Mailboxes.Freeze();
 
         _acceptCts?.Cancel();

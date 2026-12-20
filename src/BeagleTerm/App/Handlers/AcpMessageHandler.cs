@@ -313,6 +313,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             return;
         }
         _sessionHosts[sessionId] = sessionManagerId ?? string.Empty;
+        if (UserOpen.SeenBy(payload) is { } seen && !string.IsNullOrEmpty(sessionManagerId)
+            && _contextManager.TryGetContext(sessionManagerId) is BridgeSessionContext openedOn)
+            openedOn.OpenedByUser(seen);
 
         try
         {

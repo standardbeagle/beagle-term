@@ -6,53 +6,65 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/host-connection.kdl against the real <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>, over the fake
-/// host and the jumping clock its unit tests use (<see cref="FakeHostManager"/>). The clock jumps to the end of every
+/// host and the jumping clock its unit tests use (<see cref="FakeHostManager"/>), and models/host-connection-ssh.kdl
+/// against the real <see cref="WorkspaceConnectionManager"/> (<see cref="ModelHost"/>). The clock jumps to the end of every
 /// wait, so whatever the manager means to do later it does at once: after each step it is either asking the fake host
 /// for a connect, which is held until the scenario says what the host does, or doing nothing at all.
 ///
 /// The user's acts are the calls the window makes: Reconnect now is TriggerReconnect, then a connect when that started
 /// nothing (connection:reconnect); Stop trying is CancelReconnect; Disconnect is Disconnect; opening a terminal is
-/// AskedFor and a connect (sm:connect). The window's connect once a host's setup is done (HostSetupResolved) is the
+/// OpenedByUser with the disconnects the window has heard of, AskedFor and a connect (sm:connect). A late open is the
+/// same with what the window knew before the last disconnect; a background connect is the connect alone. The window's connect once a host's setup is done (HostSetupResolved) is the
 /// driver's. Observed: the last ConnectionStateChanged, and what the connect being asked for may do.
 /// </summary>
-sealed class HostConnectionDriver : IScenarioDriver
+sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
 {
     public const string Fixture = "host-connected";
-    private const string Key = "box";
+    public const string SshFixture = "ssh-host-connected";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
-    private sealed record Ask(FakeHostConnection Connection, TaskCompletionSource Answer)
+    private sealed record Ask(ModelHost.Connect Connect, TaskCompletionSource Answer)
     {
-        public bool Open => !Answer.Task.IsCompleted && !Connection.Disposed;
+        public RemoteConnectPolicy Policy => Connect.Connection.ConnectPolicy;
+        public bool Open => !Answer.Task.IsCompleted && !Connect.Gone();
     }
 
-    private readonly FakeHostManager _manager = new();
+    private readonly ISessionBridgeManager _manager = host.Manager;
+    private readonly string _key = host.Key;
+    private ConnectionStateChangedEventArgs? _last;
     private readonly object _gate = new();
     private readonly List<Task> _connects = [];
     private Ask? _ask;
     private int _asks;
     private bool _needed = true;
     private int _setupResolved;
+    private readonly List<string> _heardOf = []; // the disconnects, as ConnectionStateChanged names them
+    private string[] _heardOfBeforeTheLast = [];
 
     public async Task<Reply?> StartAsync()
     {
         _manager.HostNeeded = _ => Volatile.Read(ref _needed);
         _manager.HostSetupResolved += (_, _) => { Connect(); Interlocked.Increment(ref _setupResolved); };
-        await _manager.GetOrCreateAsync(new FakeHostConfig(Key)).WaitAsync(Bound);
-        _manager.Host = connection =>
+        _manager.ConnectionStateChanged += (_, e) =>
         {
-            var ask = new Ask(connection, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (e.DisconnectId is { } id) lock (_gate) _heardOf.Add(id);
+            Volatile.Write(ref _last, e);
+        };
+        await _manager.GetOrCreateBridgeAsync(host.Config).WaitAsync(Bound);
+        host.Answer = connect =>
+        {
+            var ask = new Ask(connect, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
             lock (_gate) { _ask = ask; _asks++; }
             return ask.Answer.Task;
         };
         return null;
     }
 
-    public void Dispose() => _manager.Dispose();
+    public void Dispose() => host.Dispose();
 
-    private Task<FakeHostConnection> Connect()
+    private Task<ISessionBridge> Connect()
     {
-        var connect = _manager.GetOrCreateAsync(new FakeHostConfig(Key));
+        var connect = _manager.GetOrCreateBridgeAsync(host.Config);
         _ = connect.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
         lock (_gate) _connects.Add(connect);
         return connect;
@@ -69,7 +81,7 @@ sealed class HostConnectionDriver : IScenarioDriver
             // Read before the ask: what ends between the two reads is asked about again.
             bool busy;
             lock (_gate) busy = _connects.Any(c => !c.IsCompleted);
-            busy |= !_manager.Loop(Key).IsCompleted || _manager.IsWatchingSetup(Key);
+            busy |= !host.Loop.IsCompleted || host.WatchingSetup;
             if (Open is not null || !busy) return;
             if (DateTime.UtcNow > until) throw new TimeoutException("the manager neither asked the host nor stopped");
             await Task.Delay(1);
@@ -84,7 +96,7 @@ sealed class HostConnectionDriver : IScenarioDriver
         await SettleAsync();
     }
 
-    private Ask? SetupQuestion => _manager.IsWatchingSetup(Key) ? Open : null;
+    private Ask? SetupQuestion => host.WatchingSetup ? Open : null;
 
     private async Task AnswerAsync(Exception? failure)
     {
@@ -102,9 +114,9 @@ sealed class HostConnectionDriver : IScenarioDriver
         switch (r.Action)
         {
             case "linkLost":
-                if (_manager.TryGetConnectedBridge(new FakeHostConfig(Key)) is not FakeHostConnection live)
+                if (_manager.TryGetConnectedBridge(host.Config) is not RemoteConnectionBase live)
                     return Reply.Fault("nothing is connected");
-                live.Drop();
+                live.EndForReplacement("the link dropped"); // raises Disconnected, as the bridge does when it ends
                 await SettleAsync();
                 return Reply.Done();
             case "attemptFails" or "probeFindsNothing" or "probeUnneeded" or "connectFails":
@@ -112,7 +124,7 @@ sealed class HostConnectionDriver : IScenarioDriver
                 return Reply.Done();
             case "rampEnds" or "rampEndsUnneeded":
                 do await AnswerAsync(Failure(ConnectionFailureReason.HostUnreachable));
-                while (Open is { Connection.ConnectPolicy: RemoteConnectPolicy.Full } && _asks < 200);
+                while (Open is { Policy: RemoteConnectPolicy.Full } && _asks < 200);
                 return Reply.Done();
             case "probeFindsNoServer":
                 await AnswerAsync(Failure(ConnectionFailureReason.DaemonNotRunning));
@@ -138,49 +150,55 @@ sealed class HostConnectionDriver : IScenarioDriver
                 await SettleAsync();
                 return Reply.Done();
             case "hoursPass":
-                _manager.Clock.Jump(TimeSpan.FromHours(10));
+                host.Clock.Jump(TimeSpan.FromHours(10));
                 await SettleAsync();
                 return Reply.Done();
             case "lastPaneCloses":
                 Volatile.Write(ref _needed, false);
                 return Reply.Done();
 
-            case "reconnectNow":
+            case "reconnectNow" or "reconnectAfterLeaving":
             {
-                var (before, setup) = (_manager.Loop(Key), SetupQuestion);
-                if (_manager.TriggerReconnect(Key)) await before.WaitAsync(Bound);
+                var (before, setup) = (host.Loop, SetupQuestion);
+                if (_manager.TriggerReconnect(_key)) await before.WaitAsync(Bound);
                 else Connect();
                 await SettleAfterAsync(setup);
                 return Reply.Done();
             }
-            case "openTerminal":
+            case "openTerminal" or "lateOpen" or "backgroundConnect":
             {
-                var (before, setup) = (_manager.Loop(Key), SetupQuestion);
-                if (_manager.AskedFor(Key)) await before.WaitAsync(Bound);
+                var (before, setup) = (host.Loop, SetupQuestion);
+                if (r.Action != "backgroundConnect")
+                {
+                    string[] seen;
+                    lock (_gate) seen = r.Action == "lateOpen" ? _heardOfBeforeTheLast : [.. _heardOf];
+                    _manager.OpenedByUser(_key, seen);
+                    if (_manager.AskedFor(_key)) await before.WaitAsync(Bound);
+                }
                 var connect = Connect();
                 if (connect.IsFaulted && connect.Exception.InnerException is ConnectionFailedException { Reason: ConnectionFailureReason.DetachedByUser } held)
                     return Reply.Refused("detached-by-user", held.Message);
-                Volatile.Write(ref _needed, true);
+                if (r.Action != "backgroundConnect") Volatile.Write(ref _needed, true);
                 await SettleAfterAsync(setup);
                 return Reply.Done();
             }
             case "stopTrying":
             {
-                var (before, setup) = (_manager.Loop(Key), SetupQuestion);
-                _manager.CancelReconnect(Key);
+                var (before, setup) = (host.Loop, SetupQuestion);
+                _manager.CancelReconnect(_key);
                 await before.WaitAsync(Bound);
-                await SettleAfterAsync(_manager.IsWatchingSetup(Key) ? null : setup);
+                await SettleAfterAsync(host.WatchingSetup ? null : setup);
                 return Reply.Done();
             }
             case "disconnect":
             {
-                var (before, setup) = (_manager.Loop(Key), SetupQuestion);
+                var (before, setup) = (host.Loop, SetupQuestion);
                 Task[] connects;
-                lock (_gate) connects = [.. _connects];
-                _manager.Disconnect(Key);
+                lock (_gate) (connects, _heardOfBeforeTheLast) = ([.. _connects], [.. _heardOf]);
+                _manager.Disconnect(_key);
                 await before.WaitAsync(Bound);
                 await Task.WhenAll(connects).ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(Bound);
-                await SettleAfterAsync(_manager.IsWatchingSetup(Key) ? null : setup);
+                await SettleAfterAsync(host.WatchingSetup ? null : setup);
                 return Reply.Done();
             }
         }
@@ -190,7 +208,8 @@ sealed class HostConnectionDriver : IScenarioDriver
     public Task<Reply> ObserveAsync(string machine, string instance)
     {
         if (machine == "Pane") return Task.FromResult(Reply.Ok(_needed ? "Needed" : "Unneeded"));
-        var may = Open?.Connection.ConnectPolicy switch
+        if (machine == "Memory") return Task.FromResult(Reply.Ok(host.Remembers ? "Remembered" : "Forgotten"));
+        var may = Open?.Policy switch
         {
             null => "nothing",
             RemoteConnectPolicy.AttachOnly => "attach-only",
@@ -201,24 +220,24 @@ sealed class HostConnectionDriver : IScenarioDriver
 
     private string Shown()
     {
-        var last = _manager.StatesSoFar()[^1];
+        var last = Volatile.Read(ref _last)!;
         switch (last.State)
         {
             case ConnectionStateKind.Connected:
-                return _manager.TryGetConnectedBridge(new FakeHostConfig(Key)) is null ? "Connected(no connection)" : "Connected";
+                return _manager.TryGetConnectedBridge(host.Config) is null ? "Connected(no connection)" : "Connected";
             case ConnectionStateKind.Connecting: return "Connecting";
             case ConnectionStateKind.Reconnecting:
                 return !last.Away ? "Reconnecting"
                     : last.FailureReason == ConnectionFailureReason.DaemonNotRunning ? "AwayNoServer" : "Away";
             // A connect the disconnect cancelled reports its own end, before or after Disconnected.
-            case ConnectionStateKind.Disconnected or ConnectionStateKind.Failed when _manager.IsDetachedByUser(Key):
+            case ConnectionStateKind.Disconnected or ConnectionStateKind.Failed when host.Disconnected:
                 return "Disconnected";
             case ConnectionStateKind.Disconnected: return "LeftAlone";
         }
         return last.FailureReason switch
         {
             ConnectionFailureReason.AuthFailed => "NeedsUser",
-            ConnectionFailureReason.HostSetupNeeded when _manager.IsWatchingSetup(Key) => "NeedsSetup",
+            ConnectionFailureReason.HostSetupNeeded when host.WatchingSetup => "NeedsSetup",
             _ => "Failed",
         };
     }

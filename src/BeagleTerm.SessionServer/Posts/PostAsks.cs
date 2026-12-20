@@ -29,7 +29,12 @@ internal static partial class PostAsks
     internal const int MaxTextChars = 4000;
 
     /// <summary>The thread of a post that did not come from a surface: the surface id its answer is queued under.</summary>
-    internal static string ThreadOf(string postId) => "notice:" + postId;
+    internal static string ThreadOf(string postId) => ThreadPrefix + postId;
+    private const string ThreadPrefix = "notice:";
+
+    /// <summary>The post a thread of <see cref="ThreadOf"/> belongs to; null for a surface's or an ask's own.</summary>
+    internal static string? IdOfThread(string thread) =>
+        thread.StartsWith(ThreadPrefix, StringComparison.Ordinal) ? thread[ThreadPrefix.Length..] : null;
 
     [GeneratedRegex("^[A-Za-z0-9_.-]+$")]
     private static partial Regex OptionIdPattern();

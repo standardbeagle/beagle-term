@@ -1,0 +1,65 @@
+// UNPROTECTED VARIANT of ../follow-recovery-race.kdl, for evidence only: a process the daemon does not have yet counts as ended.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A conversation is resumed while the daemon is still taking back the terminals the last daemon left running
+// (SessionServer.CrashRecovery; ConversationFollow). Until that is over, a process the daemon does not have may be one that
+// runs: "not here" is not "ended". Giving its mail away then would hand it to the resumed agent while the first one still
+// runs and is the holder.
+//
+// The protection: nothing is given away until the daemon has settled which terminals still run. What is resumed before
+// waits, undecided.
+//
+// Safety: while the first agent runs, its mail is never offered to another (`mail-stays-with-the-one-that-runs`). Without
+// the wait, statewalk check finds: resumeEarly.
+//
+// Driven (tests/Statewalk/Driver/Follow/FollowRecoveryDriver.cs): the order of the calls is the interleaving, so no pause
+// point is needed.
+model "unprotected-follow-recovery-race"
+fixture "daemon-taking-terminals-back"
+
+actor "daemon" role="daemon"
+
+machine "Recovery" {
+    state "Unsettled" initial=#true observe="the daemon does not know yet whether the first agent runs"
+    state "Back" terminal=#true observe="the first agent runs, in this daemon"
+    state "Gone" terminal=#true observe="the first agent ended with the last daemon"
+    instance "recovery"
+
+    action "takenBack" environment=#true description="the first agent's terminal answers and is taken back" {
+        move from="Unsettled" to="Back"
+        roles "daemon"
+        effect machine="Mail" from="OnDisk" to="WithFirst"
+    }
+    action "notThere" environment=#true description="there is no such terminal any more" {
+        move from="Unsettled" to="Gone"
+        roles "daemon"
+        requires "new is Holding" bound=#true
+    }
+}
+
+machine "Resumed" {
+    state "NotStarted" initial=#true terminal=#true observe="no such process"
+    state "Second" terminal=#true observe="it runs and is offered nothing: the first agent has the conversation"
+    state "Holding" terminal=#true observe="it runs and is offered the mail"
+    instance "new"
+
+    action "resumeEarly" environment=#true description="claude --resume in a new terminal before recovery is over" {
+        move from="NotStarted" to="Holding"
+        roles "daemon"
+        requires "recovery is Unsettled" bound=#true
+        effect machine="Mail" from="OnDisk" to="WithResumed"
+    }
+    action "resumeLate" environment=#true description="the same after the first agent was taken back" {
+        move from="NotStarted" to="Second"
+        roles "daemon"
+        requires "recovery is Back" bound=#true
+    }
+}
+
+machine "Mail" {
+    state "OnDisk" initial=#true terminal=#true observe="nobody is offered it"
+    state "WithFirst" terminal=#true observe="the first agent is offered it, the resumed one is not"
+    state "WithResumed" terminal=#true observe="the resumed agent is offered it"
+    instance "mail"
+}
+
+invariant "mail-stays-with-the-one-that-runs" "recovery in (Unsettled, Back) => mail in (OnDisk, WithFirst)"

@@ -872,7 +872,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct)
     {
         var mode = typed ? "typed" : "mailbox";
-        if (Resolve(processId) is not { } peer || peer.Id != processId) return new(processId, processId, false, mode, "exited");
+        if (Resolve(processId) is not { } peer || peer.Id != processId)
+        {
+            if (typed) return new(processId, processId, false, mode, "exited");
+            // Ended, but its agent can be resumed: kept for then.
+            var keptFrom = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
+            var keptId = Mailboxes.NextId();
+            Mailboxes.Remember(keptId, keptId, keptFrom);
+            var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
+                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow));
+            return new(processId, processId, kept is ProcessMailboxes.EnqueueResult.Ok, mode, kept is ProcessMailboxes.EnqueueResult.Ok ? null : "exited");
+        }
         if (!typed) return MailFromDaemon(peer, senderName, text);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
@@ -1036,6 +1046,12 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     {
         Mailboxes.SyncFromStore();
         Mailboxes.Prune(CurrentAddress);
+    }
+
+    /// <summary>Mail of an ended process became this one's (<see cref="ConversationFollow"/>): its agent is told as of any that arrives.</summary>
+    internal void OnMailFollowed(string processId)
+    {
+        if (Resolve(processId) is { } peer) Arrived(peer, ping: true);
     }
 
     /// <summary>Where a process's unread mail may be held: its address now, and its process id until the next prune moves it.</summary>

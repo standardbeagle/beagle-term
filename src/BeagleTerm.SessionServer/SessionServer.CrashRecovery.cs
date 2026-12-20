@@ -148,6 +148,19 @@ public sealed partial class SessionServer
     /// </summary>
     internal async Task RecoverFromCrashAsync()
     {
+        try { await TakeOverAtStartAsync().ConfigureAwait(false); }
+        finally
+        {
+            _crashRecoveryOver = true;
+            _ = _follow.Schedule();
+        }
+    }
+
+    /// <summary>Whether the terminals a start takes over are here: until then one that is not may still run.</summary>
+    private volatile bool _crashRecoveryOver;
+
+    private async Task TakeOverAtStartAsync()
+    {
         var until = Environment.TickCount64 + (long)CrashRecoveryWait.TotalMilliseconds;
         var taken = new List<Recovered>();
         for (var attempt = 1; ; attempt++)
@@ -258,7 +271,12 @@ public sealed partial class SessionServer
         foreach (var l in left) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
         lock (_leftLock)
         {
-            if (NothingLeft) { _leftTimer?.Dispose(); _leftTimer = null; }
+            if (NothingLeft)
+            {
+                _leftTimer?.Dispose();
+                _leftTimer = null;
+                _follow.Schedule();
+            }
             else if (!_recoveredAtStart) return; // the start's own tries are not over
             else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);
         }

@@ -37,6 +37,11 @@ export function answerSummary(p: Post): string | null {
   return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
 }
 
+/** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
+export function awaitsWord(p: Post): string | null {
+  return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept, and given to it when you resume its conversation.' : null;
+}
+
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */
 export function closedWord(p: Post): string | null {
   if (p.round) return null;

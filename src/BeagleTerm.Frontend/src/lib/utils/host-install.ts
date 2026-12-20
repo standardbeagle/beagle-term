@@ -33,6 +33,6 @@ export function openWindowsHost(how: 'ssh' | 'psremote', label: string, setup: P
     const [program, ...args] = setup.terminal;
     desktopStore.createPtyProcess(desktopStore.createDesktop(label), program, args, undefined, { name: label });
   } else if (how === 'psremote' && setup.psRemoteUri) {
-    desktopStore.createAndConnectProcess(desktopStore.createDesktop(label), 'psremote', setup.psRemoteUri, label);
+    desktopStore.createAndConnectProcess(desktopStore.createDesktop(label), 'psremote', setup.psRemoteUri, label, { byUser: true });
   }
 }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.Services.Diagnostics;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -709,7 +710,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     //
     // On the manager interface so a caller holding a connection key never has to know which
     // transport owns it. The defaults are what a manager with no user-driven reconnect loop
-    // does; SSH overrides all three.
+    // does; SSH overrides TriggerReconnect. Stopping and leaving a host are one rule for both.
 
     /// <summary>
     /// A user-requested reconnect of <paramref name="connectionKey"/>. True means this manager
@@ -727,9 +728,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <summary>
-    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not reconnected. A connect to
-    /// one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>) until
-    /// <see cref="TriggerReconnect"/> lifts it.
+    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not come back to, each with the id of the
+    /// disconnect that holds it. A connect to one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>)
+    /// until the user asks for the host: <see cref="TriggerReconnect"/>, or <see cref="OpenedByUser"/>.
     ///
     /// <para>
     /// Disconnect used to cancel the connect and the reconnect loop and stop there, so the very next
@@ -740,7 +741,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// milliseconds of the click, and kept at it until the app was quit.
     /// </para>
     /// </summary>
-    private readonly ConcurrentDictionary<string, byte> _userDetached = new();
+    private readonly ConcurrentDictionary<string, string> _userDetached = new(StringComparer.Ordinal);
 
     /// <summary>Whether the user disconnected <paramref name="connectionKey"/> and has not reconnected it.</summary>
     public bool IsDetachedByUser(string connectionKey) => _userDetached.ContainsKey(connectionKey);
@@ -748,12 +749,33 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Lifts a user's disconnect: the key may be connected again. For the reconnect controls.</summary>
     protected void ReleaseUserDetach(string connectionKey) => _userDetached.TryRemove(connectionKey, out _);
 
+    /// <inheritdoc cref="ISessionBridgeManager.DisconnectedByUser"/>
+    public IReadOnlyDictionary<string, string> DisconnectedByUser => _userDetached;
+
+    /// <inheritdoc cref="ISessionBridgeManager.OpenedByUser"/>
+    public bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects)
+        => _userDetached.TryGetValue(connectionKey, out var held) && seenDisconnects.Contains(held)
+           // By value: a disconnect pressed since the read holds under another id, and stays.
+           && _userDetached.TryRemove(new KeyValuePair<string, string>(connectionKey, held));
+
+    /// <inheritdoc cref="ISessionBridgeManager.ConnectAgain"/>
+    public bool ConnectAgain(string connectionKey)
+    {
+        if (IsDisposed || IsDetachedByUser(connectionKey) || !_configs.TryGetValue(connectionKey, out var config)) return false;
+        _ = Task.Run(async () =>
+        {
+            try { await GetOrCreateAsync(config).ConfigureAwait(false); }
+            catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] Reconnect of {connectionKey} failed: {ex.Message}"); }
+        });
+        return true;
+    }
+
     private void ThrowIfDetachedByUser(string key)
     {
         if (_userDetached.ContainsKey(key))
             throw new ConnectionFailedException(
                 ConnectionFailureReason.DetachedByUser,
-                detail: $"Refused a connect to {key}: the user disconnected it and has not reconnected",
+                detail: $"Refused a connect to {key}: the user disconnected it and has not asked for it again",
                 host: key);
     }
 
@@ -777,37 +799,61 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <summary>
-    /// A deliberate disconnect of the key, with no reconnect to follow: cancels a connect still in
-    /// flight, abandons the reconnect loop (its waiters are released without a failure — see
-    /// <see cref="IsReconnectAbandoned"/>), evicts and disposes the connection, and reports
-    /// <c>Disconnected</c> — but only when this manager owned something for the key, since the
-    /// resolver addresses every manager with every key.
+    /// A deliberate disconnect of the key, with no reconnect to follow: holds the key
+    /// (<see cref="IsDetachedByUser"/>), cancels a connect still in flight, abandons the reconnect loop (its waiters
+    /// are released without a failure, see <see cref="IsReconnectAbandoned"/>), evicts and disposes the connection,
+    /// and reports <c>Disconnected</c>. One rule for every transport: SSH had its own copy, which never held the key,
+    /// so the next background connect brought the host back.
+    /// <para>
+    /// The resolver addresses every manager with every key, so it acts on a host this manager has served, whatever
+    /// that host is doing now. It used to ask for something live to end, and a link that had just dropped has nothing:
+    /// its connection is out of the registry and its loop is not started yet. The press then did nothing, and the loop
+    /// brought back the host the user had left.
+    /// </para>
     /// </summary>
-    public virtual void Disconnect(string connectionKey)
+    public void Disconnect(string connectionKey, string? disconnectId = null)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
 
-        // Held BEFORE anything is cancelled: a connect queued behind the lock, or one that wins its
-        // race with the cancel, must already find the key held (ConnectUnderLockAsync re-checks).
-        // Taken back when this manager turns out to own nothing — the resolver hands every key to
-        // every manager, and a key this manager never served is not its to hold.
-        var heldHere = _userDetached.TryAdd(connectionKey, 0);
-        var owned = CancelConnect(connectionKey);
-        owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
-        owned |= RemoveConnection(connectionKey);
-        owned |= StopSetupWatch(connectionKey);
-        if (!owned)
+        // Held BEFORE anything is cancelled: a connect queued behind the lock, one that wins its race with the
+        // cancel, or a drop about to start its loop must already find the key held (ConnectUnderLockAsync and
+        // StartReconnect look again).
+        // A second press takes the hold over: an open sent between the two has not seen it.
+        var heldBefore = _userDetached.ContainsKey(connectionKey);
+        var id = string.IsNullOrEmpty(disconnectId) ? Guid.NewGuid().ToString("N") : disconnectId;
+        _userDetached[connectionKey] = id;
+        var served = _configs.ContainsKey(connectionKey);
+        served |= CancelConnect(connectionKey);
+        served |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
+        served |= RemoveConnection(connectionKey, () => TraceDisconnect("bridge_dispose", new { connectionKey, reason = "disconnect" }));
+        served |= StopSetupWatch(connectionKey);
+        OnDisconnectedByUser(connectionKey);
+        if (!served)
         {
-            if (heldHere) ReleaseUserDetach(connectionKey);
-            return;
+            if (!heldBefore) _userDetached.TryRemove(new KeyValuePair<string, string>(connectionKey, id));
+            if (!ReportsDisconnectOfAnyKey) return;
         }
 
         // The loop it abandoned raises no state of its own, so without this the host would read
         // "reconnecting" forever with nothing reconnecting it.
+        TraceDisconnect("connection_state",
+            new { connectionKey, state = nameof(ConnectionStateKind.Disconnected), source = "disconnect" });
         RaiseConnectionStateChanged(
-            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
+            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
         Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
+
+    private static void TraceDisconnect(string name, object fields)
+    {
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
+            BeagleTrace.Emit(BeagleTrace.Category.Transport, name, fields);
+    }
+
+    /// <summary>What else a transport forgets about a host the user disconnected.</summary>
+    protected virtual void OnDisconnectedByUser(string connectionKey) { }
+
+    /// <summary>Whether a disconnect of a key this manager never served is reported as Disconnected too (SSH; nothing is held).</summary>
+    protected virtual bool ReportsDisconnectOfAnyKey => false;
 
     // --- The reconnect loop's cancel registry (both transports) ---------------
 
@@ -1122,6 +1168,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     internal SemaphoreSlim GetConnectLockForTest(string key) => GetConnectLock(key);
 
+    /// <summary>Test seam: the key's reconnect loop, or a completed task when none runs.</summary>
+    internal Task ReconnectLoopOf(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : Task.CompletedTask;
+
     /// <summary>Test seam: one reconnect attempt, exactly as <see cref="ReconnectAsync"/> runs it.</summary>
     internal Task<TConn?> RunOneReconnectAttemptForTestAsync(
         string key, TConfig config, CancellationToken ct)
@@ -1201,32 +1250,38 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <returns>The loop's connection, or null when there is no loop to join.</returns>
     private async Task<TConn?> TryJoinReconnectAsync(string key, TConfig config, CancellationToken ct)
     {
-        if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
-        if (_finishingReconnects.ContainsKey(key)) return null;
-        if (!_nextAttempt.TryGetValue(key, out var next)) return null;
-
-        Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
-        // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
-        // still one of the loop's attempts and counts toward its ceiling, which is why a loop is
-        // woken ONCE (the loop removes its waker after using it): callers arriving every few
-        // seconds against a host that stays down would otherwise spend all thirty attempts in a
-        // minute and report the host failed long before the backoff would have.
-        if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
-        var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
-
-        if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
+        TaskCompletionSource<Exception?>? joined = null;
+        while (true)
         {
-            ThrowIfReuseConflicts(connection, config);
-            return connection;
+            if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
+            if (_finishingReconnects.ContainsKey(key)) return null;
+            if (!_nextAttempt.TryGetValue(key, out var next) || ReferenceEquals(next, joined)) return null;
+            joined = next;
+
+            Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
+            // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
+            // still one of the loop's attempts and counts toward its ceiling, which is why a loop is
+            // woken ONCE (the loop removes its waker after using it): callers arriving every few
+            // seconds against a host that stays down would otherwise spend all thirty attempts in a
+            // minute and report the host failed long before the backoff would have.
+            if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
+            var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+
+            if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
+            {
+                ThrowIfReuseConflicts(connection, config);
+                return connection;
+            }
+            // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
+            // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
+            // "The request failed on the backend (IOException)".
+            if (failure is ConnectionFailedException classified)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
+            if (failure is not null)
+                throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
+            // The loop ended without a verdict. When "Reconnect now" replaced it, its successor is joined the same way:
+            // a connect of this caller's own would run beside it, out of reach of "Stop trying".
         }
-        // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
-        // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
-        // "The request failed on the backend (IOException)".
-        if (failure is ConnectionFailedException classified)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
-        if (failure is not null)
-            throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
-        return null;
     }
 
     private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
@@ -1678,12 +1733,25 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
         CancellationTokenSource? superseded = null;
         CancellationTokenSource? cts = null;
+        var first = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var left = false;
         lock (_reconnectGate)
         {
             // Asked under the gate every cancel takes: a loop the user has just stopped is not started over.
             if (onlyIfAway && !IsAway(key)) return false;
 
-            while (true)
+            // The user disconnected the host while whoever calls this was on the way here (a link that dropped at that
+            // instant, a replacement). Disconnect holds the key before it cancels under this gate, so it is seen here
+            // or finds the loop.
+            if (_userDetached.ContainsKey(key))
+            {
+                left = true;
+                // A loop still running has been cancelled, and tells the waiters itself.
+                if (ReconnectTasks.TryGetValue(key, out var running) && !running.IsCompleted
+                    && !_finishingReconnects.ContainsKey(key)) return false;
+            }
+
+            while (!left)
             {
                 if (ReconnectTasks.TryAdd(key, self))
                 {
@@ -1696,6 +1764,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     try
                     {
                         cts = CreateReconnectCts(key);
+                        // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
+                        _nextAttempt[key] = first;
                     }
                     catch (ObjectDisposedException)
                     {
@@ -1723,6 +1793,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             }
         }
 
+        if (left)
+        {
+            Console.Error.WriteLine($"[{LogPrefix}] Not reconnecting {key}: the user disconnected it");
+            BridgeReconnectFailed?.Invoke(this,
+                new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+            return false;
+        }
+
         if (superseded is not null)
         {
             try { superseded.Cancel(); }
@@ -1742,7 +1820,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         {
             try
             {
-                await ReconnectAsync(key, config, loopCts).ConfigureAwait(false);
+                await ReconnectAsync(key, config, loopCts, first).ConfigureAwait(false);
             }
             finally
             {
@@ -1766,11 +1844,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// a deliberate disconnect (<see cref="IsReconnectAbandoned"/>) raises BridgeReconnectFailed
     /// alone, to release its waiters without reporting a failure nobody had.
     /// </summary>
-    protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts)
+    /// <param name="first">The first attempt's outcome, when it was registered with the loop (<see cref="StartReconnect"/>).</param>
+    protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts,
+        TaskCompletionSource<Exception?>? first = null)
     {
         var ct = cts.Token;
         Exception lastException = new IOException(ReconnectFailedMessage);
-        TaskCompletionSource<Exception?>? next = null;
+        var next = first;
         var wokenOnce = false;
         TaskCompletionSource? armedWake = null;
         // Settles the attempt joiners are waiting on (TryJoinReconnectAsync). Null: look at the
@@ -1794,9 +1874,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _away[key] = cts;
                 }
 
-                SettleAttempt(null);
-                next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _nextAttempt[key] = next;
+                if (attempt > 1 || next is null)
+                {
+                    SettleAttempt(null);
+                    next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _nextAttempt[key] = next;
+                }
 
                 OnReconnectAttemptStarting(key, attempt);
 

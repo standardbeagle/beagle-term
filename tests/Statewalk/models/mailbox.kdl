@@ -20,7 +20,7 @@
 // Roles: `sender` is the lead's terminal (its token); `reader` is the mate's terminal (its token); `stranger`
 // is the lead naming the mate's mailbox (`as: <mate>`), which its token disproves. Not modelled: noPing
 // messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then skips), a mate
-// that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
+// that exits (mailbox-durable.kdl, follow-resumed-agent.kdl), broadcast and remote addresses, peek and render "agent".
 model "mailbox"
 fixture "lead-and-claude-mate"
 

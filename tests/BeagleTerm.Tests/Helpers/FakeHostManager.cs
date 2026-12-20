@@ -51,6 +51,9 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     /// <summary>Called with each reconnect loop's CTS as it is made.</summary>
     public Action<CancellationTokenSource>? LoopCreated;
 
+    /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
+    public Action? Evicted;
+
     public FakeHostManager()
     {
         BackoffTime = Clock;
@@ -93,7 +96,13 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
         return cts;
     }
 
-    public Task Loop(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : Task.CompletedTask;
+    protected override void OnConnectionDropped(string? key, FakeHostConnection connection)
+    {
+        base.OnConnectionDropped(key, connection);
+        if (key is not null) Evicted?.Invoke();
+    }
+
+    public Task Loop(string key) => ReconnectLoopOf(key);
     public bool IsPublished(string key, FakeHostConnection connection)
         => Connections.TryGetValue(key, out var live) && ReferenceEquals(live, connection);
     public List<ConnectionStateChangedEventArgs> StatesSoFar() { lock (States) return [.. States]; }

@@ -706,8 +706,17 @@ needed them, and each set of copies had drifted:
   somebody asks for — `sm:connect`, Reconnect (`AskedFor`) — gets a full attempt at once; any other
   request that joins brings the next probe forward. The page is told with `reconnecting` +
   `away` / `lastSeen`; its wording is `awayPhrases` (connection-summary.ts), and nothing spins.
-  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl` and
-  `host-stop-race.kdl`. Change the rule and the model together.
+  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl`,
+  `host-connection-ssh.kdl`, `host-stop-race.kdl` and `host-drop-race.kdl`. Change the rule and the model
+  together.
+- *Leaving a host* — `RemoteConnectionManagerBase.Disconnect`, for both transports. It holds the key, and every
+  later connect and every reconnect loop (`StartReconnect`) is refused until the user asks for the host again:
+  Reconnect (`TriggerReconnect`), or opening something new there. Each disconnect has an id, which is the hold. A
+  request somebody pressed carries `userOpened.seenDisconnects`, the ids its window had heard of (`user-open.ts`,
+  `UserOpen`), and `OpenedByUser` lifts the hold only if the current one is among them, so an open sent before the
+  press cannot undo it. Never add the fact to a connect the window makes itself (rebind, restore, its own listing).
+  A new request that opens something for the user calls `OpenedByUser` in its handler and is added to `UserOpenTests`.
+  `ConnectAgain` is Reconnect for a host with nothing open, which leaves no loop to restart.
 - *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
   (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
   `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's
@@ -1465,6 +1474,15 @@ memory only. Rows are keyed by process id, never by pane number. Reading offers;
 reader, the written reply) removes. "No such process" drops mail only for a process this daemon had: mail read back
 from disk is held until its process arrives. Never bump `user_version` for a new table here: an older daemon would
 refuse the whole file.
+
+**What waits for an agent follows its conversation, not its process** (`ConversationFollow`, the additive
+`agent_conversations` table; `docs/features/process-messaging.md`, "An agent that is closed and resumed"). Mail, unheard
+answers and open questions of an ended agent go to the process that resumes its conversation. The only proof of a
+conversation is the daemon's own record (`ProgramResumeStore.Save` is the one funnel): never link two processes by
+anything a client says, `continueOf` included. One process holds a conversation; a second one gets nothing until it ends.
+Nothing moves before `Settled` (a terminal may still arrive from another daemon) or after `Freeze`. "Its process is gone"
+is no longer a reason to close a question or drop mail: ask `AwaitsResume` first. An answer being saved asks whose the
+question is under `SurfaceStore`'s unheard gate, the same gate the hand-over takes.
 
 **A post never renders among the terminals.** Mixing questions in with agent tiles confused which
 terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
