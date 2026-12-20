@@ -391,6 +391,13 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(ProjectMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Answers and settings for a host that is away, kept by this computer's daemon.
+            _givenHandler = new GivenMessageHandler(_dispatcher.Sender, async ct =>
+            {
+                var bridge = await VaultBridgeAsync(ct);
+                _smHandler.WireIfNeeded(bridge);
+                return bridge;
+            }, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath))) { Window = _window },
             // An /acp chat's permission level, from the chat header and from a paired phone (acp:setPermission,
             // routed to its host); the host decides who may set Allow all.
             new AcpPermissionMessageHandler(_dispatcher.Sender,
@@ -513,7 +520,7 @@ public sealed class MessageRouter : IDisposable
 
             // Settings → Remote access and the new-device approval card are the desktop window's: the web
             // host's router (a remote window) never builds them, and its gate would refuse them anyway.
-            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore, hosts: _hostBridges),
+            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore, hosts: _hostBridges) { Removed = id => CancelGivenByAsync(id, CancellationToken.None) },
             // The banner for a local socket held by a daemon the window will not use, and its "Stop it and start fresh".
             _options.RemoteWindow ? null : new LocalHolderHandler(_dispatcher.Sender, _services.LocalBridgeManager),
             _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _hostBridges) { Window = _window },
@@ -758,6 +765,10 @@ public sealed class MessageRouter : IDisposable
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
+    private GivenMessageHandler? _givenHandler;
+
+    /// <summary>The user removed a paired device: takes back what it gave for hosts that are away. False: to be asked again.</summary>
+    internal Task<bool> CancelGivenByAsync(string device, CancellationToken ct) => _givenHandler?.CancelDeviceAsync(device, ct) ?? Task.FromResult(false);
     private AgentChatHandler? _agentChatHandler;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;

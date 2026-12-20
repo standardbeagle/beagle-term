@@ -393,6 +393,9 @@ public sealed class DeviceGateTests
     [InlineData("screen:input")]
     [InlineData("screen:resume")]
     [InlineData("msg:send")]
+    [InlineData("delivery:give")]
+    [InlineData("delivery:takeBack")]
+    [InlineData("delivery:given")]
     public void WhatThePhoneNeeds_IsAllowed(string type) => Assert.Null(DeviceGate.Refuse(Phone, type, P(new { })));
 
     // "Never" (DESIGN.md): secrets, SSH credentials, file.*, settings, plugins, spawn, desktop shutdown,
@@ -419,6 +422,8 @@ public sealed class DeviceGateTests
     [InlineData("delivery.accept")]
     [InlineData("delivery.claim")]
     [InlineData("delivery.settle")]
+    [InlineData("delivery.give")]
+    [InlineData("delivery:cancelDevice")]
     [InlineData("msg.relay")]
     public void TheNeverList_IsRefused_EvenForEveryScope(string type)
     {
@@ -459,6 +464,32 @@ public sealed class DeviceGateTests
         Assert.Null(DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "prompt:answer", P(new { promptId = "p", cancel = true })));
         Assert.True(DeviceGate.MaySend("prompt:get:result"));
         Assert.True(DeviceGate.MaySend("prompt:answer:error"));
+    }
+
+    /// <summary>Removing a device takes back what it gave for hosts that are away: until the daemon has taken it, and also for one removed with no web host running.</summary>
+    [Fact]
+    public async Task ARemovedDevice_HasWhatItGaveTakenBack_UntilTheDaemonTookIt()
+    {
+        using var store = TempStore.Create();
+        var now = DateTime.UtcNow;
+        foreach (var id in new[] { "kept", "removed-before", "removed-now" })
+            Assert.True(store.AddWebDevice(new WebDevice(id, id, "{}", "fp-" + id, [DeviceGate.Observe], now, now, null, null)));
+        Assert.True(store.RevokeWebDevice("removed-before", now));
+        using var auth = new WebAuth(store, new FakeApprover());
+        var asked = new List<string>();
+        var reached = false;
+        auth.CancelGiven = id => { asked.Add(id); return Task.FromResult(reached); };
+        Assert.True(auth.Revoke("removed-now").Revoked);
+        Assert.Single(asked);
+        reached = true;
+        asked.Clear();
+        auth.Sweep();
+        Assert.Equal(["removed-before", "removed-now"], asked.Order());
+        asked.Clear();
+        auth.Sweep();
+        Assert.Empty(asked);
+        await auth.CancelGivenAsync();
+        Assert.Empty(asked);
     }
 
     [Fact]

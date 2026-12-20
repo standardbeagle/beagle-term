@@ -346,6 +346,8 @@ internal sealed class WebHost : IAsyncDisposable
             var approver = new DaemonDeviceApprover(home.GetAsync);
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
             auth.Approvals.Relay = new DaemonConsentRelay(home.GetAsync);
+            var phones = router;
+            auth.CancelGiven = device => phones.CancelGivenByAsync(device, ct);
             try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {

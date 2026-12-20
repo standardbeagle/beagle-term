@@ -86,6 +86,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "delivery.courier: whether this courier steps back while a window is open"),
         [Ss + "MessageRpcHandler.Delivery.cs::if (!client.IsLocalWindow && item.Actor.ProcessId is { } owner && caller.ProcessId != owner) return new { messageId = id, state = \"not-yours\" };"] =
             (Needs.Local, "msg.status for a message to another host: the same sender rule"),
+        [Ss + "MessageRpcHandler.Given.cs::private static bool IsPhone(ServerClient client) => !client.IsLocalWindow;"] =
+            (Needs.Local, "delivery.give / takeBack / given: the phone service (already proven) gives and sees answers only, for a device it names; settings are the desktop window's"),
         [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =
             (Needs.Local, "acp.reviewRule / reviewRules / removeReviewRule: an 'always allow' outlives the chat it was made in, so it is given at the computer"),
         [Ss + "AcpRpcHandler.cs::if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options"] =

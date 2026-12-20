@@ -259,6 +259,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             var args = window.Params();
             args["toHost"] = to.Id;
             args["afterSeq"] = read;
+            // Answers and settings as well; a daemon from before delivery.* takes none.
+            if (to.Keeps) args["given"] = true;
             var r = await CallAsync(from, "delivery.pending", args, ct).ConfigureAwait(false);
             if (r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } list || !list.TryGetProperty("items", out var items)
                 || items.ValueKind != JsonValueKind.Array) return false;
@@ -273,9 +275,12 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (claimed && !await ClaimAsync(from, id, ct).ConfigureAwait(false)) { stuck.Add(id); continue; }
 
                 var handed = await HandOverAsync(from, to, id, item, list, claimed, ct).ConfigureAwait(false);
+                // What the user gave is known there by its id, so one that was not answered is handed over again (DeliveryStore.OfferAgain).
+                var again = handed is { Outcome: not null, Fault: Fault.Unknown } && Text(item, "kind") != "message";
                 if (handed.Outcome is { } outcome)
                 {
                     if (!await SettleAsync(from, id, outcome, ct).ConfigureAwait(false)) return false;
+                    if (again) stuck.Add(id);
                 }
                 else
                 {
@@ -285,7 +290,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (handed.Fault == Fault.None) continue;
                 // Whose fault was it? A daemon that takes nothing now keeps the rest waiting, and the item is not blamed.
                 if (handed.Fault == Fault.Host || !await TakesAsync(to, ct).ConfigureAwait(false)) return false;
-                if (handed.Outcome is null && !await SettleAsync(from, id, new { state = "failed" }, ct).ConfigureAwait(false)) return false;
+                if ((again || handed.Outcome is null) && !await SettleAsync(from, id, new { state = "failed" }, ct).ConfigureAwait(false)) return false;
             }
         }
     }

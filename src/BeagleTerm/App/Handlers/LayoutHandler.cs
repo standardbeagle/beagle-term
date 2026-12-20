@@ -259,7 +259,11 @@ internal sealed class LayoutHandler : IMessageHandler
             catch (Exception ex)
             {
                 DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
-                if (ids.CorrelationId is not null) _sender.ReplyError(method, ids, LayoutWriteFailed);
+                // A host that is away: the page may keep the change for it (`delivery:give`), so it is told which.
+                if (ids.CorrelationId is not null)
+                    if (ex is DesktopHostException { Away: { } host })
+                        ReplyScope.ForMethod(_sender, method, ids).Error(LayoutWriteFailed, BridgeRequestPipeline.Unreachable, new Dictionary<string, object?> { ["host"] = host });
+                    else _sender.ReplyError(method, ids, LayoutWriteFailed);
                 return;
             }
             if (ids.CorrelationId is not null) _sender.Reply(method, ids, new Dictionary<string, object?>());
