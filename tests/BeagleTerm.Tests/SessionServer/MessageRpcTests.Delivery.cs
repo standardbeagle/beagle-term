@@ -341,6 +341,51 @@ public partial class MessageRpcTests
         Assert.Null(await Why(Handed(far, ItemId(5), 5, "third", after: ItemId(4))));
     }
 
+    /// <summary>The last terminal a start takes over arrives just as the daemon is asked whether it has them all.</summary>
+    private static void ArrivesLast(Host host, string processId)
+    {
+        ManagedProcess? late = null;
+        host.Rig.Handler.Settled = () =>
+        {
+            if (late is null)
+            {
+                late = NewProcess(processId, "claude", new QuietPty());
+                late.AttachAndStartReading(null);
+                host.Rig.Processes.SeedProcessForTest(late);
+            }
+            return true;
+        };
+    }
+
+    private static async Task<string[]> ReadsAsync(Host host, string processId) =>
+        Texts(await CallAsync(host.Rig, host.Rig.Other, "msg.recv", new { @as = processId }));
+
+    /// <summary>A refusal is final, so a recipient that is taken over while its message is judged must get it.</summary>
+    [Fact]
+    public async Task ARecipientTakenOverWhileItsMessageIsJudged_GetsIt()
+    {
+        using var far = new Host();
+        using var window = new Link(far);
+        ArrivesLast(far, "p-later");
+        var answer = await window.SendRequestAsync("delivery.accept", Handed(far, ItemId(1), 1, "for you", recipient: "p-later"));
+        Assert.Equal("delivered", answer.Result!.Value.GetProperty("outcome").GetProperty("state").GetString());
+        Assert.Equal(["for you"], await ReadsAsync(far, "p-later"));
+    }
+
+    /// <summary>The same for a sender that is owed word of how its message ended: told once, so it must be there to hear it.</summary>
+    [Fact]
+    public async Task ASenderTakenOverWhileItIsToldHowItsMessageEnded_HearsIt()
+    {
+        using Host near = new(), far = new();
+        var id = near.Store.Accept(far.Id, new("reviewer", "x", null, null), new("%9", "p-later", "%9", null, null, true)).Item!.Id;
+        near.Store.Settle(id, new(DeliveryStore.Uncertain));
+        ArrivesLast(near, "p-later");
+        near.Rig.Handler.StartDeliveries();
+        near.Rig.Handler.StopDeliveries();
+        Assert.True(EndedAndTold(near, id, "uncertain"));
+        Assert.Contains("may or may not have arrived", Assert.Single(await ReadsAsync(near, "p-later")));
+    }
+
     /// <summary>The item before was settled, or the receiver lost its file and knows no id: what waits behind it still goes.</summary>
     [Fact]
     public async Task WhatWaitsBehindASettledItem_IsOfferedWithoutIt_AndAReceiverThatForgotEverythingTakesIt()
