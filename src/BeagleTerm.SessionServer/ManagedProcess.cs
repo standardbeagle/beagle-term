@@ -2557,6 +2557,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
                 SessionEndedAt = _sessionEndedAt,
                 Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
+                Screen = _lastClassified is { } read ? new LiveUpgrade.HandedReading(read.State, read.Evidence) : null,
+                Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
+                RunningTasks = _runningTaskIds?.ToList(),
+                Draft = Draft.ForHandover(),
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -2588,7 +2592,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _handedWaits.Add((new UserWait(w.Thread, Clip(w.Evidence) ?? ""), now + HandedUserWaitHold));
             if (state.LapsedWait is { At: { } at } lapsed && !string.IsNullOrEmpty(lapsed.Thread))
                 _userWaitLapsed = (new UserWait(lapsed.Thread, Clip(lapsed.Evidence) ?? ""), at);
+            if (state.Screen is { } read && !string.IsNullOrEmpty(read.State))
+                _lastClassified = new ActivityClassifier.Verdict(read.State, read.Evidence);
+            if (state.RunningTasks is { } running) _runningTaskIds = running.ToHashSet(StringComparer.Ordinal);
         }
+        if (state.Steps is { } steps) ReportSteps(steps.Done, steps.Total);
+        Draft.Restore(state.Draft);
         SignalActivityChange();
 
         static string? Clip(string? s) => s is null ? null : s.Length > MaxReportedEvidenceChars ? s[..MaxReportedEvidenceChars] : s;
