@@ -38,7 +38,33 @@ public partial class MessageRpcTests
             foreach (var f in Directory.GetFiles(Path.GetDirectoryName(_dir.Db)!, "posts.db*")) File.Delete(f);
             Restart();
         }
-        public void Dispose() => _dir.Dispose();
+
+        private readonly object _calls = new();
+        private int _running;
+        private bool _closed;
+
+        /// <summary>One call of a courier on this host; none once it is disposed.</summary>
+        public async Task CallAsync(Func<Task> call)
+        {
+            lock (_calls)
+            {
+                if (_closed) throw new IOException("The host is gone");
+                _running++;
+            }
+            try { await call(); }
+            finally { lock (_calls) { _running--; Monitor.PulseAll(_calls); } }
+        }
+
+        /// <summary>A courier that was disposed may still have a call here, and it writes to these files: they go when it has ended.</summary>
+        public void Dispose()
+        {
+            lock (_calls)
+            {
+                _closed = true;
+                while (_running > 0) Assert.True(Monitor.Wait(_calls, Bound), "a courier's call did not end");
+            }
+            _dir.Dispose();
+        }
     }
 
     /// <summary>The window's bridge to a host's daemon, in memory.</summary>
@@ -62,6 +88,7 @@ public partial class MessageRpcTests
             public override long Seek(long o, SeekOrigin w) => 0; public override void SetLength(long v) { }
         }
 
+        private readonly Host _host;
         private readonly Rig _rig;
         private readonly bool _old;
         private readonly ServerClient _client;
@@ -80,7 +107,7 @@ public partial class MessageRpcTests
         /// <param name="old">A daemon from before <c>delivery.*</c>.</param>
         public Link(Host host, bool old = false)
         {
-            (_rig, _old) = (host.Rig, old);
+            (_host, _rig, _old) = (host, host.Rig, old);
             _client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(new Lines(OnLine), new UTF8Encoding(false)) { AutoFlush = true });
         }
 
@@ -99,7 +126,7 @@ public partial class MessageRpcTests
             var id = Interlocked.Increment(ref _next);
             if (_old && method.StartsWith("delivery.", StringComparison.Ordinal)) return new(id, null, new(-32601, "Method not found"));
             var answer = _waiting[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await _rig.Handler.HandleAsync(method, _client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, @params))!, ct);
+            await _host.CallAsync(() => _rig.Handler.HandleAsync(method, _client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, @params))!, ct));
             var r = await answer.Task.WaitAsync(Bound, ct);
             After?.Invoke(method);
             if (Instance is not null && method == "delivery.courier" && !r.IsError)
