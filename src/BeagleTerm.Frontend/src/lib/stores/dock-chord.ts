@@ -7,8 +7,8 @@
  * say so, and what is already docked stays where it is.
  *
  * Finished output has nothing to keep running, so on it the same chord clears: the ended block with the
- * keyboard, else the view of a shell in front that shows only finished output. A shell with nothing left on
- * screen, or with a command running on it, is docked.
+ * keyboard, else, at a shell's prompt, every finished block there. What still runs is left where it is. A
+ * shell with no finished output on screen is docked.
  */
 import type { Desktop } from '$lib/types/desktop';
 import type { DockOutcome } from './inline-pty-dock';
@@ -28,8 +28,8 @@ export interface DockChordDeps {
   ownerOfExecution(executionId: string): string | undefined;
   dockTerminal(executionId: string): DockOutcome;
   dockProcess(desktopId: string, processId: string): void;
-  /** Clears one ended block, or a shell's whole view when it is all finished output; false when it is not, or not that shell's. */
-  clearStaticOutput(processId: string, executionId: string | null): boolean;
+  /** Clears one ended block of that shell, or (null) every ended one; false when it has none on screen. */
+  clearFinishedOutput(processId: string, executionId: string | null): boolean;
 }
 
 /** Docked or cleared (the keyboard goes to the desktop's front), or why nothing was, in words for a toast. */
@@ -49,7 +49,7 @@ export function sendToDock(deps: DockChordDeps, at: DockChordTarget): DockChordO
 
   // Asked of each process: an ended command's route to its process is already retired (ownerOfExecution).
   const { blockId } = at;
-  if (blockId && desktop.processes.some((p) => deps.clearStaticOutput(p.id, blockId))) {
+  if (blockId && desktop.processes.some((p) => deps.clearFinishedOutput(p.id, blockId))) {
     return { docked: false, cleared: true, desktopId: desktop.id };
   }
 
@@ -67,7 +67,7 @@ export function sendToDock(deps: DockChordDeps, at: DockChordTarget): DockChordO
   const front = desktop.foregroundProcessId;
   if (!front) return { docked: false, title: 'Nothing to dock', detail: 'Nothing is in front on this desktop.' };
   if (deps.isDocked(desktop.id, front)) return ALREADY;
-  if (deps.clearStaticOutput(front, null)) return { docked: false, cleared: true, desktopId: desktop.id };
+  if (deps.clearFinishedOutput(front, null)) return { docked: false, cleared: true, desktopId: desktop.id };
   deps.dockProcess(desktop.id, front);
   return { docked: true, desktopId: desktop.id };
 }

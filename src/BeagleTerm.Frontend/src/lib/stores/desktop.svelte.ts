@@ -2585,7 +2585,7 @@ function createDesktopStore() {
       ownerOfExecution: (executionId) => ctx.getExecutionProcess(executionId),
       dockTerminal: ptyDock.dockTerminal,
       dockProcess: proc.dockProcess,
-      clearStaticOutput: exec.clearStaticOutput
+      clearFinishedOutput: exec.clearFinishedOutput
     }, at)),
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
@@ -2623,6 +2623,8 @@ function createDesktopStore() {
     resetHistoryNavigation: hist.resetHistoryNavigation,
     clear: exec.clear,
     showCleared: exec.showCleared,
+    /** Clears one finished block from a shell's view (its Clear button), or every finished one. */
+    clearFinishedOutput: exec.clearFinishedOutput,
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,

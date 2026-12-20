@@ -65,6 +65,8 @@
     onStop?: () => void;
     /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
     onRerun?: () => void;
+    /** Clear this finished block from the view (desktopStore.clearFinishedOutput). Absent: no Clear. */
+    onClear?: () => void;
     /**
      * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
      * terminal that is running — the taskbar's menu only reaches desktop processes, and an inline
@@ -155,7 +157,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -508,6 +510,13 @@
     {:else if endedControls && execution.endTime}
       {@render endedControls()}
     {/if}
+    {@render clearControl('header-icon')}
+  {/snippet}
+  {#snippet clearControl(look: 'header-icon' | 'ctrl-btn')}
+    {#if onClear && execution.endTime}
+      <button type="button" class={look} data-testid="execution-clear" onclick={onClear}
+        title="Clear this output from view; it stays in the history" aria-label="Clear this output">✕</button>
+    {/if}
   {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
@@ -700,6 +709,7 @@
       {:else if hasPty && endedControls && execution.endTime}
         {@render endedControls()}
       {/if}
+      {@render clearControl('ctrl-btn')}
     </div>
     {/if}
   </div>

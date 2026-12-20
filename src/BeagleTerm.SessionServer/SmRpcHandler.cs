@@ -118,6 +118,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
         Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
+        Register("sm.markExecutionsCleared", RpcWork.Plumbing, HandleSmMarkExecutionsCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
         Register("sm.get-env", RpcWork.Plumbing, HandleSmGetEnv);
         Register("sm.disconnect", RpcWork.Plumbing, HandleSmDisconnect);
@@ -1580,6 +1581,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // before it are kept; the window folds the executions they make away, except one still
             // running, and the user can open them again.
             clearedThroughSeq = ConsoleProcess.ViewClearedThroughSeq(history),
+            // Additive: outputs cleared one by one (sm.markExecutionsCleared), folded the same way.
+            clearedExecutionIds = ConsoleProcess.ClearedExecutionIds(history),
             recovered = recovery is null ? null : new
             {
                 previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
@@ -1684,8 +1687,41 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// only by the user's own end of a session (<c>sm.disconnect</c>, <c>process.kill</c>).
     /// </para>
     /// </summary>
-    private async Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request,
+    private Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+        => MarkClearedAsync(client, request, console => console.MarkViewCleared(), cancellationToken);
+
+    /// <summary>The most executions one <c>sm.markExecutionsCleared</c> may name, and the longest id.</summary>
+    internal const int MaxClearedExecutions = 1000, MaxExecutionIdLength = 128;
+
+    /// <summary>
+    /// <c>sm.markExecutionsCleared { sessionId, processIds, executionIds }</c> — single outputs cleared from the view
+    /// (<see cref="ConsoleProcess.MarkExecutionsCleared"/>), reported by <c>sm.getHistory</c> as
+    /// <c>clearedExecutionIds</c>. A method of its own, not a parameter of <c>sm.markCleared</c>: a daemon that does not
+    /// know the parameter would ignore it and fold the whole view. Same ownership and ordering rules.
+    /// </summary>
+    private async Task HandleSmMarkExecutionsCleared(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
+    {
+        var ids = new List<string>();
+        var valid = request.GetParam("executionIds") is { ValueKind: JsonValueKind.Array } named
+            && named.GetArrayLength() is > 0 and <= MaxClearedExecutions
+            && named.EnumerateArray().All(e =>
+            {
+                if (e.ValueKind != JsonValueKind.String || e.GetString() is not { Length: > 0 and <= MaxExecutionIdLength } id) return false;
+                ids.Add(id);
+                return true;
+            });
+        if (!valid)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"'executionIds' must name 1 to {MaxClearedExecutions} executions", null, cancellationToken);
+            return;
+        }
+        await MarkClearedAsync(client, request, console => console.MarkExecutionsCleared(ids), cancellationToken);
+    }
+
+    private async Task MarkClearedAsync(ServerClient client, JsonRpcRequest request,
+        Func<ConsoleProcess, HistoryEntryModel> mark, CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
 
@@ -1712,7 +1748,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        var marker = sm.Console.MarkViewCleared();
+        var marker = mark(sm.Console);
         await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
     }
 

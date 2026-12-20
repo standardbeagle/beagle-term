@@ -1883,6 +1883,35 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     unsubs.forEach((u) => u());
   });
 
+  it('clears one finished block, naming it to the daemon, and leaves the rest', () => {
+    const { ctx, actions, unsubs } = setup();
+    const state = ctx.processStates.get('p-front')!;
+    state.executions.push(
+      endedExecution({ id: 'two', command: 'ls', sessionId: '', startTime: new Date(), outputs: [] }, { endTime: new Date(), reason: 'complete' }),
+      { id: 'running', command: 'sleep 9', sessionId: '', startTime: new Date(), outputs: [] });
+    const marks = () => mockSend.mock.calls.filter(([t]) => t === 'sm:mark-executions-cleared')
+      .map(([, p]) => p as { sessionManagerId: string; correlationId: string; executionIds: string[] });
+
+    expect(actions.clearFinishedOutput('p-front', 'two')).toBe(true);
+    expect(shown(ctx, 'p-front').map((e) => e.id)).toEqual(['exec-p-front', 'running']);
+    expect(marks()).toEqual([expect.objectContaining({ sessionManagerId: 'sm-front', executionIds: ['two'] })]);
+
+    // Not a finished block, and one already cleared: nothing to do, nothing sent.
+    expect(actions.clearFinishedOutput('p-front', 'running')).toBe(false);
+    expect(actions.clearFinishedOutput('p-front', 'two')).toBe(false);
+    expect(actions.clearFinishedOutput('p-back', 'two')).toBe(false);
+    expect(marks()).toHaveLength(1);
+
+    // All finished output: the running command stays, and no line is drawn under it.
+    expect(actions.clearFinishedOutput('p-front', null)).toBe(true);
+    expect(shown(ctx, 'p-front').map((e) => e.id)).toEqual(['running']);
+    expect(marks()[1].executionIds).toEqual(['exec-p-front']);
+    expect(clearRequests()).toEqual([]);
+
+    for (const { correlationId } of marks()) emit('sm:mark-executions-cleared:result', { correlationId });
+    unsubs.forEach((u) => u());
+  });
+
   it('sends only which process asks (facts), never a naming of its own — the backend names, the daemon decides', () => {
     const { actions, unsubs } = setup();
 

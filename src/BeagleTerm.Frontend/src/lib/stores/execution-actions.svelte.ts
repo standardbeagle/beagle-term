@@ -307,20 +307,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       folded = foldForClear(s.executions, holdsLiveInlinePty, clearBlockId);
     });
     flushSync();
-    if (folded === 0) return;
-
-    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
-    const proc = desktop?.processes.find((p) => p.id === processId);
-    const sessionManagerId = proc?.sessionManagerId;
-    if (!proc || !sessionManagerId) return;
-    // The timeline is the SHELL's; the daemon marks it only for a caller that names the shell as
-    // its own. The page sends only which process asks (`ending` facts); the backend names what that
-    // owns by the stop rule's DesktopStopNames, and a tile riding another tab's manager is refused.
-    void tryRequest('sm:mark-cleared', { sessionManagerId, ending: endingOf(desktop?.id, proc) }).then((outcome) => {
-      if (!outcome.ok) {
-        console.warn(`[execution-actions] sm:mark-cleared failed for ${processId}: ${outcome.error.message}`);
-      }
-    });
+    if (folded > 0) markCleared(processId, 'sm:mark-cleared');
   }
 
   /** A shell's live inline terminals go to the dock. A terminal tile's own terminal is the tile: left alone. */
@@ -334,28 +321,43 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   /**
-   * Clears finished output in shell `processId`, for the dock chord (dock-chord.ts): the one ended block
-   * named, else its whole view. False, and nothing changed, when the block is not that shell's, when there is
-   * work in it (the block, or the view, is not static) or nothing on screen to clear. One block folds in this
-   * view only: the daemon's clear mark is a line across the timeline, which a single block is not.
+   * Clears finished output in shell `processId` and nothing else: the one ended block named (its Clear
+   * button, or the dock chord on it), else every ended block (the chord at the prompt, dock-chord.ts).
+   * Whatever is still going stays where it is. False, and nothing changed, when that shell has no such
+   * block on screen. The daemon is told which blocks (`sm:mark-executions-cleared`), so a reload opens
+   * with them folded; they come back from the fold like any cleared block.
    */
-  function clearStaticOutput(processId: string, executionId: string | null): boolean {
+  function clearFinishedOutput(processId: string, executionId: string | null): boolean {
     if (ctx.ownerOf(processId)?.process.type !== 'powershell') return false;
-    const shown = (ctx.getProcessState(processId)?.executions ?? []).filter((e) => !e.clearedFromView);
-    const isStatic = (e: Execution) => !keepsThroughClear(e, { holdsLiveInlinePty: holdsLiveInlinePty(e.id) });
-    if (!executionId) {
-      if (shown.length === 0 || !shown.every(isStatic)) return false;
-      clearTranscript(processId);
-      return true;
-    }
-    const block = shown.find((e) => e.id === executionId);
-    if (!block || !isStatic(block)) return false;
+    const cleared: string[] = [];
     ctx.updateProcessState(processId, (s) => {
-      const target = s.executions.find((e) => e.id === executionId);
-      if (target) target.clearedFromView = true;
+      for (const e of s.executions) {
+        if (e.clearedFromView || (executionId && e.id !== executionId)) continue;
+        if (keepsThroughClear(e, { holdsLiveInlinePty: holdsLiveInlinePty(e.id) })) continue;
+        e.clearedFromView = true;
+        cleared.push(e.id);
+      }
     });
+    if (cleared.length === 0) return false;
     flushSync();
+    markCleared(processId, 'sm:mark-executions-cleared', { executionIds: cleared });
     return true;
+  }
+
+  /** Tells the daemon what a clear folded, so a reload opens the same way. A failure is logged and costs only that. */
+  function markCleared(processId: string, route: string, what: Record<string, unknown> = {}) {
+    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
+    const proc = desktop?.processes.find((p) => p.id === processId);
+    const sessionManagerId = proc?.sessionManagerId;
+    if (!proc || !sessionManagerId) return;
+    // The timeline is the SHELL's; the daemon marks it only for a caller that names the shell as
+    // its own. The page sends only which process asks (`ending` facts); the backend names what that
+    // owns by the stop rule's DesktopStopNames, and a tile riding another tab's manager is refused.
+    void tryRequest(route, { sessionManagerId, ending: endingOf(desktop?.id, proc), ...what }).then((outcome) => {
+      if (!outcome.ok) {
+        console.warn(`[execution-actions] ${route} failed for ${processId}: ${outcome.error.message}`);
+      }
+    });
   }
 
   /** Opens a process's clear fold: the blocks a clear folded away are shown again. */
@@ -1680,7 +1682,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     registerLocalStop: stops.registerLocalStop,
     isDismissed: stops.isDismissed,
     clear,
-    clearStaticOutput,
+    clearFinishedOutput,
     showCleared,
     removeExecutions,
     setInput,

@@ -239,6 +239,7 @@ describe('inline PTY lifecycle', () => {
     expect(desktopStore.sendToDock({ cardProcessId: null, executionId: live, blockId: block.id })).toMatchObject({ cleared: true });
 
     expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)!.clearedFromView).toBe(true);
+    expect(sent('sm:mark-cleared'), 'one block is not a line across the history').toEqual([]);
     expect(desktopStore.getLiveInlinePtySession(live)).toBe('process:htop');
   });
 

@@ -12,7 +12,7 @@ function setup(docked: string[] = [], front: string | null = 'ps') {
     ownerOfExecution: (id: string) => ({ 'x-inline': 'ps', 'x-tile': 'tile' })[id],
     dockTerminal: vi.fn((): ReturnType<DockChordDeps['dockTerminal']> => ({ ok: true, processId: 'new-tile' })),
     dockProcess: vi.fn(),
-    clearStaticOutput: vi.fn((_processId: string, _executionId: string | null) => false)
+    clearFinishedOutput: vi.fn((_processId: string, _executionId: string | null) => false)
   };
   return deps;
 }
@@ -50,19 +50,19 @@ describe('sendToDock', () => {
 
   it('clears the finished block with the keyboard, and docks nothing', () => {
     const deps = setup();
-    deps.clearStaticOutput.mockReturnValue(true);
+    deps.clearFinishedOutput.mockReturnValue(true);
     expect(sendToDock(deps, { cardProcessId: null, executionId: 'x-inline', blockId: 'x-inline' }))
       .toEqual({ docked: false, cleared: true, desktopId: 'd' });
-    expect(deps.clearStaticOutput).toHaveBeenCalledWith('ps', 'x-inline');
+    expect(deps.clearFinishedOutput).toHaveBeenCalledWith('ps', 'x-inline');
     expect(deps.dockTerminal).not.toHaveBeenCalled();
     expect(deps.dockProcess).not.toHaveBeenCalled();
   });
 
-  it('clears a front shell that shows only finished output, and docks it when there is nothing to clear', () => {
+  it('clears the finished output of the shell in front, and docks it when there is none', () => {
     const deps = setup();
-    deps.clearStaticOutput.mockReturnValueOnce(true);
+    deps.clearFinishedOutput.mockReturnValueOnce(true);
     expect(sendToDock(deps, { cardProcessId: null, executionId: null })).toMatchObject({ cleared: true });
-    expect(deps.clearStaticOutput).toHaveBeenCalledWith('ps', null);
+    expect(deps.clearFinishedOutput).toHaveBeenCalledWith('ps', null);
     expect(deps.dockProcess).not.toHaveBeenCalled();
     expect(sendToDock(deps, { cardProcessId: null, executionId: null })).toEqual({ docked: true, desktopId: 'd' });
     expect(deps.dockProcess).toHaveBeenCalledWith('d', 'ps');
@@ -70,9 +70,9 @@ describe('sendToDock', () => {
 
   it('docks a live terminal in front without asking to clear around it', () => {
     const deps = setup();
-    deps.clearStaticOutput.mockReturnValue(true);
+    deps.clearFinishedOutput.mockReturnValue(true);
     expect(sendToDock(deps, { cardProcessId: null, executionId: 'x-inline' })).toMatchObject({ docked: true });
-    expect(deps.clearStaticOutput).not.toHaveBeenCalled();
+    expect(deps.clearFinishedOutput).not.toHaveBeenCalled();
   });
 
   it('passes on why a terminal could not be docked', () => {

@@ -52,7 +52,7 @@ Press `Tab` for intelligent completion:
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
 | `F7` | Show command history |
-| `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too). On finished output, clears it |
+| `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too). On a finished block, clears that block; at the prompt, clears all finished output |
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
 

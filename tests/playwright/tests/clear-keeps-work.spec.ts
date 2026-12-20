@@ -133,6 +133,23 @@ test.describe('clear keeps running work and history', () => {
       await expect(dockCards(page)).toHaveCount(1);
       await expect(textarea(page)).toBeFocused();
       expect(kills, 'something sent a process:kill').toEqual([]);
+
+      // One output of two, cleared by its own button, stays cleared after a reload; the other stays.
+      await textarea(page).click();
+      await runCommand(page, `Write-Output ("keep-" + "${stamp}")`);
+      await runCommand(page, `Write-Output ("drop-" + "${stamp}")`);
+      const keep = blocks(page).filter({ hasText: `keep-${stamp}` });
+      const drop = blocks(page).filter({ hasText: `drop-${stamp}` });
+      await expect(keep).toHaveCount(1, { timeout: 30_000 });
+      await expect(drop).toHaveCount(1, { timeout: 30_000 });
+      await drop.hover();
+      await drop.locator('[data-testid="execution-clear"]').click();
+      await expect(drop).toHaveCount(0);
+      await expect(keep).toHaveCount(1);
+      await page.reload();
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      await expect(keep).toHaveCount(1, { timeout: 45_000 });
+      await expect(drop).toHaveCount(0);
     } finally {
       await context.close();
     }

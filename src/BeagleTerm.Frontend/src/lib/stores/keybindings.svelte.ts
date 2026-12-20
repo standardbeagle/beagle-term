@@ -259,7 +259,7 @@ const BLOCK_BINDINGS: KeyBinding<BlockAction>[] = [
   { keys: 'N', action: 'block:next-live', description: 'Next running block', context: 'blocks' },
   { keys: 'Enter', action: 'block:toggle', description: 'Fold / unfold output', context: 'blocks' },
   { keys: 'Space', action: 'block:toggle', description: 'Fold / unfold output', context: 'blocks' },
-  { keys: 'X', action: 'block:stop', description: 'Stop / dismiss the command', context: 'blocks' },
+  { keys: 'X', action: 'block:stop', description: 'Stop / dismiss the command; clear finished output', context: 'blocks' },
   { keys: 'D', action: 'block:dock', description: 'Dock the terminal to the right rail', context: 'blocks' },
   { keys: 'F', action: 'block:fullscreen', description: 'Toggle fullscreen terminal', context: 'blocks' },
   { keys: 'Esc', action: 'block:exit', description: 'Back to the command input', context: 'blocks' },
