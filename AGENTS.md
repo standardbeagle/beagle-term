@@ -1417,6 +1417,18 @@ falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` on
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
 
+**An answer is on disk before anyone is woken, and is given again until it is acknowledged.**
+`AnswerDelivery.Deliver` commits the act and the answered post in one transaction
+(`PostStore.SaveAnswer`, table `unheard_answers` in `posts.db`), then queues it, then wakes the waiter;
+if that commit fails the user is refused (`not-saved`) and nothing is recorded. A client that sends `ack`
+on `surface.waitEvent` gets an act again until it names its id there or in `surface.ack`; one that does
+not (an older bctl) is taken to have it once the reply was written, and gets it again if that write
+failed. The disk decides what is still unheard, which is what makes a crash and a live upgrade safe: never
+answer "is it heard?" from memory. Add no table column by raising `user_version`: an older daemon then
+runs in memory. Upload parts of an interview stay in memory, and a form field declared masked is written
+as null (`MaskedValues`). In `tools/bctl`, read events only through `waitSurfaceEvents`, and acknowledge
+after the act is handled.
+
 **A mailbox message is on disk before its sender hears "delivered"** (`MailboxStore`, the additive `inbox` table in
 `posts.db`; `ProcessMailboxes` is the view over it). What cannot be saved is refused (`not-saved`), never kept in
 memory only. Rows are keyed by process id, never by pane number. Reading offers; only an ack (or, for an older

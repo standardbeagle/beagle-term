@@ -236,7 +236,23 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             Assert.Equal("needs-input", await StateOfAsync(client, askerId));
             Assert.Equal("working", await StateOfAsync(client, workerId));
 
+            // A second question, answered once the successor has read the disk; the asker got the answer but never
+            // acknowledged it.
+            var token = ProcessTokens.TokenOf(askerId);
+            LiveUpgradeTests.Result(await client.RequestAsync("surface.post", new
+            {
+                @as = askerId, callerToken = token, id = "name", kind = "markdown", title = "Which name?",
+                data = new { markdown = "# Name" }, actions = new object[] { new { id = "short", label = "Short" } },
+            }), "surface.post (name)");
+            LiveUpgradeTests.Result(await client.RequestAsync("surface.waitEvent", new { @as = askerId, callerToken = token, surfaceId = "name", waitMs = 1 }), "surface.waitEvent (name)");
             successor = Daemon.CreateSuccessorForTests(donor);
+            await using var window = await DaemonWireClient.ConnectAsync(donor);
+            LiveUpgradeTests.Result(await window.RequestAsync("surface.list", new { window = true }), "surface.list (window)");
+            LiveUpgradeTests.Result(await window.RequestAsync("surface.action", new { ownerProcessId = askerId, id = "name", actionId = "short" }), "surface.action");
+            var none = Array.Empty<string>();
+            var given = LiveUpgradeTests.Result(await client.RequestAsync("surface.waitEvent", new { @as = askerId, callerToken = token, surfaceId = "name", ack = none }), "surface.waitEvent (answer)")
+                .GetProperty("events")[0].GetProperty("eventId").GetString()!;
+
             var succ = successor;
             Task? adoption = null;
             var outcome = await donor.UpgradeAsync(arg => { adoption = LiveUpgradeTests.AdoptAsync(succ, arg); return 0; }, CancellationToken.None);
@@ -261,6 +277,15 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             await Task.Delay(200);
             Assert.Null(next.TryFindReply(repoll));
             Assert.Equal("needs-input", await StateOfAsync(next, askerId));
+
+            // The answer nobody acknowledged is given again, under the id it had, until it is; its post is answered here too.
+            async Task<string[]> NameAnswersAsync(string[] ack) => LiveUpgradeTests.Result(await next.RequestAsync("surface.waitEvent",
+                    new { @as = askerId, callerToken = token, surfaceId = "name", ack }), "surface.waitEvent (successor)")
+                .GetProperty("events").EnumerateArray().Select(e => e.GetProperty("eventId").GetString()!).ToArray();
+            Assert.Equal([given], await NameAnswersAsync(none));
+            Assert.Empty(await NameAnswersAsync([given]));
+            var posts = LiveUpgradeTests.Result(await next.RequestAsync("post.list", new { all = true }), "post.list").GetProperty("posts");
+            Assert.Equal("answered", posts.EnumerateArray().Single(p => p.GetProperty("title").GetString() == "Which name?").GetProperty("state").GetString());
 
             // The chat: the same turn, still open, and a stream with no byte lost or repeated — an attach replays the
             // retained transcript from the top (the donor's chunks, then the successor's).
