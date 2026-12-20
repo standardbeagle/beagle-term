@@ -72,9 +72,19 @@ subscriber, or a snapshot read in the last two minutes) and every 5 minutes othe
 ## The snapshot
 
 `fleet.allocation` answers the snapshot itself; `fleet.subscribe` answers `{rev, snapshot}` and then
-pushes `fleet.allocationChanged {rev, snapshot}` at most once a second when the content (clock aside)
-changed. `rev` is monotonic per daemon process; `instanceId` says which process. Timestamps are epoch
-ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
+pushes `fleet.allocationChanged` at most once a second when the content (clock aside)
+changed, and nothing when it did not. `rev` is monotonic per daemon process; `instanceId` says which process.
+
+A push is what changed, not the snapshot, to a subscriber that said `steps: true`: `{instanceId, base, rev, steps
+[{rev, ops}], clock}`. Each revision is one step from the one before (`FleetSnapshotLog`), and an op is `{p, v}` (the value at
+that path is now `v`), `{p, drop}` or `{p, order}` (the entries of a keyed list, by key). `clock` carries the times a revision leaves
+out. A reader takes the steps after the revision it holds; steps that start after it mean a push was missed, and it reads
+`fleet.allocation {since, instanceId}`, which answers the steps it lacks, or the snapshot when the daemon no longer
+keeps them (the steps kept never weigh more than the snapshot). It reads again when an answer was made before the change it has heard of. A
+subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot}`, and an older daemon sends that to every window.
+The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
+
+Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
 state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
