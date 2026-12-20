@@ -460,10 +460,12 @@ public partial class MessageRpcTests
         using var dir = new MailDir();
         var rig = StillToTakeOver(dir, r => { if (takenOver) TakeOver(r); });
         var id = IdOf(await SendLaterAsync(rig, "hello"));
+        // Before any other request, which would look too.
+        Assert.Equal(0, rig.Handler.Mailboxes.HeldCount);
         if (takenOver) Assert.Equal(["hello"], await ReadsAsync(rig, "p-later"));
         else
         {
-            await rig.Handler.OnNeverTakenOverAsync(["p-later"]); // said twice: told once
+            await rig.Handler.OnNeverTakenOverAsync(["p-later"]); // the take-over's own look, late: told once
             Assert.Contains("ended before", Assert.Single(await ReadsAsync(rig, "p-lead")));
             Assert.Equal("dropped", StatusOf(await CallAsync(rig, "msg.status", new { from = rig.LeadPane, ids = new[] { id } })));
         }
