@@ -194,6 +194,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         IPtyConnection ptyConnection;
         try
         {
+            SpawnCommandResolver.ThrowIfFolderIsGone(command, cwd);
             executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
             // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
             (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
