@@ -44,6 +44,9 @@ it is not part of `tman gate` or CI.
 | `outcome-settle-race.kdl` | a read of an ended turn (`process.settleOutcome`) landing after the next turn ended: the settle names the outcome it read (`at`), so the newer one, which nobody has seen, stays in every Inbox. The unprotected variant settles whatever is there, as before |
 | `leftover-reaper.kdl` (checked only) | a terminal's agent and what it leaves: its Monitor tail (a follower) and a server it started. The daemon notices either only once the agent has ended - being reparented to init is no evidence, a live Monitor's wrapper dies too - ends the tail after the grace (SIGTERM, then SIGKILL), and only reports the server: the user's Clean up ends it, Keep leaves it. `unprotected/leftover-reaper.kdl` notices by orphanhood and must fail `no-live-work-reaped`; `LeftoverRulesTests`, `LeftoverWatchTests` and `LeftoverReapLinuxTests` drive the cases through the rule, the watch and the real `/proc` |
 | `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
+| `follow-resumed-agent.kdl` | what waits for an agent that is closed and resumed: three processes of one conversation, two messages, one question, with restarts, crash recoveries and live upgrades in between. Mail, the open question and its unheard answer are offered to the process that holds the conversation, once and in order, and to no other; a second resume gets nothing until the holder ends; while nobody holds it, everything is kept, the Inbox says so and the question stays answerable; a claim and a fork get nothing |
+| `follow-answer-race.kdl` | concurrent: the user's answer, which has read who asked, against the hand-over of the question to the resumed agent. The answer asks again under the hand-over's lock, so it is saved for whoever has the question. The unprotected variant saves it for the ended process, where nobody hears it |
+| `follow-recovery-race.kdl` | concurrent: an agent resumed while a restarted daemon is still taking terminals back. Nothing is given away before it knows who runs, so the first agent, if it comes back, still has its mail. The unprotected variant gives it away at once |
 
 ## The driver
 
@@ -61,6 +64,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
 - the concurrency models' fixtures: see "Concurrency models and the pause points" below.
+- `one-conversation-three-agents`, `a-question-of-an-ended-agent` and `daemon-taking-terminals-back` (`Follow/`): the
+  process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
+  daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
+  which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
@@ -123,6 +130,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
+| `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 
 ## Not covered
 

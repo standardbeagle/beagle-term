@@ -156,7 +156,7 @@ machine "Stranger" {
     state "WithNothing" initial=#true observe="it runs, and is offered no mail and no answer"
     instance "stranger"
 
-    action "claim" environment=#true description="a process that says it continues a1 (process.spawn {continueOf}) without resuming its conversation" {
+    action "claim" environment=#true description="a process that names a holder or an ended agent as itself (`as`), with its own token: refused" {
         move from="WithNothing" to="WithNothing"
         roles "host"
     }

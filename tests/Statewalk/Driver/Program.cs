@@ -72,6 +72,9 @@ static class Program
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
                                 PollDriver.Fixture => new PollDriver(),
+                                FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
+                                FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
+                                FollowRecoveryDriver.Fixture => new FollowRecoveryDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")

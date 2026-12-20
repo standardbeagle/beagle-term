@@ -3,10 +3,10 @@
 // who asked (the ended process), then saves the answer for that process. In between, the questions and answers of that
 // process may have become the resumed one's: an answer saved under the old id then belongs to nobody, and its question is still open.
 //
-// The protection: under the lock that a hand-over of questions also takes, the answer looks at the question again. When
-// it belongs to another process now, nothing is saved and the answer starts over with that process.
+// The protection: under the lock that a hand-over of questions also takes, the answer asks again whose the question is,
+// and is saved for that process.
 //
-// Safety: an answer the user was told is saved reaches the resumed agent (`no-answer-is-stranded`). Without the second look,
+// Safety: an answer the user was told is saved reaches the resumed agent (`no-answer-is-stranded`). Without it,
 // statewalk check finds: addressed, follow, saveStranded.
 //
 // Driven with one pause point: `post.answer.addressed`, after the answer has read who asked.
@@ -45,7 +45,7 @@ machine "Answer" {
         roles "daemon"
         requires "follow is Waiting" bound=#true
     }
-    action "saveMoved" environment=#true description="the question has another poster now: it starts over, and saves the answer for that one" {
+    action "saveMoved" environment=#true description="the question has another poster now: the answer is saved for that one" {
         move from="Addressed" to="Offered"
         roles "daemon"
         requires "follow is Followed" bound=#true
