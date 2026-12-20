@@ -1354,6 +1354,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
                         executionId: executionId,
                         prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
+                        // Bash mode is judged by bash's status, not PowerShell's $? (BashExitStatus).
+                        bashMode: bashMode,
                         historyLine: command);
                 }
                 finally
@@ -1362,7 +1364,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         new KeyValuePair<string, string>(sessionId, executionId));
                 }
 
-                // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0:
+                // Real exit code from the runspace (bash mode: bash's status; else $? then $LASTEXITCODE), not a hardcoded 0:
                 // a native command that fails nonzero without throwing (e.g. `git push`) must
                 // report its actual code, while a successful cmdlet still reports 0. Read before
                 // anything else can run on the runspace: the queue runs the next command only

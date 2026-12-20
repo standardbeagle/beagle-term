@@ -469,7 +469,8 @@ internal sealed class RunspaceHostServer
         switch (method)
         {
             case "exec":
-                return StartExecution(sm, S(a, "executionId"), S(a, "command"), O(a, "syncCwd"), a["xray"]?.GetValue<bool>() == true);
+                return StartExecution(sm, S(a, "executionId"), S(a, "command"), O(a, "syncCwd"), a["xray"]?.GetValue<bool>() == true,
+                    a["bashMode"]?.GetValue<bool>() == true);
             case "exec.cancel":
             {
                 var running = _executions.TryGetValue(S(a, "executionId"), out var cts);
@@ -614,7 +615,8 @@ internal sealed class RunspaceHostServer
     /// Starts one execution and answers at once: its results are events, so a client that goes away
     /// mid-command — an upgrade — finds them in the ring when it, or its successor, comes back.
     /// </summary>
-    private JsonNode? StartExecution(SessionManagerInstance sm, string executionId, string command, string? syncCwd, bool xray)
+    private JsonNode? StartExecution(SessionManagerInstance sm, string executionId, string command, string? syncCwd, bool xray,
+        bool bashMode = false)
     {
         var cts = new CancellationTokenSource();
         if (!_executions.TryAdd(executionId, cts))
@@ -635,7 +637,8 @@ internal sealed class RunspaceHostServer
                     obj => Emit(executionId, RunspaceHostProtocol.Events.Object, obj),
                     error => Emit(executionId, RunspaceHostProtocol.Events.Error, error),
                     cts.Token, syncCwd,
-                    xray ? report => Emit(executionId, RunspaceHostProtocol.Events.Xray, report) : null).ConfigureAwait(false);
+                    xray ? report => Emit(executionId, RunspaceHostProtocol.Events.Xray, report) : null,
+                    bashMode: bashMode).ConfigureAwait(false);
                 Emit(executionId, RunspaceHostProtocol.Events.Complete, new { exitCode = sm.LastExitCode, cwd = sm.Cwd });
             }
             catch (Exception ex)

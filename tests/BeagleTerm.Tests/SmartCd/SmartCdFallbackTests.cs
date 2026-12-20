@@ -111,6 +111,38 @@ public sealed class SmartCdFallbackTests : IDisposable
         Assert.Equal(_base, Here());
     }
 
+    /// <summary>
+    /// A cd smart cd cannot resolve fails as bash's cd does, with status 1: the daemon reads a bash-mode command's ✓/✗
+    /// from $LASTEXITCODE (BashExitStatus), and neither plain cd set it, so `cd /missing` showed a green tick and the
+    /// command bar's "cd failed: still in …" never fired. A jump and a cd that moves leave a success.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedCd_SetsStatusOne_AJumpAndAMoveDoNot(bool bash)
+    {
+        await SetLocation(_base);
+        _host.SetVariable("LASTEXITCODE", 0);
+        await RunAsync("cd nothing-like-this", bash);
+        Assert.Equal(1, Convert.ToInt32(_host.GetVariable("LASTEXITCODE")));
+        Assert.Equal(_base, Here());
+
+        _host.SetVariable("LASTEXITCODE", 0);
+        await RunAsync("cd ../no/such/story", bash);
+        Assert.Equal(1, Convert.ToInt32(_host.GetVariable("LASTEXITCODE")));
+        Assert.Equal(_base, Here());
+
+        _host.SetVariable("LASTEXITCODE", 0);
+        await RunAsync("cd agnt", bash);
+        Assert.Equal(0, Convert.ToInt32(_host.GetVariable("LASTEXITCODE")));
+        Assert.Equal(_elsewhere, Here());
+
+        _host.SetVariable("LASTEXITCODE", 0);
+        await RunAsync($"cd '{_base}'", bash);
+        Assert.Equal(0, Convert.ToInt32(_host.GetVariable("LASTEXITCODE")));
+        Assert.Equal(_base, Here());
+    }
+
     [Fact]
     public async Task Off_IsThePlainCd()
     {
