@@ -101,6 +101,9 @@ internal sealed class SessionManagerInstance : IDisposable
     public bool IsStopping { get { lock (_processAdmission) return _stopping; } }
     internal Func<PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
         = PortaPtySpawn.SpawnAsync;
+    /// <summary>The spawn of a pipes process (<c>usePty: false</c>, a <c>/claude</c> chat). Test seam, as <see cref="SpawnPtyAsync"/>.</summary>
+    internal Func<string, string[]?, string?, IDictionary<string, string>?, CancellationToken, Task<IPtyConnection>> SpawnPipesAsync { get; set; }
+        = PipeProcessConnection.SpawnAsync;
     private readonly ConsoleProcess _console;
     // Serializes command execution per session. The PowerShell runspace is non-reentrant:
     // two concurrent ExecuteAsync calls would issue overlapping BeginInvoke on one runspace,
@@ -1775,7 +1778,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 }
                 else
                 {
-                    ptyConnection = await PipeProcessConnection.SpawnAsync(executable, resolvedArgs, cwd, env, cancellationToken);
+                    ptyConnection = await SpawnPipesAsync(executable, resolvedArgs, cwd, env, cancellationToken);
                 }
             }
             catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is

@@ -14,6 +14,7 @@ sealed class FeedPty : IPtyConnection
     private readonly SemaphoreSlim _ready = new(0);
     private readonly MemoryStream _writes = new();
     private volatile bool _ended;
+    private int _eof;
 
     /// <param name="pid">The OS pid it claims: 0 (none) unless the daemon is to look a process tree up under it,
     /// which the driver then fakes (<see cref="BeagleTerm.SessionServer.ManagedProcess.ProcessTable"/>).</param>
@@ -45,15 +46,35 @@ sealed class FeedPty : IPtyConnection
         get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); }
     }
 
+    /// <summary>
+    /// A killed program is gone (<see cref="WaitForExit"/>) while its output has not ended: the daemon goes on reading it
+    /// until <see cref="Finish"/>.
+    /// </summary>
+    public bool HoldsItsEnd { get; init; }
+
+    /// <summary>The daemon has killed it, or it ended.</summary>
+    public bool Ended => _ended;
+
+    /// <summary>Its last words, and the end of its output.</summary>
+    public void Finish(string lastWords)
+    {
+        Feed(lastWords);
+        End();
+    }
+
     public bool WaitForExit(int ms) => _ended;
-    public void Kill() => End();
+    public void Kill()
+    {
+        if (HoldsItsEnd) _ended = true;
+        else End();
+    }
     public void Resize(int c, int r) { }
     public void Dispose() => End();
 
     private void End()
     {
-        if (_ended) return;
         _ended = true;
+        if (Interlocked.Exchange(ref _eof, 1) == 1) return;
         _queue.Enqueue(null);
         _ready.Release();
     }
