@@ -31,6 +31,13 @@ internal sealed partial class MessageRpcHandler
     internal TimeSpan AnswerWithin { get; set; } = TimeSpan.FromSeconds(10);
     /// <summary>Which daemon a claim was made under. Test seam: two daemons in one process.</summary>
     internal string DaemonId { get; set; } = SessionServer.InstanceId;
+    /// <summary>
+    /// How long a note that is wanted now, and that a courier has in hand when its caller stops waiting, is waited for still: longer
+    /// than the courier itself waits for the other daemon.
+    /// </summary>
+    internal TimeSpan InHandFor { get; set; } = TimeSpan.FromSeconds(40);
+    internal const string SecretRemoved = "What looks like a secret was removed from the text before it was kept, and the recipient is shown that. " +
+        "Do not send secrets in messages: a command that needs one gets it with bctl secret run";
     private static readonly TimeSpan GiveUpEvery = TimeSpan.FromHours(1);
 
     /// <summary>A courier, and the hosts it is connected to now with what keeps it from carrying there, if anything does.</summary>
@@ -73,7 +80,10 @@ internal sealed partial class MessageRpcHandler
     {
         if (Deliveries is not { } store) return;
         lock (_ending)
+        {
+            store.WithdrawOthers(DaemonId);
             foreach (var item in store.Abandon(null, exceptDaemon: DaemonId)) LogEnd(item);
+        }
         GiveUpOld();
         TellSenders();
         _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); }, null, GiveUpEvery, GiveUpEvery);
@@ -233,12 +243,14 @@ internal sealed partial class MessageRpcHandler
         {
             Delivery result;
             if (item.State == DeliveryStore.Delivered)
-                result = new Delivery(label + "/" + (item.Outcome?.Address ?? item.Body.To), item.Outcome?.ProcessId ?? "", true, "mailbox", Host: label).WithStatus();
+                result = new Delivery(label + "/" + (item.Outcome?.Address ?? item.Body.To), item.Outcome?.ProcessId ?? "", true, "mailbox", Host: label,
+                    Note: item.Body.Redacted ? SecretRemoved : null, Redacted: item.Body.Redacted ? true : null).WithStatus();
             else
             {
                 var waits = host is null ? ("host-away", "not delivered yet") : Waits(host);
                 var (why, note) = item.IsSettled ? (item.State, EndNote(item)) : waits;
-                result = new Delivery(label + "/" + item.Body.To, "", false, "mailbox", why, Queued: item.IsSettled ? null : true, Host: label, Note: note,
+                result = new Delivery(label + "/" + item.Body.To, "", false, "mailbox", why, Queued: item.IsSettled ? null : true, Host: label,
+                    Note: item.Body.Redacted ? note + ". " + SecretRemoved : note, Redacted: item.Body.Redacted ? true : null,
                     Status: item.IsSettled ? item.State : ProcessMailboxes.Queued);
             }
             await client.ReplyAsync(request, new
@@ -252,17 +264,51 @@ internal sealed partial class MessageRpcHandler
 
     /// <summary>
     /// A note from BeagleTerm itself into a terminal on another host (<paramref name="host"/> as a window names it), signed
-    /// <paramref name="senderName"/>. It is about now, so it is sent only to a host that is connected. True when it arrived.
+    /// <paramref name="senderName"/>. It is about now: it is sent only to a host that is connected, and withdrawn when the wait for its
+    /// answer ends. True when it arrived.
+    ///
+    /// <para>
+    /// Whether it can still be withdrawn is judged by the claim (<see cref="HandleClaim"/>), which a courier needs before it hands such a
+    /// note over and gets only while this waits. Not claimed: nobody has it, and nobody will. Claimed: a courier has it in hand, so its
+    /// report is waited for a little longer (<see cref="InHandFor"/>). No report, and nobody can say: false, and it is never handed over again.
+    /// </para>
     /// </summary>
     internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(processId) || processId.Length > MaxAddressChars) return false;
         if (Deliveries is not { } store || HostNamed(store, host).Host is not { } peer || !Reach(peer.HostId).Reached) return false;
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
-        var (item, refused) = await SendToHostAsync(store, peer, new(processId, body, null, null),
-            new("beagleterm", null, null, senderName, null, Verified: true), ForwardTimeout, ct).ConfigureAwait(false);
-        ServerLog.Log($"msg.daemonNote: {item?.Id} -> {peer.Label}/{processId} {item?.State ?? refused}");
-        return item?.State == DeliveryStore.Delivered;
+        if (Mailboxes.IsFrozen) return false;
+        var (item, refused) = store.Accept(peer.HostId, new(processId, body, null, null),
+            new("beagleterm", null, null, senderName, null, Verified: true), liveFor: DaemonId);
+        var ended = item is null ? refused : await NowOrNeverAsync(store, item, ct).ConfigureAwait(false);
+        ServerLog.Log($"msg.daemonNote: {item?.Id} -> {peer.Label}/{processId} {ended}");
+        return ended == DeliveryStore.Delivered;
+    }
+
+    private async Task<string> NowOrNeverAsync(DeliveryStore store, DeliveryStore.Item item, CancellationToken ct)
+    {
+        var settled = new TaskCompletionSource<DeliveryStore.Item>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _awaited[item.Id] = settled;
+        NotifyCouriers(item.ToHost);
+        foreach (var within in new[] { ForwardTimeout, InHandFor })
+        {
+            try { return (await settled.Task.WaitAsync(within, store.Time, ct).ConfigureAwait(false)).State; }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) { }
+            // Claims and reports are recorded under this lock, so here it is one or the other.
+            lock (_ending)
+            {
+                if (settled.Task.IsCompletedSuccessfully) return settled.Task.Result.State;
+                var inHand = store.Get(item.Id)?.State == DeliveryStore.Sent;
+                if (inHand && within == ForwardTimeout && !ct.IsCancellationRequested) continue;
+                _awaited.TryRemove(item.Id, out _);
+                if (inHand) store.Settle(item.Id, new(DeliveryStore.Uncertain));
+                else store.Withdraw(item.Id);
+                store.Told(item.Id);
+                return inHand ? DeliveryStore.Uncertain : "withdrawn";
+            }
+        }
+        return DeliveryStore.Uncertain;
     }
 
     private void NotifyCouriers(string hostId)
@@ -280,6 +326,9 @@ internal sealed partial class MessageRpcHandler
         var to = $"{Deliveries?.PeerOf(item.ToHost)?.Label ?? item.ToHost}/{item.Body.To}";
         return item.State switch
         {
+            DeliveryStore.Uncertain when item.Outcome?.Reason == DeliveryStore.Failing => $"your message to {to} may or may not have arrived: the BeagleTerm " +
+                "there takes other messages, but failed on this one every time for an hour or more. It was not sent again, and what you sent " +
+                "after it goes on. Ask the recipient",
             DeliveryStore.Uncertain => $"your message to {to} may or may not have arrived: the connection was lost while it was handed over, " +
                 "and the BeagleTerm there is too old to say. It was not sent again. Ask the recipient, or send it again if a second copy does no harm",
             DeliveryStore.Expired => $"your message to {to} was given up: in {DeliveryStore.OfferedFor.TotalDays:0} days nobody confirmed that it arrived. It will not be sent any more",
@@ -437,7 +486,8 @@ internal sealed partial class MessageRpcHandler
         if (item.State != DeliveryStore.Delivered) TellSender(item);
     }
 
-    /// <summary><c>delivery.pending {toHost}</c> → <c>{floor, items: [{id, seq, after, kind, class, ageMs, body, actor}]}</c>, oldest first, a page.</summary>
+    /// <summary><c>delivery.pending {toHost, afterSeq?}</c> → <c>{floor, items: [{id, seq, after, kind, class, ageMs, body, actor, claim?}]}</c>, oldest
+    /// first, a page; none when nothing is left. <c>claim</c>: it is handed over only once claimed.</summary>
     private async Task HandlePending(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await IsCourierAsync(client, request, ct)) return;
@@ -449,7 +499,8 @@ internal sealed partial class MessageRpcHandler
         }
         GiveUpOld();
         TellSenders();
-        var (items, floor) = store.Pending(to);
+        var afterSeq = request.GetParam("afterSeq") is { ValueKind: JsonValueKind.Number } q && q.TryGetInt64(out var read) ? read : 0;
+        var (items, floor) = store.Pending(to, afterSeq, DaemonId);
         var now = store.Now;
         await client.ReplyAsync(request, new
         {
@@ -458,17 +509,22 @@ internal sealed partial class MessageRpcHandler
             {
                 id = o.Item.Id, seq = o.Item.Seq, after = o.After, kind = o.Item.Kind, @class = o.Item.Class,
                 ageMs = (long)Math.Max(0, (now - o.Item.CreatedAt).TotalMilliseconds), body = o.Item.Body, actor = o.Item.Actor,
+                claim = o.Item.LiveFor is null ? (bool?)null : true,
             }),
         }, ct);
     }
 
-    /// <summary><c>delivery.claim {id, release?}</c> → <c>{granted}</c>: before (and when it was not, instead of) handing an item to a daemon that cannot tell a repeat.</summary>
+    /// <summary><c>delivery.claim {id, release?}</c> → <c>{granted}</c>: before (and when it was not, instead of) handing over an item to
+    /// a daemon that cannot tell a repeat, or one that is wanted now; the latter is granted only while its caller waits.</summary>
     private async Task HandleClaim(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await IsCourierAsync(client, request, ct)) return;
         var id = request.GetStringParam("id");
-        var granted = Deliveries is { } store && DeliveryStore.IsItemId(id) && _couriers.ContainsKey(client.Id)
-            && (request.GetParam("release") is { ValueKind: JsonValueKind.True } ? store.Unclaim(id!, ClaimerOf(client)) : !Mailboxes.IsFrozen && store.Claim(id!, ClaimerOf(client)));
+        var granted = false;
+        if (Deliveries is { } store && DeliveryStore.IsItemId(id) && _couriers.ContainsKey(client.Id))
+            lock (_ending)
+                granted = request.GetParam("release") is { ValueKind: JsonValueKind.True } ? store.Unclaim(id!, ClaimerOf(client))
+                    : !Mailboxes.IsFrozen && (_awaited.ContainsKey(id!) || store.Get(id!) is { LiveFor: null }) && store.Claim(id!, ClaimerOf(client));
         // Its connection ended while it claimed: the cleanup may have run before the claim was written.
         if (granted && client.IsFaulted && Deliveries is { } late)
             lock (_ending)
@@ -476,13 +532,14 @@ internal sealed partial class MessageRpcHandler
         await client.ReplyAsync(request, new { granted }, ct);
     }
 
-    /// <summary><c>delivery.settle {id, outcome: {state, reason?, detail?, address?, processId?, messageId?}}</c> → <c>{settled}</c>.</summary>
+    /// <summary><c>delivery.settle {id, outcome: {state, reason?, detail?, address?, processId?, messageId?}}</c> → <c>{settled}</c>. The state <c>failed</c>: the
+    /// other daemon failed on this item and can take others (<see cref="DeliveryStore.Failed"/>).</summary>
     private async Task HandleSettle(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await IsCourierAsync(client, request, ct)) return;
         if (Deliveries is not { } store || request.GetStringParam("id") is not { } id || !DeliveryStore.IsItemId(id)
             || request.GetParam("outcome") is not { ValueKind: JsonValueKind.Object } o
-            || Str(o, "state") is not (DeliveryStore.Delivered or DeliveryStore.Refused or DeliveryStore.Uncertain) || OutcomeFrom(o) is not { } outcome)
+            || Str(o, "state") is not (DeliveryStore.Delivered or DeliveryStore.Refused or DeliveryStore.Uncertain or "failed") || OutcomeFrom(o) is not { } outcome)
         {
             await RefuseAsync(client, request, new("Invalid outcome", new { reason = "bad-outcome" }), ct);
             return;
@@ -490,7 +547,7 @@ internal sealed partial class MessageRpcHandler
         // Also while handing over: the daemon that takes over reads it from the file.
         DeliveryStore.Item? item;
         lock (_ending)
-            if ((item = store.Settle(id, outcome)) is not null) Ended(item);
+            if ((item = outcome.State == "failed" ? store.Failed(id) : store.Settle(id, outcome)) is not null) Ended(item);
         await client.ReplyAsync(request, new { settled = item is not null }, ct);
     }
 
@@ -509,11 +566,19 @@ internal sealed partial class MessageRpcHandler
     /// <c>delivery.accept {toHost, from: {hostId, label}, floor, item}</c> → <c>{outcome}</c>: an item another host sent, carried by a window.
     /// An item that arrived before is answered as it was then. Not an answer, so it stays with its sender: <c>wrong-host</c>,
     /// <c>out-of-order</c> (the item it comes after never arrived here), <c>unsupported</c>, <c>not-saved</c>, <c>upgrading</c>,
-    /// <c>starting</c> (the recipient is not here, and may still arrive).
+    /// <c>starting</c> (the recipient is not here, and may still arrive). With <c>check: true</c> and no item → <c>{ready}</c>: whether an item
+    /// could be taken and saved now, through the same lock and the same file, so that a courier knows whose fault a failure was.
     /// </summary>
     private async Task HandleAccept(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await IsCourierAsync(client, request, ct)) return;
+        if (request.GetParam("check") is { ValueKind: JsonValueKind.True })
+        {
+            bool ready;
+            lock (_accepting) ready = !Mailboxes.IsFrozen && Deliveries is { } s && s.HostId() == request.GetStringParam("toHost") && s.CanSave();
+            await client.ReplyAsync(request, new { ready }, ct);
+            return;
+        }
         Mailboxes.Prune(CurrentAddress);
         var (outcome, refusal) = Accept(client, request);
         if (refusal is not null)

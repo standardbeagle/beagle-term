@@ -11,8 +11,8 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <list type="bullet">
 /// <item><b>outbox</b>: one row per item, from the moment its sender is told "queued". <c>queued</c> → <c>delivered</c> or
-/// <c>refused</c>; <c>expired</c> after <see cref="OfferedFor"/>. <c>sent</c> and <c>uncertain</c> exist only for a receiver
-/// that cannot tell a repeat (<see cref="Claim"/>).</item>
+/// <c>refused</c>; <c>expired</c> after <see cref="OfferedFor"/>. <c>sent</c> is an item one courier claimed (<see cref="Claim"/>): for
+/// a receiver that cannot tell a repeat, and for one that is wanted now or not at all. <c>uncertain</c>: nobody can say whether it arrived.</item>
 /// <item><b>inbox_outcomes</b>: the ids other hosts' items arrived under, and the answer each was given.</item>
 /// <item><b>peers</b>: the hosts a window has connected this one to, and what they are called.</item>
 /// <item><b>process_successors</b>: which process went on with an ended agent's conversation, for mail that was on its way.</item>
@@ -37,6 +37,14 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
     internal const int MaxPeers = 256;
     internal const int MaxNames = 16;
     internal const int MaxSuccessors = 4096;
+    /// <summary>
+    /// An item the other daemon fails on, while it can take others, ends after this many tries over at least <see cref="FailingFor"/>:
+    /// what comes after it in its conversation does not wait for the 90 days.
+    /// </summary>
+    internal const int MaxFailures = 10;
+    internal static readonly TimeSpan FailingFor = TimeSpan.FromHours(1);
+    /// <summary>Why an item is <see cref="Uncertain"/> that a current daemon was handed: it failed on it every time.</summary>
+    internal const string Failing = "failing";
     internal const int PageItems = 50;
     internal const int PageChars = 512 * 1024;
 
@@ -62,8 +70,12 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
     internal TimeProvider Time { get; } = time ?? TimeProvider.System;
     internal DateTime Now => Time.GetUtcNow().UtcDateTime;
 
+    /// <summary>Stands first in a text a secret was taken out of, so its recipient knows that it is not what was written.</summary>
+    internal const string RemovedMark = "[BeagleTerm removed what looked like a secret from this message. Its sender was told.]\n";
+
     /// <param name="To">The recipient as the sender named it, resolved on the other host when the item arrives.</param>
-    internal sealed record Body(string To, string Text, string? Thread, string? ReplyTo);
+    /// <param name="Redacted">What looked like a secret was taken out of the text, which says so (<see cref="RemovedMark"/>).</param>
+    internal sealed record Body(string To, string Text, string? Thread, string? ReplyTo, bool Redacted = false);
 
     /// <summary>Who sent it, as this daemon proved it when it accepted the item. Never a token.</summary>
     internal sealed record Actor(string Address, string? ProcessId, string? PaneId, string? Name, string? Label, bool Verified);
@@ -73,7 +85,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
         string? ProcessId = null, string? MessageId = null);
 
     internal sealed record Item(string Id, long Seq, string ToHost, string Stream, string Kind, string Class, Body Body, Actor Actor,
-        DateTime CreatedAt, string State, Outcome? Outcome, DateTime? SettledAt)
+        DateTime CreatedAt, string State, Outcome? Outcome, DateTime? SettledAt, string? LiveFor = null)
     {
         public bool IsSettled => State is not (Queued or Sent);
     }
@@ -141,12 +153,17 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     /// <summary>
     /// Accepts an item for another host: once this returns one it is on disk, and it is offered until it is settled. Else the
-    /// reason it was refused: <c>not-saved</c>, <c>host-full</c>, <c>outbox-full</c>. A waiting item is never put out for it.
+    /// reason it was refused: <c>not-saved</c>, <c>too-large</c>, <c>host-full</c>, <c>outbox-full</c>. A waiting item is never put out for it.
     /// </summary>
-    internal (Item? Item, string? Reason) Accept(string toHost, Body body, Actor actor)
+    /// <param name="liveFor">
+    /// The daemon whose caller waits for the answer and wants it now or not at all. Only that daemon offers the item, a courier must
+    /// claim it, and the caller withdraws it (<see cref="Withdraw"/>) when it stops waiting.
+    /// </param>
+    internal (Item? Item, string? Reason) Accept(string toHost, Body body, Actor actor, string? liveFor = null)
     {
         if (!file.HasRoom()) return (null, "not-saved");
-        body = body with { Text = Secrets.SecretText.Redact(body.Text) };
+        if (Secrets.SecretText.Redact(body.Text) is var clean && clean != body.Text) body = body with { Text = RemovedMark + clean, Redacted = true };
+        if (body.Text.Length > ProcessMailboxes.MaxTextChars) return (null, "too-large");
         actor = actor with { Name = Secrets.SecretText.RedactOrNull(actor.Name), Label = Secrets.SecretText.RedactOrNull(actor.Label) };
         // One terminal to one recipient is one conversation: its order is kept. Nothing else waits for it.
         var stream = string.Join('\n', KindMessage, actor.ProcessId ?? actor.Address, body.To);
@@ -168,22 +185,22 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                 }
                 var id = "d-" + RandomHex();
                 var seq = (long)Scalar(db, tx, """
-                    INSERT INTO outbox(id, to_host, stream, kind, class, body_json, actor_json, created_at, state)
-                    VALUES ($i, $h, $m, $k, $c, $b, $a, $t, $s) RETURNING seq
+                    INSERT INTO outbox(id, to_host, stream, kind, class, body_json, actor_json, created_at, state, live_for)
+                    VALUES ($i, $h, $m, $k, $c, $b, $a, $t, $s, NULLIF($l, '')) RETURNING seq
                     """, ("$i", id), ("$h", toHost), ("$m", stream), ("$k", KindMessage), ("$c", ClassRecord),
-                    ("$b", JsonSerializer.Serialize(body, Json)), ("$a", JsonSerializer.Serialize(actor, Json)), ("$t", Stamp(now)), ("$s", Queued))!;
+                    ("$b", JsonSerializer.Serialize(body, Json)), ("$a", JsonSerializer.Serialize(actor, Json)), ("$t", Stamp(now)), ("$s", Queued), ("$l", liveFor ?? ""))!;
                 tx.Commit();
-                return (new Item(id, seq, toHost, stream, KindMessage, ClassRecord, body, actor, now, Queued, null, null), null);
+                return (new Item(id, seq, toHost, stream, KindMessage, ClassRecord, body, actor, now, Queued, null, null, liveFor), null);
             });
         }
     }
 
     /// <summary>
-    /// What waits for a host, oldest first, a page at a time, and <c>Floor</c>: no item before it will be offered again.
+    /// What waits for a host after <paramref name="afterSeq"/>, oldest first, a page at a time, and <c>Floor</c>: no item before it will be offered again.
     /// Each names the item on offer before it in its stream, worked out now: one that was settled, refused or given up since
     /// is never named, so nothing waits behind it. A kind this daemon does not know stays in the file.
     /// </summary>
-    internal (IReadOnlyList<Offer> Items, long Floor) Pending(string toHost)
+    internal (IReadOnlyList<Offer> Items, long Floor) Pending(string toHost, long afterSeq = 0, string daemon = "")
     {
         lock (_lock)
         {
@@ -192,10 +209,12 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                 var offers = new List<Offer>();
                 var chars = 0;
                 using (var cmd = Command(db, null, $"""
-                    SELECT {Columns}, LAG(id) OVER (PARTITION BY stream ORDER BY seq) FROM outbox
-                    WHERE to_host = $h AND state = '{Queued}' AND kind = '{KindMessage}' AND class = '{ClassRecord}' AND created_at >= $t
-                    ORDER BY seq LIMIT {PageItems}
-                    """, ("$h", toHost), ("$t", Stamp(Now - OfferedFor))))
+                    SELECT * FROM (
+                      SELECT {Columns}, LAG(id) OVER (PARTITION BY stream ORDER BY seq) FROM outbox
+                      WHERE to_host = $h AND state = '{Queued}' AND kind = '{KindMessage}' AND class = '{ClassRecord}' AND created_at >= $t
+                        AND (live_for IS NULL OR live_for = $d))
+                    WHERE seq > $q ORDER BY seq LIMIT {PageItems}
+                    """, ("$h", toHost), ("$t", Stamp(Now - OfferedFor)), ("$d", daemon), ("$q", afterSeq)))
                 using (var r = cmd.ExecuteReader())
                     while (r.Read() && chars < PageChars)
                     {
@@ -221,6 +240,37 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
         lock (_lock)
             return Do("a claim", false, db => Run(db, null,
                 $"UPDATE outbox SET state = '{Sent}', claimed_by = $c WHERE id = $i AND state = '{Queued}'", ("$c", claimer), ("$i", id)) == 1);
+    }
+
+    /// <summary>The caller that wanted an item now stopped waiting. False: it is claimed or settled, so it may be there already.</summary>
+    internal bool Withdraw(string id)
+    {
+        lock (_lock)
+            return Do("a withdrawal", false, db => Run(db, null, $"DELETE FROM outbox WHERE id = $i AND state = '{Queued}' AND live_for IS NOT NULL", ("$i", id)) == 1);
+    }
+
+    /// <summary>Items whose caller waited in another daemon than this one: it is gone, and nobody wants them now.</summary>
+    internal void WithdrawOthers(string daemon)
+    {
+        lock (_lock)
+            Do("a withdrawal", 0, db => Run(db, null, $"DELETE FROM outbox WHERE state = '{Queued}' AND live_for IS NOT NULL AND live_for <> $d", ("$d", daemon)));
+    }
+
+    /// <summary>
+    /// The other daemon failed on this item and can take others. Past <see cref="MaxFailures"/> over <see cref="FailingFor"/> it ends, as
+    /// <see cref="Uncertain"/>: a daemon that failed may still have saved it. Returns it when this ended it.
+    /// </summary>
+    internal Item? Failed(string id)
+    {
+        lock (_lock)
+        {
+            Do("a failed hand-over", 0, db => Run(db, null, $"""
+                UPDATE outbox SET failures = failures + 1, failing_since = CASE WHEN failing_since <= $t THEN failing_since ELSE $t END
+                WHERE id = $i AND state = '{Queued}'
+                """, ("$i", id), ("$t", Stamp(Now))));
+            return End($"state = '{Queued}' AND id = $x AND failures >= {MaxFailures} AND failing_since <= '{Stamp(Now - FailingFor)}'",
+                id, new Outcome(Uncertain, Failing)).FirstOrDefault();
+        }
     }
 
     /// <summary>Takes a claim back: the courier says the item was not handed over.</summary>
@@ -452,6 +502,14 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
         return hits;
     }
 
+    /// <summary>Whether an answer can be read and written here now: what fails while this is true fails for its own reasons.</summary>
+    internal bool CanSave()
+    {
+        lock (_lock)
+            return file.HasRoom() && Do("a check", false, db =>
+                Run(db, null, "INSERT INTO save_check(id, at) VALUES (1, $t) ON CONFLICT(id) DO UPDATE SET at = $t", ("$t", Stamp(Now))) == 1);
+    }
+
     private static List<string> Union(IEnumerable<string> now, IEnumerable<string>? was) =>
         [.. now.Concat(was ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxNames)];
 
@@ -467,12 +525,13 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     // ---- the file -----------------------------------------------------------------------------
 
-    private const string Columns = "id, seq, to_host, stream, kind, class, body_json, actor_json, created_at, state, outcome_json, settled_at";
-    private const int ColumnCount = 12;
+    private const string Columns = "id, seq, to_host, stream, kind, class, body_json, actor_json, created_at, state, outcome_json, settled_at, live_for";
+    private const int ColumnCount = 13;
 
     private static Item Read(SqliteDataReader r) => new(r.GetString(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5),
         JsonSerializer.Deserialize<Body>(r.GetString(6), Json)!, JsonSerializer.Deserialize<Actor>(r.GetString(7), Json)!, Parse(r.GetString(8)),
-        r.GetString(9), r.IsDBNull(10) ? null : JsonSerializer.Deserialize<Outcome>(r.GetString(10), Json), r.IsDBNull(11) ? null : Parse(r.GetString(11)));
+        r.GetString(9), r.IsDBNull(10) ? null : JsonSerializer.Deserialize<Outcome>(r.GetString(10), Json), r.IsDBNull(11) ? null : Parse(r.GetString(11)),
+        r.IsDBNull(12) ? null : r.GetString(12));
 
     private static Item? One(SqliteConnection db, string id)
     {
@@ -497,12 +556,14 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                     CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
                       to_host TEXT NOT NULL, stream TEXT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL,
                       body_json TEXT NOT NULL, actor_json TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL,
-                      claimed_by TEXT, outcome_json TEXT, settled_at TEXT, told INTEGER NOT NULL DEFAULT 0);
+                      claimed_by TEXT, outcome_json TEXT, settled_at TEXT, told INTEGER NOT NULL DEFAULT 0,
+                      live_for TEXT, failures INTEGER NOT NULL DEFAULT 0, failing_since TEXT);
                     CREATE INDEX IF NOT EXISTS outbox_waiting ON outbox(state, to_host, seq);
                     CREATE TABLE IF NOT EXISTS peers(host_id TEXT PRIMARY KEY, names_json TEXT NOT NULL, last_seen TEXT NOT NULL,
                       takes INTEGER NOT NULL DEFAULT 0);
                     CREATE TABLE IF NOT EXISTS process_successors(n INTEGER PRIMARY KEY AUTOINCREMENT,
                       from_process TEXT NOT NULL UNIQUE, to_process TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS save_check(id INTEGER PRIMARY KEY, at TEXT NOT NULL);
                     """);
                 _ready = true;
             }

@@ -242,7 +242,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
         bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null,
         bool? Typed = null, bool? AsksUser = null, string? Note = null, string? Status = null, string? Host = null,
-        bool? Duplicate = null)
+        bool? Duplicate = null, bool? Redacted = null)
     {
         /// <summary>
         /// The one-word outcome a tool reads (<c>msg deliver</c>): <c>queued</c> — in the recipient's mailbox,

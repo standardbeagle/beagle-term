@@ -183,75 +183,131 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
 
     // ---- carrying -----------------------------------------------------------------------------
 
-    /// <summary>One pass from a host to another, until nothing waits. False: something still does, and is tried again later.</summary>
+    /// <summary>
+    /// One pass from a host to another, through everything that waits. False: something still does, and is tried again later.
+    /// A conversation that cannot go on holds up no other: what fails is set aside with what comes after it, and the pass reads on.
+    /// It ends early only when one of the two hosts does not answer, or cannot take anything now.
+    /// </summary>
     private async Task<bool> CarryAsync(End from, End to, CancellationToken ct)
     {
+        // Such a daemon is sent a message once: not before it is known to answer.
+        if (!to.Keeps && !await TakesAsync(to, ct).ConfigureAwait(false)) return false;
+        // What could not be handed over now, and with it what comes after it in the same conversation.
+        var stuck = new HashSet<string>(StringComparer.Ordinal);
+        long read = 0;
         while (true)
         {
             var args = window.Params();
             args["toHost"] = to.Id;
+            args["afterSeq"] = read;
             var r = await CallAsync(from, "delivery.pending", args, ct).ConfigureAwait(false);
             if (r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } list || !list.TryGetProperty("items", out var items)
                 || items.ValueKind != JsonValueKind.Array) return false;
-            if (items.GetArrayLength() == 0) return true;
+            if (items.GetArrayLength() == 0) return stuck.Count == 0;
 
-            // What could not be handed over now, and with it what comes after it in the same conversation.
-            var stuck = new HashSet<string>(StringComparer.Ordinal);
-            var moved = false;
             foreach (var item in items.EnumerateArray())
             {
-                if (Text(item, "id") is not { } id) continue;
+                if (Text(item, "id") is not { } id || !item.TryGetProperty("seq", out var seq)) return false;
+                read = seq.GetInt64();
                 if (Text(item, "after") is { } after && stuck.Contains(after)) { stuck.Add(id); continue; }
-                var outcome = to.Keeps ? await HandOverAsync(from, to, item, list, ct).ConfigureAwait(false)
-                    : await RelayAsync(from, to, id, item, ct).ConfigureAwait(false);
-                if (outcome is null) { stuck.Add(id); continue; }
-                var settle = window.Params();
-                settle["id"] = id;
-                settle["outcome"] = outcome;
-                if ((await CallAsync(from, "delivery.settle", settle, ct).ConfigureAwait(false)).IsError) return false;
-                moved = true;
+                var claimed = !to.Keeps || (item.TryGetProperty("claim", out var c) && c.ValueKind == JsonValueKind.True);
+                if (claimed && !await ClaimAsync(from, id, ct).ConfigureAwait(false)) { stuck.Add(id); continue; }
+
+                var handed = await HandOverAsync(from, to, id, item, list, claimed, ct).ConfigureAwait(false);
+                if (handed.Outcome is { } outcome)
+                {
+                    if (!await SettleAsync(from, id, outcome, ct).ConfigureAwait(false)) return false;
+                }
+                else
+                {
+                    stuck.Add(id);
+                    if (claimed) await ReleaseAsync(from, id).ConfigureAwait(false);
+                }
+                if (handed.Fault == Fault.None) continue;
+                // Whose fault was it? A daemon that takes nothing now keeps the rest waiting, and the item is not blamed.
+                if (handed.Fault == Fault.Host || !await TakesAsync(to, ct).ConfigureAwait(false)) return false;
+                if (handed.Outcome is null && !await SettleAsync(from, id, new { state = "failed" }, ct).ConfigureAwait(false)) return false;
             }
-            if (!moved) return false;
         }
     }
 
-    /// <summary>Hands an item over; the receiver's answer, or null when it gave none that counts and the item stays.</summary>
-    private async Task<object?> HandOverAsync(End from, End to, JsonElement item, JsonElement list, CancellationToken ct)
+    private enum Fault
     {
-        var args = window.Params();
-        args["toHost"] = to.Id;
-        // Where it comes from is the bridge it was read on, never something in the item.
-        args["from"] = new { hostId = from.Id, label = from.Label };
-        args["item"] = item;
-        if (list.TryGetProperty("floor", out var floor)) args["floor"] = floor;
-        var r = await CallAsync(to, "delivery.accept", args, ct).ConfigureAwait(false);
-        if (!r.IsError) return r.Result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("outcome", out var outcome) && outcome.ValueKind == JsonValueKind.Object ? outcome : null;
+        /// <summary>It was answered, or waits for something that comes by itself.</summary>
+        None,
+        /// <summary>The daemon takes nothing now.</summary>
+        Host,
+        /// <summary>No answer, or a failure: the daemon's or the item's, which <see cref="TakesAsync"/> tells apart.</summary>
+        Unknown,
+    }
+
+    /// <summary>Hands an item over: the receiver's answer, or null when it gave none that counts and the item stays.</summary>
+    private async Task<(object? Outcome, Fault Fault)> HandOverAsync(End from, End to, string id, JsonElement item, JsonElement list, bool claimed, CancellationToken ct)
+    {
+        Dictionary<string, object?>? args;
+        if (to.Keeps)
+        {
+            args = window.Params();
+            args["toHost"] = to.Id;
+            // Where it comes from is the bridge it was read on, never something in the item.
+            args["from"] = new { hostId = from.Id, label = from.Label };
+            args["item"] = item;
+            if (list.TryGetProperty("floor", out var floor)) args["floor"] = floor;
+        }
+        else if ((args = RelayArgs(from, item)) is null) return (null, Fault.None);
+
+        JsonRpcResponse r;
+        try { r = await CallAsync(to, to.Keeps ? "delivery.accept" : "msg.relay", args, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            Log($"{from.Label} -> {to.Label}: {id} was not answered ({ex.GetType().Name})");
+            // It may have arrived, and it was claimed so that it is handed over once. Said even when the other host has just
+            // gone: the sender's may still be there to hear it.
+            if (claimed)
+            {
+                if (!ct.IsCancellationRequested) return (new { state = "uncertain" }, Fault.Unknown);
+                await ReportAsync(from, id, new { state = "uncertain" }).ConfigureAwait(false);
+            }
+            ct.ThrowIfCancellationRequested();
+            return (null, Fault.Unknown);
+        }
+        if (!to.Keeps) return (RelayOutcome(r), Fault.None);
+        if (!r.IsError)
+            return r.Result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("outcome", out var outcome) && outcome.ValueKind == JsonValueKind.Object
+                ? (outcome, Fault.None) : (null, Fault.Unknown);
         var why = Reason(r);
-        Log($"{from.Label} -> {to.Label}: {Text(item, "id")} stays there ({why ?? r.Error!.Code.ToString()})");
+        Log($"{from.Label} -> {to.Label}: {id} stays there ({why ?? r.Error!.Code.ToString()})");
         // Another machine answers at that address now.
         if (why == "wrong-host") to.Introduce!.Kick();
-        return null;
+        return (null, why switch
+        {
+            "wrong-host" or "upgrading" => Fault.Host,
+            "out-of-order" or "starting" or "unsupported" => Fault.None,
+            _ => Fault.Unknown,
+        });
     }
 
-    /// <summary>
-    /// Hands an item to a daemon that cannot tell a repeat: claimed first, so that no other window does, and then sent once. When
-    /// the answer is lost nobody can say whether it arrived, and that is the outcome.
-    /// </summary>
-    private async Task<object?> RelayAsync(End from, End to, string id, JsonElement item, CancellationToken ct)
+    /// <summary>Whether a daemon can take an item and save it now; of one that is too old to say, whether it answers at all.</summary>
+    private async Task<bool> TakesAsync(End to, CancellationToken ct)
+    {
+        var args = window.Params();
+        if (to.Keeps) (args["toHost"], args["check"]) = (to.Id, true);
+        try
+        {
+            var r = await CallAsync(to, to.Keeps ? "delivery.accept" : "delivery.courier", args, ct).ConfigureAwait(false);
+            return !to.Keeps || (r.Result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Log($"{to.Label} does not answer ({ex.GetType().Name})");
+            return false;
+        }
+    }
+
+    /// <summary>The item as <c>msg.relay</c> takes it: the only way a daemon from before <c>delivery.*</c> does.</summary>
+    private Dictionary<string, object?>? RelayArgs(End from, JsonElement item)
     {
         if (!item.TryGetProperty("body", out var body) || !item.TryGetProperty("actor", out var actor)) return null;
-        var claim = window.Params();
-        claim["id"] = id;
-        JsonRpcResponse granted;
-        try { granted = await CallAsync(from, "delivery.claim", claim, from.Gone.Token).ConfigureAwait(false); }
-        catch (Exception)
-        {
-            await ReleaseAsync(from, claim).ConfigureAwait(false);
-            throw;
-        }
-        if (granted.IsError || granted.Result is not { ValueKind: JsonValueKind.Object } g || !g.TryGetProperty("granted", out var yes)
-            || yes.ValueKind != JsonValueKind.True) return null;
-
         var sender = new Dictionary<string, object?>(StringComparer.Ordinal) { ["host"] = from.Label };
         foreach (var name in new[] { "address", "processId", "paneId", "name" })
             if (Text(actor, name) is { } v) sender[name] = v;
@@ -261,22 +317,11 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var name in new[] { "to", "text", "thread" })
             if (Text(body, name) is { } v) args[name] = v;
         if (Text(actor, "label") is { } label) args["label"] = label;
+        return args;
+    }
 
-        // Nothing was sent yet: it is anybody's again.
-        if (ct.IsCancellationRequested)
-        {
-            await ReleaseAsync(from, claim).ConfigureAwait(false);
-            return null;
-        }
-        JsonRpcResponse r;
-        // Reported even when its host has just gone: the sender's may still be there to hear it.
-        try { r = await CallAsync(to, "msg.relay", args, ct).ConfigureAwait(false); }
-        catch (Exception ex)
-        {
-            Log($"{from.Label} -> {to.Label}: {id} may or may not have arrived ({ex.GetType().Name})");
-            await ReportAsync(from, id, new { state = "uncertain" }).ConfigureAwait(false);
-            return null;
-        }
+    private static object RelayOutcome(JsonRpcResponse r)
+    {
         if (r.Error is { } error)
             return error.Code == -32601 ? new { state = "refused", reason = "unsupported", detail = (string?)null }
                 : Reason(r) is { } why ? new { state = "refused", reason = why, detail = Candidates(error) }
@@ -289,8 +334,38 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             : new { state = "refused", reason = Text(first, "reason"), detail = (string?)null };
     }
 
-    private async Task ReleaseAsync(End from, Dictionary<string, object?> claim)
+    /// <summary>The right to hand an item over, which one courier gets once. False: somebody else has it, or nobody wants it any more.</summary>
+    private async Task<bool> ClaimAsync(End from, string id, CancellationToken ct)
     {
+        var claim = window.Params();
+        claim["id"] = id;
+        JsonRpcResponse granted;
+        try { granted = await CallAsync(from, "delivery.claim", claim, from.Gone.Token).ConfigureAwait(false); }
+        catch (Exception)
+        {
+            await ReleaseAsync(from, id).ConfigureAwait(false);
+            throw;
+        }
+        if (granted.IsError || granted.Result is not { ValueKind: JsonValueKind.Object } g || !g.TryGetProperty("granted", out var yes)
+            || yes.ValueKind != JsonValueKind.True) return false;
+        if (!ct.IsCancellationRequested) return true;
+        // Nothing was sent yet: it is anybody's again.
+        await ReleaseAsync(from, id).ConfigureAwait(false);
+        return false;
+    }
+
+    private async Task<bool> SettleAsync(End from, string id, object outcome, CancellationToken ct)
+    {
+        var settle = window.Params();
+        settle["id"] = id;
+        settle["outcome"] = outcome;
+        return !(await CallAsync(from, "delivery.settle", settle, ct).ConfigureAwait(false)).IsError;
+    }
+
+    private async Task ReleaseAsync(End from, string id)
+    {
+        var claim = window.Params();
+        claim["id"] = id;
         claim["release"] = true;
         try { await CallAsync(from, "delivery.claim", claim, from.Gone.Token).ConfigureAwait(false); }
         catch (Exception ex) { Log($"{from.Label}: a claim was not released ({ex.GetType().Name})"); }

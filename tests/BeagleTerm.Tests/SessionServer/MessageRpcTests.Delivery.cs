@@ -69,6 +69,8 @@ public partial class MessageRpcTests
         public ConcurrentQueue<string> Calls { get; } = new();
         /// <summary>Called before a request reaches the daemon; throws to lose it.</summary>
         public Action<string>? Before { get; set; }
+        /// <summary>The same with what is asked, as JSON.</summary>
+        public Action<string, string>? Sending { get; set; }
         /// <summary>Called when the daemon has handled a request, before its answer is seen; throws to lose the answer.</summary>
         public Action<string>? After { get; set; }
 
@@ -89,6 +91,7 @@ public partial class MessageRpcTests
         public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             Before?.Invoke(method);
+            Sending?.Invoke(method, JsonSerializer.Serialize(@params));
             Calls.Enqueue(method);
             var id = Interlocked.Increment(ref _next);
             if (_old && method.StartsWith("delivery.", StringComparison.Ordinal)) return new(id, null, new(-32601, "Method not found"));
@@ -329,6 +332,171 @@ public partial class MessageRpcTests
         await Eventually(() => near.Store.Get(three)!.State == "delivered", "what waited arrived");
         Assert.Equal(id, near.Store.Get(three)!.ToHost);
         Assert.Equal(["three"], await MateReadsAsync(far));
+    }
+
+    /// <summary>More than a page waits behind an item the receiver fails on: another conversation goes on at once, and this one within hours.</summary>
+    [Fact]
+    public async Task AnItemTheReceiverAlwaysFailsOn_HoldsUpNoOtherConversation_AndEnds_SoItsOwnGoesOn()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var bad = IdOf(await SendFarAsync(near, "bad"));
+        for (var n = 0; n < DeliveryStore.PageItems; n++) await SendFarAsync(near, "behind " + n);
+        var other = IdOf(await SendFarAsync(near, "other", to: "p-mate"));
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        Join(courier, null, new Link(near));
+        Join(courier, Far, new Link(far) { Sending = (m, json) => { if (m == "delivery.accept" && json.Contains(bad)) throw new TimeoutException(); } });
+
+        // No time passes on the courier's clock: this is one pass.
+        await Eventually(() => near.Store.Get(other)!.State == "delivered", "the other conversation went on");
+        Assert.Equal("queued", near.Store.Get(bad)!.State);
+        Assert.Equal(["other"], await MateReadsAsync(far));
+
+        await Eventually(() => { near.Time.Advance(TimeSpan.FromMinutes(1)); return near.Store.Get(bad)!.State != "queued"; }, "the failing item ended");
+        Assert.Equal(("uncertain", "failing"), (near.Store.Get(bad)!.State, near.Store.Get(bad)!.Outcome!.Reason));
+        Assert.True(near.Time.GetUtcNow() - near.Store.Get(bad)!.CreatedAt < TimeSpan.FromDays(1));
+        await Eventually(() => { near.Time.Advance(TimeSpan.FromMinutes(1)); return near.Store.Pending(far.Id).Items.Count == 0; }, "what came after it arrived");
+        Assert.Equal(Enumerable.Range(0, DeliveryStore.PageItems).Select(n => "behind " + n), await MateReadsAsync(far));
+        var told = Assert.Single(await LeadReadsAsync(near));
+        Assert.Contains("may or may not have arrived", told);
+        Assert.Contains("failed on this one every time", told);
+    }
+
+    /// <summary>The receiver answers nothing it is asked to take: that is no item's fault, and nothing ends for it.</summary>
+    [Fact]
+    public async Task AHostThatCanTakeNothing_EndsNoItem()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var one = IdOf(await SendFarAsync(near, "one"));
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        Join(courier, null, new Link(near));
+        var tries = 0;
+        Join(courier, Far, new Link(far) { Before = m => { if (m == "delivery.accept") { Interlocked.Increment(ref tries); throw new TimeoutException(); } } });
+        await Eventually(() => { near.Time.Advance(TimeSpan.FromMinutes(5)); return Volatile.Read(ref tries) > 4 * DeliveryStore.MaxFailures; }, "tried often");
+        Assert.Equal("queued", near.Store.Get(one)!.State);
+    }
+
+    // ---- what is taken out of a text ------------------------------------------------------------
+
+    [Fact]
+    public async Task ASecretInTheText_IsTakenOut_AndBothSidesAreTold()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var secret = ProcessTokens.Issue("p-lead");
+        var waiting = First(await SendFarAsync(near, "use " + secret + " for it"));
+        Assert.True(waiting.GetProperty("redacted").GetBoolean());
+        Assert.Contains("not delivered yet", waiting.GetProperty("note").GetString());
+        Assert.Contains("bctl secret", waiting.GetProperty("note").GetString());
+
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        Join(courier, null, new Link(near));
+        Join(courier, Far, new Link(far));
+        await Eventually(() => near.Store.Pending(far.Id).Items.Count == 0, "the first arrived");
+        var delivered = First(await SendFarAsync(near, secret));
+        Assert.True(delivered.GetProperty("delivered").GetBoolean());
+        Assert.True(delivered.GetProperty("redacted").GetBoolean());
+        Assert.Contains("bctl secret", delivered.GetProperty("note").GetString());
+        Assert.False(First(await SendFarAsync(near, "nothing secret")).TryGetProperty("redacted", out _));
+
+        var read = await MateReadsAsync(far);
+        Assert.Equal(3, read.Length);
+        Assert.All(read, text => Assert.DoesNotContain(secret, text));
+        Assert.StartsWith(DeliveryStore.RemovedMark, read[0]);
+        Assert.StartsWith(DeliveryStore.RemovedMark, read[1]);
+        Assert.Equal("nothing secret", read[2]);
+        // The mark must fit as well: refused here, not there days later.
+        Assert.Equal("too-large", Reason(await SendFarAsync(near, secret + new string('x', ProcessMailboxes.MaxTextChars - secret.Length))));
+    }
+
+    // ---- a note that is about now ---------------------------------------------------------------
+
+    private static async Task<Link> CourierByHandAsync(Host near, Host far)
+    {
+        var window = new Link(near);
+        Assert.False((await window.SendRequestAsync("delivery.courier", new
+        {
+            window = true, hosts = new[] { new { hostId = far.Id, label = FarLabel, exact = new[] { Far, FarLabel }, names = new[] { Far, FarLabel }, takes = true } },
+        })).IsError);
+        return window;
+    }
+
+    private static Task<bool> NoteAsync(Host near) =>
+        near.Rig.Handler.SendFromDaemonToHostAsync(Far, "p-mate", "BeagleTerm", "your run uses too much now", CancellationToken.None);
+
+    private static async Task<bool> ClaimsAsync(Link window, string id) =>
+        (await window.SendRequestAsync("delivery.claim", new { window = true, id })).Result!.Value.GetProperty("granted").GetBoolean();
+
+    private static string OnOffer(Host near, Host far) => near.Store.Pending(far.Id, daemon: near.Rig.Handler.DaemonId).Items.Single().Item.Id;
+
+    [Fact]
+    public async Task ADaemonsNote_Arrives_WhenItsHostIsConnected()
+    {
+        using Host near = new(), far = new();
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        Join(courier, null, new Link(near));
+        Join(courier, Far, new Link(far));
+        await Eventually(() => near.Store.PeerOf(far.Id) is not null, "introduced");
+        Assert.True(await NoteAsync(near).WaitAsync(Bound));
+        Assert.Equal(["your run uses too much now"], await MateReadsAsync(far));
+    }
+
+    /// <summary>Nobody took it in hand while its caller waited: a courier that read the list before may not hand it over any more.</summary>
+    [Fact]
+    public async Task ADaemonsNote_IsWithdrawnWhenItsWaitEnds_AndNoCourierGetsItAnyMore()
+    {
+        using Host near = new(), far = new();
+        using var window = await CourierByHandAsync(near, far);
+        var sending = NoteAsync(near);
+        var id = OnOffer(near, far);
+        var listed = (await window.SendRequestAsync("delivery.pending", new { window = true, toHost = far.Id })).Result!.Value.GetProperty("items")[0];
+        Assert.True(listed.GetProperty("claim").GetBoolean());
+        await Eventually(() => { near.Time.Advance(TimeSpan.FromSeconds(5)); return sending.IsCompleted; }, "the wait ended");
+        Assert.False(await sending);
+        Assert.False(await ClaimsAsync(window, id));
+        Assert.Null(near.Store.Get(id));
+    }
+
+    [Fact]
+    public async Task ADaemonsNoteACourierHasInHand_IsWaitedForALittleLonger_AndIsNeverHandedOverAgain()
+    {
+        using Host near = new(), far = new();
+        using var window = await CourierByHandAsync(near, far);
+        var sending = NoteAsync(near);
+        Assert.True(await ClaimsAsync(window, OnOffer(near, far)));
+        near.Time.Advance(MessageRpcHandler.ForwardTimeout);
+        Assert.Empty(near.Store.Pending(far.Id, daemon: near.Rig.Handler.DaemonId).Items);
+        Assert.False(sending.IsCompleted);
+        window.Dispose();
+        Assert.False(await sending.WaitAsync(Bound)); // its courier went without a report: nobody can say
+        Assert.Empty(near.Store.Pending(far.Id, daemon: near.Rig.Handler.DaemonId).Items);
+
+        using var second = await CourierByHandAsync(near, far);
+        sending = NoteAsync(near);
+        var reported = OnOffer(near, far);
+        Assert.True(await ClaimsAsync(second, reported));
+        near.Time.Advance(MessageRpcHandler.ForwardTimeout);
+        await second.SendRequestAsync("delivery.settle", new { window = true, id = reported, outcome = new { state = "delivered", address = "%2" } });
+        Assert.True(await sending.WaitAsync(Bound));
+    }
+
+    /// <summary>The daemon whose caller waited is gone: the next one neither offers the note nor keeps it.</summary>
+    [Fact]
+    public async Task ADaemonsNote_DoesNotOutliveItsDaemon()
+    {
+        using Host near = new(), far = new();
+        using var window = await CourierByHandAsync(near, far);
+        _ = NoteAsync(near);
+        var id = OnOffer(near, far);
+        near.Restart();
+        near.Rig.Handler.DaemonId = "the-next-one";
+        using var next = await CourierByHandAsync(near, far);
+        Assert.Equal(0, (await next.SendRequestAsync("delivery.pending", new { window = true, toHost = far.Id })).Result!.Value.GetProperty("items").GetArrayLength());
+        Assert.False(await ClaimsAsync(next, id));
+        near.Rig.Handler.StartDeliveries();
+        near.Rig.Handler.StopDeliveries();
+        Assert.Null(near.Store.Get(id));
     }
 
     // ---- the clocks ---------------------------------------------------------------------------

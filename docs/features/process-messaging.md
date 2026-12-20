@@ -517,7 +517,8 @@ survives until read). The MCP server finds its identity from its own environment
 each other and do not trust each other: a window is the only component that reaches several hosts, so it is the
 **courier**. The owners are `MessageRpcHandler.Delivery` and `DeliveryStore` in the daemon, and `DeliveryCourier` with
 `MessageHosts` in the GUI backend. The states are in [outbox-courier](../states/outbox-courier.md),
-[outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md) and
+[outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md),
+[outbox-now](../states/outbox-now.md) and
 [outbox-old-receiver](../states/outbox-old-receiver.md).
 
 1. The sender's daemon proves the sender by its token, as for a local send, and writes the message to its `outbox` (a
@@ -546,6 +547,23 @@ in the file `host-id` in its data directory, so a new name, or a lost `posts.db`
 over with the id of the one before it that is *still on offer*, and the receiver refuses it (`out-of-order`) when it never had
 that one. The sender works this out every time the list is read, so a message that was refused, given up or settled is never
 named, and a receiver that lost its file is asked for nothing it cannot know.
+
+**One conversation never holds up another.** A courier reads the list to its end. What it cannot hand over is set aside with
+what comes after it in the same conversation, and the rest goes on. After a hand-over that failed or was not answered, the courier
+asks the receiver whether it can take and save anything now (`delivery.accept {check: true}`, through the same lock and the
+same file). If not, the fault is the host's: the pass ends and no message is blamed. If so, it is the message's own, and the courier
+reports it (`failed`). After 10 such failures over at least an hour the sender's daemon ends the message as `uncertain`
+and tells its sender, and what comes after it goes on. `uncertain`, because a daemon that failed may still have saved it.
+
+**Secrets.** A message for another host is kept on disk here, so a stored secret or a terminal's token is taken out of its text
+first. Nobody is left to find that out: the sender's answer has `redacted: true` and a `note` that names `bctl secret run`, and the text
+the recipient gets begins with `[BeagleTerm removed what looked like a secret from this message. Its sender was told.]`.
+
+**A note about now.** BeagleTerm's own notes to a terminal on another host (a run over its booking) are wanted now or not at all.
+Such an item is offered by the daemon whose caller waits, and by no later one. A courier must claim it first, and is granted the claim only
+while the caller waits. When the 30 seconds are over, an unclaimed note is deleted: nobody has it, and nobody will. A claimed one is in a
+courier's hand, so its report is waited for 40 seconds more, longer than the courier itself waits for the receiver.
+After that nobody can say whether it arrived, and it is not handed over again.
 
 **90 days.** The sending daemon stops offering a message 90 days after it was sent, by its own clock. The message stays in the
 file, unlike other settled ones, until 2 000 newer ones have settled. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
