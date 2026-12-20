@@ -176,7 +176,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             DaemonInstanceId = "previous-daemon", AgentSessionId = "provider-session",
         }, ["recovered-transcript"]);
         await _store.FlushAsync();
-        Assert.Equal(1, _journal.RecoverFromStore());
+        Assert.Equal(1, _journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.True(_journal.TryGet("s", out var recovered));
         return recovered;
     }
