@@ -16,10 +16,15 @@ internal sealed record FleetQueueWire(
     // it is closed. Its free / in-use / to-come figures move on every poll, and what bumps the snapshot's rev must not.
     FleetQueueMeasuredWire? Measured = null);
 
-internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed)
+internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed,
+    // The over-use check's inputs, not the panel's: they move every poll.
+    [property: System.Text.Json.Serialization.JsonIgnore] double? FreeCores = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? FreeMemMb = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? InUseMb = null)
 {
     internal static FleetQueueMeasuredWire? Of(TmanQueueMeasured? m) =>
-        m is null || (m.Mode is null && m.Closed is null) ? null : new(m.Mode, m.Closed);
+        m is null || (m.Mode is null && m.Closed is null) ? null
+            : new(m.Mode, m.Closed, m.FreeCores, m.FreeMemMb, m.InUseMb);
 }
 
 internal sealed record FleetLeaseResourceWire(string Resource, string Kind, int Capacity, List<string> Held, List<string> Queued);
@@ -37,7 +42,9 @@ internal sealed record FleetMachineWire(
     // The daemon's verdict on it: a `disk` alert (warning / error) when that volume is under the floor; absent when none.
     List<BeagleTerm.Capabilities.HostAlert>? Alerts = null,
     // Its tman's "trust real use" switch (measured.mode: on | observe | off), as its queues report it; absent from an older tman.
-    string? TrustMode = null);
+    string? TrustMode = null,
+    // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
+    [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -97,13 +104,14 @@ internal sealed record FleetOriginWire(string Method, string? Host = null, strin
 /// its memory against what it booked when that is over too (<c>reasons</c>: <c>cores</c>, <c>memory</c>), and how far
 /// the incident has gone — <c>told</c> (its agent was messaged), <c>replied</c> (the agent answered: <c>reply</c>),
 /// <c>asked</c> (the user was asked: <c>escalated</c> says why), <c>left</c>, <c>raised</c> (its booking was raised),
-/// <c>watching</c> (nobody to tell, not severe: left running), <c>cancelling</c>. <c>auto</c>: BeagleTerm decided it
+/// <c>watching</c> (over its booking and harming nothing, so nobody is messaged), <c>cancelling</c>. <c>auto</c>: BeagleTerm decided it
 /// without asking anyone (FleetOveruse.AutoHandlingOf). <c>owner</c> is the terminal told on this daemon; <c>ownerAddress</c> a message address on
-/// another host. <c>incident</c> is what the agent's reply names.
+/// another host. <c>incident</c> is what the agent's reply names. <c>need</c> is why somebody has to step in now
+/// (<see cref="OveruseRule.NeedOf"/>: <c>waiting</c>, <c>slowed</c>, <c>oom-risk</c>), absent while nobody does.
 /// </summary>
 internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null,
     string? Incident = null, List<string>? Reasons = null, long? BookedMemMb = null, long? MemMb = null, bool Severe = false,
-    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null, bool Auto = false);
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null, bool Auto = false, string? Need = null);
 
 internal sealed record FleetAgentWire(
     string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
@@ -173,7 +181,7 @@ internal static class FleetAggregator
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
-                q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null)));
+                q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
