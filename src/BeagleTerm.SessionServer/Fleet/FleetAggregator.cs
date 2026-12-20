@@ -55,7 +55,13 @@ internal sealed record FleetAllocationWire(
     // The tman run this one is nested in, so the over-use check charges it to that booking (OveruseRule.Subjects).
     [property: System.Text.Json.Serialization.JsonIgnore] string? TmanParentId = null,
     // The `tman run` process that supervises it: where its process ancestry starts (OveruseRule's nesting by tree).
-    [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null,
+    // Why a waiting run is not admitted yet (WaitReasonOf): what its queue lacks for it, in words — the why-line's
+    // "memory full". Absent on what is not waiting.
+    string? WaitReason = null,
+    // What its history says (tman's prediction, FleetEstimates): how long such a run takes here and from how many runs;
+    // when it is expected to end (running) or start (waiting). Absent where there is no history — never invented.
+    double? PredictedWallSeconds = null, int? PredictedRuns = null, long? EstimatedEndAt = null, long? EstimatedStartAt = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -164,7 +170,9 @@ internal static class FleetAggregator
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
                     CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
-                    TmanParentId: e.ParentId, RunnerPid: e.RunnerPid));
+                    TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
+                    WaitReason: e.State == "waiting" ? WaitReasonOf(e, q?.Queues.FirstOrDefault(x => x.Name == e.Queue)) : null,
+                    PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns));
             }
         }
 
@@ -183,6 +191,7 @@ internal static class FleetAggregator
                 Hold: false, Service: false, Exclusive: true, "lease", Reason: l.Reason, Actions: ["cancel"]));
         }
         if (allocations.Count > MaxAllocations) allocations = allocations.Take(MaxAllocations).ToList();
+        allocations = FleetEstimates.Apply(allocations, f.At);
 
         // Builds, tests and CI: each run's group and wait state, summed per host (FleetLiveRuns).
         var hostOfMachine = machines.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
@@ -257,6 +266,23 @@ internal static class FleetAggregator
         return nodes.Values.Select(n => n.Wire).OrderBy(w => w.ParentId is null ? 0 : 1).ThenBy(w => w.Id, StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>
+    /// Why a waiting run is not admitted, from its booking against its queue's free room: another run holding the
+    /// machine alone, then memory, then cores, then the slot count; "behind earlier runs" when it would fit but others
+    /// are ahead of it. Null when the queue is not known or nothing explains it.
+    /// </summary>
+    internal static string? WaitReasonOf(TmanEntry run, TmanQueue? queue)
+    {
+        if (queue is null) return null;
+        if (queue.ExclusiveHeld) return "a run holds the machine alone";
+        var free = queue.Free;
+        if (run.MemMb is { } mem && mem > free.MemMb) return "memory full";
+        if (run.Cores is { } cores && cores > free.Cores + 1e-9) return "cores full";
+        if (run.Slots is { } slots && free.Slots is { } freeSlots && slots > freeSlots) return "no free slots";
+        if (run.Position is > 1) return "behind earlier runs";
+        return null;
+    }
+
     /// <summary>One of this daemon's holds as an allocation; <paramref name="localMachine"/> names this host.</summary>
     internal static FleetAllocationWire HoldWire(FleetHold h, string localMachine)
     {
@@ -316,6 +342,8 @@ internal static class FleetAggregator
         ParentId = fromQueue.ParentId ?? fromLs.ParentId,
         QueuedAt = fromQueue.QueuedAt ?? fromLs.QueuedAt,
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
+        PredictedWallSeconds = fromQueue.PredictedWallSeconds ?? fromLs.PredictedWallSeconds,
+        PredictedRuns = fromQueue.PredictedRuns ?? fromLs.PredictedRuns,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,
     };
 

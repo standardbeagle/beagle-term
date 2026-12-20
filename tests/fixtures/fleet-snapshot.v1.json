@@ -309,7 +309,8 @@
       "tmanId": "h-other",
       "actions": [
         "cancel"
-      ]
+      ],
+      "waitReason": "no free slots"
     },
     {
       "id": "r-test",

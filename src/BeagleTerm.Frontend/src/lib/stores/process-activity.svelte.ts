@@ -18,6 +18,7 @@ import type { PlaceDelivery } from '$lib/types/session-models';
 import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 import { activityFlow } from './activity-flow.svelte';
+import { readWhy, sameWhy, type ActivityWhy } from '$lib/utils/activity-why';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -63,6 +64,11 @@ export interface ProcessActivity {
    * before saying so. The one source of "no output for a while" for a terminal; absent when it is not quiet.
    */
   quiet?: Quiet;
+  /**
+   * Is it stuck, and on what — the daemon's one decision (`ActivityWhy.cs`): level, headline, detail, the time its
+   * age is measured from and the threshold past which that age means it may be stuck. The window formats it only.
+   */
+  why?: ActivityWhy;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -164,6 +170,7 @@ interface ActivityPayload {
   evidence?: string | null;
   lastOutputAt?: string | null;
   quiet?: { since?: unknown; why?: unknown } | null;
+  why?: unknown;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -267,7 +274,7 @@ export interface StatusCell {
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+  return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
     && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
@@ -291,6 +298,8 @@ function createProcessActivityStore() {
   const byProcess = new SvelteMap<string, ProcessActivity>();
   /** Each terminal's name as its daemon resolved it; replaced only when it changes, so a read wakes on a rename. */
   const names = new SvelteMap<string, TerminalNameFacts>();
+  /** The session manager each terminal's daemon names it under: where a fact about it is sent back to. Not reactive. */
+  const sessionManagers = new Map<string, string>();
 
   function noteName(id: string, payload: ActivityPayload, listed = false) {
     // Where it is is kept apart from the activity record: a plain shell the record forgets is still in a project.
@@ -397,6 +406,7 @@ function createProcessActivityStore() {
     const id = payload.processId;
     if (!id) return;
     touch(id);
+    if (typeof payload.sessionManagerId === 'string' && payload.sessionManagerId) sessionManagers.set(id, payload.sessionManagerId);
     // A state this build does not know is treated as no information, not as a guess. The exception is a
     // program that has told us something itself (a status line, progress): the daemon cannot classify a
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
@@ -418,6 +428,7 @@ function createProcessActivityStore() {
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
       ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
+      ...(readWhy(payload.why) ? { why: readWhy(payload.why) } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
@@ -498,6 +509,7 @@ function createProcessActivityStore() {
     }
     forget(id);
     names.delete(id);
+    sessionManagers.delete(id);
     terminalPlaces.forget(id);
     if (!byProcess.has(id)) dropCells(id);
     if (!(id in notifications)) return;
@@ -522,6 +534,14 @@ function createProcessActivityStore() {
     /** The daemon's latest word on a process, or undefined when it has said nothing. */
     get(processId: string | undefined): ProcessActivity | undefined {
       return processId ? effective(processId) : undefined;
+    },
+    /** Every terminal the daemon has described and not forgotten, with its latest word. Reactive (wakes on any change). */
+    all(): Array<[string, ProcessActivity]> {
+      return [...byProcess.keys()].map((id) => [id, effective(id)!] as [string, ProcessActivity]).filter(([, a]) => !!a);
+    },
+    /** The session manager a terminal's daemon names it under, when it said: how to reach its host. */
+    sessionManagerOf(processId: string | undefined | null): string | undefined {
+      return processId ? sessionManagers.get(processId) : undefined;
     },
     /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
@@ -589,6 +609,7 @@ function createProcessActivityStore() {
       statusCells.clear();
       telemetryCells.clear();
       names.clear();
+      sessionManagers.clear();
       terminalPlaces.clear();
       touched.clear();
       seeding.clear();

@@ -117,7 +117,8 @@
   );
 
   let iconEl = $state<HTMLElement | undefined>(undefined);
-  const hover = createHoverCard(() => iconEl);
+  // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
+  const hover = createHoverCard(() => iconEl, 'dock-hover', { brief: true });
   $effect(() => {
     if (dragging) hover.cancel();
   });
@@ -219,6 +220,7 @@
 
 {#if hover.open}
   <DockHoverCard id={hover.id} {identity} activity={ringState} rows={hoverRows} anchor={cardAnchor}
+    why={daemon?.why} full={hover.full}
     onEnter={() => hover.enter('card')} onLeave={() => hover.leave('card')} />
 {/if}
 {#if menu}

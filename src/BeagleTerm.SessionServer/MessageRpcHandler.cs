@@ -299,6 +299,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                     sessionManagerId = m.SessionManagerId,
                     state,
                     evidence = verdict?.Evidence,
+                    // Is it stuck, and on what (ActivityWhy), as the activity tick last decided it: the line a hover shows.
+                    why = p.Process.LastWhy?.Text(now),
                     lastOutputAt = p.Process.LastOutputAt?.ToString("O"),
                     attached = !string.IsNullOrEmpty(p.Process.AttachedClientId),
                     desktop,

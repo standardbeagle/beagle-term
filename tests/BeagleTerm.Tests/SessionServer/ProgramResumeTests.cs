@@ -608,6 +608,9 @@ public class ProgramResumeTests
         Assert.DoesNotContain(token, tracker.Current!.ToString());
         if (Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG") is { Length: > 0 } log && File.Exists(log))
         {
+            // The log is written by its own thread: read it only once what was logged has reached the file. Read before
+            // that, the file held only the banner whenever another suite kept the machine busy.
+            Assert.True(ServerLog.Flush(TestTimeouts.Hang), "the server log did not drain");
             string text;
             using (var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(stream))

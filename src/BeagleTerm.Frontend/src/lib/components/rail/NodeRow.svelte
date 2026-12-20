@@ -47,6 +47,7 @@
   import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
+  import ActivityAge from '../ActivityAge.svelte';
   import { settleHeight } from '$lib/actions/settle-height';
   import CountMark from '../marks/CountMark.svelte';
   import { markHoverRows } from '$lib/utils/dock-tile';
@@ -174,7 +175,10 @@
 
   // ── The details card (the dock's, hover-card.svelte.ts) ────────────────────────────────────
   let rowEl = $state<HTMLElement | undefined>(undefined);
-  const hover = createHoverCard(() => rowEl, 'rail-hover');
+  // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
+  const hover = createHoverCard(() => rowEl, 'rail-hover', { brief: true });
+  /** Is it stuck, and on what — the daemon's answer (ActivityWhy) for a terminal row. */
+  const why = $derived('activityId' in node && node.activityId ? processActivity.get(node.activityId)?.why : undefined);
   // A press may become a drag, a rename puts a field in the row: no card over either.
   $effect(() => {
     if (dragOffset || renaming) hover.cancel();
@@ -365,7 +369,10 @@
         <CountMark kind="message" size="small" inert count={unread} label={unreadWords(unread)}
           onopen={(el) => { hover.cancel(); openMessages([id], title, el); }} />
       {/if}
-      {#if age}<span class="age">{age}</span>{/if}
+      {#if (why?.ageFrom !== undefined || why?.ageStyle === 'active') && !notRunning}
+        <!-- Since its last sign of life (the daemon's), amber past its "may be stuck" threshold. -->
+        <ActivityAge {why} />
+      {:else if age}<span class="age">{age}</span>{/if}
     </span>
     {#if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
@@ -387,6 +394,8 @@
     activity={ringState}
     rows={hoverRows}
     anchor={hover.anchor}
+    {why}
+    full={hover.full}
     onEnter={() => hover.enter('card')}
     onLeave={() => hover.leave('card')}
   />

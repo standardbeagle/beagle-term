@@ -109,6 +109,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
+        [Ss + "ProcessRpcHandler.Why.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "process.reportWaits: facts for the why-line (a run queued for a terminal); display text under a TTL, it acts on nothing"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =

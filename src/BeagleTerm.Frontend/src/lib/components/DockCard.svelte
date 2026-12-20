@@ -25,6 +25,7 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
+  import ActivityAge from './ActivityAge.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processRingFlow, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
@@ -261,7 +262,10 @@
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
-  const hover = createHoverCard(() => cardEl);
+  // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
+  const hover = createHoverCard(() => cardEl, 'dock-hover', { brief: true });
+  /** Is it stuck, and on what — the daemon's answer (ActivityWhy), for the hover's first line and the age. */
+  const why = $derived(daemonActivity?.why);
   // A drag moves the card under the pointer: never show details over it.
   $effect(() => {
     if (dragging) hover.cancel();
@@ -375,6 +379,7 @@
         {/if}
         <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
           onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
+        {#if process.state !== 'exited'}<ActivityAge {why} />{/if}
       </span>
       {#if chatPlace}
         <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
@@ -595,6 +600,8 @@
     activity={ringState}
     rows={hoverRows}
     anchor={hover.anchor}
+    {why}
+    full={hover.full}
     onEnter={() => hover.enter('card')}
     onLeave={() => hover.leave('card')}
   />

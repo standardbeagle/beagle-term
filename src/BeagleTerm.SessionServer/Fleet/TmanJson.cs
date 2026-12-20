@@ -32,8 +32,10 @@ internal sealed record TmanEntry(
     int? RunnerPid = null,         // the `tman run` process that supervises it (its environment is the starter's too)
     long? CurrentMemMb = null,     // the tree's memory at tman's latest sample
     string? ParentId = null,       // the run this one is nested in (a `tman run` inside another run's tree: the tman shims)
-    string? ProjectRoot = null);   // its project root, else its cwd, on its machine: the daemon's own (the over-use
+    string? ProjectRoot = null,    // its project root, else its cwd, on its machine: the daemon's own (the over-use
                                    // incident's fleet-caps scan), never on the wire
+    double? PredictedWallSeconds = null, // tman's prediction from this work's history (`predicted.wallSeconds`, p90 × factor)
+    int? PredictedRuns = null);    // how many past runs that prediction is made from
 
 internal sealed record TmanQueue(
     string Name,
@@ -254,7 +256,22 @@ internal static class TmanJson
             Int(e, "runnerPid") is int rp and > 0 ? rp : null,
             Long(e, "currentMemMb") is long cm and >= 0 ? cm : null,
             Bound(Str(e, "parentId"), 128) is { Length: > 0 } parent ? parent : null,
-            (Str(e, "projectRoot") ?? Str(e, "cwd")) is { Length: > 0 and <= 1024 } root ? root : null);
+            (Str(e, "projectRoot") ?? Str(e, "cwd")) is { Length: > 0 and <= 1024 } root ? root : null,
+            Predicted(e) is { } pr ? pr.Wall : null,
+            Predicted(e) is { } pr2 ? pr2.Runs : null);
+    }
+
+    /// <summary>
+    /// tman's <c>predicted</c> (tman 0.20+): how long this work has run here before — its p90 wall time and how many
+    /// runs that is from. Null when tman predicts nothing (no history, a hold) or the numbers are not usable.
+    /// </summary>
+    internal static (double Wall, int Runs)? Predicted(JsonElement e)
+    {
+        if (!e.TryGetProperty("predicted", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+        var wall = Num(p, "wallSeconds");
+        var runs = Int(p, "runs");
+        if (wall is not { } w || w <= 0 || w > 7 * 86400 || runs is not { } n || n <= 0) return null;
+        return (w, n);
     }
 
     /// <summary>
