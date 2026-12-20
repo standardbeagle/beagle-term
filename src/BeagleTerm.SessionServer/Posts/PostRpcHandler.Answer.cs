@@ -93,6 +93,7 @@ internal sealed partial class PostRpcHandler
     internal sealed record AnswerResult(string? Via, Post? Answered, string? Message = null, object? Data = null, string? Reason = null);
 
     internal const string Live = "live";
+    internal const string OnlyLive = "only-live";
     internal const string NotSaved = "not-saved";
     internal const string StillStarting = "starting";
     internal const string BadAnswer = "bad-answer";
@@ -178,6 +179,8 @@ internal sealed partial class PostRpcHandler
         }
         if (post.Surface is { } surface)
         {
+            // A program decides what its own page shows and which actions it takes, so only the one on screen now is answered.
+            if (a.Origin != Live && surface.Kind == "frame") return (No(OnlyLive, "A page that a program draws takes an answer only while its computer is connected"), false);
             if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
             var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken);
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result), false);

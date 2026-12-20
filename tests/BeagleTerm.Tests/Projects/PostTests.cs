@@ -127,6 +127,26 @@ public sealed class PostTests : IDisposable
         Assert.True(MessageRpcHandler.GivenReasons.ContainsKey(other.Reason!));
     }
 
+    /// <summary>A page a program drew is answered while it is on screen, with any action it raises: the host takes none that was kept, whatever the computer that kept it allowed.</summary>
+    [Theory]
+    [InlineData("approve", "[]")]
+    [InlineData("send", """[{"id":"send","label":"Send","effect":{"type":"event"}}]""")]
+    public async Task A_page_a_program_drew_takes_a_live_answer_and_none_that_was_kept(string action, string actions)
+    {
+        var rig = NewRig();
+        var asked = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        JsonElement Json(string s) => JsonDocument.Parse(s).RootElement.Clone();
+        var store = rig.Handler.Store;
+        var page = store.Add(store.Get(asked)! with { Id = "page-1", Key = null, Ask = null, Surface = store.InternSurface("page", "frame", "panel", Json("""{"html":"<p>hi</p>"}"""), Json(actions)) }).Post;
+        Task<PostRpcHandler.AnswerResult> Give(string origin) =>
+            rig.Handler.AnswerAsync(new(page.Id, action, null, [], null, page.UpdatedAt, Origin: origin), CancellationToken.None);
+        var kept = await Give("h-" + new string('a', 32));
+        Assert.Equal((null, "only-live"), (kept.Via, kept.Reason));
+        Assert.True(MessageRpcHandler.GivenReasons.ContainsKey(kept.Reason!));
+        Assert.Null(store.Get(page.Id)!.Answer);
+        Assert.Equal("event", (await Give(PostRpcHandler.Live)).Via);
+    }
+
     /// <summary>Every reason a question gives for not taking an answer has words for the user whose answer came too late.</summary>
     [Fact]
     public async Task What_a_closed_question_says_has_words_for_an_answer_that_came_too_late()

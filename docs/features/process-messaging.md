@@ -633,7 +633,8 @@ and so does the one that receives it, so a courier cannot name another:
 **Everything else is refused while its host is away**, with "Not sent: … is away", and what the user typed or chose stays on the screen. That is every
 question that must be seen as it stands now or that allows something: a permission prompt in a chat, a program's own question, an edit
 offer, a question of BeagleTerm itself (a secret, a takeover), a page that a program draws, one part of an answer. It is also what a chat may
-do, review rules, and reading or clearing a notice.
+do, review rules, and reading or clearing a notice. The host refuses these as well: an answer that was kept and names such a page is not given
+(`only-live`), whatever the computer that kept it allowed.
 
 **An answer is given once, to the question it was given for.** It names the question and the version the user read. The host that
 asked decides, through the code a live answer takes: if the question was answered, changed, dismissed or taken back meanwhile, the answer is too late,

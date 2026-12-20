@@ -37,6 +37,7 @@ internal sealed partial class MessageRpcHandler
         ["poster-gone"] = "The terminal that asked has ended",
         ["not-found"] = "It does not exist there any more",
         ["not-a-question"] = "It does not take an answer",
+        [PostRpcHandler.OnlyLive] = "It takes an answer only while its computer is connected",
         ["no-action"] = "The question no longer has that choice",
         ["bad-answer"] = "The answer does not fit the question",
         ["queue-full"] = "The terminal that asked was not taking answers",
