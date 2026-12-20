@@ -244,6 +244,7 @@ public sealed class LiveUpgradeTests
         {
             const string sessionKey = "live-upgrade-two-hops";
             var (processId, pid, smId) = await StartTickingTerminalAsync(first, sessionKey);
+            Assert.True(first.ProcessHandlerForTests.TryGetLiveProcess(processId, out var handedOn));
 
             second = Daemon.CreateSuccessorForTests(first);
             second.RebuildGateForTests = neverRebuilt.Task; // its donor has not exited yet
@@ -251,7 +252,10 @@ public sealed class LiveUpgradeTests
             var outcome = await first.UpgradeAsync(path => { adoption = AdoptAsync(second, path); return 0; }, CancellationToken.None);
             Assert.True(outcome.Upgraded, $"first upgrade refused at {outcome.Stage}: {outcome.Reason}");
             await adoption!.WaitAsync(TestTimeouts.Hang);
+            // A donor's own rebuild that finishes after the handover owns the terminal it handed on, and ends with the donor.
+            handedOn.Dispose();
             await first.DisposeAsync();
+            Assert.True(IsAlive(pid), $"child {pid} outlives what its donor still held of it");
 
             third = Daemon.CreateSuccessorForTests(second);
             outcome = await second.UpgradeAsync(path => { adoption = AdoptAsync(third, path); return 0; }, CancellationToken.None);
