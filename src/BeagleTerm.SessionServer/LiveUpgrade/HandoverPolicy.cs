@@ -39,7 +39,7 @@ internal enum HandoverRule
 /// <summary>
 /// Which rule each request falls under: one table, so "what happens to it during a live upgrade" is decided in one place for
 /// every store. A method in no list falls under <see cref="HandoverRule.PassOn"/>, the safe side, and fails
-/// <c>HandoverPolicyTests</c> until somebody has said which it is.
+/// <c>HandoverGateTests</c> until somebody has said which it is.
 /// </summary>
 internal static class HandoverPolicy
 {
@@ -60,17 +60,20 @@ internal static class HandoverPolicy
         "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost",
         "desktop.reorder", "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
         "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement", "desktop.setDockColumns",
-        // What a terminal is called, does and waits for (in the manifest), and its end.
+        // What a terminal is called, does and waits for (in the manifest), and its end. Killing one takes a grace, then a wait for the
+        // kernel: over 5 s only for a program that cannot be killed, or several stubborn ones in one pane.kill. Waited for all the same, as
+        // desktop.shutdown is: what comes after the stop (the check marked cancelled, the desktop's rows forgotten) is handed over.
         "process.rename", "process.tag", "process.reportActivity", "process.reportWaits", "process.settleOutcome", "process.look",
         "process.pressBadge", "process.place", "process.queue", "process.kill",
         "pane.kill", "pane.setTitle", "pane.break", "pane.join", "pane.layout", "pane.renameWindow",
         "session.close", "session.rename", "operation.cancel",
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
-        // The vault, what it was asked to lend, and its backup settings (files and memory).
+        // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
+        // the window asked the user before. Where there is no vault a restore asks the user (SecretRpcHandler says so).
         "secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
-        "secret.backup.configure", "secret.backup.hook.set", "secret.backup.hook.clear",
+        "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.addSource", "backlog.removeSource",
@@ -84,6 +87,8 @@ internal static class HandoverPolicy
     {
         // Gives each process a grace to end.
         Leftovers.LeftoverRpcHandler.ReapMethod,
+        // Saves the folder, then makes the first backup there, with the user's own command after it.
+        "secret.backup.configure",
     };
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
@@ -157,6 +162,8 @@ internal static class HandoverPolicy
     {
         if (declared is { } said) return said;
         var rule = RuleFor(request.Method, work);
+        // Asks the user before anything is done, and waits for the answer (OwnershipGuard, UserConsent).
+        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited && ForcesUser(request)) return HandoverRule.AskAgain;
         return request.Method switch
         {
             // Looking takes nothing.
@@ -182,6 +189,11 @@ internal static class HandoverPolicy
 
     private static bool IsServed(string method) =>
         Served.Contains(method) || ServedFamilies.Any(f => method.StartsWith(f, StringComparison.Ordinal));
+
+    private static bool ForcesUser(JsonRpcRequest request) => request.GetParam("force") is { } force && (force.ValueKind == JsonValueKind.Array
+        ? force.EnumerateArray().Any(IsUser) : IsUser(force));
+
+    private static bool IsUser(JsonElement e) => e.ValueKind == JsonValueKind.String && e.GetString() == OwnershipGuard.ForceUser;
 
     private static bool IsTrue(JsonRpcRequest request, string name) => request.GetParam(name) is { ValueKind: JsonValueKind.True };
 
