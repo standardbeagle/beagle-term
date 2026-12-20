@@ -284,7 +284,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
                 .GetProperty("events").EnumerateArray().Select(e => e.GetProperty("eventId").GetString()!).ToArray();
             Assert.Equal([given], await NameAnswersAsync(none));
             Assert.Empty(await NameAnswersAsync([given]));
-            var posts = LiveUpgradeTests.Result(await next.RequestAsync("post.list", new { }), "post.list").GetProperty("posts");
+            var posts = LiveUpgradeTests.Result(await next.RequestAsync("post.list", new { all = true }), "post.list").GetProperty("posts");
             Assert.Equal("answered", posts.EnumerateArray().Single(p => p.GetProperty("title").GetString() == "Which name?").GetProperty("state").GetString());
 
             // The chat: the same turn, still open, and a stream with no byte lost or repeated — an attach replays the
