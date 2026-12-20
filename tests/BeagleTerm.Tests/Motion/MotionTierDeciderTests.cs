@@ -47,9 +47,9 @@ public class MotionTierDeciderTests
     public void ARemoteDesktop_IsCalm() => Assert.Equal(MotionTier.Calm, Once(Plugged with { RemoteSession = true }));
 
     [Theory]
-    [InlineData(ThermalLevel.Serious)]
-    [InlineData(ThermalLevel.Critical)]
-    public void AHotMachine_IsStatic(ThermalLevel level) => Assert.Equal(MotionTier.Static, Once(Plugged with { Thermal = level }));
+    [InlineData((int)ThermalLevel.Serious)]
+    [InlineData((int)ThermalLevel.Critical)]
+    public void AHotMachine_IsStatic(int level) => Assert.Equal(MotionTier.Static, Once(Plugged with { Thermal = (ThermalLevel)level }));
 
     [Fact]
     public void AFairThermalState_IsFull() => Assert.Equal(MotionTier.Full, Once(Plugged with { Thermal = ThermalLevel.Fair }));
