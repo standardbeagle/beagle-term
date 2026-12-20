@@ -1260,13 +1260,18 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <returns>The loop's connection, or null when there is no loop to join.</returns>
     private async Task<TConn?> TryJoinReconnectAsync(string key, TConfig config, CancellationToken ct)
     {
-        TaskCompletionSource<Exception?>? joined = null;
+        TaskCompletionSource<AttemptOutcome>? joined = null;
+        Task<AttemptOutcome>? attempt = null;
         while (true)
         {
-            if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
-            if (_finishingReconnects.ContainsKey(key)) return null;
-            if (!_nextAttempt.TryGetValue(key, out var next) || ReferenceEquals(next, joined)) return null;
-            joined = next;
+            if (attempt is null)
+            {
+                if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
+                if (_finishingReconnects.ContainsKey(key)) return null;
+                if (!_nextAttempt.TryGetValue(key, out var next) || ReferenceEquals(next, joined)) return null;
+                joined = next;
+                attempt = next.Task;
+            }
 
             Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
             // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
@@ -1274,8 +1279,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // woken ONCE (the loop removes its waker after using it): callers arriving every few
             // seconds against a host that stays down would otherwise spend all thirty attempts in a
             // minute and report the host failed long before the backoff would have.
-            if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
-            var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (!attempt.IsCompleted && _backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
+            var outcome = await attempt.WaitAsync(ct).ConfigureAwait(false);
+            if (JoinerResumingForTests is { } resuming) await resuming().ConfigureAwait(false);
+            var failure = outcome.Failure;
 
             if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
             {
@@ -1290,9 +1297,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             if (failure is not null)
                 throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
             // The loop ended without a verdict. When "Reconnect now" replaced it, its successor is joined the same way:
-            // a connect of this caller's own would run beside it, out of reach of "Stop trying".
+            // a connect of this caller's own would run beside it, out of reach of "Stop trying". The ended loop names the
+            // successor: looked up here, one that "Stop trying" had ended before this caller ran again was not found, and
+            // the caller connected to a host the user had just told it to leave alone.
+            attempt = outcome.Successor;
         }
     }
+
+    /// <summary>Test seam: awaited by a joined connect each time an attempt it waited on is settled, before it acts on it.</summary>
+    internal Func<Task>? JoinerResumingForTests { get; set; }
 
     private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
         CancellationTokenSource inProgressCts, CancellationToken ct, IProgress<ConnectionProgress>? progress)
@@ -1707,7 +1720,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// arrives while a loop is running joins this instead of bootstrapping the host beside it —
     /// see <see cref="TryJoinReconnectAsync"/>.
     /// </summary>
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<Exception?>> _nextAttempt = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<AttemptOutcome>> _nextAttempt = new();
+
+    /// <param name="Failure">The attempt's failure; null when it published a connection or the loop ended without one.</param>
+    /// <param name="Successor">The first attempt of the loop that replaced this one before the attempt had an outcome.</param>
+    protected sealed record AttemptOutcome(Exception? Failure, Task<AttemptOutcome>? Successor = null);
+
+    // The first attempt of the loop that took over from a superseded one, by the superseded loop's CTS.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CancellationTokenSource, Task<AttemptOutcome>> _successors = new();
 
     /// <summary>Wakes a live loop's backoff so the attempt a joiner waits on runs now.</summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _backoffWake = new();
@@ -1744,7 +1764,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
         CancellationTokenSource? superseded = null;
         CancellationTokenSource? cts = null;
-        var first = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new TaskCompletionSource<AttemptOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         var left = false;
         lock (_reconnectGate)
         {
@@ -1777,6 +1797,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         cts = CreateReconnectCts(key);
                         // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
                         _nextAttempt[key] = first;
+                        if (superseded is not null) _successors.AddOrUpdate(superseded, first.Task);
                     }
                     catch (ObjectDisposedException)
                     {
@@ -1857,7 +1878,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     /// <param name="first">The first attempt's outcome, when it was registered with the loop (<see cref="StartReconnect"/>).</param>
     protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts,
-        TaskCompletionSource<Exception?>? first = null)
+        TaskCompletionSource<AttemptOutcome>? first = null)
     {
         var ct = cts.Token;
         Exception lastException = new IOException(ReconnectFailedMessage);
@@ -1866,7 +1887,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         TaskCompletionSource? armedWake = null;
         // Settles the attempt joiners are waiting on (TryJoinReconnectAsync). Null: look at the
         // registry (a published connection, or none because the loop ended).
-        void SettleAttempt(Exception? failure) => next?.TrySetResult(failure);
+        void SettleAttempt(Exception? failure) => next?.TrySetResult(new AttemptOutcome(failure));
 
         try
         {
@@ -1888,7 +1909,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (attempt > 1 || next is null)
                 {
                     SettleAttempt(null);
-                    next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    next = new TaskCompletionSource<AttemptOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
                     _nextAttempt[key] = next;
                 }
 
@@ -2066,9 +2087,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // successor loop may already have registered its own.
             if (next is not null)
             {
-                ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
-                    .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, next));
-                SettleAttempt(null);
+                ((ICollection<KeyValuePair<string, TaskCompletionSource<AttemptOutcome>>>)_nextAttempt)
+                    .Remove(new KeyValuePair<string, TaskCompletionSource<AttemptOutcome>>(key, next));
+                next.TrySetResult(new AttemptOutcome(null, _successors.TryGetValue(cts, out var successor) ? successor : null));
             }
             if (armedWake is not null)
                 ((ICollection<KeyValuePair<string, TaskCompletionSource>>)_backoffWake)

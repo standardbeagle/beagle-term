@@ -48,7 +48,11 @@ fails when a page and its model are out of step.
 
 - [lease-waiter-race](lease-waiter-race.md): A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and fleet.renew, owner side).
 
+- [left-manager](left-manager.md): A session manager of a crashed server, as a window sees it after it has connected to the server that replaced it (SmConnectHandler.RetireSuperseded, SessionManagerRetirement.AskAsync).
+
 - [left-message](left-message.md): A message for a terminal of a crashed server that the new server has yet to take over (MessageRpcHandler.DeliverStillRunningAsync, OnNeverTakenOverAsync).
+
+- [left-read-order](left-read-order.md): A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery, ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile).
 
 - [leftover-reaper](leftover-reaper.md): Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules).
 
@@ -89,6 +93,8 @@ fails when a page and its model are out of step.
 - [overuse-escalation-race](overuse-escalation-race.md): An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply, TryAnswer).
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
+
+- [replaced-loop-waiter](replaced-loop-waiter.md): A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop and "Stop trying" ends the replacement (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, CancelReconnect).
 
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
