@@ -61,7 +61,9 @@ public sealed class LocalServerShutdownReplyTests
                 foreach (var line in lines) await writer.WriteLineAsync(line.AsMemory(), cts.Token);
             }, cts.Token);
 
-            var ack = await LocalServerDiscovery.RequestShutdownAsync(socketPath, "test", immediately: false, grace: null)
+            // Which line is the reply is the subject, not how soon the fake daemon gets a thread: under the full suite that
+            // took longer than the product's 2 seconds.
+            var ack = await LocalServerDiscovery.RequestShutdownAsync(socketPath, "test", immediately: false, grace: null, budget: TestTimeouts.Hang)
                 .WaitAsync(TestTimeouts.Hang);
             await server.WaitAsync(TestTimeouts.Hang);
             return ack;
