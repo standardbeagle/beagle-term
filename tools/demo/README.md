@@ -114,7 +114,7 @@ Rules the existing scenarios follow:
 
 - **No fixed sleeps to synchronise.** Use the fixtures' waits, `expect(...)` with a timeout,
   `expect.poll`, or — when the DOM has nothing to wait on — `demo.ws.waitFor` (e.g. the reply to
-  `sm:clear-history` before reloading). `demo.pause` is for watchability only; deleting every
+  `sm:mark-cleared` before reloading). `demo.pause` is for watchability only; deleting every
   `pause` must not change a result.
 - **Selectors come from the fixtures and specs.** When none uses the element, read it from the
   Svelte source and cite the file in a comment next to the locator.

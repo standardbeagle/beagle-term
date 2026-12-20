@@ -21,13 +21,13 @@ public sealed record AcpAgentMenu(
 /// <summary>
 /// The one rule for which agent a bare <c>/acp</c> means (docs/design/agent-chat-improvements.md, D10). The daemon on
 /// the session's host asks it, because only that host knows its environment and what its projects used last; the
-/// picker and <c>beaglectl chat open</c> pass facts and render the answer.
+/// picker and <c>bctl chat open</c> pass facts and render the answer.
 /// <list type="number">
 ///   <item><c>BEAGLE_ACP_COMMAND</c>, when set, is the agent: no picker.</item>
 ///   <item>Otherwise the picker, with the project's last agent preselected (else <see cref="AcpService.DefaultAgentCommand"/>).</item>
 ///   <item><c>/acp &lt;name&gt;</c> never reaches this: a named agent skips the picker.</item>
 /// </list>
-/// A create that names no agent (<c>beaglectl chat open</c> without <c>--agent</c>) launches the same answer the picker
+/// A create that names no agent (<c>bctl chat open</c> without <c>--agent</c>) launches the same answer the picker
 /// would preselect, so the command line and the window agree.
 /// </summary>
 public static class AcpAgentChoice

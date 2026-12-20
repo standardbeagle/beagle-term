@@ -503,7 +503,9 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         {
             var resolved = ResolveRequestPath(request, path);
 
-            if (!File.Exists(resolved))
+            // File.Exists follows a link on Unix but not on Windows, where a link to nothing
+            // "exists" and the length lookup below then throws. A broken link is a miss on both.
+            if (FollowedLink.Inspect(resolved).Broken || !File.Exists(resolved))
             {
                 // Echo what the caller sent, never the resolved absolute path: for a relative
                 // request that would disclose the session's cwd / $HOME layout.

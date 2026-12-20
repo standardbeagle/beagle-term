@@ -55,7 +55,7 @@ An agent running with the [agent plugin](../agents/plugin/) can post directly to
 - **Hiding is not dismissing.** Pressing `Esc`, the close button, or clicking outside the Questions dialog hides it. Nothing is sent, the questions stay open, and the agent keeps waiting.
 - **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
 
-See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, a program can still post with `beaglectl notice post` or `beaglectl ask`, and BeagleTerm still tracks a recognised agent CLI's state from outside.
+See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, a program can still post with `bctl notice post` or `bctl ask`, and BeagleTerm still tracks a recognised agent CLI's state from outside.
 
 ## Answer once, cleared everywhere
 
@@ -99,9 +99,9 @@ For bare agent CLIs started at a shell prompt, the session server recognises 13 
 For faster, exact state transitions, or for CLIs without built-in screen rules, install hooks or report state directly:
 
 ```bash
-beaglectl hooks install claude --dry-run   # preview changes to ~/.claude/settings.json
-beaglectl hooks install claude             # also supports codex and gemini
-beaglectl activity report --state needs-input
+bctl hooks install claude --dry-run   # preview changes to ~/.claude/settings.json
+bctl hooks install claude             # also supports codex and gemini
+bctl activity report --state needs-input
 ```
 
-`beaglectl hooks install` keeps your existing settings and saves a timestamped `.beagle-bak-*` copy before writing. Add `--project` to install into the current repository instead. It works for `claude` and `gemini` only; `codex` has no per-project config and refuses it. Programs can also emit in-band escape sequences such as `OSC 7501` or `OSC 1337;BeagleState=needs-input|working|idle` over any local, WSL, or SSH session (`idle` shows as `ready`). See [Telling BeagleTerm what your CLI is doing](../../docs/guides/ai-cli-hooks/) and [Background tasks and the dock](../features/background-and-dock/).
+`bctl hooks install` keeps your existing settings and saves a timestamped `.beagle-bak-*` copy before writing. Add `--project` to install into the current repository instead. It works for `claude` and `gemini` only; `codex` has no per-project config and refuses it. Programs can also emit in-band escape sequences such as `OSC 7501` or `OSC 1337;BeagleState=needs-input|working|idle` over any local, WSL, or SSH session (`idle` shows as `ready`). See [Telling BeagleTerm what your CLI is doing](../../docs/guides/ai-cli-hooks/) and [Background tasks and the dock](../features/background-and-dock/).

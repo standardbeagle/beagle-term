@@ -1,6 +1,6 @@
 # Watching a browser panel (`browser watch`)
 
-`beaglectl browser watch --panel <id> --json` streams one browser panel's telemetry as it happens: the
+`bctl browser watch --panel <id> --json` streams one browser panel's telemetry as it happens: the
 page's console output, its uncaught errors, the network requests it makes and their responses, its
 navigations and load state, and the panel closing. It lets a tool (agnt, for one) record what a page
 does without proxying the page itself — which matters for pages a tool cannot proxy, such as a
@@ -104,7 +104,7 @@ and its watch is quiet until it shows again.
 ## Wire
 
 Discovery: `server.capabilities` lists the method `browser.watch` and the feature `browser.watch.bodies`
-(the `--bodies` opt-in); `beaglectl capabilities` reports them as `browser.watch` and `browser.watch.bodies`.
+(the `--bodies` opt-in); `bctl capabilities` reports them as `browser.watch` and `browser.watch.bodies`.
 
 Request `browser.watch {panelId?, types?, bodies?}` → `{watchId, panelId, url, title, loadState, types,
 bodies, daemonInstanceId}`; the lines then arrive as notifications `browser.watchEvent {watchId, event}`.
@@ -157,7 +157,7 @@ page saw it, on the window's clock).
 
 ## CLI
 
-    beaglectl browser watch [--panel <id>] [--json] [--types console,errors,network,nav] [--bodies]
+    bctl browser watch [--panel <id>] [--json] [--types console,errors,network,nav] [--bodies]
                             [--count N] [--timeout <s>] [--host <uri>]
 
 Without `--json` each line is one readable row (`[warn] …`, `-> GET …`, `<- 200 GET … 40ms 512B`,

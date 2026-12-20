@@ -4,7 +4,7 @@ Paths are relative to the repository root.
 
 ## Decisions the user made
 - **Network:** Tailscale only. The web host binds 127.0.0.1 and is published with `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` (a real cert on `<machine>.<tailnet>.ts.net`). Settings detects `tailscale status --json` and runs serve only when the user clicks. No LAN mode in v1.
-- **Window not required:** a separate headless process, `BeagleTerm --serve`, started from Settings → Remote access or `beaglectl web start`, optionally at login.
+- **Window not required:** a separate headless process, `BeagleTerm --serve`, started from Settings → Remote access or `bctl web start`, optionally at login.
 - **Typing:** agent terminals yes (compose box, quick answers, key bar). Plain shells only with a per-device "Full terminal" scope, off by default. A phone NEVER resizes or attaches a desktop PTY.
 - **Approvals:** an agent's own questions (`surface_ask`) with a tap. `UserConsent` (force:"user") cards need WebAuthn user verification (Face ID / fingerprint). Secrets and SSH credential prompts are never answerable from a phone.
 - **Device approval:** only in the user's desktop window, never from a device, a terminal or the CLI. A web host on a computer with no desktop window (a Linux server reached over SSH) is paired from the window that is attached to that computer's session server: "Window pairs it remotely" (2026-12-10; see "Pairing from another computer").
@@ -19,7 +19,7 @@ Paths are relative to the repository root.
 - `IMessageTransport` is one logical page: `WebSocketTransport.Send` broadcasts to all sockets, and receive carries no socket identity.
 - Two backends on one instance store is supported (`LayoutService.cs` ~27-31, WAL). The daemon already serves several windows (`ActivityPublisher`).
 - **Hazards of a second backend:**
-  - `MessageRouter` always starts the control socket (`MessageRouter.cs` ~67), and `ControlSocket` unlinks and rebinds it (`BeagleTerm.Core/Terminal/ControlSocket.cs` ~96-103). It would steal the GUI's beaglectl socket.
+  - `MessageRouter` always starts the control socket (`MessageRouter.cs` ~67), and `ControlSocket` unlinks and rebinds it (`BeagleTerm.Core/Terminal/ControlSocket.cs` ~96-103). It would steal the GUI's bctl socket.
   - `DesktopChangeFeed.WindowsByPreference` (~144-148) sends `window.call` and `desktop.forward` (`WindowRequests.cs`) to the NEWEST window.
   - `window = true` is set backend-side in `DaemonDesktopBackend.Live.cs` ~94, `SurfaceMessageHandler.cs` ~100, `ProjectMessageHandler.cs` ~43/48 and `FleetMessageHandler.cs` ~103. `ServerClient.IsWindow` (`SessionServer.cs` ~2015) is a single bit.
   - DevServer sends CORS `*` (`DevServer.cs` ~113/154, `WebSocketTransport.cs` ~169). The Origin check is loopback only (~209-224). `/session-file` serves arbitrary files.
@@ -147,7 +147,7 @@ Paths are relative to the repository root.
 ## PR sequence (each independently testable)
 1. **W1 Daemon remote-window identity** (2-3 d): `WindowOrigin`, `IsLocalWindow`, the remote param, routing exclusions, local-only sites, `InputPolicy.RemoteUserKeys`, and an invariant test listing the local-only sites.
 2. **W2 Web host `--serve`** (4-6 d):
-   - WebHost, router options, MessageGate (fallback denied), static serving, Host/Origin allowlist, headers, `web.lock`, `beaglectl web start|stop|status`.
+   - WebHost, router options, MessageGate (fallback denied), static serving, Host/Origin allowlist, headers, `web.lock`, `bctl web start|stop|status`.
    - All WebSockets are refused until W3.
    - Tests: the origin/host matrix, the gate, static containment, the control socket untouched, an unauthenticated WebSocket gets 403.
 3. **W3 Pairing and device auth** (6-8 d):
@@ -202,8 +202,8 @@ Paths are relative to the repository root.
   become a launch requirement of the app. The web host is `src/BeagleTerm.Web`, built as `beagle-web`
   (framework-dependent). It is the only project with `FrameworkReference Microsoft.AspNetCore.App`, and it
   references the app for the router, gate and static resolver; the app never references it.
-  - `BeagleTerm --serve` (`WebHostLauncher`) and `beaglectl web start` find `beagle-web`: the dev tree's
-    own build, else beside the app or beaglectl, or `BEAGLE_WEB`. When it is missing, or exits with the
+  - `BeagleTerm --serve` (`WebHostLauncher`) and `bctl web start` find `beagle-web`: the dev tree's
+    own build, else beside the app or bctl, or `BEAGLE_WEB`. When it is missing, or exits with the
     host's framework-missing code (no ASP.NET Core runtime), they say so plainly. The desktop window never
     loads it.
   - `scripts/build.sh` and `scripts/publish-windows.ps1` ship it beside the app (`BEAGLE_NO_WEB=1` /
@@ -272,10 +272,10 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **Stop.** On Unix, SIGTERM. Windows has no SIGTERM, and a console app started with no window has no
   Ctrl+C to receive, so the host creates a named event keyed on its own pid, `Local\beagle-web.<pid>.Exit`
   (`WebHostExitEvent`; `Session\<id>\…` from another session, e.g. a deploy over ssh). Setting it stops the
-  host exactly as SIGTERM does: web.lock released, web.json removed, device sockets closed. `beaglectl web
+  host exactly as SIGTERM does: web.lock released, web.json removed, device sockets closed. `bctl web
   stop` sets it and kills only after 10s; a build from before the event is killed at once.
 - **The command line says everything.** `--instance <name>` is `BEAGLETERM_INSTANCE` on the command line;
-  `beaglectl web start` and Settings → Remote access pass it for a named instance. web.json also records
+  `bctl web start` and Settings → Remote access pass it for a named instance. web.json also records
   `args`. A host can therefore be started again from its command line alone.
 - **Install (`scripts/install-windows.ps1`, `tman push-win`).** Every process whose image is under the
   install directory, or whose command line names a file there, is stopped (`windows-appdir-processes.ps1`),
@@ -311,12 +311,12 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   daemon. The refusal is logged once per holder, with pid, session and elevation. Discovery used to call that
   daemon dead: `HasExited` opens the process, and an elevated daemon's DACL refuses a non-elevated caller. A
   process that exists but cannot be opened is now alive, with its identity unproven.
-- **Start at log-in (opt-in).** `beaglectl web start --at-login [--port N] [--allow-host …]` starts the
-  host and records the same arguments as a per-user log-in entry. `beaglectl web autostart status|off`
+- **Start at log-in (opt-in).** `bctl web start --at-login [--port N] [--allow-host …]` starts the
+  host and records the same arguments as a per-user log-in entry. `bctl web autostart status|off`
   shows it or removes it. One entry per instance (`BeagleTermWeb` / `BeagleTermWeb-<instance>`). None of
   them needs elevation:
   - **Windows:** a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. It runs
-    `BeagleTerm.exe --serve <args>` when the app is beside beaglectl. The app is a GUI-subsystem exe that
+    `BeagleTerm.exe --serve <args>` when the app is beside bctl. The app is a GUI-subsystem exe that
     claims a hidden console before it starts the add-on, so nothing flashes on screen at log-in. The
     uninstaller removes the entries (Velopack's before-uninstall hook, `WebAutostart.RemoveAll`).
     `install-windows.ps1` and `windows-gui-close.ps1` treat a `--serve` process as part of the add-on,

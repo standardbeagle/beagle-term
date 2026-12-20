@@ -20,12 +20,12 @@ one kind of allocation in the snapshot, not a parallel system.
 | Recent use per machine and host (the dock's sparklines) | `Fleet/FleetUsage.cs`; dock: `FleetDockLines.svelte`, `fleet-dock-lines.ts` |
 | Builds, tests and CI now (groups, waits, `stalled`) | `Fleet/FleetLiveRuns.cs`; dock: `FleetDockLines.svelte` (work column, expanded run list) |
 | Run history (tman records → hourly rollup, stored) | `Fleet/FleetRunRecord.cs`, `FleetRunHistory.cs`, `FleetRunHistoryFile.cs`, `FleetRunCollector.cs` |
-| Efficiency view (`fleet.stats`) | `Fleet/FleetRunStats.cs`; panel: `FleetStats.svelte`; CLI: `beaglectl fleet stats` |
+| Efficiency view (`fleet.stats`) | `Fleet/FleetRunStats.cs`; panel: `FleetStats.svelte`; CLI: `bctl fleet stats` |
 | Per-daemon owner, gate, wrap, push | `Fleet/FleetAllocations.cs` |
 | RPCs | `Fleet/FleetRpcHandler.Allocation.cs` |
 | Spawn gate and queue wrap | `ProcessRpcHandler.Fleet.cs` |
 | Window relay | `FleetMessageHandler` (`fleet:allocation`, `fleet:stats`, `fleet:cancel`, `fleet:retry`, `fleet:reserve`, `fleet:unreserve`), `DaemonDesktopBackend.Fleet.cs` (`fleet:allocationChanged`); `ProcessHandler` carries `process:slotWaiting {retaken}`, `respawnOf` and the refusal's `respawnId` |
-| CLI, MCP, hooks | `tools/beaglectl/fleet_alloc.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/hooks/hooks.json` |
+| CLI, MCP, hooks | `tools/bctl/fleet_alloc.go`, `fleet_mcp.go`, `agent-plugin/beagleterm/hooks/hooks.json` |
 
 ## Who does what
 
@@ -43,7 +43,7 @@ one kind of allocation in the snapshot, not a parallel system.
   kept, polled and shown until they end. A malformed, unreadable or missing file keeps the machines
   last read and shows the problem. Which daemon owns the lease table (`FleetHome`) is still decided
   once, at start.
-- The GUI and beaglectl pass facts; the daemon decides (who may cancel, when force is needed, whether
+- The GUI and bctl pass facts; the daemon decides (who may cancel, when force is needed, whether
   a spawn is gated or wrapped).
 
 ## Reaching a machine
@@ -92,7 +92,7 @@ aggregating daemon). Unknown is absent, never an ok volume: a Windows machine re
 to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
-disk alert. `beaglectl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
+disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
 the daemon's warnings.
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
@@ -263,7 +263,7 @@ runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` —
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
 same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
 `collection [{machine, collectedAt, attemptedAt, error, counted}]`, when each machine was last read.
-`beaglectl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
+`bctl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
 Efficiency section (`fleet:stats`) render it.
 
 ## Enforcement
@@ -326,7 +326,7 @@ Efficiency section (`fleet:stats`) render it.
   a page reload does not bring the ended block back, and with it goes its button.
 - **Fail open.** No tman → starts at once (`no-tman`, said once in the log). tman refuses the hold
   (an older tman with no `agents` queue, a bad label) → starts at once. The gate never stops work.
-- **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (beaglectl `op start`
+- **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (bctl `op start`
   sends `operation`) runs as `tman run [--queue q] --label kind=<kind> --label owner=beagleterm
   --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
   (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
@@ -420,7 +420,7 @@ busy or at a `needs-input` prompt → its mailbox now and one typed nudge when i
 typed line per incident). A terminal on another host: its mailbox, relayed through the window
 (`MessageRpcHandler.SendFromDaemonToHostAsync`, the same relay as cross-host mail). The note gives the
 incident id, booked against used (cores and/or memory), how long, and the options with exact commands:
-kill it (`tman kill <id>` on the machine, or `beaglectl fleet cancel`); let it finish; fix future runs (cap
+kill it (`tman kill <id>` on the machine, or `bctl fleet cancel`); let it finish; fix future runs (cap
 the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `jest -w N`,
 `cargo -j`, `go -p`; a `maxWorkers` in the project's jest or vitest config, such as `'100%'`, overrides the
 environment, so it is changed there or overridden by the flag — or book what it needs, `fleet-run --cores M --mem G`); kill and restart it fixed, which pays when
@@ -439,7 +439,7 @@ many were found. Once per incident, only when there is an agent to tell, bounded
 
 And how to answer:
 
-    beaglectl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
+    bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
 
 (MCP `fleet_overuse_reply`; RPC `fleet.overuseReply {incident, action, note}`, forwarded through the window
 from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
@@ -523,8 +523,8 @@ token, as for leases; `force: "user"` counts only from the window. New reasons: 
 
 ## Subagents (opt-in)
 
-The beagleterm plugin's `hooks/hooks.json` runs `beaglectl fleet hook pre-agent` before every
-Agent/Task tool call and `beaglectl fleet hook subagent-stop` on SubagentStop. They do nothing unless
+The beagleterm plugin's `hooks/hooks.json` runs `bctl fleet hook pre-agent` before every
+Agent/Task tool call and `bctl fleet hook subagent-stop` on SubagentStop. They do nothing unless
 `BEAGLE_FLEET_SUBAGENTS=1` and the agent runs in a BeagleTerm terminal. Pre-agent reserves a
 `subagent` slot for the terminal and waits (`BEAGLE_FLEET_SUBAGENT_WAIT`, default 10m); stop releases
 the oldest of that session's (the two events share no id). Every failure exits 0: a hook never blocks

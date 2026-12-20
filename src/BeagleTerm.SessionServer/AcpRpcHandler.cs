@@ -650,7 +650,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // Optional: the session manager the chat was opened from, where its agent's terminals run.
         var sessionManagerId = request.GetStringParam("sessionManagerId");
 
-        // A create that names no agent (`beaglectl chat open` without --agent) starts what bare `/acp` would
+        // A create that names no agent (`bctl chat open` without --agent) starts what bare `/acp` would
         // preselect: BEAGLE_ACP_COMMAND when set (the service reads it), else this project's last agent (D10).
         // Resolved before the permission level below, so a remembered level is keyed on the agent that will run.
         if (string.IsNullOrWhiteSpace(command))

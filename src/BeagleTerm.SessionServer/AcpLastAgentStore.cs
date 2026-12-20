@@ -4,7 +4,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// The agent each project last started on this host (D10): what a bare <c>/acp</c> preselects, so one Enter in a
-/// project starts the agent it used last. The daemon's fact, not the window's — every window and <c>beaglectl</c> on
+/// project starts the agent it used last. The daemon's fact, not the window's — every window and <c>bctl</c> on
 /// this host sees the same answer, and a project on another host has its own (each daemon keeps its own file).
 /// <para>
 /// Keyed by the project key the daemon's project registry uses (<c>origin:…</c>, <c>repo:…</c>, <c>folder:…</c>), so

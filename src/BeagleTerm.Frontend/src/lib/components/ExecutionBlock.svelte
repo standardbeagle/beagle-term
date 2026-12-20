@@ -64,6 +64,8 @@
      * sit at "Running..." with nothing to click.
      */
     onStop?: () => void;
+    /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
+    onRerun?: () => void;
     /**
      * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
      * terminal that is running — the taskbar's menu only reaches desktop processes, and an inline
@@ -154,7 +156,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -442,8 +444,8 @@
       <span
         class="badge recovered"
         data-testid="recovered-execution"
-        title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
-      >recovered</span>
+        title="Ran before the background service restarted; this is the saved record."
+      >before restart</span>
     {/if}
     {#if readonlyState}
       <span
@@ -651,6 +653,10 @@
         <button type="button" class="ctrl-btn" data-testid="execution-explain" aria-pressed={explaining}
           onclick={() => { explaining = !explaining; collapsed = false; }}
           title="What each part of this line did, and which parameter each argument bound to">Explain</button>
+      {/if}
+      {#if onRerun && execution.endTime && execution.command.trim()}
+        <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
+          title={`Run again: ${execution.command}`}>Rerun</button>
       {/if}
       {#if !hasPty && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-form"
@@ -1142,13 +1148,16 @@
     font-style: italic;
   }
 
+  /* Muted, never a warning colour: nothing broke — this is history read back from the saved record. */
   .badge.recovered {
     color: var(--fg-muted);
+    background: var(--bg-tertiary, transparent);
     font-size: 0.75em;
     padding: 0 0.4em;
-    border: 1px dashed var(--fg-muted);
+    border: 1px solid var(--border-color, var(--fg-muted));
     border-radius: 3px;
     letter-spacing: 0.02em;
+    white-space: nowrap;
   }
 
   .badge.readonly {

@@ -146,7 +146,7 @@ prototype of the proposed launcher, broker included.
 |---|---|---|---|
 | Start a command (median of 41) | 0.3 ms | **0.9 ms** | 9.1 ms |
 | `dotnet build` of BeagleTerm's session server (median of 5) | 13.1 s | **13.1 s** | 14.0 s |
-| `go build -a` of `beaglectl` (median of 5) | 4.4 s | **4.4 s** | 4.4 s |
+| `go build -a` of `bctl` (median of 5) | 4.4 s | **4.4 s** | 4.4 s |
 | Copy and search `src/` (median of 3) | 239 ms | 234 ms | 259 ms |
 | 30 × `git status` (median of 3) | 132 ms | 131 ms | 191 ms |
 | `npm install` and compile | works | works | works |
@@ -241,7 +241,7 @@ where the agent supports that. Where it does not, the switch says "from the next
 - "Allow this" adds one path or site to this project's policy. BeagleTerm's own actions and the next terminal use it
   at once; an agent's internal commands get it after the same restart-and-resume. Secrets never get a bare "Allow":
   the card names what the agent would gain.
-- Only a window can allow. An agent or `beaglectl` asking is refused, as with Allow all today.
+- Only a window can allow. An agent or `bctl` asking is refused, as with Allow all today.
 
 ### 6.3 Git and SSH keep working
 
@@ -266,7 +266,7 @@ These run in the session server, outside any wrapper. Each would undo the sandbo
 |---|---|---|
 | ACP `fs/read_text_file`, `fs/write_text_file` | an absolute path is allowed; the code says it is "not a sandbox" | check the chat's policy |
 | Agent commands run as BeagleTerm terminals (client terminals, in progress) | an ordinary terminal | launch with the chat's policy |
-| BeagleTerm's MCP tools and `beaglectl` (run a command, type into a terminal) | any process with a token may ask | a process started by a sandboxed caller inherits its policy; typing into an unsandboxed terminal asks the user |
+| BeagleTerm's MCP tools and `bctl` (run a command, type into a terminal) | any process with a token may ask | a process started by a sandboxed caller inherits its policy; typing into an unsandboxed terminal asks the user |
 | The session server's socket key | a file readable by the user | on the secrets list; the sandbox gets only its process token |
 
 `ProcessTokens` already tells the session server which process is asking, so the rule has one natural home: **a
@@ -329,7 +329,7 @@ should report that it is already confined.
 | 3 | Windows: launcher around MXC, real-launch check, on an `/acp` agent behind a hidden setting. Includes a large-solution build and the three untested items in §4.1 | 5–7 days |
 | 4 | Linux: Landlock launcher and broker in C or Go, with escape tests, including WSL calling Windows programs | 5–7 days |
 | 5 | The switch, the "blocked" card, Allow, restart-and-resume; Allow all turns it on | 4–5 days |
-| 6 | Inheritance for terminals, MCP tools and `beaglectl` (§7). **Ships with or before 5; the switch must not appear without it** | 3–4 days |
+| 6 | Inheritance for terminals, MCP tools and `bctl` (§7). **Ships with or before 5; the switch must not appear without it** | 3–4 days |
 | 7 | Git and SSH brokers inside the sandbox | 2–3 days |
 | 8 | Strict setting: site list through a local proxy | 4–6 days |
 | 9 | macOS Seatbelt | 2–3 days |

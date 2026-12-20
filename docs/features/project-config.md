@@ -20,7 +20,7 @@ the user is asked once, and asked again whenever a file changes.
 
 The daemon on the host that owns the repository finds, reads, validates and trusts the config
 (`SessionServer/Projects/`). A WSL or SSH repository's config is read on that host, from that host's
-files. The window and `beaglectl` only show what the daemon decided and pass on the user's answer.
+files. The window and `bctl` only show what the daemon decided and pass on the user's answer.
 
 | Piece | File |
 | --- | --- |
@@ -98,7 +98,7 @@ does not match `kw build` or `kwc check`.
 
 **The kind a run gets is the kind of the line it matched.** With the `kw` recognizer above, `kw build`
 is a build, `kw verify` a test and `kw check` a lint. That kind is what the Checks chip shows, what
-`beaglectl check list|get` and `checks_get` report, and what an exec adapter is given as
+`bctl check list|get` and `checks_get` report, and what an exec adapter is given as
 `BEAGLE_CHECK_KIND`. The lines are tried in order, and the first that matches decides.
 
 ### Parsers
@@ -136,7 +136,7 @@ Within one config, files apply in name order and entries in file order. The firs
 ### Reserved sections
 
 `panel` and `notify` take at most one name and any body. They are checked for well-formed KDL and kept
-as JSON (`{args, props, children: [{name, line, node}]}`). `beaglectl project config` lists them. A
+as JSON (`{args, props, children: [{name, line, node}]}`). `bctl project config` lists them. A
 later version will act on them, so a repository can ship them now.
 
 ### Errors
@@ -154,7 +154,7 @@ kw.kdl:12: not valid KDL: unclosed '{'
 ```
 
 **A file with any error contributes nothing.** A config is never half-applied. The other files still
-apply. Errors are shown by `beaglectl project config` and in the trust notice.
+apply. Errors are shown by `bctl project config` and in the trust notice.
 
 ## Trust on first use
 
@@ -204,7 +204,7 @@ press for bytes that changed, or could not be read just then, trusts nothing, an
 file is staged, flushed and renamed. A file that cannot be read trusts nothing. Every config is then
 untrusted until it is answered again.
 
-**Changing your mind.** `beaglectl project config --ask-again` (`project.config {askAgain: true}`)
+**Changing your mind.** `bctl project config --ask-again` (`project.config {askAgain: true}`)
 forgets this host's answer for the repository and posts the question again. It never trusts anything.
 
 **What trust means.** Trusting a config trusts the programs it names. An `exec` adapter given as a path
@@ -250,7 +250,7 @@ repository that cannot be read answers `reason: "unreadable"`. A relative path i
 ## CLI
 
 ```
-beaglectl project config [--repo <dir>] [--ask-again] [--json] [--host <uri>]
+bctl project config [--repo <dir>] [--ask-again] [--json] [--host <uri>]
 ```
 
 It prints the repository, the files and the hash, the trust state, every error as `file:line`, the
@@ -262,5 +262,5 @@ sections stored for later.
 ## Not covered
 
 - Panels and notification rules are stored, not acted on.
-- No window UI beyond the notice. The trust state is shown by `beaglectl project config`.
+- No window UI beyond the notice. The trust state is shown by `bctl project config`.
 - A folder that is not a git repository has no project config.

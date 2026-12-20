@@ -117,7 +117,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(ExecRoutedMethod, RpcWork.Plumbing, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
-        Register("sm.clearHistory", RpcWork.Plumbing, HandleSmClearHistory);
+        Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
         Register("sm.get-env", RpcWork.Plumbing, HandleSmGetEnv);
         Register("sm.disconnect", RpcWork.Plumbing, HandleSmDisconnect);
@@ -125,6 +125,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getCompletions", RpcWork.Plumbing, HandleSmGetCompletions);
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
+        Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
     }
@@ -666,6 +667,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string ExecRoutedMethod = "sm.execRouted";
 
+    /// <summary>The <c>reason</c> of an <c>sm.exec</c> refused because a bash history reference named nothing.</summary>
+    internal const string HistoryExpansionRefusal = "history-expansion";
+
     private async Task HandleSmExec(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken, bool routePty)
     {
@@ -728,6 +732,27 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
         var sessionId = sm.Id;
 
+        // Bash mode: history references (!!, !$, !n, !prefix, ^old^new) are expanded before anything reads the line —
+        // routing, the transcript, the history file — by ps-bash's own expander, against this session's history
+        // (SessionCommandHistory), as bash does before it parses. A reference that names nothing runs nothing, with
+        // bash's message. The reply names the line that ran (`expandedCommand`) so the window shows it, as bash echoes it.
+        string? expandedCommand = null;
+        if (bashMode && sm.ConnectionKind == ConnectionKind.Local)
+        {
+            var expanded = sm.CommandHistory.Expand(command, out var expansionError);
+            if (expanded is null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    $"bash: {expansionError ?? "history expansion failed"}", new { reason = HistoryExpansionRefusal }, cancellationToken);
+                return;
+            }
+            if (!string.Equals(expanded, command, StringComparison.Ordinal))
+            {
+                expandedCommand = expanded;
+                command = expanded;
+            }
+        }
+
         // Routing first, before ownership, exactly where the separate ps.resolveCommand used to
         // run: a command that becomes a PTY never claims the manager, as it never did.
         if (routePty)
@@ -751,7 +776,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             if (decision.UsePty)
             {
-                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv },
+                sm.CommandHistory.Add(command);
+                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv, expandedCommand },
                     cancellationToken);
                 return;
             }
@@ -837,9 +863,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // In request order (this is the manager's sm.exec chain): the line typed next expands against this one.
+        sm.CommandHistory.Add(command);
         try
         {
-            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps" } : (object)new { sessionId, executionId },
+            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps", expandedCommand } : (object)new { sessionId, executionId, expandedCommand },
                 cancellationToken);
             acked.TrySetResult(true);
         }
@@ -1325,7 +1353,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                             : null,
                         // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
                         executionId: executionId,
-                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null);
+                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
+                        historyLine: command);
                 }
                 finally
                 {
@@ -1547,6 +1576,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // oldest entries are gone from here; seqs are never reused, so a client keeps what it
             // already has below this and only fills gaps above it.
             evictedThroughSeq = sm.Console.EvictedThroughSeq,
+            // Additive: the seq of the user's last "clear" (sm.markCleared), 0 for none. Entries
+            // before it are kept; the window folds the executions they make away, except one still
+            // running, and the user can open them again.
+            clearedThroughSeq = ConsoleProcess.ViewClearedThroughSeq(history),
             recovered = recovery is null ? null : new
             {
                 previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
@@ -1633,18 +1666,25 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>sm.clearHistory { sessionId, processIds }</c> — the server half of the terminal's "clear". The view
-    /// is rebuilt from this timeline on every reload (<c>sm.getHistory</c>), so a clear that only
-    /// emptied the view came back whole. Drops completed executions and every entry outside one;
-    /// keeps a running execution's entries. Answers <c>{ throughSeq, cleared }</c>.
+    /// <c>sm.markCleared { sessionId, processIds }</c> — the server half of the terminal's "clear", which
+    /// clears the VIEW, as a shell's does. Draws a line under the console timeline
+    /// (<see cref="ConsoleProcess.MarkViewCleared"/>) that <c>sm.getHistory</c> reports as
+    /// <c>clearedThroughSeq</c>, so a reload opens folded where the user cleared instead of showing
+    /// everything again. Nothing is deleted: every entry stays in the timeline and the transcript, and
+    /// the window can open what lies above the line. Answers <c>{ throughSeq }</c>, the marker's seq.
     ///
     /// <para>
     /// Ordering: an <c>sm.*</c> request naming a session rides that session's chain
-    /// (<c>DispatchOrdering.KeyFor</c>), so a clear is ordered against the execs and history reads
-    /// submitted around it. Ownership: the rule <c>sm.exec</c> applies — it mutates the session.
+    /// (<c>DispatchOrdering.KeyFor</c>), so the line falls between the execs submitted around it.
+    /// Ownership: the rule <c>sm.exec</c> applies — it writes to the session's timeline.
+    /// </para>
+    /// <para>
+    /// This replaced <c>sm.clearHistory</c>, which rewrote the transcript to the running executions
+    /// alone: a reflex Ctrl+L deleted the record of everything that had run. A transcript is deleted
+    /// only by the user's own end of a session (<c>sm.disconnect</c>, <c>process.kill</c>).
     /// </para>
     /// </summary>
-    private async Task HandleSmClearHistory(ServerClient client, JsonRpcRequest request,
+    private async Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
@@ -1659,43 +1699,21 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
 
         // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
-        // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in,
-        // so several desktops can show processes of a manager whose timeline belongs to one tab. The
-        // caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying the
-        // shell's session key, or `allProcesses`), and a clear that does not name the shell is
-        // REFUSED rather than scoped: nothing in the timeline belongs to a pane (its output is its
-        // own process's screen), so there is no smaller part of it to clear, and wiping another tab's
-        // history is the one outcome that cannot be undone. Nothing is cleared; the caller is told why.
+        // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in.
+        // The caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying
+        // the shell's session key, or `allProcesses`). A line drawn under another tab's timeline would
+        // fold that tab's view on its next reload, so a request that does not name the shell is
+        // refused and nothing is marked.
         if (!StopRequest.From(request).NamesShell(sm))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "This history belongs to a shell the request did not name; nothing was cleared",
+                "This history belongs to a shell the request did not name; nothing was marked",
                 new { reason = "shell-not-named", sessionManagerId = sm.Id }, cancellationToken);
             return;
         }
 
-        long throughSeq;
-        int cleared;
-        try
-        {
-            // An execution is in _runningExecutions from before its Command entry until after
-            // its Complete, queued ones included — exactly "must still restore as running".
-            (throughSeq, cleared) = await sm.Console.ClearHistoryAsync(
-                executionId => _runningExecutions.TryGetValue(executionId, out var record)
-                    && string.Equals(record.SessionId, sessionId, StringComparison.Ordinal),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // The transcript store refused the rewrite (nothing was cleared) or failed it on disk
-            // (cleared here, not durably). Either way the caller is told, and may retry.
-            RpcErrorScrub.LogFault("sm.clearHistory", ex);
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
-                "The history could not be cleared durably; try again", cancellationToken);
-            return;
-        }
-
-        await client.ReplyAsync(request, new { throughSeq, cleared }, cancellationToken);
+        var marker = sm.Console.MarkViewCleared();
+        await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
     }
 
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,
@@ -2179,6 +2197,59 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 result as BeagleTerm.PowerShell.Types.TabCompletionResult);
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>sm.historySearch</c>: one step of a command bar's history search over the session's history
+    /// (<see cref="SessionCommandHistory"/>), decided by ps-bash's <see cref="PsBash.Core.HistorySearch"/> — the same
+    /// search the ps-bash line editor runs, so the bar and the shell find the same entry for the same keys.
+    /// <c>{ sessionId, mode: "prefix" | "reverse", query, from?, direction?: "backward" | "forward", shown? }</c> →
+    /// <c>{ count, match: { index, command, matchStart } | null }</c>. <c>from</c> is an index into the list
+    /// (<c>count</c>, the default, is the blank line past the newest entry); the caller passes back the match's index to
+    /// go on from it. Read-only, on the manager's chain so it sees every line sent before it.
+    /// </summary>
+    internal const string HistorySearchMethod = "sm.historySearch";
+
+    /// <summary>The longest query a search takes: a line, not a document.</summary>
+    internal const int MaxHistoryQueryChars = 4096;
+
+    private async Task HandleSmHistorySearch(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessionManagerId = request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(sessionManagerId) || !_registry.TryGet(sessionManagerId, out var sm))
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, sessionManagerId ?? "", cancellationToken);
+            return;
+        }
+        var mode = request.GetStringParam("mode");
+        if (mode is not ("prefix" or "reverse"))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "mode must be 'prefix' or 'reverse'", cancellationToken);
+            return;
+        }
+        var query = request.GetStringParam("query") ?? "";
+        var shown = request.GetStringParam("shown");
+        if (query.Length > MaxHistoryQueryChars || shown?.Length > MaxHistoryQueryChars * 16)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "query too long", cancellationToken);
+            return;
+        }
+
+        var history = sm.CommandHistory.Snapshot();
+        var from = GetIntParam(request, "from") ?? history.Length;
+        var match = mode == "prefix"
+            ? PsBash.Core.HistorySearch.Prefix(history, query, from,
+                request.GetStringParam("direction") == "forward" ? PsBash.Core.HistoryDirection.Forward : PsBash.Core.HistoryDirection.Backward,
+                shown)
+            : PsBash.Core.HistorySearch.Reverse(history, query, from, shown);
+        await client.WriteResponseAsync(request.Id, new
+        {
+            count = history.Length,
+            match = match is null ? null : new { index = match.Index, command = match.Command, matchStart = match.MatchStart },
+        }, cancellationToken);
     }
 
     private async Task HandleSmCommandHelp(ServerClient client, JsonRpcRequest request,

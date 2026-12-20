@@ -181,7 +181,7 @@ describe('the phone’s agent chat', () => {
     const host = await render(t, { onresume: async () => { resumed++; return null; } });
     t.emit('acp.attached', { recovered: true, exited: true });
     await tick();
-    expect($(host, 'chat-ended')?.textContent).toContain('Recovered');
+    expect($(host, 'chat-ended')?.textContent).toContain('before restart');
     expect($(host, 'chat-input')).toBeNull();
     ($(host, 'chat-resume') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(resumed).toBe(1));

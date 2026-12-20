@@ -293,7 +293,7 @@ test.describe('restore robustness', () => {
         await expect(recoveredBlock, 'the pre-restart execution did not come back').toHaveCount(1, {
           timeout: 60_000,
         });
-        await expect(recoveredBlock.getByTestId('recovered-execution')).toBeVisible();
+        await expect(recoveredBlock.getByTestId('recovered-execution')).toHaveText('before restart');
 
         // Let restore finish before counting: "not there yet" and "gone" look identical for the
         // first few seconds, and the whole point is to tell them apart.
