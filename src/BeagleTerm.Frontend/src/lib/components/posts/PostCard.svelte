@@ -34,6 +34,8 @@
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
+  import GivenNote from './GivenNote.svelte';
+  import { given } from '$lib/stores/given.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
@@ -87,6 +89,8 @@
   });
 
   const takesAnswer = $derived(open && post.answerable);
+  /** An answer given while this host was away: where it stands, until the post itself shows that it was answered. */
+  const kept = $derived(live && !post.answer ? given.find('answer', post.hostKey, post.id) : undefined);
   const surfaceActions = $derived(surfaceAnswerActions(post));
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));
@@ -191,6 +195,9 @@
       </label>
     {/if}
 
+    {#if kept}
+      <GivenNote item={kept} hostKey={post.hostKey} list={given} />
+    {/if}
     {#if answeredLine}
       <p class="answered" data-testid="post-answered">{answeredLine}</p>
     {:else if ended}

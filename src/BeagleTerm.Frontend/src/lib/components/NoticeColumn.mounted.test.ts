@@ -57,6 +57,7 @@ import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
+import { given } from '$lib/stores/given.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 
 const PROJECT = 'origin:github.com/acme/app';
@@ -396,12 +397,48 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
     await settle();
 
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set', seen: expect.any(String) });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q1', choices: ['sqlite'], text: 'small data set', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
     expect(col.querySelector('[data-testid="post-answered"]')?.textContent).toContain('SQLite');
     expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
     // The answered post still shows the cards, locked, with what was chosen.
     const after = [...col.querySelectorAll<HTMLButtonElement>('[data-testid="post-question"] button[data-option]')];
     expect(after.map((o) => [o.getAttribute('aria-pressed'), o.disabled])).toEqual([['false', true], ['true', true]]);
+  });
+
+  it('an answer that waits for its computer shows so in place of the controls, can be taken back, and says why when it came too late', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres' }], recommended: [], multiple: false, freeText: true };
+    await listed([wire('w1', { kind: 'action', title: 'Which database?', body: null, question, answerable: true })]);
+    const post = notices.find('local', 'w1')!;
+    const item = (state: string, extra = {}) => ({ id: 'd-1', kind: 'answer', to: 'w1', host: 'box', hostNames: [post.hostKey], state, at: '2026-12-01T10:00:00Z', ...extra });
+    given.apply({ daemonInstanceId: 'w', rev: 1, items: [item('waiting')] });
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', post);
+    await settle();
+
+    const col = column()!;
+    const note = () => col.querySelector<HTMLElement>('[data-testid="given-note"]');
+    const takeBack = () => col.querySelector<HTMLButtonElement>('[data-testid="given-take-back"]');
+    expect(note()?.textContent).toMatch(/Answered\. Waiting for .* to connect/);
+    expect(col.querySelector('[data-testid="post-send"]')).toBeNull();
+
+    // A courier has it: nothing to take back any more.
+    given.apply({ daemonInstanceId: 'w', rev: 2, items: [item('in-hand')] });
+    await settle();
+    expect(takeBack()).toBeNull();
+
+    given.apply({ daemonInstanceId: 'w', rev: 3, items: [item('refused', { reason: 'superseded', note: 'The question changed after you read it' })] });
+    await settle();
+    expect(note()?.textContent).toContain('came too late: the question changed after you read it');
+    expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
+
+    given.apply({ daemonInstanceId: 'w', rev: 4, items: [item('waiting')] });
+    await settle();
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    takeBack()!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenLastCalledWith('delivery:takeBack', { id: 'd-1' });
+    expect(note()).toBeNull();
+    expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
   });
 
   it('a notice that asks with no options shows a reply box, counts as a question, and sends the reply', async () => {
@@ -428,7 +465,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(send.disabled).toBe(false);
     send.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate', seen: expect.any(String) });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'd1', text: 'yes, after the gate', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
 
     // A report the daemon does not call replyable has no box.
     noticeColumn.open('dA', notices.find('local', 'r1')!);

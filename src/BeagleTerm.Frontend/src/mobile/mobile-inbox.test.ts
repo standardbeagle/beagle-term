@@ -149,7 +149,7 @@ describe('mobile inbox store', () => {
     if (row.kind !== 'post') throw new Error('expected a post row');
     expect(await store.answer(row.post, { actionId: 'approve' })).toBeNull();
 
-    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String) });
+    expect(t.sent.find((s) => s.method === 'post:answer')?.payload).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
     expect(store.inbox.needs).toEqual([]);
     expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.rowStatus('post:n-ask')).toBeUndefined();
@@ -384,7 +384,7 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     store.stop();
   });
 
-  it('drops a host that goes offline, rows and all, and says to open BeagleTerm on the computer', async () => {
+  it('drops a host that goes offline, its terminals and all but its questions, and says to open BeagleTerm on the computer', async () => {
     const t = twoHosts(host('online'));
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
@@ -394,7 +394,8 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
 
     t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
     const keys = store.inbox.needs.map((r) => r.key).sort();
-    expect(keys).toEqual(['post:n-here', 'term:p-here']);
+    // A question of its can still be answered: the answer waits on the computer.
+    expect(keys).toEqual(['post:n-box', 'post:n-here', 'term:p-here']);
     expect(store.inbox.unreachable.map((h) => [h.hostKey, h.label])).toEqual([['me@box:22', 'box']]);
     expect(store.inbox.unreachable[0].reason).toMatch(/Open BeagleTerm on your computer/);
 
@@ -410,6 +411,34 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     expect(t.sent.some((s) => s.method === 'post:list' && s.payload.sessionManagerId === BOX)).toBe(true);
     expect(store.inbox.needs.some((r) => r.key === 'post:n-box')).toBe(true);
     expect(store.inbox.unreachable).toEqual([]);
+    store.stop();
+  });
+
+  it('keeps an answer to a question of an offline host on the computer, once, and says when it cannot', async () => {
+    const t = twoHosts(host('online'));
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
+    const row = () => store.inbox.needs.find((r) => r.key === 'post:n-box');
+    const post = row()!.kind === 'post' ? (row() as { post: Parameters<typeof store.answer>[0] }).post : null!;
+    t.sent.length = 0;
+
+    // The computer could not keep it: the question stays, with why.
+    expect(await store.answer(post, { actionId: 'approve' })).toBe('no handler for delivery:give');
+    expect(row()).toBeDefined();
+    expect(store.rowStatus('post:n-box')?.error).toBe('no handler for delivery:give');
+    expect(t.sent.map((s) => s.method)).toEqual(['delivery:give']);
+    expect(t.sent[0].payload).toMatchObject({ host: 'me@box:22', kind: 'answer', to: 'n-box', data: { actionId: 'approve', label: 'Approve' } });
+
+    // Answered in the window meanwhile: the phone shows it as waiting, and it needs nobody.
+    t.emit('delivery:givenChanged', { daemonInstanceId: 'd', rev: 1, items: [{ id: 'd-1', kind: 'answer', to: 'n-box', host: 'box', hostNames: ['me@box:22'], state: 'waiting', at: '2026-12-06T12:00:00Z' }] });
+    expect(row()).toBeUndefined();
+    expect(store.given.underway.map((i) => i.to)).toEqual(['n-box']);
+
+    // Reading and clearing are never kept for later.
+    expect(await store.markRead(post)).toMatch(/^Not sent: /);
     store.stop();
   });
 

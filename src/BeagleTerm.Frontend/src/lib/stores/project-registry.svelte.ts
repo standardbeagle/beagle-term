@@ -16,6 +16,8 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { tryRequest } from './rpc';
+import { given } from './given.svelte';
+import { hostDidNotAnswer, mintGivenId } from './given-list.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import type { RepoIdentity } from '$lib/types';
 import { windowKeyOf } from '$lib/utils/rail-projects';
@@ -200,10 +202,25 @@ function createProjectRegistry() {
       }
       return null;
     },
+    /** Pins (or unpins) a project on its host; kept on this computer, and set when the host is back, while that is away. */
     async setPinned(project: RegistryProject, pinned: boolean): Promise<string | null> {
       const sessionManagerId = managerOn(project.hostKey);
-      if (!sessionManagerId) return 'That host is not connected';
-      const outcome = await tryRequest<{ project?: unknown }>('project:pin', { sessionManagerId, key: project.daemonKey, pinned });
+      const outcome = sessionManagerId
+        ? await tryRequest<{ project?: unknown }>('project:pin', { sessionManagerId, key: project.daemonKey, pinned })
+        : null;
+      if (!outcome || (!outcome.ok && hostDidNotAnswer(outcome.error))) {
+        if (project.hostKey === hostOf(null)) return outcome?.error.message ?? 'That host is not connected';
+        const shown = (to: boolean) => {
+          const now = byHost[project.hostKey]?.[project.daemonKey];
+          if (now) put(project.hostKey, { ...now, pinned: to });
+        };
+        const refused = await given.give(
+          { id: mintGivenId(), host: project.hostKey, kind: 'setting.project-pin', to: project.daemonKey, title: project.name,
+            data: { seen: [String(project.pinned)], value: String(pinned) } },
+          () => shown(project.pinned));
+        if (!refused) shown(pinned);
+        return refused;
+      }
       if (!outcome.ok) return outcome.error.message;
       const p = parseRegistryProject(outcome.value.project, project.hostKey);
       if (p) {

@@ -38,6 +38,7 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
 vi.mock('./InlinePtyTerminal.svelte', () => ({ default: () => {} }));
 
 import AcpChat from './AcpChat.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { createAiChatSession, chatActivityState, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 
@@ -127,6 +128,24 @@ describe('AcpChat permission prompt', () => {
     expect(el.querySelector('[data-testid="acp-permission-failure"]')?.textContent).toContain('bridge down');
     expect(button(el, 'Allow')).toBeTruthy();
     expect(session.blockedOnUser).toBe(true);
+  });
+
+  it('a permission prompt whose computer is away is not answered and not kept for later: it says so, and is answered again once it is back', async () => {
+    let state = 'disconnected';
+    const manager = vi.spyOn(sessionManagerStore, 'getSessionManager').mockImplementation(() => ({ id: 'sm-1', connectionKey: 'u@box:22', state }) as never);
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse')).toEqual([]);
+    expect(mockSend.mock.calls.some(([type]) => String(type).startsWith('delivery:'))).toBe(false);
+    expect(el.querySelector('[data-testid="acp-permission-failure"]')?.textContent?.trim()).toMatch(/^Not sent: .*box.* is away/);
+    expect(session.blockedOnUser).toBe(true);
+
+    state = 'connected';
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse')).toHaveLength(1);
+    manager.mockRestore();
   });
 
   it("shows the agent's question as a form and sends the answer on the permission path", async () => {

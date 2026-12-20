@@ -45,6 +45,7 @@ import { processActivity } from './process-activity.svelte';
 import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
+import { notificationStore } from './notifications.svelte';
 import { projectRegistry } from './project-registry.svelte';
 import { runLineSources } from './run-line-sources.svelte';
 // Core's own sources of info lines: the check runs, and finished program-status records (OSC 7501).
@@ -438,7 +439,10 @@ function createProjectsStore() {
     unpin(projectKey: string): void {
       // The registry's pin on every host that holds one, and any pin this window still keeps.
       for (const entry of projectRegistry.all)
-        if (entry.key === projectKey && entry.pinned) void projectRegistry.setPinned(entry, false);
+        if (entry.key === projectKey && entry.pinned)
+          void projectRegistry.setPinned(entry, false).then((refused) => {
+            if (refused) notificationStore.showToast('Project not unpinned', refused, 'warning');
+          });
       const next = pins.filter((p) => p.projectKey !== projectKey);
       if (next.length === pins.length) return;
       pins = next;

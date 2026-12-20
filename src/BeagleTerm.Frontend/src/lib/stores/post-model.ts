@@ -120,6 +120,8 @@ export interface Post {
   replyable: boolean;
   /** The daemon will take an answer to it now (open, unanswered, its poster may still hear). */
   answerable: boolean;
+  /** Set by the page, never on the wire: the user's answer waits on their own computer for this post's host (`given-list.svelte.ts`). */
+  answerWaits?: boolean;
   /** Its agent has ended and can be resumed: an answer is kept for the process that resumes it. */
   awaitsResume: boolean;
   cwd: string | null;
@@ -261,6 +263,15 @@ export interface PostAnswerInput {
   edit?: { outcome: 'saved' | 'cancelled' | 'conflict' | 'opened' };
 }
 
+/** The one line a notice is known by: its title, else its summary, else the start of its body. */
+export function noticeHeadline(n: Notice): string {
+  if (n.title) return n.title;
+  if (n.summary) return n.summary;
+  const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
+  if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  return n.hasHtml ? 'Page' : 'Notice';
+}
+
 /** Whether a post is in the queue (not dismissed or withdrawn): what the queue's views show. */
 export const inQueue = (p: Post): boolean => p.dismissedAt === null;
 
@@ -269,7 +280,7 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
  * dismissed or withdrawn. Every fact in it is the daemon's (`answerable`, `resolved`, `pressed`, `state`).
  */
 export const needsUser = (p: Post): boolean =>
-  inQueue(p) && p.state === 'open' && p.resolved === null && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+  inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
 
 /**
  * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and
