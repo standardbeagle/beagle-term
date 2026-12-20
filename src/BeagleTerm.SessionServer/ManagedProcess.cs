@@ -310,6 +310,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         || (_readTask is { IsCompleted: true } && PendingExitCode is null);
 
     private int _exitReported;
+    private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Completes once the exit has been reported (its last output read, <c>onExited</c> run) or the process was
+    /// disposed. <see cref="TerminateAsync"/> returns before that: it says the program is gone, not that the daemon has
+    /// finished with it. A caller about to say the process ended waits for this, with a bound of its own: a program
+    /// stuck in the kernel never exits.
+    /// </summary>
+    internal Task ExitSettled => _exitSettled.Task;
 
     /// <summary>
     /// How many 100ms polls the read loop spends, after EOF, waiting for the exit event (5s).
@@ -2683,6 +2692,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // Set only after the callback: ExitReported gates the index prune, and a prune
             // landing between the claim and the callback would drop the owner it notifies.
             Volatile.Write(ref _exitReported, 1);
+            _exitSettled.TrySetResult();
         }
     }
 
@@ -2715,6 +2725,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // behind an in-flight drain takes it, finds no client or a dead process, and returns.
 
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        _exitSettled.TrySetResult();
     }
 }
 

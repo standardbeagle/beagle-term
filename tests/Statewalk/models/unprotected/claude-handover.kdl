@@ -1,0 +1,91 @@
+// UNPROTECTED VARIANT of ../claude-handover.kdl, for evidence only: the handover opens the terminal as soon as the old CLI
+// is gone, without waiting for its exit to be reported. `statewalk check` on it must report the violation; testwalk does
+// not run it.
+// A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with
+// the race between the chat's end and the answer "it is in a terminal". The daemon ends the chat's CLI, opens
+// `claude --resume` in a terminal and tells every window where the conversation is. The end has two steps: the program is
+// gone, and some time later (up to 2 s, while its last output is read) its exit is reported, which is when the old process
+// leaves the index. Between the two, process.transcript answers "live on this session server; attach to it instead",
+// process.attach takes it, and its last words may not be in the transcript. A window that reloaded then, told the chat was
+// in a terminal, was sent back to the chat.
+//
+// The protection is the order: the handover waits for the report (ManagedProcess.ExitSettled) before it opens the terminal,
+// so nothing says "in a terminal" while a read calls the chat live, and Back to chat replays all of it. The wait has a bound
+// (HandoverExitTimeout): past it the handover is refused, stop-timed-out, and no terminal is opened.
+//
+// Safety: once the window is told the terminal runs or has ended, or the chat is back, the old chat's exit has been
+// reported (`elsewhere-means-finished`). Without the wait (unprotected/claude-handover.kdl) statewalk check finds: begin,
+// open.
+//
+// Driven (tests/Statewalk/Driver/Activity/ClaudeHandoverDriver.cs) with programs whose output the driver feeds: a CLI that
+// is killed keeps its last words and its end of output until `report`, which holds the gap open for as long as the model
+// wants, and the terminal's start is parked until `open`. Observed: process.transcript and process.attach of the old chat,
+// the handover as the window is told it, and the transcript the returned chat is seeded with.
+//
+// Not modelled: the Stop of a running turn, the prompt queue, and closing the chat while it is in a terminal.
+model "unprotected-claude-handover"
+fixture "claude-chat"
+
+actor "window" role="window"
+
+machine "Chat" {
+    state "Running" initial=#true terminal=#true observe="process.transcript: live, attach to it instead"
+    state "Draining" observe="its CLI is gone and its last words are unread; process.transcript still says live"
+    state "Reported" terminal=#true observe="process.transcript gives the whole conversation, last words included; process.attach: not found"
+    instance "c"
+
+    action "report" environment=#true description="the old CLI's last words and the end of its output are read, and its exit is reported" {
+        move from="Draining" to="Reported"
+        roles "window"
+        effect instance="h" from="Stopping" to="Opening"
+    }
+}
+
+machine "Handover" {
+    state "None" initial=#true terminal=#true observe="the chat has no handover"
+    state "Stopping" observe="state `stopping`; no terminal has been asked for and the request is unanswered"
+    state "Opening" observe="state `stopping`; the terminal is being started and the request is unanswered"
+    state "InTerminal" terminal=#true observe="answered, and state `terminal`"
+    state "TerminalExited" terminal=#true observe="state `terminal-exited`, canReturn"
+    state "Back" terminal=#true observe="no handover; a new chat holds the whole conversation"
+    state "GivenUp" terminal=#true observe="answered stop-timed-out; no handover and no terminal"
+    instance "h"
+
+    action "begin" description="process.handover {to: terminal}: the chat's CLI is ended; after a refusal it may be asked again while the old CLI still exits" {
+        move from="None" to="Opening"
+        move from="GivenUp" to="Opening"
+        roles "window"
+        requires "c in (Running, Draining)" bound=#true
+        effect instance="c" from="Running" to="Draining"
+        refusal "handover-busy" from="Stopping" reason="state" text="This chat is already continuing in a terminal."
+    }
+    action "giveUp" environment=#true description="HandoverExitTimeout passes and the exit is still not reported" {
+        move from="Stopping" to="GivenUp"
+        roles "window"
+    }
+    action "open" environment=#true description="the terminal starts" {
+        move from="Opening" to="InTerminal"
+        roles "window"
+    }
+    action "openFails" environment=#true description="the terminal cannot be started: the chat may come straight back" {
+        move from="Opening" to="TerminalExited"
+        roles "window"
+    }
+    action "openEndsAtOnce" environment=#true description="the terminal starts, and its claude has exited before the handover has written down which terminal it is" {
+        move from="Opening" to="TerminalExited"
+        roles "window"
+    }
+    action "terminalExits" environment=#true description="the user leaves claude in the terminal" {
+        move from="InTerminal" to="TerminalExited"
+        roles "window"
+    }
+    action "back" description="process.handover {to: chat}: a new CLI resumes the conversation" {
+        move from="TerminalExited" to="Back"
+        roles "window"
+        refusal "not-handed-over" from="None,Back,GivenUp" reason="state" text="This chat is not in a terminal."
+        refusal "handover-busy" from="Stopping,Opening" reason="state" text="The chat is already handing over."
+        refusal "terminal-running" from="InTerminal" reason="state"
+    }
+}
+
+invariant "elsewhere-means-finished" "(h in (InTerminal, TerminalExited, Back)) => (c is Reported)"
