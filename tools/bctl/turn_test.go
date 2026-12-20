@@ -65,12 +65,12 @@ func TestTurnHook_Stop_ReportsTheEnd(t *testing.T) {
 func TestTurnHook_OutsideATerminal_OrWithoutADaemon_IsSilent(t *testing.T) {
 	connected := false
 	var errOut bytes.Buffer
-	turnHook([]string{"stop"}, strings.NewReader(`{}`), &errOut, hookEnv(nil),
+	turnHook([]string{"stop"}, strings.NewReader(`{}`), &bytes.Buffer{}, &errOut, hookEnv(nil),
 		func() (hookCaller, error) { connected = true; return &bridgeCaller{}, nil })
 	if connected || errOut.Len() != 0 {
 		t.Errorf("outside a terminal: connected %v stderr %q", connected, errOut.String())
 	}
-	if code := turnHook([]string{"stop"}, strings.NewReader(`{}`), &errOut, inTerminal,
+	if code := turnHook([]string{"stop"}, strings.NewReader(`{}`), &bytes.Buffer{}, &errOut, inTerminal,
 		func() (hookCaller, error) { return nil, errors.New("no daemon") }); code != 0 || errOut.Len() != 0 {
 		t.Errorf("no daemon: code %d stderr %q", code, errOut.String())
 	}
@@ -78,7 +78,7 @@ func TestTurnHook_OutsideATerminal_OrWithoutADaemon_IsSilent(t *testing.T) {
 
 func TestTurnHook_UnknownEvent_PrintsUsage_ExitsZero(t *testing.T) {
 	var errOut bytes.Buffer
-	if code := turnHook([]string{"pre-compact"}, strings.NewReader(""), &errOut, inTerminal, nil); code != 0 {
+	if code := turnHook([]string{"pre-compact"}, strings.NewReader(""), &bytes.Buffer{}, &errOut, inTerminal, nil); code != 0 {
 		t.Fatal("exit must be 0")
 	}
 	if !strings.Contains(errOut.String(), "usage") {
