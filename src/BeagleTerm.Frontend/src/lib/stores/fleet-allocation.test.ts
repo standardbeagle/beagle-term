@@ -66,6 +66,36 @@ describe('fleetAllocationStore', () => {
     expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 11 }))).toBe(true);
   });
 
+  it('a quiet fleet’s answer moves only the clock: the poll times follow, everything else keeps its identity', () => {
+    const first = fixtureSnapshot({ rev: 7 });
+    fleetAllocationStore.apply(first);
+    const held = fleetAllocationStore.snapshot!;
+    const later = fixtureSnapshot({ rev: 7 });
+    const at = Number(first.at ?? 0) + 60_000;
+    later.at = at;
+    later.machines = later.machines.map((m) => ({ ...m, polledAt: at }));
+    expect(fleetAllocationStore.apply(later)).toBe(false);
+    const now = fleetAllocationStore.snapshot!;
+    expect(now.at).toBe(at);
+    expect(now.machines.every((m) => m.polledAt === at)).toBe(true);
+    expect(now.allocations).toBe(held.allocations);
+    expect(now.agents).toBe(held.agents);
+    // An older answer does not turn the clock back.
+    fleetAllocationStore.apply(first);
+    expect(fleetAllocationStore.snapshot!.at).toBe(at);
+  });
+
+  it('leaves out what has no identity and what is there twice, so a keyed list never throws', () => {
+    const s = fixtureSnapshot({ rev: 8 });
+    const count = s.allocations.length;
+    s.allocations = [...s.allocations, s.allocations[0], null as never, {} as never, { id: 'x' } as never];
+    s.machines = [...s.machines, s.machines[0], null as never];
+    const machines = s.machines.length - 2;
+    fleetAllocationStore.apply(s);
+    expect(fleetAllocationStore.snapshot!.allocations).toHaveLength(count);
+    expect(fleetAllocationStore.snapshot!.machines).toHaveLength(machines);
+  });
+
   it('starts over for a new daemon instance, whose revisions count from the beginning', () => {
     fleetAllocationStore.apply(fixtureSnapshot({ rev: 50 }));
     expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 1, instanceId: 'inst-b' }))).toBe(true);

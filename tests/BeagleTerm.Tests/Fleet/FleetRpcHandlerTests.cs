@@ -43,7 +43,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         }
     }
 
-    private sealed class LockedStream(MemoryStream inner) : Stream
+    internal sealed class LockedStream(MemoryStream inner) : Stream
     {
         public override void Write(byte[] buffer, int offset, int count) { lock (inner) inner.Write(buffer, offset, count); }
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Write(buffer, offset, count); return Task.CompletedTask; }

@@ -72,13 +72,17 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
+        ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
+        ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
+        ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
-        "incident", "action", "note"];
+        "incident", "action", "note", "priority", "repo"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -186,6 +190,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.retry", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
         Register("fleet.stats", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
         Register("fleet.overuseReply", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.overuseReply", ct));
+        Register("fleet.startNow", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.startNow", ct));
+        Register("fleet.prio", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.prio", ct));
     }
 
     public void Dispose()
@@ -340,6 +346,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var args = new JsonObject();
         foreach (var f in ForwardFields)
             if (request.GetParam(f) is { } v && v.ValueKind != JsonValueKind.Null) args[f] = JsonNode.Parse(v.GetRawText());
+        // The owner cannot see this host's terminals: which project the caller's is filed under is this daemon's to say.
+        if (method == "fleet.prio" && callerPid is not null && ProjectOf?.Invoke(callerPid) is { } filedUnder) args[CallerProjectParam] = filedUnder;
         var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
         if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
@@ -398,6 +406,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// </summary>
     internal static string PlaneOf(string method) =>
         method is "fleet.allocation" or "fleet.reserve" or "fleet.unreserve" or "fleet.cancel" or "fleet.stats" or "fleet.overuseReply"
+            or "fleet.startNow" or "fleet.prio"
             ? "allocation"
             : "lease";
 

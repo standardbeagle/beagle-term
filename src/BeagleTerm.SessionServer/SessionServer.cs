@@ -1161,6 +1161,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
+            ProjectOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? _processHandler.ProjectOf(p)?.Name : null,
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);

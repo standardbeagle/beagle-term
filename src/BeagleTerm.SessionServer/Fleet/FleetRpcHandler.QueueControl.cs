@@ -1,0 +1,216 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>
+/// <c>fleet.startNow</c> and <c>fleet.prio</c>: tman 0.24's queue controls, performed by the aggregator on the machine that
+/// runs the work (locally or over ssh, as <c>fleet.cancel</c>'s <c>tman kill</c>). Who may do what is
+/// <see cref="FleetQueueControl.Refusal"/> (a project: <see cref="FleetQueueControl.ProjectRefusal"/>); the window always acts as the user (<c>force: "user"</c> after its confirm).
+/// <list type="bullet">
+/// <item><c>fleet.startNow {machine, allocationId, reason?}</c> → <c>{changed, waitingOn?}</c>: <c>tman start-now</c>.
+/// tman starts it at the next admission pass if the room the machine really has fits it; the pressure guard and the
+/// memory floor still stand, and the snapshot's <c>waitingOn</c> then says what it waits on.</item>
+/// <item><c>fleet.prio {machine, allocationId, priority}</c> → <c>{changed}</c>: <c>tman prio</c> on one waiting run.</item>
+/// <item><c>fleet.prio {repo, priority}</c> → <c>{changed, future}</c> (an agent: lowers its own project only): every waiting run of the project on every machine
+/// (<c>tman prio --label repo=</c>), and — when the inventory names a hub with fleet-run — its runs from now on
+/// (<c>fleet-run prio --project</c>; <c>future: true</c>). Without one, <c>future</c> is false: only today's waiters moved.</item>
+/// </list>
+/// </summary>
+internal sealed partial class FleetRpcHandler
+{
+    /// <summary>Runs a fleet tool other than tman (fleet-run) on a machine; tests replace it.</summary>
+    internal Func<ITmanTransport, string, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> RunProgram { get; set; } =
+        TmanExec.RunProgramAsync;
+
+    /// <summary>Reads fleet-run's project priorities on the hub (<see cref="FleetQueueControl.PrioritiesScript"/>); tests replace it.</summary>
+    internal Func<ITmanTransport, CancellationToken, Task<string?>> ReadPriorities { get; set; } = async (t, ct) =>
+        t.ShellFor(["-s"]) is { } sh
+            ? await Provenance.ProcChain.RunShAsync(sh.File, sh.Args, FleetQueueControl.PrioritiesScript, FleetMachinePoller.CallTimeout, ct)
+                .ConfigureAwait(false)
+            : null;
+
+    /// <summary>The repository name of the project this daemon files a live terminal under. Set by the server.</summary>
+    internal Func<string, string?>? ProjectOf { get; set; }
+
+    /// <summary>The forwarded field naming the caller's project as ITS daemon files it: written by that daemon, believed from the window only.</summary>
+    internal const string CallerProjectParam = "callerProject";
+
+    // One project change at a time: an agent's is "read what it is now, then lower it", and two at once could undo each other.
+    private readonly SemaphoreSlim _projectPrio = new(1, 1);
+
+    private async Task StartNowAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var (target, poller, mine, byWindow, force) = await ResolveRunAsync(client, request, ct).ConfigureAwait(false);
+        if (target is null || poller is null) return;
+        if (FleetQueueControl.Refusal(byWindow, force, mine) is { } refusal)
+        { await FailAsync(client, request, refusal, ct); return; }
+        if (target.State != "waiting") { await FailAsync(client, request, "not-waiting", ct); return; }
+        if (FleetQueueControl.CleanReason(request.GetStringParam("reason"), byWindow) is not { } reason)
+        { await FailAsync(client, request, "bad-request", ct); return; }
+
+        var result = await poller.Run(poller.Transport, FleetQueueControl.StartNowArgs(target.Id, reason), FleetMachinePoller.CallTimeout, ct)
+            .ConfigureAwait(false);
+        if (FleetQueueControl.FailureOf(result, poller.Transport.ViaSsh) is { } failure) { await FailAsync(client, request, failure, ct); return; }
+        poller.Wake();
+        Allocations?.MarkDirty();
+        await client.ReplyAsync(request, new
+        {
+            changed = FleetQueueControl.ParseChanged(result.Stdout, target.Machine),
+            // What it waited on as of the last poll; the next snapshot says whether the guard still holds it.
+            waitingOn = target.WaitingOn,
+        }, ct);
+    }
+
+    private async Task PrioAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (GetIntParam(request, "priority") is not int priority || !FleetQueueControl.ValidPriority(priority))
+        { await FailAsync(client, request, "bad-request", ct); return; }
+
+        var repo = request.GetStringParam("repo");
+        if (repo is not null)
+        {
+            await ProjectPrioAsync(client, request, repo, priority, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var (target, poller, mine, byWindow, force) = await ResolveRunAsync(client, request, ct).ConfigureAwait(false);
+        if (target is null || poller is null) return;
+        if (FleetQueueControl.Refusal(byWindow, force, mine) is { } refusal)
+        { await FailAsync(client, request, refusal, ct); return; }
+        if (target.State != "waiting") { await FailAsync(client, request, "not-waiting", ct); return; }
+
+        var result = await poller.Run(poller.Transport, FleetQueueControl.PrioArgs(target.Id, priority), FleetMachinePoller.CallTimeout, ct)
+            .ConfigureAwait(false);
+        if (FleetQueueControl.FailureOf(result, poller.Transport.ViaSsh) is { } failure) { await FailAsync(client, request, failure, ct); return; }
+        poller.Wake();
+        Allocations?.MarkDirty();
+        await client.ReplyAsync(request, new { changed = FleetQueueControl.ParseChanged(result.Stdout, target.Machine) }, ct);
+    }
+
+    private async Task ProjectPrioAsync(ServerClient client, JsonRpcRequest request, string repo, int priority, CancellationToken ct)
+    {
+        var alloc = Allocations!;
+        var (holder, byWindow, refusal0) = Asker(client, request);
+        if (holder is null && !byWindow) { await FailAsync(client, request, refusal0!, ct); return; }
+        if (!FleetQueueControl.ValidRepo(repo)) { await FailAsync(client, request, "bad-request", ct); return; }
+        var force = request.GetStringParam("force") == "user" && byWindow;
+        await _projectPrio.WaitAsync(ct).ConfigureAwait(false);
+        try { await ProjectPrioInTurnAsync(client, request, alloc, holder, byWindow, force, repo, priority, ct).ConfigureAwait(false); }
+        finally { _projectPrio.Release(); }
+    }
+
+    private async Task ProjectPrioInTurnAsync(ServerClient client, JsonRpcRequest request, FleetAllocations alloc, FleetHolder? holder,
+        bool byWindow, bool force, string repo, int priority, CancellationToken ct)
+    {
+        var own = holder is not null && IsCallersProject(alloc, request, holder, repo);
+        // What it is now is read only for a caller whose project it is: anyone else is refused whatever it says.
+        var now = own ? await PrioritiesNowAsync(alloc, repo, ct).ConfigureAwait(false) : null;
+        if (FleetQueueControl.ProjectRefusal(byWindow, force, own, priority, now) is { } refusal)
+        { await FailAsync(client, request, refusal, ct); return; }
+
+        // Today's waiters, on every machine that answers (a machine with nothing of the project waiting says exit 3: fine).
+        var args = FleetQueueControl.ProjectPrioArgs(repo, priority);
+        // Only machines that answered their last poll: an unreachable or stale one (a tablet asleep) would only time out.
+        var pollers = alloc.Pollers.Where(p => p.Last.State == "ok").ToList();
+        var results = await Task.WhenAll(pollers.Select(async p =>
+            (Poller: p, Result: await p.Run(p.Transport, args, FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false)))).ConfigureAwait(false);
+        var changed = new List<FleetQueueChange>();
+        foreach (var (p, r) in results)
+        {
+            if (FleetQueueControl.FailureOf(r, p.Transport.ViaSsh) is not null) continue;
+            changed.AddRange(FleetQueueControl.ParseChanged(r.Stdout, p.Machine));
+            p.Wake();
+        }
+
+        // Its runs from now on: fleet-run on the hub keeps the project's priority (label prio=n on what it starts).
+        var future = false;
+        if (alloc.Machines.FirstOrDefault(m => m.Role == "hub") is { } hub && alloc.Poller(hub.Name) is { } hubPoller)
+        {
+            var r = await RunProgram(hubPoller.Transport, "fleet-run", FleetQueueControl.FleetRunProjectPrioArgs(repo, priority),
+                FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+            if (FleetQueueControl.FailureOf(r, hubPoller.Transport.ViaSsh) is null)
+            {
+                future = true;
+                foreach (var c in FleetQueueControl.ParseChanged(r.Stdout, hub.Name))
+                    if (!changed.Any(x => x.Id == c.Id)) changed.Add(c);
+            }
+        }
+        if (changed.Count == 0 && !future) { await FailAsync(client, request, "not-found", ct); return; }
+        alloc.MarkDirty();
+        await client.ReplyAsync(request, new { changed, future }, ct);
+    }
+
+    /// <summary>
+    /// Whether the caller belongs to the project, as the daemon knows it: the project its terminal is filed under (by this
+    /// daemon, or by its own host's and relayed by the window), or a live or waiting run of its own with that repo label.
+    /// </summary>
+    private bool IsCallersProject(FleetAllocations alloc, JsonRpcRequest request, FleetHolder holder, string repo)
+    {
+        // A holder on another host exists only through the window's onBehalfOf (HolderFor), so its daemon wrote this field;
+        // a local caller's own callerProject is never read.
+        var filed = holder.Host == FleetHolder.LocalHost ? ProjectOf?.Invoke(holder.ProcessId) : request.GetStringParam(CallerProjectParam);
+        return string.Equals(filed, repo, StringComparison.Ordinal)
+            || alloc.Snapshot().Allocations.Any(a => a.Source == "tman" && a.Repo == repo && a.State is "waiting" or "running" or "held"
+                && alloc.Poller(a.Machine)?.Last.State == "ok" && IsCallersRun(alloc, a, holder));
+    }
+
+    /// <summary>
+    /// The project's priority on the hub and its waiting runs' now: asked of every machine that answers, not taken from the
+    /// snapshot, which can be a poll behind what the user just set. A stale machine's waiters count with their last known
+    /// priority (fleet-run on the hub may still reach them). Null when any of it cannot be read.
+    /// </summary>
+    private async Task<ProjectPriorities?> PrioritiesNowAsync(FleetAllocations alloc, string repo, CancellationToken ct)
+    {
+        if (alloc.Machines.FirstOrDefault(m => m.Role == "hub") is not { } hub || alloc.Poller(hub.Name) is not { } hubPoller) return null;
+        var project = ReadPriorities(hubPoller.Transport, ct);
+        var reports = await Task.WhenAll(alloc.Pollers.Where(p => p.Last.State == "ok").Select(async p =>
+        {
+            var r = await p.Run(p.Transport, ["queue", "--json"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+            return r.ExitCode == 0 && r.Verdict(p.Transport.ViaSsh) == "ok" ? TmanJson.ParseQueue(r.Stdout) : null;
+        })).ConfigureAwait(false);
+        if (FleetQueueControl.ProjectPriorityIn(await project.ConfigureAwait(false), repo) is not { } current || reports.Any(r => r is null)) return null;
+        var waiting = reports.SelectMany(r => r!.Queues).SelectMany(q => q.Entries)
+            .Where(e => e.State == "waiting" && e.Repo == repo).Select(e => e.Queueing?.Priority)
+            .Concat(alloc.Snapshot().Allocations
+                .Where(a => a.Source == "tman" && a.State == "waiting" && a.Repo == repo && alloc.Poller(a.Machine)?.Last.State != "ok")
+                .Select(a => a.Priority));
+        return new ProjectPriorities(current, waiting.ToList());
+    }
+
+    /// <summary>
+    /// The waiting tman run a per-run control names, from the snapshot (<c>machine</c> + <c>allocationId</c>), and whether it is
+    /// the asker's own — the same proof as a cancel: the terminal that started it (its wrap or fleet-run's <c>btproc</c>
+    /// label) or its agent session. Replies the refusal itself and returns no target when there is none.
+    /// </summary>
+    private async Task<(FleetAllocationWire? Target, FleetMachinePoller? Poller, bool Mine, bool ByWindow, bool Force)> ResolveRunAsync(
+        ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var alloc = Allocations!;
+        var (holder, byWindow, refusal) = Asker(client, request);
+        if (holder is null && !byWindow) { await FailAsync(client, request, refusal!, ct); return default; }
+        var force = request.GetStringParam("force") == "user" && byWindow;
+        var id = request.GetStringParam("allocationId");
+        var machine = request.GetStringParam("machine");
+        if (string.IsNullOrEmpty(id) || id.Length > MaxIdChars || !TmanExec.IsPlainWord(id)) { await FailAsync(client, request, "bad-request", ct); return default; }
+        var snapshot = alloc.Snapshot();
+        var candidates = snapshot.Allocations.Where(a => a.Source == "tman" && a.Id == id
+            && (string.IsNullOrEmpty(machine) || string.Equals(a.Machine, machine, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (candidates.Count == 0) { await FailAsync(client, request, "not-found", ct); return default; }
+        if (candidates.Count > 1) { await FailAsync(client, request, "bad-request", ct); return default; }
+        var target = candidates[0];
+        var poller = alloc.Poller(target.Machine);
+        if (poller is null) { await FailAsync(client, request, "unknown", ct); return default; }
+        // Shown from its last answer (stale) is not reachable now: its waiters may have moved, and the command would time out.
+        if (poller.Last.State != "ok") { await FailAsync(client, request, "unreachable", ct); return default; }
+        return (target, poller, IsCallersRun(alloc, target, holder), byWindow, force);
+    }
+
+    /// <summary>Whether a tman run is the asker's own: the proof <c>fleet.cancel</c> uses.</summary>
+    private static bool IsCallersRun(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder) =>
+        holder is not null && (
+            target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && holder.Host == FleetHolder.LocalHost && op == holder.ProcessId
+            || target.AgentSession is { } s && holder.Host == FleetHolder.LocalHost && alloc.SessionOf(holder.ProcessId) == s
+            || target.Labels.TryGetValue("btproc", out var bp) && holder.Host == FleetHolder.LocalHost && bp == holder.ProcessId);
+
+}

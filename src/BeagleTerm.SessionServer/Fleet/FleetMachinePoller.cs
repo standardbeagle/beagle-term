@@ -137,7 +137,6 @@ internal sealed class FleetMachinePoller : IDisposable
         MachinePoll next;
         if (verdict != "ok" || queue.ExitCode != 0)
         {
-            var prev = Last;
             var state = verdict == "ok" ? "unreachable" : verdict;
             var error = verdict switch
             {
@@ -146,18 +145,15 @@ internal sealed class FleetMachinePoller : IDisposable
                 _ when queue.StartFailed => "could not be reached",
                 _ => ErrorText(queue.Stderr) ?? $"exit {queue.ExitCode}",
             };
-            // A machine that answered recently keeps its last report, marked stale, for a while.
-            if (state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < _interval * 3)
-                next = prev with { State = "stale", Error = error };
-            else
-                next = new MachinePoll(state, error, now, null, null, state == "no-tman" ? TmanCaps.NoTman : prev.Caps with { State = state });
+            next = state == "no-tman" ? new MachinePoll(state, error, now, null, null, TmanCaps.NoTman) : NoReport(state, error, now);
         }
         else
         {
             var report = TmanJson.ParseQueue(queue.Stdout);
             if (report is null)
             {
-                next = new MachinePoll("unreachable", "tman answered something that is not its queue report", now, null, null, Last.Caps);
+                // Cut off or garbled (an ssh line dropped mid-answer): as good as no answer, and treated as one.
+                next = NoReport("unreachable", "tman answered something that is not its queue report", now);
             }
             else
             {
@@ -195,6 +191,18 @@ internal sealed class FleetMachinePoller : IDisposable
         Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         return next;
+    }
+
+    /// <summary>
+    /// A poll that brought no report: a machine that answered recently keeps its last one, marked <c>stale</c>, for a
+    /// while — one lost or garbled answer must not blank what it runs. After that it has none.
+    /// </summary>
+    private MachinePoll NoReport(string state, string? error, DateTimeOffset now)
+    {
+        var prev = Last;
+        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < _interval * 3
+            ? prev with { State = "stale", Error = error }
+            : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state });
     }
 
     /// <summary>

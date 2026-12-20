@@ -32,6 +32,12 @@ internal interface ITmanTransport
     /// null where there is no POSIX shell to run (a Windows machine). Every argument must be a plain word.
     /// </summary>
     (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) => null;
+
+    /// <summary>
+    /// The program and arguments that run another fleet tool on the machine (<c>fleet-run</c> beside tman), or null where
+    /// this transport cannot: same rules as tman's own command line (plain words or safely quotable text only).
+    /// </summary>
+    (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> args) => null;
 }
 
 /// <summary>
@@ -102,10 +108,14 @@ internal static class TmanExec
     /// <c>tman &lt;args&gt;</c> as one line every remote shell runs the same way, or null when an
     /// argument cannot be written so (the caller refuses the action rather than risk an injection).
     /// </summary>
-    internal static string? RemoteCommandLine(IReadOnlyList<string> tmanArgs)
+    internal static string? RemoteCommandLine(IReadOnlyList<string> tmanArgs) => RemoteCommandLine("tman", tmanArgs);
+
+    /// <summary><c>&lt;program&gt; &lt;args&gt;</c> under the same rules (the program itself must be a plain word).</summary>
+    internal static string? RemoteCommandLine(string program, IReadOnlyList<string> args)
     {
-        var sb = new StringBuilder("tman");
-        foreach (var a in tmanArgs)
+        if (!IsPlainWord(program)) return null;
+        var sb = new StringBuilder(program);
+        foreach (var a in args)
         {
             sb.Append(' ');
             if (IsPlainWord(a)) sb.Append(a);
@@ -160,6 +170,20 @@ internal static class TmanExec
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
         return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, maxOutputChars).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs another fleet tool (<c>fleet-run</c>) through <paramref name="transport"/>; a transport that cannot is answered as
+    /// that tool missing there (exit 127), never thrown.
+    /// </summary>
+    public static async Task<TmanResult> RunProgramAsync(ITmanTransport transport, string program, IReadOnlyList<string> args, TimeSpan timeout,
+        CancellationToken ct)
+    {
+        (string File, IReadOnlyList<string> Args)? cmd;
+        try { cmd = transport.ProgramFor(program, args); }
+        catch (ArgumentException) { cmd = null; }
+        if (cmd is not { } c) return new TmanResult(127, "", program + ": not found", false, false);
+        return await RunProcessAsync(c.File, c.Args, timeout, ct).ConfigureAwait(false);
     }
 
     internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct,
@@ -237,6 +261,9 @@ internal sealed class LocalTmanTransport(string machine) : ITmanTransport
 
     public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) =>
         OperatingSystem.IsWindows() || !shArgs.All(TmanExec.IsPlainWord) ? null : ("sh", shArgs);
+
+    public (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> args) =>
+        TmanExec.IsPlainWord(program) ? (program, args) : null;
 }
 
 /// <summary>tman on a machine reached with the OpenSSH client.</summary>
@@ -274,6 +301,16 @@ internal sealed class SshTmanTransport : ITmanTransport
         args.Add("sh " + string.Join(' ', shArgs));
         return (TmanExec.SshClient, args);
     }
+
+    public (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> programArgs)
+    {
+        if (TmanExec.RemoteCommandLine(program, programArgs) is not { } line) return null;
+        var args = TmanExec.SshOptions();
+        args.Add("--");
+        args.Add(_target);
+        args.Add(line);
+        return (TmanExec.SshClient, args);
+    }
 }
 
 /// <summary>tman in a WSL distro of this Windows host (<c>wsl.exe -d &lt;distro&gt; -- tman …</c>; no shell in between).</summary>
@@ -295,4 +332,7 @@ internal sealed class WslTmanTransport : ITmanTransport
 
     public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) =>
         shArgs.All(TmanExec.IsPlainWord) ? (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", "sh", .. shArgs]) : null;
+
+    public (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> args) =>
+        TmanExec.IsPlainWord(program) ? (BeagleTerm.Utilities.WslCli.Executable, ["-d", _distro, "--", program, .. args]) : null;
 }

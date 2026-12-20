@@ -226,6 +226,9 @@ jobs:
       # request on the runners publishing uses, and the Fast Checks frontend job depends on
       # buildhost3's runners alone (~35s).
       - name: Production frontend build
+        env:
+          # Node's default heap on the hosted macOS runner is about 2 GB, and the build sometimes runs out of it.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: pnpm --dir src/BeagleTerm.Frontend build
 
       - name: Install Playwright dependencies

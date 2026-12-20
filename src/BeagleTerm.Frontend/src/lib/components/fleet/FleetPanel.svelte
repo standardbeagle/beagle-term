@@ -26,6 +26,11 @@
   import FleetAgentTree from './FleetAgentTree.svelte';
   import FleetAgentRows from './FleetAgentRows.svelte';
   import FleetStats from './FleetStats.svelte';
+  import FleetQueueView from './FleetQueueView.svelte';
+  import FleetQueueAlert from './FleetQueueAlert.svelte';
+  import { queueNoticeOf } from './fleet-queue-view';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
+  import { notices as posts } from '$lib/stores/posts.svelte';
   import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
   import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
   // Fleet runs are Projects info lines: registered here, where the app first loads fleet's UI.
@@ -39,13 +44,33 @@
     confirmAction?: (question: string) => boolean;
     /** A host to bring into view and focus (the dock line it was opened from); the whole fleet when null. */
     focusHost?: string | null;
+    /** Opened at the queue view (a queue notice), and the project to bring into view there. */
+    focusQueue?: boolean;
+    focusProject?: string | null;
   }
 
-  let { onClose, onFocusAgent, confirmAction = (q) => confirm(q), focusHost = fleetPanel.host }: Props = $props();
+  let {
+    onClose, onFocusAgent, confirmAction = (q) => confirm(q), focusHost = fleetPanel.host,
+    focusQueue = fleetPanel.queue, focusProject = fleetPanel.project
+  }: Props = $props();
+  let queueEl: HTMLElement | undefined = $state();
+  /** The project the queue view brings into view: where the panel was opened, or a banner's "open the queue". */
+  let queueProject = $state<string | null>(null);
+  $effect.pre(() => { queueProject = focusProject ?? null; });
+  /** The state review's queue notices that are live (false bottleneck, shortage), newest first. */
+  const queueAlerts = $derived(posts.all.flatMap((p) => {
+    const n = queueNoticeOf(p.key);
+    return n ? [{ post: p, notice: n }] : [];
+  }));
+  function openQueueAt(_host: string, project: string | null) {
+    queueProject = project;
+    queueEl?.scrollIntoView?.({ block: 'start' });
+  }
   let panelEl: HTMLDivElement | undefined = $state();
 
   let closeBtn: HTMLButtonElement | undefined = $state();
-  let now = $state(Date.now());
+  /** The window's shared clock: one aligned tick for every age here, none while the page is hidden. */
+  const now = $derived(humanClock.now);
   let busy = $state<Set<string>>(new Set());
   /** The daemon's last refusal, shown until the next act. */
   let notice = $state<string | null>(null);
@@ -58,9 +83,11 @@
     const stopAlloc = fleetAllocationStore.start();
     const stopLeases = fleetLeaseStore.start();
     const stopHosts = hostResourcesStore.start();
-    const tick = setInterval(() => { now = Date.now(); }, 5_000);
+    const stopClock = humanClock.acquire();
+    // Opened at the queue (a queue notice): the queue view, scrolled into view.
+    if (focusQueue) queueEl?.scrollIntoView?.({ block: 'start' });
     // Opened at a host: its card, scrolled into view, takes the focus; else the close button does.
-    const card = focusHost
+    const card = !focusQueue && focusHost
       ? [...(panelEl?.querySelectorAll<HTMLElement>('[data-testid="fleet-host"]') ?? [])].find((el) => el.dataset.host === focusHost)
       : undefined;
     if (card) {
@@ -79,7 +106,7 @@
       stopAlloc();
       stopLeases();
       stopHosts();
-      clearInterval(tick);
+      stopClock();
       if (copiedTimer !== null) clearTimeout(copiedTimer);
       window.removeEventListener('keydown', onKey, { capture: true });
     };
@@ -167,12 +194,22 @@
     {/if}
 
     <div class="panel-body">
+      <!-- The state review's queue notices: a false bottleneck to start now, a shortage to make way for. -->
+      {#each queueAlerts as { post, notice: alert } (post.hostKey + '/' + post.id)}
+        <FleetQueueAlert notice={alert} text={post.title ?? post.summary ?? 'Fleet queue'} {snapshot} {confirmAction}
+          onOpenQueue={openQueueAt} onNotice={(t) => { if (t) notice = t; }} />
+      {/each}
       <!-- The daemon's over-use questions that no terminal of this window carries (a run nobody here started). -->
       <SurfaceStrip processId={FLEET_OVERUSE_OWNER} />
       <!-- Every agent on every host, blocked and possibly stuck first: what each waits on, in the daemon's words. -->
       <section aria-labelledby="fleet-agent-rows" class="agent-rows-section">
         <h3 id="fleet-agent-rows" class="section-label">Agents</h3>
         <FleetAgentRows {snapshot} onFocus={onFocusAgent} />
+      </section>
+      <!-- Queued work by project: wait, false bottleneck or shortage, predicted start and length, priority; the user's acts. -->
+      <section aria-labelledby="fleet-queue-title" class="queue-section" bind:this={queueEl}>
+        <h3 id="fleet-queue-title" class="section-label">Queue</h3>
+        <FleetQueueView {snapshot} {now} {confirmAction} focusProject={queueProject} onNotice={(t) => (notice = t)} />
       </section>
       {#if !snapshot}
         <p class="empty" data-testid="fleet-empty">

@@ -29,6 +29,9 @@
 
   let { snapshot, onFocus }: Props = $props();
 
+  /** An agent's runs drawn in its row; the rest are counted (the queue below lists them all). */
+  const RUNS_SHOWN = 5;
+
   interface Row {
     id: string;
     agent: string;
@@ -109,9 +112,12 @@
             {/if}
             {#if row.runs.length > 0}
               <span class="runs" data-testid="agent-row-runs">
-                {#each row.runs as run (run.id)}
+                {#each row.runs.slice(0, RUNS_SHOWN) as run (run.machine + '/' + run.id)}
                   <span class="run" data-testid="agent-row-run" data-state={run.state}>{run.name || run.program || run.kind} — {runLabel(run)}{#if runEstimate(run, humanClock.now)}<span class="run-eta" data-testid="agent-row-run-estimate">{` · ${runEstimate(run, humanClock.now)}`}</span>{/if}</span>
                 {/each}
+                {#if row.runs.length > RUNS_SHOWN}
+                  <span class="run muted" data-testid="agent-row-runs-more">and {row.runs.length - RUNS_SHOWN} more</span>
+                {/if}
               </span>
             {/if}
             {#if notShown === row.id}

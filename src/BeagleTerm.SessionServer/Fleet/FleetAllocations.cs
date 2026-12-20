@@ -327,14 +327,21 @@ internal sealed partial class FleetAllocations : IDisposable
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
-        // What changed, without the clock: the poll times and the snapshot's own time move every poll.
+        // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
+        // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
+        // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
         var content = JsonSerializer.Serialize(snap with
         {
+            Rev = 0,
             At = 0,
             Machines = snap.Machines.Select(m => m with { PolledAt = null }).ToList(),
+            Usage = snap.Usage is { } u ? u with { Hosts = Clockless(u.Hosts), Machines = Clockless(u.Machines) } : null,
         }, JsonRpcProtocol.SerializerOptions);
         return (snap, content);
     }
+
+    private static List<FleetUsageSeriesWire> Clockless(List<FleetUsageSeriesWire> series) =>
+        series.Select(s => s with { NowAt = null }).ToList();
 
     public bool Subscribe(string clientId, Func<string, Task> send)
     {

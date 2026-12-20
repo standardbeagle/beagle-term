@@ -521,6 +521,52 @@ token, as for leases; `force: "user"` counts only from the window. New reasons: 
 `no-tman`, `not-here`, `refused`, `cancelled`. Bus events: `fleet.waiting`, `fleet.admitted`,
 `fleet.ended`, `fleet.cancelled` ([events.md](events.md)).
 
+## The queue: false bottlenecks, start-now, priority
+
+tman 0.24 measures the room a machine really has. The snapshot carries what it says, read as reported
+(`TmanJson.QueueingOf` / `MeasuredOf`):
+
+- per queue, `measured` (`mode`, and `closed` — the pressure guard's reason, or null); per machine, `trustMode`
+  (the queues' `mode`). tman's free, in-use and to-come figures are read but not sent: they move on every poll,
+  and each change of the content is a new `rev` pushed to every window;
+- per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
+  `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
+  `predictedEndAt` as `estimatedEndAt`, `toComeMb`, `restPeakMb`. (`waitedSeconds` is not sent: it moves on
+  every poll; the wait is `queuedAt`'s age.)
+- `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it
+  fits by measure (`measuredSince`), `shortage` when tman measures the machine and its memory or cores do not fit,
+  or the guard has the queue closed; absent where nobody measured (an older tman, trust `off`: full bookings prove
+  neither), for a wait on a slot, and for a run that only waits its turn. `waitReason` still says what is full.
+- `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority, while its machine answers.
+
+**When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
+queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` for three poll intervals,
+then it is `unreachable` with no queue. A stale machine's waiters are drawn dimmed under a line saying since when it
+has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
+priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters
+simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on
+"Show all". tman's predicted times are sent in whole minutes, so a quiet fleet's `rev` holds still.
+
+`fleet.startNow {machine?, allocationId, reason?, force?}` → `{changed, waitingOn}` runs `tman start-now <id>
+--reason R --json` on the run's machine. `fleet.prio {machine?, allocationId, priority, force?}` → `{changed}`
+runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{changed, future}` runs `tman prio
+--label repo=<repo> <n> --json` on every machine that answers, then `fleet-run prio --project <repo> <n>
+--json` on the inventory's hub so the project's future runs carry it (`future: true`; false when there is no
+hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
+(`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
+its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
+agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
+waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's
+priority now (fleet-run's `priorities` file, read on the hub) and that of every waiting run of it (each answering
+machine is asked again; a stale machine's last report counts), else `not-lower`. When either cannot be read, or the
+inventory names no hub, the answer is `priority-unknown` and nothing is sent. A machine already `unreachable` has no
+known waiters, so they are not compared. Both are forwarded through the window like `fleet.cancel` (plane `allocation`).
+
+The window shows the queue by project in the Fleet panel, and the state review's notices
+(`state-review-false-bottleneck-<host>`, `state-review-shortage-<host>`) as banners there and under the notice
+in the Inbox (core's `post-extras` seam), with Start now for the runs it means and Open the queue.
+
 ## Subagents (opt-in)
 
 The beagleterm plugin's `hooks/hooks.json` runs `bctl fleet hook pre-agent` before every
