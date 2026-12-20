@@ -313,7 +313,7 @@ public sealed class LiveUpgradeRequestTests
                 adopters.Add(Task.Run(async () =>
                 {
                     await Assert.ThrowsAnyAsync<Exception>(() => LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]));
-                    if (eachEnds) slow.SetResult();
+                    if (eachEnds) slow.TrySetResult();
                 }));
                 return 0;
             }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
