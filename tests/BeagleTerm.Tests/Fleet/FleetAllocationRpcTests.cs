@@ -59,7 +59,8 @@ public sealed class FleetAllocationRpcTests : IDisposable
         public FakeHold Last() { lock (Started) return Started[^1]; }
     }
 
-    internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0, bool aggregates = true)
+    internal static async Task<FleetAllocations> NewAllocations(FakeLauncher launcher, string queueJson = Queue, int queueExit = 0, bool aggregates = true,
+        string help = "")
     {
         var alloc = new FleetAllocations(aggregates: aggregates, inventoryPath: null, launcher,
             transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox");
@@ -68,6 +69,7 @@ public sealed class FleetAllocationRpcTests : IDisposable
         {
             "queue" => new TmanResult(queueExit, queueJson, queueExit == 127 ? "sh: tman: not found" : "", false, false),
             "ls" => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
+            "help" => new TmanResult(0, help, "", false, false),
             _ => new TmanResult(0, "", "", false, false),
         });
         await poller.PollOnceAsync(CancellationToken.None);
@@ -173,6 +175,33 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal(new[] { "--", "dotnet", "test", "--filter", "X" }, w.Args.SkipWhile(a => a != "--"));
         Assert.Null(alloc.WrapForQueue("tman", ["gate"], null, null, null));
         Assert.Null(alloc.WrapForQueue("fleet-run", ["--", "tman gate"], null, null, null));
+    }
+
+    [Fact]
+    public async Task ALaunchedServer_IsBookedAsAServiceAtAFloorOfNearlyNothing()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(),
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", server: true)!.Value;
+        var flags = w.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Contains("--service", flags);
+        Assert.Equal(FleetAllocations.ServerCores, flags[Array.IndexOf(flags, "--cores") + 1]);
+        Assert.Equal(FleetAllocations.ServerMemMb, flags[Array.IndexOf(flags, "--mem") + 1]);
+        Assert.Equal(new[] { "--", "python3", "-m", "http.server", "8000" }, w.Args.SkipWhile(a => a != "--"));
+
+        // Anything else keeps the booking tman measures for it.
+        var build = alloc.WrapForQueue("dotnet", ["build"], null, null, "tok2")!.Value;
+        Assert.DoesNotContain("--service", build.Args);
+        Assert.DoesNotContain("--cores", build.Args);
+    }
+
+    [Fact]
+    public async Task ATmanWithoutTheFlags_RunsTheServerUnsized()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", server: true)!.Value;
+        Assert.DoesNotContain("--service", w.Args);
+        Assert.DoesNotContain("--cores", w.Args);
     }
 
     // ---- RPC identity and force ---------------------------------------------------------------------

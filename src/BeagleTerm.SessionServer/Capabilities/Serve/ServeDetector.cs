@@ -117,6 +117,29 @@ internal static class ServeDetector
         return new ServeDetectResponse(full, full, true, staticServer, ordered, notes);
     }
 
+    /// <summary>
+    /// Whether a launched command is one of the servers this detector offers for <paramref name="cwd"/>: the static
+    /// server's shape (<c>python -m http.server</c>, <c>npx serve</c>, on any port, since its port is chosen each time),
+    /// or a serve-like command the folder's own configuration lists, exactly. The daemon asks it before booking a
+    /// launched command as a server; asking the detector, not the caller, is what keeps a build from being booked as one.
+    /// </summary>
+    internal static bool IsServer(string? cwd, string? program, IReadOnlyList<string>? args, ServeHost host)
+    {
+        if (program is null) return false;
+        var a = args ?? [];
+        if (program is "python" or "python3" or "py" && a.Select((x, i) => (x, i)).Any(p => p.x == "-m" && p.i + 1 < a.Count && a[p.i + 1] == "http.server"))
+            return true;
+        if (program == "npx" && a.SkipWhile(x => x.StartsWith('-')).FirstOrDefault() == "serve") return true;
+        if (string.IsNullOrEmpty(cwd) || !Path.IsPathFullyQualified(cwd) || !Directory.Exists(cwd)) return false;
+        try
+        {
+            return Detect(cwd, host).Commands.Any(c => c.ServeLike
+                && string.Equals(BeagleTerm.SessionServer.ActivityClassifier.ProgramName(c.Command), program, StringComparison.OrdinalIgnoreCase)
+                && c.Args.SequenceEqual(a, StringComparer.Ordinal));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
     internal static bool IsPage(string path) =>
         PageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 

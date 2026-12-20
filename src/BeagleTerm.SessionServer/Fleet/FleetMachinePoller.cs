@@ -52,7 +52,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Test seam: the next poll asks tman what it supports again.</summary>
     internal void ResetCapsForTests() => _capsAt = DateTimeOffset.MinValue;
-    private bool _holdJson, _holdWait, _holdRunning, _holdTransfer, _watch;
+    private bool _holdJson, _holdWait, _holdRunning, _holdTransfer, _watch, _runService, _runSize;
     private Process? _watcher;
     private Task? _loop;
 
@@ -168,6 +168,9 @@ internal sealed class FleetMachinePoller : IDisposable
                         // tman hold transfer: an admitted --wait hold moves to another owner pid without leaving the queue.
                         _holdTransfer = _holdWait && await HelpMentionsAsync(["help", "hold"], "tman hold transfer", ct).ConfigureAwait(false);
                         _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                        // tman run --service (booked like a hold) and --cores/--mem (the booking's floor): how a server is booked small.
+                        _runService = await HelpMentionsAsync(["help", "run"], "--service", ct).ConfigureAwait(false);
+                        _runSize = await HelpMentionsAsync(["help", "run"], "--cores", ct).ConfigureAwait(false);
                         // Only once every answer is in: a poll that sees the probe done reads its answers.
                         _capsAt = now;
                     }
@@ -176,7 +179,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
                 var disk = await DiskAsync(now, ct).ConfigureAwait(false);
-                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer), disk);
+                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk);
             }
         }
         bool changed;

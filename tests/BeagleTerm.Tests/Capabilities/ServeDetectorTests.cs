@@ -33,6 +33,27 @@ public sealed class ServeDetectorTests : IDisposable
 
     private static ServeCommand Cmd(ServeDetectResponse r, string label) => Assert.Single(r.Commands, c => c.Label == label);
 
+    [Theory]
+    [InlineData("python3", new[] { "-m", "http.server", "41234", "--bind", "127.0.0.1" }, true)]
+    [InlineData("py", new[] { "-3", "-m", "http.server", "41234" }, true)]
+    [InlineData("npx", new[] { "--yes", "serve", "-l", "tcp://127.0.0.1:41234", "." }, true)]
+    [InlineData("python3", new[] { "-m", "pytest" }, false)]
+    [InlineData("python3", new[] { "http.server" }, false)]
+    [InlineData("npx", new[] { "vitest" }, false)]
+    [InlineData("dotnet", new[] { "build" }, false)]
+    public void IsServer_KnowsTheStaticServerOnAnyPort(string program, string[] args, bool server) =>
+        Assert.Equal(server, ServeDetector.IsServer(null, program, args, Host()));
+
+    [Fact]
+    public void IsServer_TakesAServeLikeCommandTheFolderLists_ExactlyAndNothingElse()
+    {
+        var dir = Folder("web", ("package.json", Scripts), ("pnpm-lock.yaml", ""));
+        Assert.True(ServeDetector.IsServer(dir, "pnpm", ["dev"], Host()));
+        Assert.False(ServeDetector.IsServer(dir, "pnpm", ["run", "build"], Host()));  // listed, but not serve-like
+        Assert.False(ServeDetector.IsServer(dir, "pnpm", ["dev", "--", "extra"], Host())); // not what the folder says
+        Assert.False(ServeDetector.IsServer(Path.Combine(_root, "missing"), "pnpm", ["dev"], Host()));
+    }
+
     [Fact]
     public void PackageJson_WithAPnpmLockfile_RunsScriptsWithPnpm_ServeLikeFirst()
     {
