@@ -1,0 +1,81 @@
+// UNPROTECTED VARIANT of ../courier-stop.kdl, for evidence only: closing waits for the pass and not for its request.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The end of a courier (DeliveryCourier.DisposeAsync): the window or the phone service closes while a pass carries messages
+// between two hosts. Its owner goes on to end the bridges and the stores, so nothing of the courier's may still run by then.
+//
+// A pass (Runner.RunAsync) sends one request at a time and waits for the answer. Stopping cancels it. A cancelled pass
+// ends at once and leaves its request behind (CallAsync), and a bridge that does not end a cancelled request at once
+// still has it: the host may be working on it. So "no pass runs" does not mean that nothing is carried.
+//
+// Safety: when the courier is closed, no pass runs and no request is with a host (`closed-means-nothing-runs`), and none
+// is sent after it (a closed courier has no pass to send one). Unprotected, closing waits for the pass only, and
+// statewalk check finds: send, stop, the pass gives up, close, with the request still with the host.
+//
+// Not here: the courier gives up after StopWait on a bridge that never ends a request, and says so in the log.
+// Nor what the host does: the session bridge ends a cancelled request on this side, and a daemon that has it may still act
+// on it. Nothing here needs its answer then, and the next pass may repeat a hand-over (outbox-courier).
+//
+// Check and TLC only: .NET tests hold the request and close (MessageRpcTests.Delivery, MessageRelayTests, RemoteRouterCourierTests).
+model "unprotected-courier-stop"
+
+actor "window" role="window"
+
+machine "Courier" {
+    state "Open" initial=#true observe="passes start when something waits"
+    state "Stopping" observe="disposed: no pass starts, the one that runs is cancelled, the owner waits"
+    state "Closed" terminal=#true observe="DisposeAsync has returned; the owner ends its bridges and stores"
+    instance "courier"
+
+    action "stop" environment=#true description="DisposeAsync cancels the pass and lets none start" {
+        move from="Open" to="Stopping"
+        roles "window"
+    }
+    action "close" environment=#true description="the wait is over: neither a pass nor a request is left" {
+        move from="Stopping" to="Closed"
+        roles "window"
+        requires "pass is Idle" bound=#true
+    }
+}
+
+machine "Pass" {
+    state "Running" initial=#true observe="the pass reads what waits and hands it over"
+    state "Asking" observe="it waits for a host's answer"
+    state "Idle" terminal=#true observe="the pass has ended"
+    instance "pass"
+
+    action "send" environment=#true description="the pass sends a host its request; it may have looked just before it was cancelled" {
+        move from="Running" to="Asking"
+        roles "window"
+        requires "courier in (Open, Stopping)" bound=#true
+        effect instance="request" from="None" to="WithHost"
+        effect instance="request" from="Answered" to="WithHost"
+    }
+    action "goOn" environment=#true description="the answer is there and the pass goes on" {
+        move from="Asking" to="Running"
+        roles "window"
+        requires "request is Answered" bound=#true
+    }
+    action "giveUp" environment=#true description="cancelled, the pass ends without its answer" {
+        move from="Asking" to="Idle"
+        roles "window"
+        requires "courier is Stopping" bound=#true
+    }
+    action "finish" environment=#true description="nothing is left to carry, or the pass is cancelled between two requests" {
+        move from="Running" to="Idle"
+        roles "window"
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="nothing was asked"
+    state "WithHost" observe="the host has the request"
+    state "Answered" terminal=#true observe="the request has ended: answered, failed or cancelled"
+    instance "request"
+
+    action "answer" environment=#true description="the bridge ends the request" {
+        move from="WithHost" to="Answered"
+        roles "window"
+    }
+}
+
+invariant "closed-means-nothing-runs" "courier in (Open, Stopping) or (pass is Idle and request in (None, Answered))"

@@ -37,9 +37,12 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private readonly Dictionary<(End From, End To), Runner> _pairs = [];
     private bool _disposed;
 
-    /// <summary>How long <see cref="DisposeAsync"/> waits for the passes it cancelled. They end at once unless a bridge keeps its thread.</summary>
+    /// <summary>How long <see cref="DisposeAsync"/> waits for the passes it cancelled and what they asked. Both end at once unless a bridge does not.</summary>
     internal static readonly TimeSpan StopWait = TimeSpan.FromSeconds(5);
-    /// <summary>The passes that run, and whether the courier is disposed: none starts any more. Under <see cref="_runningGate"/>.</summary>
+    /// <summary>
+    /// The passes that run and the requests they have sent, and whether the courier is disposed: no pass starts any more. A pass that is
+    /// cancelled, or has waited long enough, leaves its request behind, and the bridge may still be working on it. Under <see cref="_runningGate"/>.
+    /// </summary>
     private readonly HashSet<Task> _running = [];
     private bool _stopped;
     private readonly object _runningGate = new();
@@ -130,7 +133,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         introduce?.Kick();
     }
 
-    /// <summary>Cancels every pass, and none starts after it. One that runs may still end its last call: <see cref="DisposeAsync"/> waits for that.</summary>
+    /// <summary>Cancels every pass, and none starts after it. One that runs may have left a request with its bridge: <see cref="DisposeAsync"/> waits for that.</summary>
     public void Dispose()
     {
         lock (_gate)
@@ -141,16 +144,27 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_runningGate) _stopped = true;
     }
 
-    /// <summary><see cref="Dispose"/>, and returns once no pass runs: nothing is carried or asked of a host after it.</summary>
+    /// <summary><see cref="Dispose"/>, and returns once no pass runs and no bridge is busy with a request of one: nothing is asked of a host after it.</summary>
     public async ValueTask DisposeAsync()
     {
         Dispose();
-        Task[] running;
-        lock (_runningGate) running = [.. _running];
-        try { await Task.WhenAll(running).WaitAsync(StopWait).ConfigureAwait(false); }
-        catch (TimeoutException) { Log($"disposed with {running.Count(t => !t.IsCompleted)} pass(es) still running"); }
-        // A pass catches what it throws (Runner.RunAsync). Should one end otherwise, the owner's cleanup goes on all the same.
-        catch (Exception ex) { Log($"disposed; a pass had failed: {ex.GetType().Name}"); }
+        try { await NothingRunsAsync().WaitAsync(StopWait).ConfigureAwait(false); }
+        catch (TimeoutException) { Log("disposed with a pass or a request still running"); }
+        // Nothing here throws. Should something, the owner's cleanup goes on all the same.
+        catch (Exception ex) { Log($"disposed; waiting for the passes failed: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>Looks again after each wait: the request a pass had just sent is known at the latest when that pass ends, and no pass starts.</summary>
+    private async Task NothingRunsAsync()
+    {
+        while (true)
+        {
+            Task[] running;
+            lock (_runningGate) running = [.. _running.Where(t => !t.IsCompleted)];
+            if (running.Length == 0) return;
+            // A request that fails or is cancelled has ended as well.
+            foreach (var task in running) await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
     }
 
     private void Start(Func<Task> run)
@@ -158,11 +172,16 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_runningGate)
         {
             if (_stopped) return;
-            var task = Task.Run(run, CancellationToken.None);
-            _running.Add(task);
-            task.ContinueWith(ended => { lock (_runningGate) _running.Remove(ended); },
-                CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            TrackLocked(Task.Run(run, CancellationToken.None));
         }
+    }
+
+    private void TrackLocked(Task task)
+    {
+        if (task.IsCompleted) return;
+        _running.Add(task);
+        task.ContinueWith(ended => { _ = ended.Exception; lock (_runningGate) _running.Remove(ended); },
+            CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
     // ---- who is here --------------------------------------------------------------------------
@@ -486,7 +505,10 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     {
         using var budget = new CancellationTokenSource(CallBudget, _time);
         using var both = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
-        return await end.Bridge.SendRequestAsync(method, args, both.Token).WaitAsync(both.Token).ConfigureAwait(false);
+        both.Token.ThrowIfCancellationRequested();
+        var request = end.Bridge.SendRequestAsync(method, args, both.Token);
+        lock (_runningGate) TrackLocked(request);
+        return await request.WaitAsync(both.Token).ConfigureAwait(false);
     }
 
     private static string? Text(JsonElement o, string name) =>
