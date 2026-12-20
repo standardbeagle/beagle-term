@@ -33,12 +33,22 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
-Seven models are checked only, because their cases are driven by .NET tests or need two processes: `mailbox-ids`
-(`MessageRpcTests`, `ProcessMailboxesTests`), `leftover-reaper` (`LeftoverRulesTests`, `LeftoverWatchTests`,
-`LeftoverReapLinuxTests`), `windows-terminal-stop` (`WindowsTerminalStopTests`), `terminal-start-call`
-(`CallBeforeListedTests`), `terminal-close` (`TerminalSessionTests`, `TerminalSessionLinuxTests`),
-`fleet-snapshot-steps` (`FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`)
-and `file-stage-race`.
+Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
+alphabetical order with a blank line between, so that branches that add one merge:
+
+- `file-stage-race`
+
+- `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
+
+- `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
+
+- `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
+
+- `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
+
+- `terminal-start-call`: `CallBeforeListedTests`
+
+- `windows-terminal-stop`: `WindowsTerminalStopTests`
 
 A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
@@ -91,8 +101,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `an-answer-for-a-host-that-is-away` and `a-desktop-renamed-while-its-host-is-away` (`Durable/GivenDrivers`): the daemons of the computers the user
   is at and the one the item is for, each over its own files and clock, with the real `post.answer` and the real layout
   service behind `delivery.accept`. The driver is the courier here too.
-- `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is
-  the interleaving, so no pause point is needed.
+- `two-daemons-one-file` (`Durable/HandoverRequestsDriver`): both daemons of an upgrade at once, with the gate every
+  request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
+  been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
+  between them is `LiveUpgradeRequestTests`'.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -159,15 +171,14 @@ the poll inside `FleetMachinePoller.Run`.
 ## Not covered
 
 Fleet: `bctl`'s own argument handling and the window relay (a lease or reply forwarded from another host's
-daemon); a kind target over several resources and capacity above 1; FIFO among more than one waiter; the
+daemon); a lease asked for during a live upgrade; a kind target over several resources and capacity above 1; FIFO among more than one waiter; the
 `whileConnected` tie of a waiting lease; leases restored after the owner's restart; reservations; a raised
 booking, a busy agent's mailbox and nudge, an agent on another host, nested runs and unattributed load.
 
 Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then
 skips), broadcast and remote addresses, peek and render "agent".
 
-Durable answers and mail: an answer or an acknowledgement that reaches the old daemon of a live upgrade after the new one
-has read the file; mail whose process never comes back; dismissed and withdrawn posts; masked values.
+Durable answers and mail: mail whose process never comes back; dismissed and withdrawn posts; masked values.
 
 Program status: a root record (its app is what children inherit; here they carry their own), two tasks
 vouched for at once, a vouched task that changes its record before the next Stop, a blocked record while the

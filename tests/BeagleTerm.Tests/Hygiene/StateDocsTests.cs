@@ -9,7 +9,8 @@ namespace BeagleTerm.Tests.Hygiene;
 /// docs/states/ is generated from the state models (scripts/state-docs.ps1, <c>tman state-docs</c>). Each page records the
 /// hash of its model, with the model's <c>unprotected/</c> variants, and of its own text, so this can tell without
 /// statewalk that a model changed and its page did not, that a page was edited by hand, and that a model has no page or
-/// a page no model. <c>tman state-docs -Check</c>, where statewalk is installed, compares the whole text.
+/// a page no model. The index records nothing, so that branches with different models merge: its entries are worked out
+/// from the models here. <c>tman state-docs -Check</c>, where statewalk is installed, compares the whole text.
 /// </summary>
 public partial class StateDocsTests
 {
@@ -21,6 +22,13 @@ public partial class StateDocsTests
     [GeneratedRegex(@"\A// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl", RegexOptions.IgnoreCase)]
     private static partial Regex VariantOf();
 
+    /// <summary>A header's first sentence, as the generator takes it.</summary>
+    [GeneratedRegex(@"^(.*?[^.]\.)(?= [A-Z`]| *$).*$", RegexOptions.IgnoreCase)]
+    private static partial Regex FirstSentence();
+
+    [GeneratedRegex("(`[^`]*`)")]
+    private static partial Regex Code();
+
     private static readonly string s_root = RepoRoot();
     private static readonly string s_models = Path.Combine(s_root, "tests", "Statewalk", "models");
     private static readonly string s_pages = Path.Combine(s_root, "docs", "states");
@@ -31,8 +39,21 @@ public partial class StateDocsTests
         var models = Names(s_models, "*.kdl");
         Assert.NotEmpty(models);
         Assert.Equal(models.Append("index").Order(StringComparer.Ordinal), Names(s_pages, "*"));
-        var index = Read(Path.Combine(s_pages, "index.md"));
-        Assert.All(models, m => Assert.Contains($"]({m}.md)", index));
+    }
+
+    [Fact]
+    public void TheIndex_HasEveryModel_AsItsHeaderBegins()
+    {
+        var entries = Read(Path.Combine(s_pages, "index.md")).Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal));
+        var expected = Names(s_models, "*.kdl").Select(m => $"- [{m}]({m}.md): {Summary(Read(Path.Combine(s_models, m + ".kdl")))}");
+        Assert.True(expected.SequenceEqual(entries), "docs/states/index.md does not list the models as they are." + Remedy);
+    }
+
+    private static string Summary(string model)
+    {
+        var header = string.Join(' ', model.Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)).Select(l => l[2..]));
+        var first = FirstSentence().Replace(string.Join(' ', header.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), "$1");
+        return string.Concat(Code().Split(first).Select((part, i) => i % 2 == 1 ? part : part.Replace("<", "&lt;").Replace("*", "\\*"))).Replace("|", "\\|");
     }
 
     [Fact]
@@ -44,11 +65,11 @@ public partial class StateDocsTests
         Assert.All(Directory.GetFiles(s_pages), page =>
         {
             var name = Path.GetFileNameWithoutExtension(page);
+            if (name == "index") return;
             var text = Read(page);
             var stamp = Stamp().Match(text);
             Assert.True(stamp.Success, $"docs/states/{name}.md does not start with the generator's line." + Remedy);
             Assert.True(Hash(text[stamp.Length..]) == stamp.Groups[3].Value, $"docs/states/{name}.md was edited by hand: change its model instead." + Remedy);
-            if (name == "index") return;
             Assert.Equal($"tests/Statewalk/models/{name}.kdl", stamp.Groups[1].Value);
             var source = string.Join('\n', variants[name].Prepend(Read(Path.Combine(s_models, name + ".kdl"))));
             Assert.True(Hash(source) == stamp.Groups[2].Value, $"tests/Statewalk/models/{name}.kdl changed and docs/states/{name}.md did not." + Remedy);

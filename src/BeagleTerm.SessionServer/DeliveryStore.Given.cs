@@ -19,7 +19,10 @@ internal sealed partial class DeliveryStore
     /// <summary>Why an item is <see cref="Uncertain"/> that a device gave which the user has removed since.</summary>
     internal const string Revoked = "revoked";
     internal const string AlreadyWaiting = "already-waiting";
+    /// <summary>The device that gave it was removed: what was on its way here as the user did that is not kept.</summary>
+    internal const string DeviceRemoved = "device-removed";
     private const int MaxSeen = 16;
+    private const int MaxRemovedDevices = 256;
 
     private const string IsGiven = "kind <> '" + KindMessage + "'";
     private const string Unsettled = "state IN ('" + Queued + "', '" + Sent + "')";
@@ -57,6 +60,7 @@ internal sealed partial class DeliveryStore
             return Do<(Item?, string?)>("what the user gave for another host", (null, "not-saved"), db =>
             {
                 using var tx = db.BeginTransaction();
+                if (actor.Device is { } device && Scalar(db, tx, "SELECT 1 FROM removed_devices WHERE device = $d", ("$d", device)) is not null) return (null, DeviceRemoved);
                 if (One(db, id, tx) is { } same) return (same, null);
                 var before = Last(db, tx, toHost, stream);
                 if (DeliveryKinds.IsSetting(kind))
@@ -93,14 +97,23 @@ internal sealed partial class DeliveryStore
     }
 
     /// <summary>
-    /// The user removed a device: what it gave and no courier had is gone, and the rest is never offered again. Returns the latter, which may be there.
+    /// The user removed a device: what it gave and no courier had is gone, the rest is never offered again, and nothing more of it is kept, by the
+    /// daemon that serves next either (a device paired again has a new id). Returns the latter, which may be there.
     /// </summary>
     internal (int Gone, IReadOnlyList<Item> Uncertain) CancelDevice(string device)
     {
         lock (_lock)
         {
             const string theirs = IsGiven + " AND json_extract(actor_json, '$.device') = $x";
-            var gone = Do("a removed device", 0, db => Run(db, null, $"DELETE FROM outbox WHERE {theirs} AND state = '{Queued}' AND {NotHanded}", ("$x", device)));
+            var gone = Do("a removed device", 0, db =>
+            {
+                using var tx = db.BeginTransaction();
+                Run(db, tx, "INSERT OR IGNORE INTO removed_devices(device) VALUES ($x)", ("$x", device));
+                Run(db, tx, $"DELETE FROM removed_devices WHERE n NOT IN (SELECT n FROM removed_devices ORDER BY n DESC LIMIT {MaxRemovedDevices})");
+                var n = Run(db, tx, $"DELETE FROM outbox WHERE {theirs} AND state = '{Queued}' AND {NotHanded}", ("$x", device));
+                tx.Commit();
+                return n;
+            });
             return (gone, End($"{theirs} AND {Unsettled}", device, new Outcome(Uncertain, Revoked)));
         }
     }
