@@ -6,6 +6,7 @@
  */
 
 import { telemetryStore } from './telemetry.svelte';
+import { userOpened } from './user-open';
 import { getContext, setContext, tick } from 'svelte';
 import {
   AGENT_CHAT_KINDS, agentChatLabel, createDesktopOverlayState,
@@ -618,10 +619,12 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       const ownerProcessId = event.ownerProcessId ?? (event.sessionManagerId
         ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
         : desktop?.foregroundProcessId) ?? null;
+      // Read at the press: the chat sends it with its create (user-open.ts). A chat an agent opened (no focus) carries none.
+      const asked = opts.focus === false ? {} : userOpened();
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
-          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId,
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId, ...asked,
             ...(event.cwd ? { cwd: event.cwd } : {}),
             ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}) },
           { ownerProcessId });
@@ -632,6 +635,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           command: event.command,
           initialPrompt: event.initialPrompt,
           sessionManagerId: event.sessionManagerId,
+          ...asked,
           ...(event.cwd ? { cwd: event.cwd } : {}),
           ...(event.permission ? { permission: event.permission } : {}),
           ...(event.openedByCaller ? { openedByCaller: true } : {})

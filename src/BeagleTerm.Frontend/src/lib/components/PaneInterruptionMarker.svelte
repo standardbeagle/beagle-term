@@ -58,7 +58,7 @@
     // The reporter's own attach when it has one (the pty id-space answers `pty:foreground`, not
     // `process:attach`); otherwise the process-space path every earlier reporter used.
     if (entry?.retry) {
-      entry.retry();
+      entry.retry(true);
       return;
     }
     processStore.attachProcess(sessionId, sessionManagerId ?? entry?.sessionManagerId);

@@ -504,6 +504,7 @@
     const cwd = at || chatCwd(slot);
     if (slot.processId) desktopStore.foregroundProcess(desktopId, slot.processId);
     desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, {
+      byUser: true,
       ...(source ? { source } : {}),
       ...(cwd ? { cwd } : {}),
       ...(slot.processId ? { beside: slot.processId } : {})

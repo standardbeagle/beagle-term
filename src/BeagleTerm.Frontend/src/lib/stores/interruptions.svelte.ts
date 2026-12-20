@@ -103,7 +103,8 @@ export interface Interruption {
    * `process:attach`, a pty-space one takes `pty:foreground`. Absent, the marker falls back to
    * the `process.*` path, which is what every pre-existing reporter used.
    */
-  retry?: () => void | Promise<unknown>;
+  /** `byUser`: somebody pressed Retry, rather than the quiet recovery (user-open.ts). */
+  retry?: (byUser?: boolean) => void | Promise<unknown>;
   /**
    * Retires the record behind one session when the user dismisses it. Optional: a reporter with
    * nothing persisted (a live process held by another window) has nothing to retire, and passing
@@ -258,7 +259,8 @@ export interface ReportInput {
   holderClientId?: string;
   detail?: string;
   lostWith?: LostWith;
-  retry?: () => void | Promise<unknown>;
+  /** `byUser`: somebody pressed Retry, rather than the quiet recovery (user-open.ts). */
+  retry?: (byUser?: boolean) => void | Promise<unknown>;
   retire?: (sessionId: string) => void;
   ownerProcessId?: string;
   restart?: (sessionId: string, choice?: RestartChoice) => RestartResult | Promise<RestartResult>;

@@ -774,7 +774,7 @@ function createDesktopStore() {
   const ctx: DesktopContext = {
     persistDesktops: () => { /* late-bound below */ },
     // `restore` is created below from this context; the arrow defers the lookup to call time.
-    rebindProcess: (processId) => restore.rebindProcess(processId),
+    rebindProcess: (processId, byUser) => restore.rebindProcess(processId, byUser),
     getDesktops: () => desktops,
     // The one place desktop membership changes, so the rail's graph is synced here (spec §2.5).
     setDesktops: (v) => { desktops = v; railSources.syncDesktops(v.map((d) => d.id)); },
@@ -862,7 +862,7 @@ function createDesktopStore() {
   // --- Create sub-stores ---
 
   // Opening each PowerShell process's session, and applying THIS window's answers to it.
-  const sessions = createProcessSessions({ ctx, rebindProcess: (id) => restore.rebindProcess(id) });
+  const sessions = createProcessSessions({ ctx, rebindProcess: (id, byUser) => restore.rebindProcess(id, byUser) });
   const core = createDesktopCore(ctx);
   ctx.persistDesktops = core.persistDesktops;
   const exec = createExecutionActions(ctx, {

@@ -77,6 +77,7 @@ import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRes
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
+import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { desktopStore } from './desktop.svelte';
 import { agentProcesses } from './agent-processes.svelte';
 
@@ -876,6 +877,19 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(mockSend).toHaveBeenCalledWith('desktop:addProcess', expect.objectContaining({
       desktopId: 'd1', process: expect.objectContaining({ type: 'agent', command: 'acp' })
     }));
+  });
+
+  // The chat sends it with its create, so a host the user disconnected is connected again (user-open.ts).
+  it('a chat the user opens names the disconnects heard of; one an agent opens does not', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    heardDisconnect('u@h:22', 'press-1');
+    for (const type of ['acp', 'claude'] as const) {
+      manager.handlePtyRequest(overlay, { type, args: [] });
+      manager.handlePtyRequest(overlay, { type, args: [] }, { focus: false });
+      expect(overlay.chatsOf(type).map((c) => c.session.init?.userOpened)).toEqual([{ seenDisconnects: ['press-1'] }, undefined]);
+    }
+    resetHeardDisconnects();
   });
 
   // What `chat open {kind: acp, agent}` hands on: the named agent is the chat's command, which

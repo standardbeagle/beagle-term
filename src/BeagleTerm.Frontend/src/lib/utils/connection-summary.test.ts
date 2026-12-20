@@ -322,6 +322,21 @@ describe('createHostReconnect', () => {
     expect(w.sent).toEqual(['smB']);
   });
 
+  it('a host with nothing open on it is connected by its key, and its desktops are read again', async () => {
+    const w = world();
+    w.connection.set('u@h:22', 'disconnected');
+    w.triggered = true;
+    const relist = vi.fn();
+    const done = createHostReconnect({ ...deps(w), relist }).reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.byKey).toEqual(['u@h:22']);
+    expect(relist).not.toHaveBeenCalled();
+    w.connection.set('u@h:22', 'connected');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+    expect(relist).toHaveBeenCalledExactlyOnceWith('u@h:22');
+  });
+
   it('falls back to the first manager in desktop order when none is preferred', async () => {
     const w = twoDesktopsOneHost();
     const acts = createHostReconnect(deps(w));

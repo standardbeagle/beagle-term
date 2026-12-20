@@ -45,7 +45,7 @@ describe('a Windows computer', () => {
 
   it('opens a PowerShell remoting session', () => {
     openWindowsHost('psremote', 'winbox', setup);
-    expect(h.createAndConnectProcess).toHaveBeenCalledWith('d9', 'psremote', 'psremote://dev@winbox', 'winbox');
+    expect(h.createAndConnectProcess).toHaveBeenCalledWith('d9', 'psremote', 'psremote://dev@winbox', 'winbox', { byUser: true });
   });
 
   it('opens no empty desktop for a way the host does not have', () => {

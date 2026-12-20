@@ -477,6 +477,23 @@ describe('createAndConnectProcess records a failed connect', () => {
     expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-retried');
   });
 
+  it('says which connects the user asked for: the open and a pressed Retry, not a rebind', async () => {
+    mockCreateSessionManager.mockReturnValue(Promise.reject(new Error('host unreachable')));
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu', { byUser: true });
+    const stub = desktopStore.desktops[0].processes[0];
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith('wsl', 'wsl://Ubuntu', undefined, stub.id, { byUser: true });
+    await settle();
+
+    restoreStatus.retryConnect(stub.id, true);
+    await settle();
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(2);
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith('wsl', 'wsl://Ubuntu', undefined, stub.id, { byUser: true });
+
+    await desktopStore.rebindProcess(stub.id);
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(3);
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith('wsl', 'wsl://Ubuntu', undefined, stub.id);
+  });
+
   it('a profile tab connects through its profile, and so does its Retry', async () => {
     // A saved key-file / password-only profile's URI says nothing about how it authenticates; the
     // profile id is what makes the backend connect with the profile's policy. The retry is the

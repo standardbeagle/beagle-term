@@ -333,7 +333,7 @@ function createSessionStore() {
           payload.transportKind,
           payload.host,
           payload.name,
-          { profileId: payload.profileId }
+          { profileId: payload.profileId, byUser: true }
         );
       })
     );

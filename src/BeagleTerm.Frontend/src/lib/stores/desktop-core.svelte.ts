@@ -5,6 +5,7 @@
  * via the context object and must not own any $state signals directly.
  */
 import { centerFocus } from './center-focus.svelte';
+import { userOpened } from './user-open';
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -70,8 +71,9 @@ export function createDesktopCore(ctx: DesktopContext) {
   /**
    * @param host Connection URI of the host whose daemon should own the desktop; omitted = this
    * computer's. The backend remembers the owner, so no later command names it.
+   * @param opts `byUser`: the user asked for it on that host (user-open.ts); not for one a host made itself.
    */
-  function createDesktop(name?: string, host?: string, opts: { id?: string; activate?: boolean } = {}): string {
+  function createDesktop(name?: string, host?: string, opts: { id?: string; activate?: boolean; byUser?: boolean } = {}): string {
     // A desktop a host made itself (tmux new-window) arrives with the host's id; it is already a tab
     // when a second notification for it arrives.
     if (opts.id && ctx.getDesktops().some((d) => d.id === opts.id)) return opts.id;
@@ -82,7 +84,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       if (opts.activate !== false) ctx.setActiveDesktopId(desktop.id);
     });
     sendLayoutCommand('desktop:create', host
-      ? { id: desktop.id, name: desktop.name, host }
+      ? { id: desktop.id, name: desktop.name, host, ...(opts.byUser ? userOpened() : {}) }
       : { id: desktop.id, name: desktop.name });
     return desktop.id;
   }
@@ -162,7 +164,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       setReattaching(id, true);
     });
 
-    void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id }, {
+    void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
       resultTypes: ['desktop:reattached'],
       errorTypes: ['desktop:reattach:error']
     }).then((outcome) => {

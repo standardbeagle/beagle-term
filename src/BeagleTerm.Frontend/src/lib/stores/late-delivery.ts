@@ -54,7 +54,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'acp:agents', 'acp:queue', 'acp:reviewRules', 'backlog:list', 'backlog:listSources', 'bashMode:status',
   'browser:proxy', 'build:status', 'chat:list', 'chat:terminalRead', 'check:get', 'check:list',
   'connection:getLocalHolder', 'connection:getLocalServer', 'connection:listSessions',
-  'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
+  'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
   'connections:list', 'connections:resolve', 'copilot:transcript',
   'desktop:consoleRead', 'desktop:list', 'desktop:shutdownPreview', 'env:list', 'feedback:preview',
   'file:read', 'files:download', 'filetree:list', 'filetree:stat',

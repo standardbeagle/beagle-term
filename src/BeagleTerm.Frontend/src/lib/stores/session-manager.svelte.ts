@@ -1,4 +1,5 @@
 import { flushSync } from 'svelte';
+import { userOpened } from './user-open';
 import { request, tryRequest, RpcError } from '$lib/stores/rpc';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
@@ -196,8 +197,11 @@ function createSessionManagerStore() {
      * through the PROFILE (its auth method, identity files, alias) and the URI is only display.
      * Without it the backend reparses the URI, which carries none of that — a key-file or
      * password-only profile connected as an agent connect.
+     *
+     * `byUser`: the user pressed something that opens this on the host, so a host they had disconnected is connected
+     * again (user-open.ts). Left out for everything the window does by itself.
      */
-    opts: { profileId?: string } = {}
+    opts: { profileId?: string; byUser?: boolean } = {}
   ): Promise<CreateSessionManagerResult> {
     // The key decides which runspace this connect lands in, so it is REQUIRED — either a stable
     // id to own and return to, or EPHEMERAL_SESSION to say "a fresh one, deliberately".
@@ -226,7 +230,8 @@ function createSessionManagerStore() {
           connectionUri: uri,
           requestedCwd,
           sessionKey: key,
-          ...(opts.profileId ? { profileId: opts.profileId } : {})
+          ...(opts.profileId ? { profileId: opts.profileId } : {}),
+          ...(opts.byUser ? userOpened() : {})
         },
         {
           resultTypes: ['sm:connected'],

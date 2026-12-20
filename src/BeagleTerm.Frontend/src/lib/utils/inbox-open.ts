@@ -105,7 +105,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     case 'retry': {
       const i = interruptions.interruptions.find((x) => x.id === act.interruptionId);
-      if (i?.retry) i.retry();
+      if (i?.retry) i.retry(true);
       else ctx.say?.('Nothing to retry here: open the pane it was in.');
       return;
     }

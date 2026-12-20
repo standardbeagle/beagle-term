@@ -23,6 +23,6 @@ export const paneActions = createPaneActions({
     const process = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     const sm = process?.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
     const place = newTerminalPlaceFor(process, sm, (id) => sessionManagerStore.getCwd(id));
-    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, { ...place, beside: processId, split });
+    desktopStore.createPtyProcess(desktopId, undefined, undefined, undefined, { ...place, beside: processId, split, byUser: true });
   }
 });

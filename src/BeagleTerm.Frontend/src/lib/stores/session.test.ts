@@ -207,7 +207,7 @@ describe('connectProfile', () => {
     // The tab is the /ssh stub (Connecting..., then a Retry on failure) carrying the profile id,
     // which the backend serves the connect from.
     expect(mockCreateAndConnect).toHaveBeenCalledWith(
-      'd-1', 'ssh', 'workspace://deploy@build:22', 'Build box', { profileId: 'p-1' });
+      'd-1', 'ssh', 'workspace://deploy@build:22', 'Build box', { profileId: 'p-1', byUser: true });
     expect(mockShowToast).not.toHaveBeenCalled();
   });
 

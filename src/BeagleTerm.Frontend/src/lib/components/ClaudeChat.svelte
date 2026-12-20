@@ -61,6 +61,7 @@
   import {
     applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
   } from '$lib/stores/chat-queue-state.svelte';
+  import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
@@ -629,7 +630,9 @@
         typeof session.init?.continueOf === 'string' && session.init.continueOf ? session.init.continueOf : undefined,
         // A restart of a recovered chat takes over its prompt queue: the daemon moves it once the new CLI says which
         // conversation it runs, and drains it only if that is the one the --resume named.
-        typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined
+        typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined,
+        undefined,
+        openedWith(session.init)
       );
     },
     /**

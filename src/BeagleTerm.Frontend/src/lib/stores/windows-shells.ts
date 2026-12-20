@@ -14,6 +14,7 @@ export function connectedShellHosts(): ShellHost[] {
 export function openWindowsShell(desktopId: string, choice: ShellChoice): void {
   desktopStore.createPtyProcess(desktopId, choice.command, [], undefined, {
     name: choice.title,
+    byUser: true,
     source: { kind: choice.host.kind, uri: choice.host.uri },
     ...(choice.host.cwd ? { cwd: choice.host.cwd } : {})
   });
