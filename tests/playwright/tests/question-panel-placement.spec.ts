@@ -9,12 +9,13 @@
  *   3. The handle, above and beside, by keyboard and pointer; a window made wide during a drag moves the panel at its end.
  *   4. Answer the first above and the second beside: both reach the terminal, which still takes typing.
  *   5. A very small window: the question can be read and answered.
+ *   6. A tall surface the terminal posts beside its output leaves the terminal its room under the panel.
  *
  * Screenshots of each size are saved in the test's output directory. bctl is built from source (question-advance.spec.ts).
  */
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
@@ -216,7 +217,9 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect(card).toContainText(`Which store for two ${token}?`);
     await page.setViewportSize({ width: 1600, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'side');
-    await card.locator('button[data-option="a"]').click();
+    // The recommended option is the one chosen to begin with; the other one is the user's.
+    await expect(card.locator('button[data-option="a"]')).toHaveAttribute('aria-pressed', 'true');
+    await card.locator('button[data-option="b"]').click();
 
     // ---- a very small window, and back --------------------------------------------------------------------------------
     await page.setViewportSize({ width: 560, height: 440 });
@@ -228,10 +231,11 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await shoot('560x440-top');
     await page.setViewportSize({ width: 1600, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'side');
-    if ((await card.locator('button[data-option="a"]').getAttribute('aria-pressed')) !== 'true') throw new Error('the choice was lost on the way');
+    await expect(card.locator('button[data-option="b"]'), 'the choice was lost on the way').toHaveAttribute('aria-pressed', 'true');
     await send.click();
     await expect.poll(async () => (await terminalNow(term)).text.replace(/\n/g, ''), { timeout: 20_000, message: 'the answer given beside never reached the terminal' })
-      .toContain(`answer-${token}=a`);
+      .toMatch(new RegExp(`answer-${token}=b\\|because of speed.*answer-${token}=b(?!\\|because)`));
+    await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible();
 
     // ---- the terminal is the one from the start, and takes typing -------------------------------------------------------
     expect((await terminalNow(term)).resizes, 'the terminal was remounted').toBeGreaterThan(0);
@@ -239,5 +243,19 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.keyboard.type(`'typed-' + '${token}'`);
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 20_000 }).toContain(`typed-${token}`);
+
+    // ---- a tall surface of the terminal's own, under the panel: the terminal keeps its rows ------------------------------
+    const data = join(dir, 'tall.json');
+    writeFileSync(data, JSON.stringify({ markdown: Array.from({ length: 60 }, (_, i) => `${i + 1}. step ${i + 1}`).join('\n') }));
+    await page.keyboard.type(`Get-Content -Raw ${psQuote(data)} | & ${psQuote(bc)} surface post tall-${token} --kind markdown --title Steps --placement panel --data -`);
+    await page.keyboard.press('Enter');
+    const strip = page.locator(active).locator('[data-testid="surface-strip"], [data-testid="agent-carousel"]').filter({ hasText: 'step 1' });
+    await expect(strip).toBeVisible({ timeout: 30_000 });
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(panel).toHaveAttribute('data-placement', 'top');
+    await page.waitForTimeout(400);
+    await shoot('700x900-top-with-surface');
+    const [room, shown] = [await box(tiles), await box(strip)];
+    expect(room.y + room.height - (shown.y + shown.height), 'the surface left the terminal no room').toBeGreaterThan(160);
   });
 });

@@ -278,7 +278,13 @@
   .who {
     font-weight: 600;
     color: var(--text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .asker .link {
+    flex: none;
   }
   .where,
   .muted {
@@ -351,6 +357,8 @@
     color: var(--text-primary);
     font: inherit;
     resize: vertical;
+    /* Brought into view with its focus ring. */
+    scroll-margin: 6px;
   }
   .answered {
     margin: 0;

@@ -42,7 +42,7 @@
   });
 </script>
 
-<div class="notice-frame" data-testid="notice-frame" data-placement={at.placement} bind:this={frameEl}>
+<div class="notice-frame" data-testid="notice-frame" data-placement={at.placement} data-open={open || undefined} bind:this={frameEl}>
   {@render children()}
   {#if open}
     <IsolatedRegion name="notice column">
@@ -64,5 +64,10 @@
   }
   .notice-frame[data-placement='top'] {
     flex-direction: column;
+  }
+  /* What a terminal shows above its output (SurfaceStrip, AgentCarousel) is capped by the window's height,
+     and under an open panel the tiles have about 55% of it: the same caps, of the room that is left. */
+  .notice-frame[data-placement='top'][data-open] {
+    --room-vh: 0.55vh;
   }
 </style>

@@ -20,7 +20,7 @@ describe('noticePlacement: where the question panel goes', () => {
     [700, 400, 'side', 'a short area that can still be split'],
     [500, 400, 'top', 'too small for either: full width, so the question can be read'],
     [300, 200, 'top', 'tiny']
-  ] as const)('%i x %i: %s (%s)', (width, height, expected) => {
+  ] as const)('%i x %i: %s (%s)', (width, height, expected, _why) => {
     expect(at(width, height)).toBe(expected);
   });
 
