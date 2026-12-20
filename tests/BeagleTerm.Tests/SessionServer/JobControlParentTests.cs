@@ -41,6 +41,18 @@ public class JobControlParentTests
         Assert.StartsWith($"if [ -n \"${{{JobControlParent.BashEnvHandOff}+x}}\" ]; then export BASH_ENV=", JobControlParent.Script);
     }
 
+    [Fact]
+    public void AParentIsKnownByTheCommandLineWrapMakes_WhateverItsScript()
+    {
+        var (app, args) = JobControlParent.Wrap("/bin/bash", "pwsh", ["-NoLogo"], new Dictionary<string, string>());
+        Assert.True(JobControlParent.IsParentCommandLine([app, .. args]));
+        // One an earlier build started, adopted in a live upgrade.
+        Assert.True(JobControlParent.IsParentCommandLine(["/bin/bash", "--norc", "--noprofile", "-m", "-c", "older", JobControlParent.ArgZero, "sh"]));
+        Assert.False(JobControlParent.IsParentCommandLine(["/bin/bash", "--norc", "--noprofile"]));
+        Assert.False(JobControlParent.IsParentCommandLine(["bash", "--norc", "--noprofile", "-m", "-c", "make", "build", "all"]));
+        Assert.False(JobControlParent.IsParentCommandLine([""]));
+    }
+
     [Theory]
     [InlineData("4242 (claude) T 100 4242 4242 0", 100, true)]
     [InlineData("4242 (claude) S 100 4242 4242 0", 100, false)]   // running/sleeping: not stopped

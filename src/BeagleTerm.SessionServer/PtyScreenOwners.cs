@@ -101,7 +101,7 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
             var pid = queue.Dequeue();
             seen++;
             if (ReadStat(pid) is { } stat) Consider(pid, stat);
-            if (ReadChildren(pid) is { } children)
+            if (ChildrenOf(pid) is { } children)
             {
                 walked = true;
                 foreach (var child in children) queue.Enqueue(child);
@@ -151,7 +151,11 @@ internal sealed class PtyScreenOwners : IScreenOwnerSource
         return new Stat(fields[0][0], group, start);
     }
 
-    private static IEnumerable<int>? ReadChildren(int pid)
+    /// <summary>Whether <paramref name="pid"/> leads a process group of its own.</summary>
+    internal static bool LeadsItsGroup(int pid) => ReadStat(pid) is { } stat && stat.Group == pid;
+
+    /// <summary>The children of <paramref name="pid"/>, oldest first, or null where the kernel offers no list.</summary>
+    internal static IEnumerable<int>? ChildrenOf(int pid)
     {
         string text;
         try { text = File.ReadAllText($"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/task/{pid.ToString(CultureInfo.InvariantCulture)}/children"); }
