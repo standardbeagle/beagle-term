@@ -1,14 +1,15 @@
-// A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop and "Stop trying" ends the
-// replacement (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, CancelReconnect). The waiting connect
-// runs on a thread of its own: it can run again long after the loop it waited on has ended.
+// A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop, once or twice, and the last
+// loop connects or the user ends it: "Stop trying" or a disconnect (RemoteConnectionManagerBase: TryJoinReconnectAsync,
+// StartReconnect, CancelReconnect, Disconnect). The waiting connect runs on a thread of its own: it can run again long
+// after the loop it waited on has ended.
 //
-// One host whose first loop is replaced by a second, and one connect waiting on the first. The ended loop hands the waiter
-// its successor's attempt, so the waiter hears how that one ended however late it runs.
+// One host whose first loop is replaced, and one connect waiting on the first. An ended loop hands the waiter its
+// successor's attempt, so the waiter hears how the last one ended however late it runs.
 //
-// Safety: a connect that waited on a loop the user stopped never dials the host by itself (`stopped-stays-stopped`).
+// Safety: a connect that waited on a loop the user ended never dials the host by itself (`ended-stays-ended`).
 // The unprotected variant (unprotected/replaced-loop-waiter.kdl) looks the successor up when it runs again, as before:
-// statewalk check finds replace, stop, dial.
-// Checked only: AwayHostTests holds the waiting connect until the stop has ended the second loop.
+// statewalk check finds replace, end, dial.
+// Checked only: AwayHostTests holds the waiting connect until the last loop has ended or connected.
 model "replaced-loop-waiter"
 fixture "one-host-reconnecting"
 
@@ -17,36 +18,52 @@ actor "window" role="window"
 machine "Loop" {
     state "First" initial=#true observe="the loop the connect waits on is trying the host"
     state "Second" observe="Reconnect now replaced it; the second loop is trying"
-    state "Stopped" terminal=#true observe="Stop trying ended the second loop; the tab reads failed"
+    state "Third" observe="Reconnect now replaced the second; the third loop is trying"
+    state "Connected" terminal=#true observe="the last loop published a connection"
+    state "Ended" terminal=#true observe="the user ended the last loop; the tab reads failed, or disconnected"
     instance "loop"
 
-    action "replace" description="Reconnect now: the second loop is registered, then the first is cancelled" {
+    action "replace" description="Reconnect now: the next loop is registered, then the one before is cancelled" {
         move from="First" to="Second"
+        move from="Second" to="Third"
         roles "window"
     }
-    action "stop" description="Stop trying" {
-        move from="Second" to="Stopped"
+    action "connect" description="the running loop reaches the host" {
+        move from="Second" to="Connected"
+        move from="Third" to="Connected"
+        roles "window"
+    }
+    action "end" description="Stop trying, or a disconnect" {
+        move from="Second" to="Ended"
+        move from="Third" to="Ended"
         roles "window"
     }
 }
 
 machine "Waiter" {
     state "Waiting" initial=#true observe="waits on the first loop's attempt"
-    state "Joined" observe="waits on the second loop's attempt"
-    state "Failed" terminal=#true observe="told that the reconnect failed"
+    state "Joined" observe="waits on the attempt of the loop that replaced it, or of the one that replaced that"
+    state "Served" terminal=#true observe="has the loop's connection"
+    state "Failed" terminal=#true observe="told that the reconnect ended"
     state "Dialled" terminal=#true observe="connected to the host by itself"
     instance "waiter"
 
-    action "follow" description="runs again; the first loop's outcome names the second loop's attempt, ended or not" {
+    action "follow" description="runs again; the ended loop's outcome names its successor's attempt, ended or not" {
         move from="Waiting" to="Joined"
         roles "window"
-        requires "loop is Second or loop is Stopped"
+        requires "loop is Second or loop is Third or loop is Ended"
     }
-    action "hear" description="the attempt it waits on ended with the stop" {
+    action "take" description="runs again and finds the connection published" {
+        move from="Waiting" to="Served"
+        move from="Joined" to="Served"
+        roles "window"
+        requires "loop is Connected"
+    }
+    action "hear" description="the attempt it waits on was ended by the user" {
         move from="Joined" to="Failed"
         roles "window"
-        requires "loop is Stopped"
+        requires "loop is Ended"
     }
 }
 
-invariant "stopped-stays-stopped" "waiter is Dialled => loop is First"
+invariant "ended-stays-ended" "waiter is Dialled => loop is First"

@@ -92,7 +92,7 @@ fails when a page and its model are out of step.
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
-- [replaced-loop-waiter](replaced-loop-waiter.md): A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop and "Stop trying" ends the replacement (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, CancelReconnect).
+- [replaced-loop-waiter](replaced-loop-waiter.md): A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop, once or twice, and the last loop connects or the user ends it: "Stop trying" or a disconnect (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, CancelReconnect, Disconnect).
 
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
