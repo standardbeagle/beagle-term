@@ -166,6 +166,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
+| `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 
 ## Not covered
