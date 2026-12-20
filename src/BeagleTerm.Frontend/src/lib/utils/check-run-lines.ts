@@ -5,7 +5,7 @@
  * the Projects store's own path rule; a click opens the Checks panel beside the terminal it ran in.
  */
 import { checksStore } from '$lib/stores/checks.svelte';
-import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
@@ -58,10 +58,10 @@ export const checkRunLineSource: RunLineSource = {
       const line = checkRunLine(run);
       const path = run.repoRoot ?? run.cwd;
       if (!line || !path || !run.hostSessionManagerId) continue;
-      const sm = sessionManagerStore.getSessionManager(run.hostSessionManagerId);
+      const host = hostKeyOfRoute(run.hostSessionManagerId);
       // Its host is no longer reachable from here: no host to ask, so no project to name.
-      if (!sm) continue;
-      const key = ctx.projectKeyOf(sm.connectionKey ?? null, path);
+      if (!host) continue;
+      const key = ctx.projectKeyOf(host, path);
       if (key) out.push({ ...line, projectKey: key });
     }
     return out;

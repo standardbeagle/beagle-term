@@ -37,6 +37,13 @@ export interface RowHost {
 
 export const THIS_COMPUTER: RowHost = { key: LOCAL_HOST, via: null };
 
+/**
+ * Whether an id is a remote host's route (`RemoteHostWatch.RoutePrefix`). The desktop window's own backend, which serves this
+ * page in development, stamps this computer's frames `host:local` (`HostLinks`); the web host sends them with no route.
+ */
+export const isRemoteRoute = (id: unknown): id is string =>
+  typeof id === 'string' && id.startsWith('host:') && id !== `host:${LOCAL_HOST}`;
+
 /** What the daemon last said about one terminal. */
 export interface TerminalActivity {
   processId: string;

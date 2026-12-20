@@ -47,6 +47,8 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         public readonly EventSubscriptionTracker Tracker = new();
         /// <summary>The keys of <see cref="_live"/> that lead here, oldest first.</summary>
         public readonly List<string> Names = [];
+        /// <summary>The name the connection itself gave it, when nothing had used the host yet; not one the page uses.</summary>
+        public string? ConnectionName;
         /// <summary>The daemon and its revision as last heard; null until it has accepted the subscription.</summary>
         public (string? Instance, long Rev)? At;
     }
@@ -60,7 +62,50 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     internal IReadOnlyCollection<string> LiveHosts { get { lock (_liveGate) return _live.Keys.ToArray(); } }
 
     /// <inheritdoc />
-    public IReadOnlyCollection<string> ConnectedHosts { get { lock (_liveGate) return _live.Keys.Where(k => k != LocalKey).ToArray(); } }
+    public IReadOnlyCollection<string> ConnectedHosts
+    {
+        get
+        {
+            // The name the page uses, once it uses one: two spellings of one host would list it twice.
+            lock (_liveGate) return _live.Where(x => x.Key != LocalKey && (x.Key != x.Value.ConnectionName || x.Value.Names.Count == 1)).Select(x => x.Key).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The page's line to what is each host's own (<see cref="HostLinks"/>), made and ended with the subscription here. Null in a backend
+    /// with no page of this window behind it (the web host, whose phones ask for themselves).
+    /// </summary>
+    public HostLinks? Links { get; init; }
+    private readonly EventSubscriptionTracker _connections = new();
+
+    /// <summary>
+    /// Subscribes to every host as soon as this window is connected to it, whoever connected it and whatever for: a host with no tab and no
+    /// desktop here is heard like any other. Nothing is connected for it.
+    /// </summary>
+    public void Follow(IEnumerable<ISessionBridgeManager> managers)
+    {
+        foreach (var manager in managers)
+        {
+            EventHandler<SessionBridgeConnectedEventArgs> onConnected = (_, e) =>
+            {
+                Connected(e.Config, e.Bridge);
+                // Ended before it was listened to: its end was announced to nobody here, and will not be again.
+                if (ReferenceEquals(manager.TryGetConnectedBridge(e.Config), e.Bridge)) return;
+                Subscription? sub;
+                lock (_liveGate) sub = _live.Values.FirstOrDefault(x => ReferenceEquals(x.Bridge, e.Bridge));
+                if (sub is not null) DropLive(sub);
+            };
+            _connections.Track(() => manager.BridgeConnected += onConnected, () => manager.BridgeConnected -= onConnected);
+        }
+    }
+
+    /// <summary>The window is connected to a host.</summary>
+    internal void Connected(TransportConfig config, ISessionBridge bridge)
+    {
+        var host = config.ServedByLocalDaemon ? null : config.Uri;
+        if (host is null && !config.ServedByLocalDaemon) return;
+        EnsureLive(host, bridge, config);
+    }
 
     private static object? WithOrigin(object? args)
     {
@@ -73,33 +118,42 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
 
     /// <summary>
     /// Subscribes a bridge the first time it is used, whatever name led to it; a further name joins that subscription. A host whose bridge
-    /// was replaced (a reconnect, a restarted daemon) moves to the new one's.
+    /// was replaced (a reconnect, a restarted daemon) moves to the new one's. <paramref name="connected"/> is the host as its connection
+    /// names it, when that and no use of it leads here.
     /// </summary>
-    private void EnsureLive(string? host, ISessionBridge bridge)
+    private void EnsureLive(string? host, ISessionBridge bridge, TransportConfig? connected = null)
     {
         if (_notify is null) return;
         var key = host ?? LocalKey;
         Subscription sub;
         bool isNew;
         (string? Instance, long Rev)? at;
+        ISessionBridge? ended = null;
         lock (_liveGate)
         {
             if (_disposed) return;
+            // Heard already, by a name the page uses.
+            if (connected is not null && _live.Values.Any(x => ReferenceEquals(x.Bridge, bridge))) return;
             if (_live.TryGetValue(key, out var current))
             {
                 if (ReferenceEquals(current.Bridge, bridge)) return;
                 current.Names.Remove(key);
-                if (current.Names.Count == 0) current.Tracker.Dispose();
+                if (current.Names.Count == 0)
+                {
+                    current.Tracker.Dispose();
+                    ended = current.Bridge;
+                }
             }
             var found = _live.Values.FirstOrDefault(x => ReferenceEquals(x.Bridge, bridge));
             isNew = found is null;
-            sub = found ?? new Subscription(bridge);
+            sub = found ?? new Subscription(bridge) { ConnectionName = connected is not null ? key : null };
             sub.Names.Add(key);
             _live[key] = sub;
             at = sub.At;
         }
         if (!isNew)
         {
+            if (ended is not null) Links?.Unlinked(ended);
             // Until the daemon has answered, SubscribeAsync tells every name that is here by then.
             if (at is { } now) Subscribed(key, bridge, now);
             return;
@@ -113,7 +167,26 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         // must not list — and so reconnect — a host that went down (ConnectedHosts).
         EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => DropLive(sub);
         sub.Tracker.Track(() => bridge.Disconnected += onDisconnected, () => bridge.Disconnected -= onDisconnected);
+        // The new one first: a host that only changed its connection is never unlinked in between.
+        Link(connected ?? (host is null ? new LocalTransportConfig() : ParseHost(host)), sub);
+        if (ended is not null) Links?.Unlinked(ended);
         _ = SubscribeAsync(host, sub);
+    }
+
+    private void Link(TransportConfig? config, Subscription sub)
+    {
+        if (Links is not { } links || config is null) return;
+        links.Linked(config, sub.Bridge);
+        // It may have ended while it was being linked, and then nobody else would end the link.
+        bool gone;
+        lock (_liveGate) gone = sub.Names.Count == 0;
+        if (gone) links.Unlinked(sub.Bridge);
+    }
+
+    private static TransportConfig? ParseHost(string host)
+    {
+        try { return TransportConfig.Parse(host); }
+        catch (Exception) { return null; }
     }
 
     private void DropLive(Subscription sub)
@@ -127,6 +200,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             foreach (var key in names) _live.Remove(key);
         }
         foreach (var key in names) _courier?.Detach(HostOf(key), sub.Bridge);
+        Links?.Unlinked(sub.Bridge);
     }
 
     private static string? HostOf(string key) => key == LocalKey ? null : key;
@@ -254,6 +328,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _courier?.Changed(host == LocalKey ? null : host, p);
+                    break;
+                case "delivery.hostChanged":
+                    _courier?.HostChanged(host == LocalKey ? null : host);
                     break;
                 case "msg.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformMessageForwardAsync(host, bridge, p.Clone());
@@ -486,8 +563,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     internal static string? WindowHostKey(string? host)
     {
         if (string.IsNullOrEmpty(host) || host == LocalKey) return host;
-        try { return TransportConfig.Parse(host)?.ConnectionKey ?? host; }
-        catch (Exception) { return host; }
+        return ParseHost(host)?.ConnectionKey ?? host;
     }
 
     private async Task PerformWindowCallAsync(string? host, ISessionBridge from, JsonElement p)
@@ -665,6 +741,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         lock (_liveGate)
         {
             _disposed = true;
+            _connections.Dispose();
             foreach (var (_, live) in _live) live.Tracker.Dispose();
             _live.Clear();
         }

@@ -121,6 +121,7 @@ func ConnectDaemon() (*Client, error) {
 		}
 	}
 	client.token = processTokenFor(ep.SocketPath, os.Getenv)
+	client.redial = ConnectDaemon
 	return client, nil
 }
 

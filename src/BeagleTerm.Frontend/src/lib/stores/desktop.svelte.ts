@@ -17,6 +17,7 @@ import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { hostLinks, hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
@@ -2345,8 +2346,9 @@ function createDesktopStore() {
     run: { command?: string | null; argv?: string[] | null; cwd?: string | null; sessionManagerId?: string | null; hostSessionManagerId?: string | null },
     fallbackOwnerProcessId?: string | null
   ): RestartResult | Promise<RestartResult> {
+    const onHost = hostLinks.managerOn(hostKeyOfRoute(run.hostSessionManagerId) ?? '');
     const owner = (run.sessionManagerId && findProcessBySessionManagerId(run.sessionManagerId)?.processId)
-      || (run.hostSessionManagerId && findProcessBySessionManagerId(run.hostSessionManagerId)?.processId)
+      || (onHost && findProcessBySessionManagerId(onHost)?.processId)
       || fallbackOwnerProcessId;
     if (!owner) return { ok: false, message: RESTART_OWNER_GONE };
     if (!run.command && !(run.argv && run.argv.length)) return { ok: false, message: 'Nothing recorded to re-run.' };
@@ -2354,7 +2356,7 @@ function createDesktopStore() {
       command: run.command ?? (run.argv ?? []).join(' '),
       argv: run.argv ?? undefined,
       cwd: run.cwd ?? undefined
-    }, run.sessionManagerId ?? run.hostSessionManagerId ?? undefined);
+    }, run.sessionManagerId ?? onHost);
   }
 
   return {

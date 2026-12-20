@@ -140,7 +140,11 @@ export default defineConfig({
         command: 'node fixtures/start-backend.mjs',
         port: backendPort,
         reuseExistingServer: false,
-        timeout: 600_000,
+        // The start only, when the workflow has built the backend (fixtures/build-backend.mjs): long enough for a
+        // busy box, short enough to end a run whose server hangs. A local CI-style run builds in here too.
+        timeout: process.env.BEAGLE_E2E_BACKEND_BUILT === 'true' ? 180_000 : 600_000,
+        stdout: 'pipe',
+        stderr: 'pipe',
         env: {
           ...process.env,
           ...isolatedSshEnvironment,
@@ -163,6 +167,8 @@ export default defineConfig({
         command: `pnpm --dir ../../src/BeagleTerm.Frontend dev --host 127.0.0.1 --port ${frontendPort}`,
         port: frontendPort,
         reuseExistingServer: false,
+        stdout: 'pipe',
+        stderr: 'pipe',
       },
     ],
   }),

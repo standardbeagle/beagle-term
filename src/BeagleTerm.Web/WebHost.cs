@@ -94,6 +94,14 @@ internal sealed class WebHost : IAsyncDisposable
         return RouterOptions with { StartsLocalDaemon = false };
     }
 
+    /// <summary>What every connection to home gets: the phone courier, and the registration.</summary>
+    internal static void WireHome(HomeDaemon home, MessageRouter router, WebHostRegistration registration) =>
+        home.Connected = (bridge, token) =>
+        {
+            router.CarryMessagesOn(bridge);
+            return registration.OnConnectedAsync(bridge, token);
+        };
+
     private readonly WebHostOptions _options;
     private readonly WebRequestPolicy _policy;
     private readonly WebAuth _auth;
@@ -338,6 +346,8 @@ internal sealed class WebHost : IAsyncDisposable
             var approver = new DaemonDeviceApprover(home.GetAsync);
             auth = new WebAuth(services.SessionStore, approver, hubTime, hub);
             auth.Approvals.Relay = new DaemonConsentRelay(home.GetAsync);
+            var phones = router;
+            auth.CancelGiven = device => phones.CancelGivenByAsync(device, ct);
             try { push = WebPushService.ForThisInstance(services.SessionStore, hubTime); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {
@@ -368,7 +378,7 @@ internal sealed class WebHost : IAsyncDisposable
             // Registered with home, the window that home serves can ask this host for a pairing code — the way a
             // window on another computer pairs a phone with it (webhost.*).
             registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor(options.AllowedHosts, host.Port));
-            home.Connected = registration.OnConnectedAsync;
+            WireHome(home, router, registration);
             homeLoop = home.RunAsync(homeStop.Token);
 
             hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
