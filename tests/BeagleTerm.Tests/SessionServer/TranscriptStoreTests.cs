@@ -181,7 +181,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
     [Fact]
     public void LoadAll_MissingDirectory_IsEmpty()
     {
-        Assert.Empty(_store.LoadAll("acp"));
+        Assert.Empty(_store.LoadAll("acp", TestTimeouts.Hang));
     }
 
     [Fact]
@@ -271,14 +271,14 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         store.Append("acp", "k", "before");
 
         if (loadAll)
-            Assert.Empty(store.LoadAll("acp")); // skipped and logged, never thrown: daemon start
+            Assert.Empty(store.LoadAll("acp", TestTimeouts.Hang)); // skipped and logged, never thrown: daemon start
         else
             await Assert.ThrowsAsync<IOException>(() => store.LoadAsync("acp", "k").WaitAsync(TestTimeouts.Hang));
 
         fail = false;
         store.Append("acp", "k", "after");
         var recovered = loadAll
-            ? Assert.Single(store.LoadAll("acp"))
+            ? Assert.Single(store.LoadAll("acp", TestTimeouts.Hang))
             : await store.LoadAsync("acp", "k").WaitAsync(TestTimeouts.Hang);
         Assert.Equal(new[] { "before", "after" }, recovered!.Lines);
     }
@@ -301,7 +301,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         store.Begin("acp", "bad", new TranscriptHeader());
         await store.FlushAsync();
 
-        var all = store.LoadAll("acp");
+        var all = store.LoadAll("acp", TestTimeouts.Hang);
 
         var only = Assert.Single(all);
         Assert.Equal("good", only.Header.Key);
@@ -379,7 +379,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         });
         store.Begin("acp", "k", new TranscriptHeader());
         store.Append("acp", "k", "before");
-        var snapshot = Task.Run(() => store.LoadAll("acp"));
+        var snapshot = Task.Run(() => store.LoadAll("acp", TestTimeouts.Hang));
         Task flushed;
         try
         {
@@ -392,7 +392,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
 
         Assert.Equal(new[] { "before" }, Assert.Single(await snapshot).Lines);
         await flushed.WaitAsync(TestTimeouts.Hang);
-        Assert.Equal(new[] { "before", "after" }, Assert.Single(store.LoadAll("acp")).Lines);
+        Assert.Equal(new[] { "before", "after" }, Assert.Single(store.LoadAll("acp", TestTimeouts.Hang)).Lines);
     }
 
     [Fact]
@@ -647,7 +647,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         await _store.FlushAsync();
         Assert.True(File.Exists(TranscriptStore.ArchivePathOf(_store.PathFor("copilot", "c"))));
 
-        var all = _store.LoadAll("copilot");
+        var all = _store.LoadAll("copilot", TestTimeouts.Hang);
 
         Assert.Equal(new[] { "c" }, all.Select(t => t.Header.Key));
     }
@@ -725,7 +725,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         _store.Begin("acp", "other", new TranscriptHeader());
         await _store.FlushAsync();
 
-        var all = _store.LoadAll("copilot");
+        var all = _store.LoadAll("copilot", TestTimeouts.Hang);
 
         Assert.Equal(new[] { "a", "b" }, all.Select(t => t.Header.Key));
     }
