@@ -25,10 +25,10 @@ describe('a ring host with a body is isolated and paints its ring body', () => {
       expect(r).toMatch(/isolation:\s*isolate/);
       expect(r).toMatch(/--ring-body:/);
       expect(r).toMatch(/background(?:-color)?:\s*var\(--ring-body\)/);
-      // Every other background the host takes goes through the same variable.
+      // Every other background the host itself takes goes through the same variable (its pseudo-elements are its own).
       const style = source.slice(source.indexOf('<style'));
       const hostRules = [...style.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .filter((m) => m[1].trim().split(',').some((sel) => sel.trim().endsWith(host) || sel.trim().startsWith(host + ':') || new RegExp(`${host.replace('.', '\\.')}(\\[|\\.|:)[^ ]*$`).test(sel.trim())));
+        .filter((m) => !m[1].includes('::') && m[1].trim().split(',').some((sel) => sel.trim().endsWith(host) || sel.trim().startsWith(host + ':') || new RegExp(`${host.replace('.', '\\.')}(\\[|\\.|:)[^ ]*$`).test(sel.trim())));
       for (const m of hostRules) expect(m[2], m[1].trim()).not.toMatch(/(?:^|[;\s])background(?:-color)?:(?!\s*var\(--ring-body\))/);
     });
   }
