@@ -61,10 +61,12 @@ internal sealed partial class DeliveryStore
                 var before = Last(db, tx, toHost, stream);
                 if (DeliveryKinds.IsSetting(kind))
                 {
-                    // No clock says which change is the newer one: the later one names every value the user went past.
+                    // No clock says which change is the newer one: the later one names the values the user went past and the host may still have. One
+                    // that no courier had is replaced, and the host still has what the user saw before it. Else the host judges the earlier one
+                    // first, and the older value there after that is somebody's own choice, which stays.
+                    var replaced = before is { State: Queued } && Run(db, tx, $"DELETE FROM outbox WHERE id = $i AND {NotHanded}", ("$i", before.Id)) == 1;
                     if (before is { State: Queued or Sent or Delivered } && Setting.From(before.Body.Data) is { } was && Setting.From(body.Data) is { } chosen)
-                        body = body with { Data = new Setting([.. chosen.Seen.Concat(was.Seen).Append(was.Value).Distinct(StringComparer.Ordinal).Take(MaxSeen)], chosen.Value).ToJson() };
-                    if (before is { State: Queued }) Run(db, tx, $"DELETE FROM outbox WHERE id = $i AND {NotHanded}", ("$i", before.Id));
+                        body = body with { Data = new Setting([.. chosen.Seen.Concat(replaced ? was.Seen : []).Append(was.Value).Distinct(StringComparer.Ordinal).Take(MaxSeen)], chosen.Value).ToJson() };
                 }
                 else if (before is { IsSettled: false }) return (before, AlreadyWaiting);
                 if (Full(db, tx, toHost, JsonSerializer.Serialize(body, Json).Length) is { } full) return (null, full);

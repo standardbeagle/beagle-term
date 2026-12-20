@@ -641,7 +641,9 @@ and the user is told why. It saves what became of the answer in the commit that 
 so one whose reply was lost is saved under that id and is not given twice.
 
 **No clock decides about a setting.** The change names the value the user saw, and the host applies it only while its value is still
-that one. Else the host's value stays and the user is told. A later change to the same setting replaces one that waits.
+that one. Else the host's value stays and the user is told. A later change to the same setting replaces one that no courier had, and then also
+names what the user saw before that one, because the host still has it. A change that a courier had stays and goes first. The later one then names
+only the value that the earlier one chose: if the host has the older value again by then, somebody there set it on purpose, and it stays.
 
 **Where it stands.** Every window and the phone see the list (`delivery.given`, `delivery.givenChanged`): waiting, being handed over, may have arrived,
 and how it ended. A question with an answer under way asks nobody, and a second answer to it is refused (`already-waiting`). If it was answered on two

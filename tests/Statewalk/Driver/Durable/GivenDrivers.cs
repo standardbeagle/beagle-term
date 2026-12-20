@@ -292,7 +292,7 @@ sealed class OutboxSettingDriver(string directory) : IScenarioDriver
     private readonly Dictionary<string, string> _ids = new(StringComparer.Ordinal);
     private Peer? _window;
     private string _clock = "Right";
-    private bool _touched;
+    private bool _touched, _back;
 
     public void Dispose() => _hosts.Dispose();
 
@@ -300,15 +300,15 @@ sealed class OutboxSettingDriver(string directory) : IScenarioDriver
         Rpc.Refusal(await Rpc.CallAsync(_hosts.Desktops, _hosts.Far.Window, "desktop.create", new JsonObject { ["id"] = Desktop, ["name"] = "Seen" }))
         ?? await _hosts.ConnectAsync(_hosts.Near, _window = _hosts.Near.NewPeer());
 
-    private async Task<Reply> ChangeAsync(string instance, string name)
+    private async Task<Reply> ChangeAsync(string instance, string shown, string name)
     {
         if (_ids.ContainsKey(instance)) return Reply.Unsupported("a third change, which this model does not follow");
         var id = _ids[instance] = GivenHosts.NewId();
-        // The page shows the name it last heard of, whatever was chosen since.
+        // The page shows the name the user chose last, and never heard what happened on the host since.
         return Rpc.Refusal(await Rpc.CallAsync(_hosts.Near.Messages, _hosts.Near.Window, "delivery.give", new JsonObject
         {
-            ["window"] = true, ["id"] = id, ["host"] = "far", ["kind"] = "setting.desktop-name", ["to"] = Desktop, ["title"] = "Seen",
-            ["data"] = new JsonObject { ["seen"] = new JsonArray("Seen"), ["value"] = name },
+            ["window"] = true, ["id"] = id, ["host"] = "far", ["kind"] = "setting.desktop-name", ["to"] = Desktop, ["title"] = shown,
+            ["data"] = new JsonObject { ["seen"] = new JsonArray(shown), ["value"] = name },
         })) ?? Reply.Done();
     }
 
@@ -320,11 +320,13 @@ sealed class OutboxSettingDriver(string directory) : IScenarioDriver
                 (r.Action == "jumpsAhead" ? _hosts.NearTime : _hosts.FarTime).Advance(TimeSpan.FromDays(1));
                 _clock = r.Action == "jumpsAhead" ? "Ahead" : "Behind";
                 return Reply.Done();
-            case "changedThere":
+            case "changedThere" or "changedBack":
                 _touched = true;
-                return Rpc.Refusal(await Rpc.CallAsync(_hosts.Desktops, _hosts.Far.Window, "desktop.rename", new JsonObject { ["id"] = Desktop, ["name"] = "Theirs" })) ?? Reply.Done();
-            case "change": return await ChangeAsync("first", "First");
-            case "changeAgain" or "changeAfter": return await ChangeAsync("second", "Second");
+                _back = r.Action == "changedBack";
+                return Rpc.Refusal(await Rpc.CallAsync(_hosts.Desktops, _hosts.Far.Window, "desktop.rename",
+                    new JsonObject { ["id"] = Desktop, ["name"] = _back ? "Seen" : "Theirs" })) ?? Reply.Done();
+            case "change": return await ChangeAsync("first", "Seen", "First");
+            case "changeAgain" or "changeAfter": return await ChangeAsync("second", "First", "Second");
             case "apply" or "applyCut" or "refuse" or "refuseCut" or "repeatApplied" or "repeatRefused" or "applySecond" or "refuseSecond":
             {
                 var id = _ids[r.Instance!];
@@ -349,7 +351,8 @@ sealed class OutboxSettingDriver(string directory) : IScenarioDriver
             case "Value":
             {
                 var frame = await Rpc.CallAsync(_hosts.Desktops, _hosts.Far.Window, "desktop.list", new JsonObject());
-                return Reply.Ok(frame.GetProperty("result").GetProperty("desktops").EnumerateArray().Single(d => d.GetProperty("id").GetString() == Desktop).GetProperty("name").GetString());
+                var name = frame.GetProperty("result").GetProperty("desktops").EnumerateArray().Single(d => d.GetProperty("id").GetString() == Desktop).GetProperty("name").GetString();
+                return Reply.Ok(_back && name == "Seen" ? "Back" : name);
             }
             case "FirstThere":
                 return Reply.Ok(!_ids.TryGetValue("first", out var first) ? "None" : _hosts.Far.Messages.Deliveries!.OutcomeOf(_hosts.Near.Messages.Deliveries!.HostId()!, first) switch

@@ -208,6 +208,48 @@ public partial class MessageRpcTests
         Assert.Equal(("changed", "Theirs"), (shown.GetProperty("reason").GetString(), shown.GetProperty("now").GetString()));
     }
 
+    /// <summary>A later change names every value the user went past, unless the host judges the earlier one by itself: then only what that one chose.</summary>
+    [Fact]
+    public async Task ALaterChange_NamesTheOlderValue_OnlyWhenTheHostNeverJudgesTheEarlierOne()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        async Task<string> SeenByAsync(int id, string value, string shown)
+        {
+            Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(id), DeliveryKinds.DesktopName, "d1", Name(value, shown))));
+            return string.Join(",", DeliveryStore.Setting.From(near.Store.Get(ItemId(id))!.Body.Data)!.Seen);
+        }
+        Assert.Equal("A", await SeenByAsync(1, "B", "A"));
+        // It takes the place of one that no courier had: the host still has A.
+        Assert.Equal("B,A", await SeenByAsync(2, "C", "B"));
+        Assert.Null(near.Store.Get(ItemId(1)));
+        // Delivered: A there now is somebody's own choice.
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        var got = Takes(far, name: "A");
+        Join(courier, null, new Link(near));
+        var link = Join(courier, Far, new Link(far));
+        await Eventually(() => near.Store.Get(ItemId(2))!.State == "delivered", "it arrived");
+        Assert.Equal(["d1=C"], got);
+        // The host stops answering, so the next ones stay here.
+        link.Before = _ => throw new IOException("cut");
+        Assert.Equal("C", await SeenByAsync(3, "D", "C"));
+    }
+
+    /// <summary>A courier had the earlier one and did not report: it stays and goes first, so the later one leaves the older value to it.</summary>
+    [Fact]
+    public async Task ALaterChange_AfterOneThatMayBeThere_NamesOnlyWhatThatOneChose()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1), DeliveryKinds.DesktopName, "d1", Name("B", "A"))));
+        Assert.True(near.Store.Claim(ItemId(1), "d:courier"));
+        near.Store.Abandon("d:courier");
+        Assert.True(near.Store.WasHanded(ItemId(1)));
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(2), DeliveryKinds.DesktopName, "d1", Name("C", "B"))));
+        Assert.NotNull(near.Store.Get(ItemId(1)));
+        Assert.Equal(["B"], DeliveryStore.Setting.From(near.Store.Get(ItemId(2))!.Body.Data)!.Seen);
+    }
+
     /// <summary>A session server that keeps messages and not these says so, and what was given stays here.</summary>
     [Fact]
     public async Task AHostThatCannotSaveIt_LeavesItWaiting()

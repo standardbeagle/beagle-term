@@ -4,9 +4,10 @@
 // "Answers and settings"; DeliveryKinds, MessageRpcHandler.Given). Two changes on this computer, and one on the host itself meanwhile.
 //
 // The protection: no clock decides. A change names the value the user saw, and the host applies it only while its value is still that one. Else
-// the host keeps its own, and the user is told. A change that waits replaces an older one to the same setting that no courier ever had. One
-// that may be there already stays, and goes first; the later one then names both values, because the user saw the one and chose the
-// other. What a host answered it answers again to a repeat.
+// the host keeps its own, and the user is told. A change that waits replaces an older one to the same setting that no courier ever had, and
+// then names what the user saw before that one too: the host never judged it. One that may be there already stays, and goes first; the later
+// one then adds only the value the earlier one chose. If it named the older value as well, it would undo somebody on the host who gave that
+// value again on purpose (unprotected/outbox-setting-changed-back.kdl). What a host answered it answers again to a repeat.
 //
 // `Clock` is the clock of this computer against the host's. It is in the model because nothing depends on it: every step is open with every clock.
 // If the later time decided, statewalk check finds a change made on the host undone by an older one from a computer whose clock is ahead
@@ -14,7 +15,7 @@
 //
 // Safety: a change made on the host after the user's is never undone (`newer-stays`), an older change never follows a newer one
 // (`in-order`), and what the user is told is true. Liveness: every change ends.
-// Not here: a value that was changed and changed back counts as unchanged.
+// Not here: a value that was changed and changed back before the user's change came counts as unchanged.
 //
 // Driven: two daemons over their own files and clocks, the desktop's name in the real layout service. The courier by hand.
 model "unprotected-outbox-setting"
@@ -44,12 +45,18 @@ machine "Value" {
     state "First" terminal=#true observe="the user's first new name"
     state "Second" terminal=#true observe="the user's second"
     state "Theirs" terminal=#true observe="a name given on the host"
+    state "Back" terminal=#true observe="the name the user saw at first, given again on the host after the user's change"
     instance "value"
 
     action "changedThere" environment=#true description="desktop.rename on the host" {
         move from="Seen" to="Theirs"
         move from="First" to="Theirs"
         move from="Second" to="Theirs"
+        roles "daemon"
+        effect machine="There" from="Untouched" to="Changed"
+    }
+    action "changedBack" environment=#true description="desktop.rename on the host, to the name it had before" {
+        move from="First" to="Back"
         roles "daemon"
         effect machine="There" from="Untouched" to="Changed"
     }
@@ -157,11 +164,11 @@ machine "Second" {
     action "refuseSecond" environment=#true description="handed over once the first has ended, after the name was changed there" {
         move from="Waiting" to="Refused"
         roles "daemon"
-        requires "first in (Replaced, Applied, Refused) and value is Theirs" bound=#true
+        requires "first in (Replaced, Applied, Refused) and value in (Theirs, Back)" bound=#true
     }
 }
 
-invariant "newer-stays" "there is Changed => value is Theirs"
+invariant "newer-stays" "there is Changed => value in (Theirs, Back)"
 invariant "in-order" "second is Applied => count(Value, First, Seen) == 0"
 invariant "applied-is-true" "first is Applied => firstThere is Applied"
 invariant "refused-is-true" "first is Refused => firstThere is Refused"
