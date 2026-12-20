@@ -115,7 +115,7 @@ describe('a machine added to the console (the Connection picker, /wsl, /workspac
     const r = await consoleStore.addMachine(cli, { kind: 'ssh', uri: 'workspace://box', label: 'box', detail: 'SSH', profileId: 'p1', hostKey: 'beagle@box:22' });
     expect(r).toEqual({ hostKey: 'beagle@box:22' });
     expect(tryRequest.mock.calls[0][1]).toMatchObject({ hostKey: 'beagle@box:22' });
-    expect(createSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'm2', { profileId: 'p1' });
+    expect(createSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, 'm2', { profileId: 'p1', byUser: true });
     expect(consoleStore.targetOf(cli)?.hostKey).toBe('beagle@box:22');
     expect(consoleStore.statusOf(machine(), cli)).toBe('connecting');
     c.resolve('sm-2');

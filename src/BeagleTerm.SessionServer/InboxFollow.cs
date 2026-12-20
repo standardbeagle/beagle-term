@@ -94,7 +94,9 @@ internal sealed class InboxFollow : IDisposable
     {
         lock (_lock)
             foreach (var look in _looks.Values) look.Since.Remove(processId);
-        Apply(processId, InboxRule.Fact.PosterGone, _ => true);
+        // Of an agent that can be resumed, what it asked stays open: its answer is kept for then.
+        var kept = _notices.AwaitsResume(processId);
+        Apply(processId, InboxRule.Fact.PosterGone, n => !kept || !n.OfAgent);
     }
 
     /// <summary>

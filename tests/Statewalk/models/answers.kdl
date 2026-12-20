@@ -3,6 +3,10 @@
 // round: q1, then q2 on the same surface once q1 is answered. The user answers in the window (post.answer). The answer
 // is on disk before anyone is told of it, and the terminal is offered it again at every wait until it acknowledges it.
 //
+// The daemon here does not know which conversation the terminal runs, so nobody can be given what waits once it has ended: an
+// open question closes, and an unheard answer stays in the file under the ended process. When it does know, both outlive the
+// terminal, the question stays answerable, and the agent that resumes the conversation gets them: follow-resumed-agent.kdl.
+//
 // What must hold:
 //   - an answer the user was told is saved is never lost: until the terminal has acknowledged it, it is in the file,
 //     whatever happens to the reply, the connection, the daemon or the terminal (Unheard, HeardUnsaved and Kept are only
@@ -89,7 +93,7 @@ machine "Terminal" {
         refusal "not-you" reason="role" role="stranger"
         no-route "user" "host"
     }
-    action "exits" environment=#true description="the terminal that asked ends: an open question can no longer be answered, an unheard answer stays on disk" {
+    action "exits" environment=#true description="the terminal that asked ends, and no conversation is known for it: an open question can no longer be answered, an unheard answer stays on disk" {
         move from="Running" to="Exited"
         roles "host"
         requires "count(Question, HeardUnsaved) == 0" bound=#true
@@ -104,8 +108,8 @@ machine "Question" {
     state "Unheard" observe="post.get: answered; surface.waitEvent offers the answer; it is in the file"
     state "Heard" observe="post.get: answered; it is not offered and not in the file"
     state "HeardUnsaved" observe="post.get: answered; it is not offered, and still in the file, which could not be written"
-    state "Kept" terminal=#true observe="post.get: answered; its terminal ended before it heard it; it is in the file"
-    state "Abandoned" terminal=#true observe="post.get: resolved poster-gone: its terminal ended before the user answered"
+    state "Kept" terminal=#true observe="post.get: answered; its terminal ended before it heard it, and nobody can resume it; it is in the file"
+    state "Abandoned" terminal=#true observe="post.get: resolved poster-gone: its terminal ended before the user answered, and nobody can resume it"
 
     instance "q1" initial="Unasked"
     instance "q2" initial="Unasked"

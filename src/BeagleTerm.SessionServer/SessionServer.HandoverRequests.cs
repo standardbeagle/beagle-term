@@ -27,7 +27,7 @@ public sealed partial class SessionServer
     internal Func<Task>? WhileRequestsWaitForTests { get; set; }
 
     private HandoverRule HandoverRuleOf(JsonRpcRequest request) =>
-        HandoverPolicy.RuleFor(request, WorkOf(request.Method), _fleetHandler.KeepsLeases);
+        HandoverPolicy.RuleFor(request, WorkOf(request.Method), HandlerFor(request.Method)?.HandoverRuleOf(request));
 
     /// <summary>The successor serves now: what becomes of a request this daemon took and did not act on.</summary>
     private async Task PassOnAsync(ServerClient client, JsonRpcRequest request, HandoverRule rule, CancellationToken ct)

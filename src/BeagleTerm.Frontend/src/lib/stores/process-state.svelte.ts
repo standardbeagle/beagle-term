@@ -4,7 +4,9 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
+import { connectOptions } from './user-open';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -173,6 +175,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
      * box records a typed host in the history then, so a typo that never connected is not kept).
      * `onFailed`: called when the connect failed for a tab still open (the Host box opens the
      * connection test on it, so a failure says which step broke and what to do).
+     *
+     * `byUser`: the user asked for this tab on this host (user-open.ts).
      */
     opts: {
       removeOnFailure?: boolean;
@@ -180,6 +184,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       profileId?: string;
       onConnected?: () => void;
       onFailed?: () => void;
+      byUser?: boolean;
     } = {}
   ): string {
     const processId = crypto.randomUUID();
@@ -202,9 +207,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // The process id doubles as the session key, exactly as the local paths above do: this tab
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
     // runspace after a reload. Passing nothing here is what made every tab on a host share one.
-    const connect = opts.profileId
-      ? sessionManagerStore.createSessionManager(kind, uri, undefined, processId, { profileId: opts.profileId })
-      : sessionManagerStore.createSessionManager(kind, uri, undefined, processId);
+    const connect = sessionManagerStore.createSessionManager(kind, uri, undefined, processId,
+      ...connectOptions(opts.profileId, opts.byUser));
     connect.then((result) => {
       console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); ` +
         `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
@@ -248,7 +252,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           message: err.message,
           setup: setupOf(err),
           host: displayName || hostname,
-          retry: () => { void ctx.rebindProcess?.(processId); }
+          retry: (byUser) => { void ctx.rebindProcess?.(processId, byUser); }
         });
       }
       notificationStore.showToast('Connection failed', err.message, 'error',
@@ -308,6 +312,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
        * static server behind a served HTML page) and should be visible and stoppable, not in front.
        */
       docked?: boolean;
+      /** The user asked for this terminal on this host (user-open.ts). */
+      byUser?: boolean;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -323,7 +329,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // AND never disconnected on kill — one orphaned runspace leaks per PTY.
       const pid = processId ?? crypto.randomUUID();
       const src = options?.source;
-      sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid).then((result) => {
+      sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid,
+        ...connectOptions(undefined, options?.byUser)).then((result) => {
         // The desktop was closed (detached) or shut down while the connect was out. The tile was
         // never added, so nothing will ever reach this session again: it is keyed on a pid no
         // record holds. Stop it rather than leave its runspace running for nobody.
@@ -497,6 +504,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
+    if (refusedWhileLinkDown()) return;
 
     // Closing a process is the user's end of everything it shows. Its blocks go with it, and an
     // inline terminal in one of them used to run on unseen — its attachment row still naming the
@@ -588,7 +596,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    * (endInSessionManager), since a dead tile's per-process runspace otherwise outlives it on the daemon.
    */
   function dismissProcess(desktopId: string, processId: string): boolean {
-    if (!canDismissProcess(desktopId, processId)) return false;
+    if (!canDismissProcess(desktopId, processId) || refusedWhileLinkDown()) return false;
     for (const sessionId of interruptions.restartCasualtiesFor(processId)) interruptions.dismissSession(sessionId);
     const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     if (!proc) return true;

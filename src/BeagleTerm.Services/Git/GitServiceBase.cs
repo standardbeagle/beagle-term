@@ -137,6 +137,20 @@ public abstract class GitServiceBase
     }
 
     /// <summary>
+    /// The repository's real git directory. In a linked worktree or a submodule, .git is a FILE
+    /// (a gitdir: pointer), never a directory — probing .git directly finds nothing, so
+    /// merge/rebase state in a worktree read as "not merging" and the conflict UI never appeared,
+    /// and a bisect there read as none in progress.
+    /// </summary>
+    protected async Task<string?> ResolveGitDirAsync(string dir, CancellationToken ct)
+    {
+        var result = await RunGitAsync(["rev-parse", "--absolute-git-dir"], dir, ct).ConfigureAwait(false);
+        if (result.ExitCode != 0) return null;
+        var path = result.Stdout.Trim();
+        return path.Length > 0 ? path : null;
+    }
+
+    /// <summary>
     /// Returns the root directory of the git repository, or null if not in one.
     /// </summary>
     public async Task<string?> GetRepositoryRoot(string dir, CancellationToken ct = default)

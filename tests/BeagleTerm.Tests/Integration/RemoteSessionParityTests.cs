@@ -161,6 +161,31 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
             "gitRepo should be non-empty when CWD is a git repo");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Remote_GetEnvironmentInfo_InALinkedWorktree_ReadsItsOwnBranch(bool relative)
+    {
+        var top = Directory.CreateTempSubdirectory("bt-env-worktree-").FullName;
+        try
+        {
+            var worktree = Directory.CreateDirectory(Path.Combine(top, "feature")).FullName;
+            var gitDir = Directory.CreateDirectory(Path.Combine(top, "main", ".git", "worktrees", "feature")).FullName;
+            File.WriteAllText(Path.Combine(top, "main", ".git", "HEAD"), "ref: refs/heads/main\n");
+            File.WriteAllText(Path.Combine(gitDir, "HEAD"), "ref: refs/heads/topic/x\n");
+            File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {(relative ? Path.GetRelativePath(worktree, gitDir) : gitDir)}\n");
+
+            var ctx = fixture.RemoteContext;
+            await ctx.ExecuteAsync($"Set-Location '{worktree}'", _ => { }, _ => { }, _ => { });
+            var info = await ctx.GetEnvironmentInfoAsync();
+            await ctx.ExecuteAsync($"Set-Location '{Path.GetTempPath()}'", _ => { }, _ => { }, _ => { });
+
+            Assert.Equal("topic/x", info.GitBranch);
+            Assert.Equal("feature", info.GitRepo);
+        }
+        finally { Directory.Delete(top, recursive: true); }
+    }
+
     // -----------------------------------------------------------------------
     //  3. Environment variables — get/set/delete via remote
     // -----------------------------------------------------------------------
@@ -411,7 +436,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var dir = AppContext.BaseDirectory;
         while (dir != null)
         {
-            if (Directory.Exists(Path.Combine(dir, ".git")))
+            if (Path.Exists(Path.Combine(dir, ".git"))) // a file in a linked worktree
                 return dir;
             dir = Directory.GetParent(dir)?.FullName;
         }

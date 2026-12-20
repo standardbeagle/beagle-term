@@ -55,6 +55,21 @@ public sealed class GitWorktreeStateTests : IDisposable
     }
 
     [Fact]
+    public async Task BisectState_InALinkedWorktree_IsActiveThereOnly()
+    {
+        var main = Path.Combine(_root, "main");
+        Directory.CreateDirectory(main);
+        SeedConflictingBranches(main);
+        var wt = Path.Combine(_root, "wt");
+        RunGit(main, "worktree add --quiet \"" + wt + "\" feature");
+        RunGit(wt, "bisect start");
+
+        var service = new GitBisectService();
+        Assert.True((await service.GetBisectState(wt)).IsActive);
+        Assert.False((await service.GetBisectState(main)).IsActive);
+    }
+
+    [Fact]
     public async Task MergeState_OversizedMergeHead_IsRejected()
     {
         var repo = await CreateConflictingMerge();

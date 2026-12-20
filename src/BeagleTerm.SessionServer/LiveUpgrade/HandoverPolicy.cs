@@ -47,6 +47,8 @@ internal static class HandoverPolicy
     {
         // Mail (posts.db, each mailbox in memory): an acknowledged message was offered again.
         "msg.send", "msg.ack", "msg.relay", "msg.registerInbox",
+        // An item from another host. Handed over twice it is answered as the first time.
+        "delivery.accept",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
         "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw",
         "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
@@ -62,8 +64,6 @@ internal static class HandoverPolicy
         "session.close", "session.rename", "operation.cancel",
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
-        // Leases on this daemon's own table (see RuleFor) and its resources (files, read at start).
-        "fleet.release", "fleet.addResource", "fleet.removeResource",
         // The vault, what it was asked to lend, and its backup settings (files and memory).
         "secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
@@ -85,15 +85,14 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
     {
-        // A message is offered to a connection; a lease and a hold are its terminal's, waited for on it; a store request
-        // waits for the user and is answered on the connection that asked.
-        "msg.recv", "fleet.lease", "fleet.reserve", "secret.store",
+        // A message is offered to a connection; a store request waits for the user and is answered on the one that asked.
+        "msg.recv", "secret.store",
     };
 
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
     {
-        // Both long-poll, carry what was heard (ack) or the renewal, and are repeated by every client that loses the connection.
-        "surface.waitEvent", "fleet.renew",
+        // A long poll that carries what was heard (ack), repeated by every client that loses the connection.
+        "surface.waitEvent",
     };
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
@@ -109,19 +108,19 @@ internal static class HandoverPolicy
         "acp.input", "acp.close", "acp.abort", "acp.permissionResponse", "acp.setConfigOption", "acp.setPermission", "acp.attach",
         "acp.detach", "acp.watch", "acp.unwatch", "acp.terminalKill", "ai.input", "ai.close", "ai.attach", "ai.detach",
         // Subscriptions, waits that change nothing, and what is tied to a connection (locks and signals among them).
-        "events.subscribe", "events.unsubscribe", "operation.subscribe", "operation.wait", "fleet.subscribe", "fleet.unsubscribe",
+        "events.subscribe", "events.unsubscribe", "operation.subscribe", "operation.wait",
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
+        // The outbox is read from its file on every call; a claim is the courier's connection's, and settling one is
+        // written for whichever daemon reads it next.
+        "delivery.courier", "delivery.pending", "delivery.claim", "delivery.settle",
         // Asked of, or answered by, a window connected to this daemon.
         "desktop.focus", "desktop.split", "desktop.forward", "desktop.forwardResult", "window.call", "window.callResult",
-        "msg.forwardResult", "fleet.forwardResult", "fleet.leaseRows", "provenance.forwardResult", "smartcd.forwardResult",
+        "msg.forwardResult", "provenance.forwardResult", "smartcd.forwardResult",
         "secret.takeStore", "secret.answerStore",
         WebDeviceRpcHandler.Ask, WebDeviceRpcHandler.Pending, WebDeviceRpcHandler.Answer,
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
-        // The machines' own queues and this daemon's picture of them, which a successor starts over: a hold ends with the
-        // daemon that placed it, and an over-use incident is found again under a new id.
-        "fleet.unreserve", "fleet.cancel", "fleet.retry", "fleet.startNow", "fleet.prio", "fleet.overuseReply",
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
         // Reads.
@@ -132,7 +131,6 @@ internal static class HandoverPolicy
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary",
-        "fleet.status", "fleet.resources", "fleet.home", "fleet.allocation", "fleet.stats",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
@@ -148,15 +146,13 @@ internal static class HandoverPolicy
     /// </summary>
     private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "capabilities."];
 
-    private static readonly string[] FleetTable = ["fleet.lease", "fleet.renew", "fleet.release", "fleet.addResource", "fleet.removeResource"];
-
     /// <summary>
-    /// The rule for <paramref name="request"/>. <paramref name="ownsFleet"/>: this daemon keeps the lease table
-    /// (<see cref="Fleet.FleetHome"/>). One that does not only relays those requests through its windows, which are
-    /// connected here and not yet to the successor.
+    /// The rule for <paramref name="request"/>. <paramref name="declared"/>: what the handler that serves it says
+    /// (<see cref="RpcHandlerBase.HandoverRuleOf"/>), for one whose rules depend on more than the method; it comes first.
     /// </summary>
-    public static HandoverRule RuleFor(JsonRpcRequest request, RpcWork? work, bool ownsFleet)
+    public static HandoverRule RuleFor(JsonRpcRequest request, RpcWork? work, HandoverRule? declared = null)
     {
+        if (declared is { } said) return said;
         var rule = RuleFor(request.Method, work);
         return request.Method switch
         {
@@ -164,9 +160,10 @@ internal static class HandoverPolicy
             "msg.recv" when IsTrue(request, "peek") => HandoverRule.Here,
             // Typing into a terminal waits for it to be idle.
             "msg.send" when request.GetStringParam("mode") == "typed" => HandoverRule.PassOnUnwaited,
+            // Waits for another host's answer. What is sent is in the file before that.
+            "msg.send" when request.GetStringParam("to")?.Contains('/') == true => HandoverRule.PassOnUnwaited,
             // Forgetting deletes the record the successor has read.
             "process.transcript" when IsTrue(request, "forget") => HandoverRule.PassOn,
-            _ when !ownsFleet && FleetTable.Contains(request.Method) => HandoverRule.Here,
             _ => rule,
         };
     }

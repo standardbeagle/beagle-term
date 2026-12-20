@@ -93,8 +93,9 @@ describe('overuse handled without asking', () => {
   it('says a booking BeagleTerm raised on its own was raised automatically, and a watched run is left running', () => {
     expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised', auto: true }))).toBe('9/4c · booking raised automatically');
     expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'raised' }))).toBe('9/4c · booking raised');
-    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toBe('9/4c · left running, no agent to tell');
-    expect(overuseTitle(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toContain('handled without asking');
+    expect(overuseText(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toBe('9/4c · harms nothing, nobody messaged');
+    expect(overuseTitle(a({ since: 0, booked: 4, measured: 9, stage: 'watching', auto: true }))).toContain('nobody was messaged: it harms nothing');
+    expect(overuseTitle(a({ since: 0, booked: 4, measured: 9, stage: 'told', need: 'waiting' }))).toContain('other work waits because of it');
   });
 });
 

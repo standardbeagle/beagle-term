@@ -48,7 +48,7 @@ When you send, `to` can be any of these:
 | a name | the one process whose pane title (`select-pane -T`) or process name equals it, ignoring case. If several match, the send is refused with `reason: "ambiguous"` and the candidates. |
 | `self` | the terminal the caller's token proves (a tool such as agnt running an agent in its own PTY) |
 | `pid:N` | the terminal whose process tree holds OS pid N: the pid itself, or its nearest ancestor that is one of this daemon's terminals |
-| `host/target` | `target` (any single form above but `self`, `*`, `@N`) on another host, relayed through the window (see "Across hosts") |
+| `host/target` | `target` (any single form above but `self`, `*`, `@N`) on another host, kept here until a window carries it there (see "Across hosts") |
 | an array of the above | the union, without duplicates (a `host/target` must be the only recipient) |
 
 ## Wire methods (daemon JSON-RPC, `msg.*`)
@@ -387,9 +387,57 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   each adopted terminal its mailbox back. A message sent or acknowledged meanwhile waits and is passed on to the new
   daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
   fails, the old daemon carries on with the same mail and serves what waited.
-- **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown. Nothing
-  delivers it to a resumed agent's new process yet.
-- **Exit**: a process that the running daemon saw end loses its unread mail, as before (`dropped` in `msg.status`).
+- **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
+- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
+  an agent whose conversation is known: then the mail waits for the process that resumes it.
+
+## An agent that is closed and resumed
+
+A resumed agent is a new process with a new id. What waited for the old one is given to it: unread mail, answers it has
+not heard, and questions still open (`ConversationFollow`, table `agent_conversations` in `posts.db`).
+
+- **Proof.** The daemon links two processes only by its own record of the conversation each one runs: the session id in the
+  command it started the agent with (`--resume`, `--session-id`), the id the agent reported over its terminal's secret
+  (OSC 7577, the init line of a `/claude` chat), or an ACP agent's own session id. A process that says it continues another one
+  (`continueOf`) proves nothing and gets nothing.
+- **Once, in order.** Rows are given the new process id; they are never copied. Mail moves in one transaction, questions and
+  answers in another. A message that a reader is being handed stays until that reader acknowledges it or is gone.
+- **One holder.** Of the live processes that run one conversation, the first that took it up holds it. A second one gets
+  nothing. After 5 seconds the Inbox says that one conversation runs in two terminals. The second takes over when the first
+  ends or leaves the conversation.
+- **A fork is a new conversation** (`--fork-session`). It gets nothing.
+- **Leaving a conversation.** After `/clear`, the terminal runs another conversation, and what waits belongs to that one. When
+  an agent quits to a shell that still runs, its mail stays in the shell's mailbox until the conversation is resumed elsewhere.
+- **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
+  resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
+  kept. A message from another process to the ended one is refused (`exited`), as before.
+- **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
+  open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
+  waits for the conversation (`Post.OfAgent`).
+- **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
+  the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
+  resume an agent for a dismissal.
+- **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
+  live upgrade, a crash recovery, or while a terminal's host does not answer.
+- **The resumed agent is told** by a message from BeagleTerm, which lists the answers and the questions that are still open.
+
+Limits:
+
+- An agent whose conversation the daemon cannot prove is not followed. That covers agents that report no id, and a Claude
+  typed into a shell whose hooks do not report. On Windows no terminal can report (OSC 7577 is offered on Linux only), so
+  only a Claude started with `--resume` or `--session-id` is followed there.
+- **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
+  `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
+- When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
+  an answer") and can no longer be answered. Its unread mail is dropped, and the sender's `msg.status` says `dropped`. An
+  answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
+  answered.
+- A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
+  ends with that script. The daemon reads from the process table whether the agent or a program it ran is asking. Where there
+  is no process table (macOS), a title-only question by `bctl` counts as a program's own.
+- A masked value is never saved, so a form with one cannot be answered while its agent is gone.
+- A program in a terminal holds that terminal's secret and could report a conversation that is not its own. It runs as the
+  same user, who can read the conversation's file anyway.
 
 ## Bounds (checked before anything is stored)
 
@@ -418,7 +466,8 @@ The JSON frame itself is already bounded by `ServerClient.MaxFrameChars`.
   not through the target's `process:` chain. The target's own input chain belongs to the client that
   holds it, which is a different client.
 - Everything else is unordered: `msg.directory`, `msg.recv`, `msg.ack`, `msg.signal`, `msg.waitFor`,
-  `msg.lock`, `msg.unlock`. A long-poll must never block another request, and the store is thread-safe.
+  `msg.lock`, `msg.unlock`, and every `delivery.*`: the receiver checks the order of a conversation itself, and takes
+  hand-overs one at a time. A long-poll must never block another request, and the store is thread-safe.
 
 ## Trust model
 
@@ -466,29 +515,78 @@ survives until read). The MCP server finds its identity from its own environment
 
 ## Across hosts
 
-`host/target` reaches a process on another host the BeagleTerm window is connected to. The owners are
-`MessageRpcHandler.Bridge` in the daemon and `DaemonDesktopBackend.Messages` + `MessageHosts` in the
-GUI backend. Daemons never talk to each other, as with `desktop.forward`: the window is the only
-component that reaches every host.
+`host/target` reaches a process on another host a BeagleTerm window is connected to, now or later. Daemons never talk to
+each other and do not trust each other: a window is the only component that reaches several hosts, so it is the
+**courier**. The owners are `MessageRpcHandler.Delivery` and `DeliveryStore` in the daemon, and `DeliveryCourier` with
+`MessageHosts` in the GUI backend. The states are in [outbox-courier](../states/outbox-courier.md),
+[outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md),
+[outbox-now](../states/outbox-now.md) and
+[outbox-old-receiver](../states/outbox-old-receiver.md).
 
-1. The sender's daemon proves the sender by its token, exactly as for a local send. It hands
-   `msg.forwardRequested {forwardId, op: "send", host, params: {to, text, thread, label}, from}` to ONE
-   attached window (`WindowRequests`, 30 s, at most 32 waiting).
-2. The window resolves `host` among the bridges it holds (`MessageHosts.Resolve`: bridge key, then
-   connection key, then the short host name or `local` / the machine name, case-insensitive; two hosts
-   sharing a short name are `ambiguous-host`). It calls `msg.relay` on that host's daemon with the
-   sender's fields and `from.host` set to the label of the bridge the request ARRIVED on (its
-   connection key, or this computer's name), never a host the request names. It answers
-   `msg.forwardResult`.
-3. The receiving daemon takes `msg.relay` only from the local window. It records the sender as
-   `host/address` with `host` and `verified` carried over, enqueues it for one recipient (no broadcast),
-   and answers like `msg.send`.
-4. The sender gets `messageId: "host/mN"` and recipient addresses qualified the same way.
-   `msg.status host/mN` is asked of that host through the window. A reply to a relayed message goes to
-   `from.address` (`host/address`), so it routes back the same way, in the same thread.
+1. The sender's daemon proves the sender by its token, as for a local send, and writes the message to its `outbox` (a
+   table in `posts.db`). Only then is the sender answered.
+2. A window says which hosts it is connected to (`delivery.courier`), reads what waits for one of them (`delivery.pending`), hands
+   it to that host's daemon (`delivery.accept`) and brings the answer back (`delivery.settle`). It keeps nothing, so it may stop
+   at any step. It uses only bridges that are connected: a message never starts a host's session server.
+3. The receiving daemon saves the message, its id and the answer in one commit. Handed the same id again, it gives the same
+   answer. Two windows at once are therefore harmless.
+4. The recipient sees `host/address`, where `host` is the label of the bridge the window read the message on. A reply goes
+   to the host and the process it came from, whatever they are called by then.
 
-Mailbox only (`remote-typed`). With no window attached the send is refused `no-window` with
-`data.host`. A refusal is a word from `MessageRpcHandler.RemoteReasons`, never a window's free text.
+**What the sender is told.** When the host is connected, `msg.send` waits up to 10 seconds and answers with the result:
+delivered, or refused as a local send is refused. Otherwise the result has `delivered: false`, `queued: true`, a `reason`
+and a `note` that says it has not arrived: `host-away`, `no-answer`, `old-window` (the only window attached is too old to
+carry), `same-id` (two machines share one BeagleTerm id, because a disk was copied), or `host-replaced` (another installation answers
+at that address now). `now: true` refuses instead of keeping the message. A message that ends any other way than delivered
+after the send returned puts a message from BeagleTerm in the sender's mailbox, once.
+
+**Which host.** The daemon resolves the name among the hosts windows have told it of (`peers`): a name only one host has
+first (bridge key, connection key), then any name. Among several it takes the one that is connected, else the send is
+`ambiguous-host`. A host it never heard of is `no-host`, or `no-window` when no window is there to say. A host is known by a random id
+in the file `host-id` in its data directory, so a new name, or a lost `posts.db`, does not lose its mail.
+
+**Order, and why it never blocks for good.** Messages of one terminal to one recipient arrive in the order they were sent. Each is handed
+over with the id of the one before it that is *still on offer*, and the receiver refuses it (`out-of-order`) when it never had
+that one. The sender works this out every time the list is read, so a message that was refused, given up or settled is never
+named, and a receiver that lost its file is asked for nothing it cannot know.
+
+**One conversation never holds up another.** A courier reads the list to its end. What it cannot hand over is set aside with
+what comes after it in the same conversation, and the rest goes on. After a hand-over that failed or was not answered, the courier
+asks the receiver whether it can take and save anything now (`delivery.accept {check: true}`, through the same lock and the
+same file). If not, the fault is the host's: the pass ends and no message is blamed. If so, it is the message's own, and the courier
+reports it (`failed`). After 10 such failures over at least an hour the sender's daemon ends the message as `uncertain`
+and tells its sender, and what comes after it goes on. `uncertain`, because a daemon that failed may still have saved it.
+
+**Secrets.** A message for another host is kept on disk here, so a stored secret or a terminal's token is taken out of its text
+first. Nobody is left to find that out: the sender's answer has `redacted: true` and a `note` that names `bctl secret run`, and the text
+the recipient gets begins with `[BeagleTerm removed what looked like a secret from this message. Its sender was told.]`.
+
+**A note about now.** BeagleTerm's own notes to a terminal on another host (a run over its booking) are wanted now or not at all.
+Such an item is offered by the daemon whose caller waits, and by no later one. A courier must claim it first, and is granted the claim only
+while the caller waits. When the 30 seconds are over, an unclaimed note is deleted: nobody has it, and nobody will. A claimed one is in a
+courier's hand, so its report is waited for 40 seconds more, longer than the courier itself waits for the receiver.
+After that nobody can say whether it arrived, and it is not handed over again.
+
+**90 days.** The sending daemon stops offering a message 90 days after it was sent, by its own clock. The message stays in the
+file, unlike other settled ones, until 2 000 newer ones have settled. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
+them longer. Neither makes a message arrive twice, because the receiver counts no days: with each hand-over the sender
+says which is its oldest open message, and the receiver forgets an id only when it is older than that and not among the
+newest 2 000 of that host.
+
+**A receiver that is older than this** cannot tell a repeat. A window claims the message first (`delivery.claim`, granted once)
+and then sends it through `msg.relay`. If the window or the daemon goes before the answer is recorded, the message is
+`uncertain`: the sender is told that it may or may not have arrived and was not sent again.
+
+**Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer. The sending host's
+id and the sender's name are the courier's word, so a connection that shows a terminal's token is refused (`not-window`), even
+when its first request also declares itself a window. The text stays another agent's message and has no authority from the user.
+
+**Bounds.** 500 waiting messages per host, 5 000 and 32 M characters in all; the newest is refused (`host-full`,
+`outbox-full`) and none is put out for it. Settled rows go after 7 days or past 2 000, once their sender has been told.
+
+Mailbox only (`remote-typed`), one recipient. A refusal is a word from `MessageRpcHandler.RemoteReasons`, never a window's
+free text. `msg.status` asks the other host whether a delivered message was read, when a window can reach it. A daemon from before
+this still hands its sends to the window as `msg.forwardRequested {op: "send"}`.
 `msg.directory {allHosts: true}` (`bctl msg peers`, `process_list all_hosts`) asks the window for
 every host's directory: `{hosts: [{host, label, self, processes | reason}]}`. The asking host's own
 rows come from itself (with `you`). With no window it lists this host alone, with `note: "no-window"`.

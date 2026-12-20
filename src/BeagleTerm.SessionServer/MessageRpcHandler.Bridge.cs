@@ -13,13 +13,12 @@ namespace BeagleTerm.SessionServer;
 /// caller's token proves — a tool such as agnt running an agent in its own PTY), <c>pid:N</c> (the terminal of
 /// this daemon whose process tree holds that OS pid: the agent a tool knows only by pid), or
 /// <c>host/target</c> (a process on another host).</item>
-/// <item><b>Across hosts, through the window — never daemon to daemon.</b> Daemons have no trust relationship
-/// (<see cref="DesktopForwarding"/>). A send to <c>host/target</c> is handed to ONE attached window as
-/// <c>msg.forwardRequested</c>; the window resolves the host among the bridges it holds, has that host's
-/// daemon enqueue it (<c>msg.relay</c>, refused to anything but a window), and answers
-/// <c>msg.forwardResult</c>. No window: refused <c>no-window</c>, naming the host.</item>
+/// <item><b>Across hosts, through the window — never daemon to daemon.</b> A message for <c>host/target</c> is kept here
+/// until a window carries it there (MessageRpcHandler.Delivery). <c>msg.relay</c> is how an older daemon's message
+/// arrives, and how one is handed to an older daemon. A directory of every host, and whether a message was read there, are
+/// asked of one window as <c>msg.forwardRequested</c>, which answers <c>msg.forwardResult</c>.</item>
 /// <item><b>Who sent it is proven, not claimed.</b> This daemon proves the sending process by its token; the
-/// window adds the host by the bridge the request ARRIVED on; the receiving daemon records the sender as
+/// window adds the host by the bridge it read the message on; the receiving daemon records the sender as
 /// <c>host/address</c>, so a reply routes back the same way. A tool's <c>label</c> is carried as a claim.</item>
 /// <item><b>Receipts.</b> <c>msg.status</c> says, per recipient, whether a message is still queued, was read
 /// (and how: recv, ack, hook, socket) or was dropped with its recipient.</item>
@@ -46,8 +45,8 @@ internal sealed partial class MessageRpcHandler
     /// <summary>The reasons a cross-host send may fail with; anything else a window says is <c>refused</c>.</summary>
     internal static readonly IReadOnlyDictionary<string, string> RemoteReasons = new Dictionary<string, string>
     {
-        ["no-window"] = "That process is on another host, and no BeagleTerm window is attached to this host's session server to relay it",
-        ["no-host"] = "No host the BeagleTerm window is connected to goes by that name",
+        ["no-window"] = "That process is on another host, and no BeagleTerm window attached to this host's session server has been connected to it",
+        ["no-host"] = "No host a BeagleTerm window has connected this one to goes by that name",
         ["ambiguous-host"] = "More than one connected host matches that name; use its connection key",
         ["unreachable"] = "The host that runs it could not be reached",
         ["no-recipient"] = "No such recipient on that host",
@@ -64,6 +63,11 @@ internal sealed partial class MessageRpcHandler
         ["busy"] = "Too many relayed messages are waiting",
         ["no-identity"] = "'self' is the terminal you run in, and this caller has no terminal token",
         ["not-yours"] = "Only the message's sender may ask what became of it",
+        ["old-window"] = "The BeagleTerm window attached to this host's session server is too old to carry messages to other hosts, and has not said which it reaches; update BeagleTerm",
+        ["not-saved"] = "This host's session server could not save the message (its disk is full or cannot be written)",
+        ["upgrading"] = "This host's session server is handing over to a newer one; send it again in a few seconds",
+        ["host-full"] = "Too many messages already wait for that host",
+        ["outbox-full"] = "Too many messages already wait for other hosts",
     };
 
     private WindowRequests? _forwards;
@@ -97,6 +101,7 @@ internal sealed partial class MessageRpcHandler
         // host/target addresses, relayed through the window.
         Feature("msg.remote");
         Inbox = new AgentInboxPush(this);
+        RegisterDelivery();
     }
 
     /// <summary>
@@ -107,6 +112,7 @@ internal sealed partial class MessageRpcHandler
     {
         _forwards?.ForgetWindow(clientId);
         Mailboxes.Release(clientId);
+        CourierGone(clientId);
     }
 
     internal static bool IsRemoteAddress(string t) => t.Contains('/');
@@ -173,93 +179,7 @@ internal sealed partial class MessageRpcHandler
             new { reason, host, detail }, ct);
     }
 
-    // ---- send to another host -----------------------------------------------------------------
-
-    private async Task SendRemoteAsync(ServerClient client, JsonRpcRequest request, ProcessMailboxes.Sender sender,
-        string target, string text, string mode, string? thread, string? replyTo, CancellationToken ct)
-    {
-        var (host, rest) = SplitRemote(target);
-        if (host.Length == 0 || rest.Length == 0 || host.Length > MaxHostChars)
-        {
-            await RefuseAsync(client, request, new("Invalid recipient", new { reason = "no-recipient", target }), ct);
-            return;
-        }
-        if (mode != "mailbox")
-        {
-            await RefuseRemoteAsync(client, request, "remote-typed", host, null, ct);
-            return;
-        }
-        if (_forwards is null || _feed is not { HasWindow: true })
-        {
-            await RefuseRemoteAsync(client, request, "no-window", host, null, ct);
-            return;
-        }
-        // A reply to a message relayed from that host keeps its thread; its id is this daemon's, not theirs.
-        var answer = await _forwards.SendAsync("msg.forwardRequested", forwardId => new
-        {
-            forwardId,
-            op = "send",
-            host,
-            @params = new { to = rest, text, thread, label = sender.Label },
-            from = SenderWire(sender),
-        }, ForwardTimeout, preferWindow: null, ct);
-        if (answer is null)
-        {
-            await RefuseRemoteAsync(client, request, "no-window", host, null, ct);
-            return;
-        }
-        if (!answer.Ok || answer.Result is not { ValueKind: JsonValueKind.Object } result)
-        {
-            await RefuseRemoteAsync(client, request, answer.Reason ?? "refused", host, Detail(answer.Detail), ct);
-            return;
-        }
-        // Their ids, qualified by the host, so `msg status host/mN` and a reply route back there.
-        var node = JsonNode.Parse(result.GetRawText())!.AsObject();
-        var resolvedHost = node["host"]?.GetValue<string>() ?? host;
-        var remoteId = node["messageId"]?.GetValue<string>() ?? "";
-        if (node["results"] is JsonArray results)
-            foreach (var r in results.OfType<JsonObject>())
-            {
-                if (r["address"]?.GetValue<string>() is { } a) r["address"] = resolvedHost + "/" + a;
-                r["host"] = resolvedHost;
-            }
-        Mailboxes.Remember(resolvedHost + "/" + remoteId, node["thread"]?.GetValue<string>() ?? remoteId, sender);
-        ServerLog.Log($"msg.send: {resolvedHost}/{remoteId} relayed from={sender.Address} to={resolvedHost}/{rest}");
-        await client.ReplyAsync(request, new
-        {
-            messageId = resolvedHost + "/" + remoteId,
-            thread = node["thread"]?.GetValue<string>(),
-            from = SenderWire(sender),
-            host = resolvedHost,
-            results = node["results"],
-        }, ct);
-    }
-
-    /// <summary>
-    /// A note from BeagleTerm itself into a terminal on ANOTHER host's daemon (<paramref name="host"/> as the window
-    /// names it): relayed through a window as any cross-host mail is, signed <paramref name="senderName"/>. True when
-    /// that daemon took it into the terminal's mailbox. Daemons never reach each other directly.
-    /// </summary>
-    internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
-    {
-        if (_forwards is null || _feed is not { HasWindow: true }) return false;
-        if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(processId) || processId.Length > 128) return false;
-        var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
-        var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
-        var answer = await _forwards.SendAsync("msg.forwardRequested", forwardId => new
-        {
-            forwardId,
-            op = "send",
-            host,
-            @params = new { to = processId, text = body },
-            from = SenderWire(sender),
-        }, ForwardTimeout, preferWindow: null, ct).ConfigureAwait(false);
-        var ok = answer is { Ok: true, Result: { ValueKind: JsonValueKind.Object } r }
-            && r.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array
-            && results.EnumerateArray().Any(x => x.TryGetProperty("delivered", out var d) && d.ValueKind == JsonValueKind.True);
-        ServerLog.Log($"msg.daemonNote: -> {host}/{processId} relayed delivered={ok}{(answer is { Ok: false } ? " reason=" + answer.Reason : "")}");
-        return ok;
-    }
+    // ---- what a window is asked ---------------------------------------------------------------
 
     private static string? Detail(string? d) =>
         d is null ? null : new string(d.Where(c => !char.IsControl(c)).Take(MaxDetailChars).ToArray());
@@ -380,7 +300,11 @@ internal sealed partial class MessageRpcHandler
         {
             if (group.Key.Length == 0)
             {
-                rows.AddRange(group.Select(id => LocalStatus(id, client, caller)));
+                foreach (var id in group)
+                {
+                    if (ItemStatus(id, client, caller, out var arrived) is not { } sent) rows.Add(LocalStatus(id, client, caller));
+                    else rows.Add(arrived is null ? sent : await ReadThereAsync(arrived, ct) ?? sent);
+                }
                 continue;
             }
             rows.AddRange(await RemoteStatusAsync(client, caller, group.Key, group.ToList(), ct));
@@ -408,6 +332,24 @@ internal sealed partial class MessageRpcHandler
         };
     }
 
+    /// <summary>Whether a message that arrived on another host was read there: that host's own word, when a window can ask it now.</summary>
+    private async Task<object?> ReadThereAsync(DeliveryStore.Item item, CancellationToken ct)
+    {
+        if (item.Outcome?.MessageId is not { } there || Deliveries?.PeerOf(item.ToHost) is not { } host || !Reach(host.HostId).Reached) return null;
+        var answer = await AskStatusAsync(host.Label, [there], ct);
+        if (answer is not { Ok: true, Result: { ValueKind: JsonValueKind.Object } r } || !r.TryGetProperty("messages", out var ms)
+            || ms.ValueKind != JsonValueKind.Array || ms.GetArrayLength() != 1 || JsonNode.Parse(ms[0].GetRawText()) is not JsonObject node
+            || node["state"]?.GetValue<string>() is null or "unknown" or "not-yours") return null;
+        node["messageId"] = item.Id;
+        node["host"] = host.Label;
+        return node;
+    }
+
+    private async Task<WindowRequests.Answer?> AskStatusAsync(string host, string[] ids, CancellationToken ct) =>
+        _forwards is null || _feed is not { HasWindow: true } ? null
+            : await _forwards.SendAsync("msg.forwardRequested", forwardId => new { forwardId, op = "status", host, @params = new { ids } },
+                ForwardTimeout, preferWindow: null, ct);
+
     private async Task<IEnumerable<object>> RemoteStatusAsync(ServerClient client, Caller caller, string host, List<string> ids,
         CancellationToken ct)
     {
@@ -416,12 +358,7 @@ internal sealed partial class MessageRpcHandler
             .ToList();
         var rows = ids.Except(mine).Select(id => (object)new { messageId = id, state = Mailboxes.Recall(id) is null ? "unknown" : "not-yours" }).ToList();
         if (mine.Count == 0) return rows;
-        WindowRequests.Answer? answer = null;
-        if (_forwards is not null && _feed is { HasWindow: true })
-            answer = await _forwards.SendAsync("msg.forwardRequested", forwardId => new
-            {
-                forwardId, op = "status", host, @params = new { ids = mine.Select(i => SplitRemote(i).Target).ToArray() },
-            }, ForwardTimeout, preferWindow: null, ct);
+        var answer = await AskStatusAsync(host, [.. mine.Select(i => SplitRemote(i).Target)], ct);
         var why = answer is null ? "no-window" : answer.Ok ? null : answer.Reason ?? "refused";
         if (why is null && answer!.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("messages", out var ms)
             && ms.ValueKind == JsonValueKind.Array)

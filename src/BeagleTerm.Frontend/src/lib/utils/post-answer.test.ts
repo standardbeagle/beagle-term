@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
+import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -41,6 +41,12 @@ describe('post answers', () => {
     expect(closedWord(base({ question, state: 'withdrawn' }))).toBe('Withdrawn by the agent that asked.');
     expect(closedWord(base({ question, resolved: { reason: 'poster-gone', at: 'x' } }))).toMatch(/nobody is left/);
     expect(closedWord(base())).toBeNull();
+  });
+
+  it('says who will hear an answer to a question whose agent has ended', () => {
+    expect(awaitsWord(base({ question, answerable: true, awaitsResume: true }))).toMatch(/kept/);
+    expect(awaitsWord(base({ question, answerable: true }))).toBeNull();
+    expect(awaitsWord(base({ question, answerable: false, awaitsResume: true }))).toBeNull();
   });
 
   it('a surface post answers with its event actions only', () => {

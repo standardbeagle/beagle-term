@@ -382,13 +382,15 @@ upgrade off at stage `requests`), the ones that arrive wait, and only then is an
 adopter serves, and each waiting request is settled by its rule, or the hand-over failed and the donor serves it
 itself. A request waits for about as long as the terminals do.
 
-`HandoverPolicy` is the one table of rules; a registered method in no list fails `HandoverGateTests`:
+`HandoverPolicy` is the table of rules. A handler whose rules depend on more than the method states them itself
+(`RpcHandlerBase.HandoverRuleOf`; the fleet requests wait only on the host that keeps the table). A registered method
+with no rule fails `HandoverGateTests`:
 
 | Rule | Requests | Once the adopter serves |
 |---|---|---|
-| `Here` | reads, streams, input, subscriptions, sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
+| `Here` | reads, streams, input, subscriptions, the courier's claims and reports (its outbox is a file read on every call), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
-| `PassOnUnwaited` | a typed `msg.send`, `leftover.reap` | the same, but one under way does not delay the upgrade |
+| `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap` | the same, but one under way does not delay the upgrade |
 | `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
 | `HangUp` | `surface.waitEvent`, `fleet.renew` | no answer: the connection ends and its clients ask the adopter |
 | `StartThere` | new work (`RpcWork.NewWork`) | refused as a draining daemon does (with `upgrading: true`): the window starts it on the new server |

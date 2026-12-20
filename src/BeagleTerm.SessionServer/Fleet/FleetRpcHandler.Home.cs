@@ -56,9 +56,6 @@ internal sealed partial class FleetRpcHandler
         }
     }
 
-    /// <summary>Whether leases asked for here are this daemon's to keep (true while it is not yet decided), or only relayed to the hub through a window.</summary>
-    internal bool KeepsLeases => _table is not null && (_home.Owns || !_home.Decided.IsCompleted);
-
     /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back.</summary>
     private void Persist()
     {

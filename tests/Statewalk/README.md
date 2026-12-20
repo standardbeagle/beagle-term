@@ -1,6 +1,6 @@
 # Model-based state tests for the daemon (statewalk, run by testwalk)
 
-Small models of the daemon's lifecycles, checked and driven by statewalk (a private .NET tool for now) and run
+Small models of the daemon's lifecycles, checked and driven by statewalk (a .NET tool on nuget.org) and run
 by testwalk as the `models` tier of `testwalk.kdl` at the repository root. Each model names the states a client
 can tell apart, the actions between them, the refusals and their codes. statewalk proves the model sound (its
 own search, and TLC as a second opinion), generates a scenario per transition, per pair of transitions and per
@@ -25,7 +25,7 @@ with no product failure the tier is `unreadable`, never a verdict on the product
 nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `statewalk gen` nodes generate the scenarios into
 `.statewalk/features/<model>` (gitignored) on every run, so they never drift from a model's edit; both run only when
 the tier does, so `models-tlc` (and any tier added later) builds none of it. Needs dotnet, statewalk and testwalk;
-it is not part of `tman gate` or CI.
+it is not part of `tman gate`; CI runs both tiers (`models.yml`).
 
 What each model holds the daemon to is in its page under [docs/states](../../docs/states/index.md), generated from the
 model: its states and how each is seen, its actions, refusals and rules, and how the rule breaks without the protection.
@@ -52,10 +52,20 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-e2e` (`Fleet/LeaseDriver`): `FleetRpcHandler` over a `FleetLeaseTable` with one resource.
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
-  sets, polled every 15 s of test time.
+  sets, and the machine's pressure and memory in use, polled every 15 s of test time.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
+- `host-connected` (`Hosts/HostConnectionDriver`) and `host-away-answering` (`Hosts/HostStopDriver`): the window's
+  `RemoteConnectionManagerBase` over the unit tests' fake host and jumping clock (`FakeHostManager`,
+  `JumpingTimeProvider`, compiled from tests/BeagleTerm.Tests/Helpers). Every wait ends at once, so anything the manager
+  would do later it does now: it is always either asking the host for a connect or doing nothing.
+- `ssh-host-connected` (`Hosts/HostConnectionDriver` over `ModelHost.Ssh`): the real `WorkspaceConnectionManager`;
+  nothing is dialled, the scenario answers each connect (`HostForTest`).
 - the concurrency models' fixtures: see "Concurrency models and the pause points" below.
+- `one-conversation-three-agents`, `a-question-of-an-ended-agent` and `daemon-taking-terminals-back` (`Follow/`): the
+  process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
+  daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
+  which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
@@ -63,10 +73,18 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
+- `claude-chat` (`Activity/ClaudeHandoverDriver`): a `/claude` chat on a real session manager whose spawns return
+  `FeedPty`s. A CLI the daemon kills keeps its last words and the end of its output until the model's `report`
+  (`FeedPty.HoldsItsEnd`), so the time between "gone" and "its exit is reported" lasts as long as the scenario wants; the
+  terminal's start is parked in the driver's own spawn (`terminal.spawn`), and the handover's bound runs on the test clock.
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
   connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
+- `two-hosts-and-a-courier`, `an-old-host-and-two-couriers`, `two-couriers-one-message`, `two-conversations` and
+  `a-note-about-now` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
+  (`Durable/OutboxHosts`). Each courier step is one `delivery.*` call, so no pause point is needed. The window's own courier
+  (`DeliveryCourier`) is tested in `MessageRpcTests.Delivery`.
 - `two-daemons-one-file` (`Durable/HandoverRequestsDriver`): both daemons of an upgrade at once, with the gate every
   request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
   been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
@@ -126,6 +144,11 @@ the poll inside `FleetMachinePoller.Run`.
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
+| `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
+| `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
+| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
+| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
+| `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend` over two connections without a transport, one host used by two names |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 
@@ -137,7 +160,7 @@ daemon); a lease asked for during a live upgrade; a kind target over several res
 booking, a busy agent's mailbox and nudge, an agent on another host, nested runs and unattributed load.
 
 Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then
-skips), a mate that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
+skips), broadcast and remote addresses, peek and render "agent".
 
 Durable answers and mail: mail whose process never comes back; dismissed and withdrawn posts; masked values.
 
@@ -149,3 +172,9 @@ prompt mark, an agent that comes back after quitting.
 Desktops: work on a desktop (processes and session attachments, which shutdown ends first:
 `DesktopShutdownRpcTests`), `expected` and `force` on shutdown, the active desktop, a tmux window's desktop that
 closes with its last pane, renames and order, the window's own copy (`keepsAWindowTab: true`) and forwarding.
+
+Hosts: SSH's own Reconnect now (it restarts the attempts from every state) and its Disconnect, two terminals opened
+during one connect, replacing or upgrading the server, a host never reached since the app started, two windows. What
+the page may send late (`late-delivery.ts`) has no model: the hold is one array that only synchronous calls touch, so no
+two steps can interleave, and `messages.test.ts` drives each order there is (refused then reconnected, withdrawn then
+reconnected).

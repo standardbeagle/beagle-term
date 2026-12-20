@@ -36,6 +36,10 @@ describe('classifyAttachError — a daemon that was replaced', () => {
 });
 
 describe('classifyInputError', () => {
+  it('reads a key refused because the page link is down as offline, not as a lost process', () => {
+    expect(classifyInputError({ code: 'link-down' })).toBe('offline');
+  });
+
   it('never leaves a refused write unanswered', () => {
     expect(classifyInputError({ code: 'unknown-session-manager' })).toBe('undelivered');
     expect(classifyInputError({ code: 'not-connected' })).toBe('undelivered');

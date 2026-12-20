@@ -135,6 +135,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("connection:replaceFlows", p => { HandleReplaceFlows(p); return Task.CompletedTask; });
         register("connection:drainStartNow", p => { HandleDrainStartNow(p); return Task.CompletedTask; });
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
+        register("connection:disconnects", p => { HandleDisconnects(p); return Task.CompletedTask; });
         register("connection:resolve", p => Task.Run(() => HandleConnectionResolveAsync(p)));
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
@@ -234,7 +235,10 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        var triggered = _transportResolver?.TriggerReconnect(connectionKey) ?? false;
+        // Nothing to restart is not nothing to connect: a host the user disconnected keeps no loop and, with its tabs
+        // closed, no session either, and lifting the disconnect alone left it down with "nothing to reconnect".
+        var triggered = _transportResolver is { } hosts
+            && (hosts.TriggerReconnect(connectionKey) || hosts.ConnectAgain(connectionKey));
         if (!triggered)
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:reconnect: no manager restarted key '{connectionKey}'");
@@ -405,10 +409,20 @@ internal sealed class ConnectionHandler : IMessageHandler
 
         // Graceful disconnect: closes the connection, removes it from the cache, cancels reconnect,
         // fires the Disconnected state. Does NOT trigger auto-reconnect.
-        _transportResolver?.Disconnect(connectionKey);
+        // The window names its own press, so what the user opens next can say it came after it (UserOpen).
+        var disconnectId = payload.TryGetProperty("disconnectId", out var id) && UserOpen.IsId(id) ? id.GetString() : null;
+        _transportResolver?.Disconnect(connectionKey, disconnectId);
         _sender.Reply("connection:detach", RequestIds.From(payload),
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
+
+    /// <summary>The hosts the user has disconnected, for a window that was not there to hear it (a reload, a lost link).</summary>
+    private void HandleDisconnects(JsonElement payload)
+        => _sender.Reply("connection:disconnects", RequestIds.From(payload), new Dictionary<string, object?>
+        {
+            ["held"] = (_transportResolver?.DisconnectedByUser ?? new Dictionary<string, string>())
+                .Select(h => new { connectionKey = h.Key, disconnectId = h.Value }).ToArray(),
+        });
 
     /// <summary>
     /// The live bridge and config for a connection key, without starting a connect: the attach

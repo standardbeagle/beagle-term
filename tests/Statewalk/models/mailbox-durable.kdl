@@ -3,6 +3,9 @@
 // it will acknowledge (msg.recv {willAck: true}, today's bctl) is offered it, and it leaves when it is acknowledged; for a
 // reader that does not, when the reply was written. mailbox.kdl models the same mailbox's unread count and the idle ping.
 //
+// The daemon here does not know which conversation the mate runs, so its unread mail ends with it. When it does know, the mail
+// outlives the process and goes to the agent that resumes the conversation: follow-resumed-agent.kdl.
+//
 // What must hold:
 //   - a message its sender was told is queued is never lost: not by a reply that was not written, a reader whose
 //     connection ended, a daemon that died, or a live upgrade (Queued and Offered are only observed with its row in the
@@ -106,7 +109,7 @@ machine "Mate" {
         roles "host"
         effect machine="Message" from="Offered" to="Queued"
     }
-    action "exits" environment=#true description="the mate ends: its unread mail is dropped, and recorded so" {
+    action "exits" environment=#true description="the mate ends, and no conversation is known for it: its unread mail is dropped, and recorded so" {
         move from="Running" to="Exited"
         roles "host"
         requires "disk is Writable and count(Message, ReadUnsaved) == 0" bound=#true

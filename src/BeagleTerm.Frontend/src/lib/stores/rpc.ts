@@ -31,6 +31,7 @@
  */
 
 import { send, on, onConnectionChange, discardQueued } from '$lib/stores/messages';
+import { neverSent } from '$lib/stores/late-delivery';
 
 /** Silence budget before a request is declared dead. Restarted by every progress tick. */
 export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
@@ -373,8 +374,17 @@ export function tryRequest<TResult = unknown>(
     }
 
     // Sent under both spellings so handlers that still read `requestId` keep working unchanged.
-    send(method, { ...payload, correlationId, requestId: correlationId });
+    const outcome = send(method, { ...payload, correlationId, requestId: correlationId });
     sent = true;
+    // The link is down and the request was not kept for its return (late-delivery.ts): say so now
+    // rather than at the deadline.
+    if (neverSent(outcome)) {
+      settle({
+        ok: false,
+        error: new RpcError('disconnected', method, correlationId,
+          `${method}: not sent, the link to the backend is down`)
+      });
+    }
   });
 }
 

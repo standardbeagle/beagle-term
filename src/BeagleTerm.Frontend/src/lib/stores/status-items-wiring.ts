@@ -68,6 +68,7 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
       if (!run.command) return null;
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,
+        byUser: true,
         ...(source ? { source } : {})
       });
       return null;

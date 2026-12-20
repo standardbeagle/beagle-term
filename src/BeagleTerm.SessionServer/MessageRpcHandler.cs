@@ -242,7 +242,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
         bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null,
         bool? Typed = null, bool? AsksUser = null, string? Note = null, string? Status = null, string? Host = null,
-        bool? Duplicate = null)
+        bool? Duplicate = null, bool? Redacted = null)
     {
         /// <summary>
         /// The one-word outcome a tool reads (<c>msg deliver</c>): <c>queued</c> — in the recipient's mailbox,
@@ -423,11 +423,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         thread ??= explicitThread ?? recalled?.Thread ?? replyTo;
 
         var targets = Targets(request);
-        if (targets.Count == 0 && recalled is { } original) targets = [original.From.Address];
-        // Another host's process (`host/target`, or a reply to a message relayed from one): through the window.
+        ProcessMailboxes.Sender? replyTarget = null;
+        if (targets.Count == 0 && recalled is { } original)
+        {
+            replyTarget = original.From;
+            targets = [original.From.Address];
+        }
+        else if (targets.Count == 1 && IsRemoteAddress(targets[0]) && OnThisHost(targets[0]) is { } here) targets = [here];
+        // Another host's process (`host/target`, or a reply to a message from one): kept here until a window carries it.
         if (targets.Count == 1 && IsRemoteAddress(targets[0]))
         {
-            await SendRemoteAsync(client, request, sender, targets[0], text, mode, explicitThread ?? recalled?.Thread, replyTo, ct);
+            await SendRemoteAsync(client, request, sender, targets[0], replyTarget, text, mode, explicitThread ?? recalled?.Thread, replyTo, ct);
             return;
         }
         if (targets.Count == 0)
@@ -872,7 +878,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct)
     {
         var mode = typed ? "typed" : "mailbox";
-        if (Resolve(processId) is not { } peer || peer.Id != processId) return new(processId, processId, false, mode, "exited");
+        if (Resolve(processId) is not { } peer || peer.Id != processId)
+        {
+            if (typed) return new(processId, processId, false, mode, "exited");
+            // Ended, but its agent can be resumed: kept for then.
+            var keptFrom = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
+            var keptId = Mailboxes.NextId();
+            Mailboxes.Remember(keptId, keptId, keptFrom);
+            var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
+                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow));
+            return new(processId, processId, kept is ProcessMailboxes.EnqueueResult.Ok, mode, kept is ProcessMailboxes.EnqueueResult.Ok ? null : "exited");
+        }
         if (!typed) return MailFromDaemon(peer, senderName, text);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
@@ -1036,6 +1052,12 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     {
         Mailboxes.SyncFromStore();
         Mailboxes.Prune(CurrentAddress);
+    }
+
+    /// <summary>Mail of an ended process became this one's (<see cref="ConversationFollow"/>): its agent is told as of any that arrives.</summary>
+    internal void OnMailFollowed(string processId)
+    {
+        if (Resolve(processId) is { } peer) Arrived(peer, ping: true);
     }
 
     /// <summary>Where a process's unread mail may be held: its address now, and its process id until the next prune moves it.</summary>

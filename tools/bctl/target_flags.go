@@ -64,7 +64,7 @@ func declareTargetIDs(names ...string) { targetIDs = append(targetIDs, names...)
 // targetSwitches are the flags of those subcommands that take no value, so a word after one is a word.
 var targetSwitches = map[string]bool{
 	"--json": true, "--pretty": true, "--off": true, "--down": true, "--enter": true, "--process": true,
-	"--typed": true, "--interrupt": true, "--no-enter": true, "--no-ping": true, "--when-ready": true,
+	"--typed": true, "--interrupt": true, "--no-enter": true, "--no-ping": true, "--when-ready": true, "--now": true,
 	"--all": true, "--top": true, "--bottom": true, "--after-change": true, "--styles": true,
 	"--clear": true, "--comment": true, "--submit": true, "--append": true, "--reuse": true, "--discard": true,
 }

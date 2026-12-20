@@ -1,0 +1,71 @@
+// UNPROTECTED VARIANT of ../follow-clear-race.kdl, for evidence only: a new conversation makes the terminal "being started" until the next pass.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// An agent goes on to another conversation in the same terminal (`/clear`), and the terminal ends before the daemon's next pass
+// over the conversations: what waits for it belongs to the conversation it ended in. Generated pages are in docs/states.
+//
+// The pass writes the evidence to disk and gives things away; it can be slow (a disk), and it waits while the daemon does not
+// know yet which terminals run. The end of the terminal waits for neither.
+//
+// The protection: a terminal the daemon has is never "being started", so from the moment it reports the new conversation, its
+// end means "can be resumed" and its mail is kept. Without it, statewalk check finds: cleared, endsFirst.
+//
+// Safety: the mail of a terminal that ended is kept or with the agent that resumed it (`mail-outlives-the-terminal`).
+//
+// Driven (tests/Statewalk/Driver/Follow/FollowRaceDrivers.cs): the pass is held where it asks whether the daemon is settled.
+model "unprotected-follow-clear-race"
+fixture "a-terminal-that-went-on"
+
+actor "daemon" role="daemon"
+
+machine "Pass" {
+    state "Idle" initial=#true terminal=#true observe="the terminal runs its first conversation"
+    state "Running" observe="the new conversation was reported, and the pass it started has not got further than the disk"
+    state "Done" terminal=#true observe="the pass has ended"
+    instance "pass"
+
+    action "cleared" environment=#true description="the terminal reports the conversation it runs after /clear" {
+        move from="Idle" to="Running"
+        roles "daemon"
+        requires "terminal is Runs" bound=#true
+    }
+    action "passEnds" environment=#true description="the pass goes on to its end" {
+        move from="Running" to="Done"
+        roles "daemon"
+    }
+}
+
+machine "Terminal" {
+    state "Runs" initial=#true terminal=#true observe="it runs"
+    state "Ended" observe="it has ended, and everybody was told"
+    state "Resumed" terminal=#true observe="another terminal runs its last conversation"
+    instance "terminal"
+
+    action "endsFirst" environment=#true description="the terminal ends while the pass is held" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+        requires "pass is Running" bound=#true
+        effect machine="Mail" from="WithTerminal" to="Dropped"
+    }
+    action "endsAfter" environment=#true description="the terminal ends after the pass" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+        requires "pass is Done" bound=#true
+        effect machine="Mail" from="WithTerminal" to="Kept"
+    }
+    action "resume" environment=#true description="claude --resume of the new conversation in another terminal" {
+        move from="Ended" to="Resumed"
+        roles "daemon"
+        requires "pass is Done" bound=#true
+        effect machine="Mail" from="Kept" to="WithResumed"
+    }
+}
+
+machine "Mail" {
+    state "WithTerminal" initial=#true terminal=#true observe="the terminal is offered it"
+    state "Kept" observe="it is on disk for whoever resumes the conversation"
+    state "Dropped" terminal=#true observe="nobody is offered it, and its sender is told it was dropped"
+    state "WithResumed" terminal=#true observe="the resumed agent is offered it"
+    instance "mail"
+}
+
+invariant "mail-outlives-the-terminal" "terminal in (Ended, Resumed) => mail in (Kept, WithResumed)"

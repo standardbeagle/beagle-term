@@ -62,7 +62,7 @@
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
-    desktopStore.createAndConnectProcess(desktopId, 'psremote', s.uri, `${s.name} (${hostLabel})`);
+    desktopStore.createAndConnectProcess(desktopId, 'psremote', s.uri, `${s.name} (${hostLabel})`, { byUser: true });
   }
 
   onMount(() => () => lifetime.abort());

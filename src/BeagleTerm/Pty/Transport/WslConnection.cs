@@ -470,15 +470,15 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     /// <summary>
     /// Attach-only: a distro that is not running has no daemon, and the probe would BOOT it (the first
     /// wsl.exe call against a stopped distro starts the VM). <c>wsl --list --running</c> answers without
-    /// starting anything. The default distro (no name) is asked about as "any distro is running": its name
-    /// is not in the quiet listing, and a probe of a running VM costs nothing.
+    /// starting anything. The default distro (no name) is looked up by its mark first: another distro running
+    /// (Docker's, say) says nothing about it, and a host that is away is asked this for as long as it is needed.
     /// </summary>
     private protected override async Task<bool> HostMayBeServingAsync(CancellationToken ct)
     {
         var running = await WslCli.ListRunningDistrosAsync(ct).ConfigureAwait(false);
-        return _config.Distro is null
-            ? running.Count > 0
-            : running.Contains(_config.Distro, StringComparer.OrdinalIgnoreCase);
+        if (running.Count == 0) return false;
+        var distro = _config.Distro ?? await WslCli.GetDefaultDistroAsync(ct).ConfigureAwait(false);
+        return distro is not null && running.Contains(distro, StringComparer.OrdinalIgnoreCase);
     }
 
     private protected override void UseServerFlavor(bool frameworkDependent)

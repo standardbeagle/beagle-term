@@ -73,6 +73,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "msg.status: the relaying desktop window may ask after any message it relayed; a terminal only after its own"),
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
+        [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsLocalWindow) return true;"] =
+            (Needs.Local, "delivery.*: which host a message comes from and who sent it are the courier's word, so only the desktop window carries"),
+        [Ss + "MessageRpcHandler.Delivery.cs::if (!client.IsLocalWindow && item.Actor.ProcessId is { } owner && caller.ProcessId != owner) return new { messageId = id, state = \"not-yours\" };"] =
+            (Needs.Local, "msg.status for a message to another host: the same sender rule"),
         [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =
             (Needs.Local, "acp.reviewRule / reviewRules / removeReviewRule: an 'always allow' outlives the chat it was made in, so it is given at the computer"),
         [Ss + "AcpRpcHandler.cs::if (!client.IsLocalWindow && _acp.ConfigOptionsOf(sessionId) is { } options"] =
@@ -126,6 +130,8 @@ public class WindowAuthorityInvariantTests
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
         [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
             (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =
+            (Needs.Any, "a request passed on to the next daemon says what its own connection said; a remote window is passed on as one"),
         [Ss + "ClientSupersession.cs::if (!caller.IsWindow) return superseded;"] =
             (Needs.Any, "client.supersede: only a window may end its own earlier connection"),
         [Ss + "ClientSupersession.cs::if (!earlier.IsWindow || earlier.WindowOrigin != caller.WindowOrigin || earlier.IsFaulted) continue;"] =

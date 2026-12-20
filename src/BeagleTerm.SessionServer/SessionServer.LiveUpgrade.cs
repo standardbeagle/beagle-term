@@ -541,6 +541,7 @@ public sealed partial class SessionServer
             if (LiveUpgradeFaults.Is("donor-after-ready")) throw new IOException("injected: donor failure after ready");
 
             // Before the successor reads the mailboxes: mail taken after that would be saved where nobody looks.
+            _follow.Freeze();
             _messageHandler.Mailboxes.Freeze();
 
             // ── The endpoint goes to the successor. The terminals stay ours until it serves. ──
@@ -610,7 +611,11 @@ public sealed partial class SessionServer
             // Who serves is decided. Last thing here, and whatever the rest of it does: no request waits for ever.
             using var decided = new DecideRequests(this);
             // Not handed over: the mail is still ours, with whatever the successor did to it before it gave up.
-            if (!HandedOver) _messageHandler.Mailboxes.Thaw();
+            if (!HandedOver)
+            {
+                _messageHandler.Mailboxes.Thaw();
+                _follow.Thaw();
+            }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
             {
@@ -805,6 +810,8 @@ public sealed partial class SessionServer
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         _messageHandler.OnProcessesAdopted();
+        _hasHandedTerminals = true;
+        _follow.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];

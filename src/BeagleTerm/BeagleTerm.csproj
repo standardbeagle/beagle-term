@@ -12,8 +12,16 @@
     <ApplicationIcon>beagle-term.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <!-- The statewalk driver (tests/Statewalk) hosts the connection manager in-process: it needs neither the page nor
+       the session server payloads. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Statewalk'">
+    <SkipFrontend>true</SkipFrontend>
+    <SkipSessionServer>true</SkipSessionServer>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+    <InternalsVisibleTo Include="BeagleTerm.Statewalk.Driver" />
     <!-- The optional web host add-on (src/BeagleTerm.Web). It references this project, never the reverse:
          this app must not need ASP.NET Core to launch (WebAddonBoundaryTests). -->
     <InternalsVisibleTo Include="beagle-web" />

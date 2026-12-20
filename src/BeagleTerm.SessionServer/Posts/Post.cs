@@ -135,6 +135,13 @@ internal sealed record Post(
     [JsonIgnore]
     public bool InQueue => DismissedAt is null;
 
+    /// <summary>
+    /// Whether it outlives its process when the agent there can be resumed (<see cref="PostStore.AwaitsResume"/>). What a
+    /// terminal posted is its agent's, and so is a protocol round the agent asked itself; one a program of its own asked ends with
+    /// that program. The ONE rule: who asked decides, not the fields or the route.
+    /// </summary>
+    public bool OfAgent => Round?.OfAgent ?? true;
+
     [JsonIgnore]
     public string AnswerThread => Thread ?? PostAsks.ThreadOf(Id);
 

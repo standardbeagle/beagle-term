@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { messageBridge, on, send, discardQueued } from './messages';
+import { messageBridge, on, onSendRefused, send, discardQueued } from './messages';
+import { tryRequest } from './rpc';
+import type { SendRefusal } from './late-delivery';
 
 /** Simulate an incoming message by calling the private handleIncomingMessage. */
 function simulateIncoming(type: string, payload: unknown) {
@@ -135,6 +137,116 @@ describe('MessageBridge', () => {
       send('pty:data', { data: 'x' });
       discardQueued('nope');
       expect(bridge.queuedCount()).toBe(1);
+    });
+  });
+
+  /**
+   * The browser-served page whose link is down: what may arrive late is held, what acts on a
+   * moment is refused at once, and nothing refused is ever replayed.
+   */
+  describe('link down after a first connect', () => {
+    const bridge = messageBridge as any;
+    const OPEN = 1;
+    let sockets: Array<{ readyState: number; sent: string[]; onopen?: () => void; onclose?: () => void }>;
+    let offRefused: (() => void) | undefined;
+    let refusals: SendRefusal[];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      sockets = [];
+      class FakeSocket {
+        static OPEN = OPEN;
+        static CONNECTING = 0;
+        readyState = 0;
+        sent: string[] = [];
+        constructor() { sockets.push(this); }
+        send(json: string) { this.sent.push(json); }
+        close() { this.readyState = 3; }
+      }
+      vi.stubGlobal('window', { location: { protocol: 'http:', host: 'page.test' } });
+      vi.stubGlobal('WebSocket', FakeSocket);
+      bridge.pendingMessages = [];
+      bridge.hasConnectedBefore = false;
+      refusals = [];
+      offRefused = onSendRefused((r) => refusals.push(r));
+      bridge.connectWebSocket();
+    });
+
+    afterEach(() => {
+      offRefused?.();
+      bridge.ws = null;
+      bridge.pendingMessages = [];
+      bridge.hasConnectedBefore = false;
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    const open = () => { const s = sockets.at(-1)!; s.readyState = OPEN; s.onopen!(); return s; };
+    const drop = () => { const s = sockets.at(-1)!; s.readyState = 3; s.onclose!(); };
+    const typesOn = (s: { sent: string[] }) =>
+      s.sent.map((j) => JSON.parse(j).type).filter((t) => t !== 'config:trace:subscribe');
+
+    it('never sends what was typed or killed while it was down, and says so at once', async () => {
+      open();
+      drop();
+      const errors = vi.fn();
+      on('process:error', errors);
+
+      expect(send('process:input', { processId: 'p', data: 'cm0=', correlationId: 'c-in' })).toBe('refused');
+      expect(send('process:kill', { processId: 'p', correlationId: 'c-kill' })).toBe('refused');
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10 * 3600_000);
+      const back = open();
+
+      expect(typesOn(back)).toEqual([]);
+      expect(errors.mock.calls.map(([p]) => [p.correlationId, p.code])).toEqual([['c-in', 'link-down'], ['c-kill', 'link-down']]);
+      expect(refusals.map((r) => [r.type, r.tellUser])).toEqual([['process:input', true], ['process:kill', true]]);
+    });
+
+    it('delivers what is safe late, in order', () => {
+      open();
+      drop();
+      expect(send('desktop:rename', { id: 'd', name: 'a' })).toBe('queued');
+      send('sm:exec', { executionId: 'e', command: 'rm x' });
+      send('ui:pref:set', { key: 'k', value: 'v' });
+      send('desktop:rename', { id: 'd', name: 'b' });
+      vi.advanceTimersByTime(2000);
+      const back = open();
+      expect(typesOn(back)).toEqual(['desktop:rename', 'ui:pref:set', 'desktop:rename']);
+      expect(JSON.parse(back.sent[2]).payload.name).toBe('b');
+    });
+
+    it('refuses a type nobody has classified', () => {
+      open();
+      drop();
+      expect(send('brand:new', {})).toBe('refused');
+    });
+
+    it('holds everything for the first connect', () => {
+      expect(send('brand:new', {})).toBe('queued');
+      expect(typesOn(open())).toEqual(['brand:new']);
+    });
+
+    it('reports a full hold to the caller and keeps what it already promised', async () => {
+      open();
+      drop();
+      for (let i = 0; i < 1000; i++) expect(send('ui:pref:set', { key: `k${i}` })).toBe('queued');
+      expect(send('ui:pref:set', { key: 'one too many' })).toBe('full');
+      await Promise.resolve();
+      expect(refusals).toEqual([{ type: 'ui:pref:set', outcome: 'full', tellUser: true }]);
+      vi.advanceTimersByTime(2000);
+      const back = open();
+      expect(typesOn(back)).toHaveLength(1000);
+      expect(JSON.parse(back.sent[0]).payload.key).toBe('k0');
+    });
+
+    it('fails a request that may not arrive late at once, through its own caller', async () => {
+      open();
+      drop();
+      const outcome = await tryRequest('desktop:shutdown', { id: 'd' });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.error.code).toBe('disconnected');
+      expect(refusals.every((r) => !r.tellUser)).toBe(true);
     });
   });
 });

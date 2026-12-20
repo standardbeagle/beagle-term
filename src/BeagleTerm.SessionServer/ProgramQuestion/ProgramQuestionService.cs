@@ -55,7 +55,9 @@ internal sealed class ProgramQuestionService : IDisposable
     /// <summary>The token's process: the daemon's process id it was issued to (test seam over <see cref="ProcessTokens"/>).</summary>
     internal Func<string?, string?> OwnerOf { get; set; } = ProcessTokens.ProcessOfQuestion;
 
-    public ProgramQuestionService(PostRpcHandler posts, TimeProvider? time = null)
+    /// <param name="settled">Which terminals run is known: none may still be on its way from another daemon
+    /// (<see cref="ConversationFollow.Settled"/>). Before that, a round whose terminal is not here is left alone.</param>
+    public ProgramQuestionService(PostRpcHandler posts, TimeProvider? time = null, Func<bool>? settled = null)
     {
         _posts = posts;
         _time = time ?? TimeProvider.System;
@@ -63,13 +65,25 @@ internal sealed class ProgramQuestionService : IDisposable
         posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
         posts.AnswerRound = AnswerFromWindow;
         posts.RoundDiff = DiffForWindow;
-        CloseOrphans();
+        _settled = settled ?? (static () => true);
+        CloseUnconnected();
         _sweep = _time.CreateTimer(_ => Sweep(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     public void Dispose() => _sweep.Dispose();
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    private readonly Func<bool> _settled;
+
+    /// <summary>
+    /// The pid of a terminal's own agent when the process <c>pid</c> that asks is it, or a shell it ran the command in; null
+    /// when a program of its own asks. (terminal's process id, asking pid).
+    /// </summary>
+    internal Func<string, int, int?> AgentAsking { get; set; } = (_, _) => null;
+
+    /// <summary>Whether the conversation of a terminal's agent is known (<see cref="ConversationFollow.Knows"/>).</summary>
+    internal Func<string, bool> KnowsConversation { get; set; } = _ => false;
 
     // ---- the wire ---------------------------------------------------------------------------------------
 
@@ -213,6 +227,9 @@ internal sealed class ProgramQuestionService : IDisposable
         string? app, int? expires, bool bindProcess, int? pid, Func<PostRound, PostRound> fill)
     {
         ulong? pidStart = null;
+        // Who asks decides how long it lives. An agent's command runs in a shell that ends with it; the agent is who waits.
+        var agent = bindProcess && protocol == PostRound.QuestionKind && pid is { } asker ? AgentAsking(owner, asker) : null;
+        pid = agent ?? pid;
         if (bindProcess && pid is { } watched)
             pidStart = ProcessStart(watched);
         var expiresAt = expires is { } secs ? Now.AddSeconds(Math.Min(secs, MaxExpiresSeconds)) : (DateTime?)null;
@@ -241,7 +258,7 @@ internal sealed class ProgramQuestionService : IDisposable
                     Thread = thread,
                     Round = fill(old.Round! with
                     {
-                        App = app, ExpiresAt = expiresAt, Bind = bind, Pid = bindProcess ? pid : null, PidStart = pidStart,
+                        App = app, ExpiresAt = expiresAt, Bind = bind, Pid = bindProcess ? pid : null, PidStart = pidStart, OfAgent = agent is not null,
                     }),
                 }) ?? throw new PqException(new PqError(PqError.Unavailable, "The round closed while it was being updated"));
             }
@@ -249,7 +266,7 @@ internal sealed class ProgramQuestionService : IDisposable
             {
                 var (projectKey, projectName) = _posts.ProjectFor(null, who?.LaunchCwd);
                 var round = fill(new PostRound(protocol, NewRoundId(protocol), bind, key, App: app, ExpiresAt: expiresAt,
-                    Pid: bindProcess ? pid : null, PidStart: pidStart));
+                    Pid: bindProcess ? pid : null, PidStart: pidStart, OfAgent: agent is not null));
                 (stored, _) = _posts.Store.Add(new Post("", projectKey, projectName, "action", "info", null, null, title, body, null, [],
                     new PostFrom(owner, who?.Name, who?.Agent), default, default, null, null, Thread: thread, Cwd: who?.LaunchCwd,
                     Round: round));
@@ -312,15 +329,22 @@ internal sealed class ProgramQuestionService : IDisposable
         {
             // Re-read after registering: a close between the caller's read and here is not missed.
             var now = _posts.Store.Get(post.Id) ?? post;
-            if (RoundState.IsClosed(now) || seconds == 0) return RoundState.Wire(now);
+            if (RoundState.IsClosed(now) || seconds == 0) return Told(now);
             var wait = seconds is { } s ? tcs.Task.WaitAsync(TimeSpan.FromSeconds(s), _time, ct) : tcs.Task.WaitAsync(ct);
-            try { return RoundState.Wire(await wait); }
+            try { return Told(await wait); }
             catch (TimeoutException) { return RoundState.Wire(_posts.Store.Get(post.Id) ?? post); }
         }
         finally
         {
             lock (list) list.Remove(tcs);
         }
+    }
+
+    /// <summary>The round as its asker hears it: an outcome told here is not kept for it as unheard any more.</summary>
+    private Dictionary<string, object?> Told(Post p)
+    {
+        if (p.OfAgent && RoundState.IsClosed(p) && p.From.ProcessId is { } owner) _posts.Delivery.Surfaces.Drain(owner, p.AnswerThread);
+        return RoundState.Wire(p);
     }
 
     private void Wake(Post p)
@@ -485,7 +509,21 @@ internal sealed class ProgramQuestionService : IDisposable
             if (clean is null) return (null, error, null);
             var wire = clean.ToDictionary(kv => kv.Key, kv => new Dictionary<string, object?> { ["choices"] = kv.Value.Choices, ["text"] = kv.Value.Text });
             var values = JsonSerializer.SerializeToElement(wire);
-            var recorded = _posts.Store.RecordAnswer(post.Id, new PostAnswer("answer", [], null, values, "protocol", Now));
+            var answer = new PostAnswer("answer", [], null, values, "protocol", Now);
+            if (post.OfAgent && post.From.ProcessId is { } owner)
+            {
+                // As an answer to a notice: on disk with its post before anyone is told, and kept until the agent has heard it.
+                var (delivered, saved) = _posts.Delivery.Deliver(owner, post.AnswerThread, "answer", values, answer, postId: post.Id);
+                return delivered switch
+                {
+                    AnswerDelivery.Result.Delivered when saved is not null => (saved, null, null),
+                    AnswerDelivery.Result.Delivered => (null, "This has already been answered", "answered"),
+                    AnswerDelivery.Result.OwnerGone => (null, "The terminal that asked has ended, so nobody can hear the answer", "poster-gone"),
+                    AnswerDelivery.Result.QueueFull => (null, "The terminal that asked is not taking answers right now", "queue-full"),
+                    _ => (null, Surfaces.SurfaceRpcHandler.NotSavedMessage, "not-saved"),
+                };
+            }
+            var recorded = _posts.Store.RecordAnswer(post.Id, answer);
             return recorded is null ? (null, "This has already been answered", "answered") : (recorded, null, null);
         }
 
@@ -568,18 +606,21 @@ internal sealed class ProgramQuestionService : IDisposable
     }
 
     /// <summary>
-    /// At start: a round whose connection or owner did not survive the daemon is closed <c>owner-gone</c> — nothing
-    /// could still hear its answer.
+    /// At start: a round whose connection did not survive the daemon is closed <c>owner-gone</c> — nothing could still
+    /// hear its answer. One bound to a process is judged by <see cref="Sweep"/>, once it is known which terminals run.
     /// </summary>
-    private void CloseOrphans()
+    private void CloseUnconnected()
     {
         var gone = _posts.Store.List(filter: x => x.Round is not null && !RoundState.IsClosed(x)
-                && (x.Round.Bind == PostRound.BindConnection || x.From.ProcessId is not { } o || _posts.DescribeProcess(o) is null))
+                && (x.Round.Bind == PostRound.BindConnection || x.From.ProcessId is null))
             .Select(x => x.Id).ToArray();
         if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
     }
 
-    /// <summary>Once a second: expiry, and process-bound rounds whose process ended (or whose pid was reused).</summary>
+    /// <summary>
+    /// Once a second: expiry, and process-bound rounds whose process ended (or whose pid was reused) or whose terminal is
+    /// gone. One the terminal's agent asked waits for the agent's conversation instead, while that is known.
+    /// </summary>
     internal void Sweep()
     {
         try
@@ -588,9 +629,14 @@ internal sealed class ProgramQuestionService : IDisposable
             var open = _posts.Store.List(filter: x => x.Round is not null && !RoundState.IsClosed(x));
             var expired = open.Where(x => x.Round!.ExpiresAt is { } e && e <= now).Select(x => x.Id).ToArray();
             if (expired.Length > 0) _posts.Store.Resolve(expired, PostRound.ExpiredReason);
-            var gone = open.Where(x => !expired.Contains(x.Id) && x.Round!.Bind == PostRound.BindProcess && x.Round.Pid is { } pid
-                    && ProcessStart(pid) is var start && (start is null || (x.Round.PidStart is { } was && start != was)))
+            var settled = _settled();
+            var gone = open.Where(x => !expired.Contains(x.Id) && x.Round!.Bind == PostRound.BindProcess && (AskerGone(x) || TerminalGone(x)))
                 .Select(x => x.Id).ToArray();
+            bool AskerGone(Post x) => x.Round!.Pid is { } pid && ProcessStart(pid) is var start
+                && (start is null || (x.Round.PidStart is { } was && start != was))
+                && !(x.OfAgent && (!settled || x.From.ProcessId is { } o && KnowsConversation(o)));
+            bool TerminalGone(Post x) => settled && (x.From.ProcessId is not { } o
+                || _posts.DescribeProcess(o) is null && !(x.OfAgent && _posts.Store.AwaitsResume(o)));
             if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
         }
         catch (Exception ex)

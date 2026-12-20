@@ -330,7 +330,7 @@
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const [executable, ...args] = parseCommandLine(command);
     desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
-      name: command, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
 
@@ -1305,7 +1305,7 @@
   <HostSetupCard
     setup={connectFailure.setup}
     host={connectFailure.host ?? desktopStore.activeForegroundProcess?.name ?? 'The host'}
-    onRetry={() => restoreStatus.retryConnect(connectFailure.processId)}
+    onRetry={() => restoreStatus.retryConnect(connectFailure.processId, true)}
   />
 {/if}
 
@@ -1458,7 +1458,7 @@
       class="connect-retry"
       data-testid="connect-retry"
       title={connectFailure.message}
-      onclick={() => restoreStatus.retryConnect(connectFailure.processId)}
+      onclick={() => restoreStatus.retryConnect(connectFailure.processId, true)}
     >
       Retry connection
     </button>

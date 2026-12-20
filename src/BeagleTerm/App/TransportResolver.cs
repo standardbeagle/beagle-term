@@ -111,9 +111,28 @@ internal sealed class TransportResolver : ITransportResolver
             manager.CancelReconnect(connectionKey);
     }
 
-    public void Disconnect(string connectionKey)
+    public void Disconnect(string connectionKey, string? disconnectId = null)
     {
         foreach (var manager in _managers)
-            manager.Disconnect(connectionKey);
+            manager.Disconnect(connectionKey, disconnectId);
+    }
+
+    public IReadOnlyDictionary<string, string> DisconnectedByUser
+    {
+        get
+        {
+            var all = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var manager in _managers)
+                foreach (var (key, id) in manager.DisconnectedByUser)
+                    all[key] = id;
+            return all;
+        }
+    }
+
+    public bool ConnectAgain(string connectionKey)
+    {
+        foreach (var manager in _managers)
+            if (manager.ConnectAgain(connectionKey)) return true;
+        return false;
     }
 }

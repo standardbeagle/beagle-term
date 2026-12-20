@@ -322,6 +322,8 @@ internal sealed class LayoutHandler : IMessageHandler
             _sender.ReplyError("desktop:list", ids, "Invalid host");
             return;
         }
+        // Connect on the rail is a listing the user pressed; every other listing is the window's own.
+        if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(host, null, seen);
         var payload = new Dictionary<string, object?> { ["host"] = host };
         try
         {
@@ -376,6 +378,7 @@ internal sealed class LayoutHandler : IMessageHandler
     {
         var name = Str(p, "name");
         var id = Str(p, "id");
+        if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(Str(p, "host"), null, seen);
         return _layout.CreateAsync(Str(p, "host"), name, id);
     }
 
@@ -414,6 +417,7 @@ internal sealed class LayoutHandler : IMessageHandler
         // frontend rebuilds the tab from that reply, so sending it for a desktop that was already
         // a tab replaced the live tab with a restore of itself, and for an unknown id rendered a
         // tab out of an empty desktops array.
+        if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(null, id, seen);
         ReattachResult result;
         try { result = await _layout.ReattachAsync(id).ConfigureAwait(false); }
         catch (DesktopHostException)

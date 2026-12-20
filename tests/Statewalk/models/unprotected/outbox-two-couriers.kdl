@@ -1,0 +1,72 @@
+// UNPROTECTED VARIANT of ../outbox-two-couriers.kdl, for evidence only: the receiving daemon does not remember what it was handed.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// Two couriers at once: two windows, or a window and the phone service, connected to the same two hosts, both having read that
+// a message waits (MessageRpcHandler.Delivery, MailboxStore). Each hands it over and each reports. Nothing keeps
+// them apart, and nothing has to: the receiving daemon takes hand-overs one at a time, and writes the message and its answer in
+// one step, under the sending host and the message's id.
+//
+// Safety: the mate has the message once (`arrives-once`), and what the sender is told is true (`delivered-is-true`). Without
+// the receiving daemon's memory of ids, statewalk check finds: both read the list, both hand it over.
+//
+// A receiving daemon from before this has no such memory; there a message is claimed first: outbox-old-receiver.kdl.
+//
+// Driven: the order of the calls is the interleaving. That two hand-overs in the same instant are taken one after the other is
+// a lock, held to by MessageRpcTests.Delivery (two threads, one message).
+model "unprotected-outbox-two-couriers"
+fixture "two-couriers-one-message"
+
+actor "daemon" role="daemon"
+
+machine "Courier" {
+    state "Idle" initial=#true terminal=#true observe="it has not read the list"
+    state "Listed" observe="it has read that the message waits"
+    state "Handed" observe="it handed the message over and has the answer"
+    state "Reported" terminal=#true observe="it reported the answer"
+    state "Gone" terminal=#true observe="it stopped"
+    instance "a"
+    instance "b"
+
+    action "list" environment=#true description="delivery.pending" {
+        move from="Idle" to="Listed"
+        roles "daemon"
+        requires "m is Waiting" bound=#true
+    }
+    action "handFirst" environment=#true description="delivery.accept of a message that daemon never had" {
+        move from="Listed" to="Handed"
+        roles "daemon"
+        requires "mate is None" bound=#true
+        effect machine="Mate" from="None" to="One"
+    }
+    action "handRepeat" environment=#true description="delivery.accept of one it had: the stored answer" {
+        move from="Listed" to="Handed"
+        roles "daemon"
+        requires "mate is One" bound=#true
+        effect machine="Mate" from="One" to="Two"
+    }
+    action "report" environment=#true description="delivery.settle" {
+        move from="Handed" to="Reported"
+        roles "daemon"
+        effect machine="Message" from="Waiting" to="Delivered"
+    }
+    action "goes" environment=#true description="it stops" {
+        move from="Listed" to="Gone"
+        move from="Handed" to="Gone"
+        roles "daemon"
+    }
+}
+
+machine "Message" {
+    state "Waiting" initial=#true terminal=#true observe="msg.status: queued, waiting for the host"
+    state "Delivered" terminal=#true observe="msg.status: delivered"
+    instance "m"
+}
+
+machine "Mate" {
+    state "None" initial=#true terminal=#true observe="the mate has no message"
+    state "One" terminal=#true observe="one"
+    state "Two" terminal=#true observe="the same message twice"
+    instance "mate"
+}
+
+invariant "arrives-once" "count(Mate, Two) == 0"
+invariant "delivered-is-true" "m is Delivered => mate is One"

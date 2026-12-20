@@ -12,6 +12,7 @@
  * the dialog sends `not-now`, and a question whose countdown runs out simply goes.
  */
 
+import { neverSent } from '$lib/stores/late-delivery';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 
@@ -93,7 +94,8 @@ function createSecretConsentStore() {
     /** The user's answer. Unknown ids are ignored. */
     answer(correlationId: string, answer: SecretConsentAnswer): void {
       if (!queue.some((q) => q.correlationId === correlationId)) return;
-      send('secret:consent', { correlationId, answer });
+      // Not sent (the page's link is down): the question stays, to be answered when it is back.
+      if (neverSent(send('secret:consent', { correlationId, answer }))) return;
       remove(correlationId);
     },
 

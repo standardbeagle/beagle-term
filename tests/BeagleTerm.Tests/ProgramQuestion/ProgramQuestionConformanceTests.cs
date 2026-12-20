@@ -317,6 +317,30 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("owner-gone", RoundState.Of(PostOf(id)));
     }
 
+    /// <summary>bctl asks from a shell the agent ran it in; that shell ends at once, and the agent is who waits.</summary>
+    [Fact]
+    public async Task ARoundTheAgentAsked_IsBoundToTheAgent_AndOutlivesItOnlyWhileItsConversationIsKnown()
+    {
+        var known = true;
+        _pq.AgentAsking = (_, asker) => asker == 501 ? 500 : null;
+        _pq.KnowsConversation = _ => known;
+        _pids[500] = 1; _pids[501] = 1; _pids[777] = 1;
+        async Task<string> Ask(int pid) =>
+            Ok(await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }))).GetProperty("id").GetString()!;
+        var (agents, scripts) = (await Ask(501), await Ask(777));
+        Assert.Equal((500, true), (PostOf(agents).Round!.Pid, PostOf(agents).OfAgent));
+        Assert.Equal((777, false), (PostOf(scripts).Round!.Pid, PostOf(scripts).OfAgent));
+
+        _pids.Clear();
+        _pq.Sweep();
+        Assert.Equal("open", RoundState.Of(PostOf(agents)));
+        Assert.Equal("owner-gone", RoundState.Of(PostOf(scripts)));
+
+        known = false;
+        _pq.Sweep();
+        Assert.Equal("owner-gone", RoundState.Of(PostOf(agents)));
+    }
+
     [Fact]
     public async Task TheSameKey_UpdatesTheOpenRoundInPlace_ButNeverAnotherOwnersOrAClosedOne()
     {

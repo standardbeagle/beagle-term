@@ -120,6 +120,8 @@ export interface Post {
   replyable: boolean;
   /** The daemon will take an answer to it now (open, unanswered, its poster may still hear). */
   answerable: boolean;
+  /** Its agent has ended and can be resumed: an answer is kept for the process that resumes it. */
+  awaitsResume: boolean;
   cwd: string | null;
   /** The repository its terminal was in when it asked (a surface's question), as the daemon resolved it. */
   repo: Record<string, unknown> | null;
@@ -240,6 +242,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     surface: parseSurface(r.surface),
     replyable: r.replyable === true,
     answerable: r.answerable === true,
+    awaitsResume: r.awaitsResume === true,
     cwd: str(r.cwd),
     repo: objOf(r.repo),
     round: parseRound(r.round)

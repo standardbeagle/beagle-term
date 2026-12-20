@@ -93,7 +93,8 @@ public sealed class HandoverGateTests
         try
         {
             var registered = server.RegisteredWork().ToDictionary(m => m.Key, m => m.Value);
-            var missing = registered.Where(m => !HandoverPolicy.IsListed(m.Key, m.Value)).Select(m => m.Key).Order().ToArray();
+            var missing = registered.Where(m => !HandoverPolicy.IsListed(m.Key, m.Value)
+                && server.HandlerFor(m.Key)?.HandoverRuleOf(new JsonRpcRequest(1, m.Key, null)) is null).Select(m => m.Key).Order().ToArray();
             Assert.True(missing.Length == 0, "methods no list in HandoverPolicy names (does it change what a successor takes over?): " + string.Join(", ", missing));
             var stale = HandoverPolicy.Named.Where(m => !registered.ContainsKey(m)).Order().ToArray();
             Assert.True(stale.Length == 0, "HandoverPolicy names methods nobody serves: " + string.Join(", ", stale));
@@ -107,18 +108,17 @@ public sealed class HandoverGateTests
     }
 
     [Theory]
-    [InlineData("msg.recv", "{}", true, (int)HandoverRule.AskAgain)]
-    [InlineData("msg.recv", """{"peek":true}""", true, (int)HandoverRule.Here)]
-    [InlineData("msg.send", """{"mode":"typed"}""", true, (int)HandoverRule.PassOnUnwaited)]
-    [InlineData("msg.send", "{}", true, (int)HandoverRule.PassOn)]
-    [InlineData("process.transcript", "{}", true, (int)HandoverRule.Here)]
-    [InlineData("process.transcript", """{"forget":true}""", true, (int)HandoverRule.PassOn)]
-    [InlineData("fleet.release", "{}", true, (int)HandoverRule.PassOn)]
-    [InlineData("fleet.release", "{}", false, (int)HandoverRule.Here)]
-    [InlineData("nobody.saidWhat", "{}", true, (int)HandoverRule.PassOn)]
-    public void TheRuleOfARequest(string method, string parameters, bool ownsFleet, int rule)
+    [InlineData("msg.recv", "{}", (int)HandoverRule.AskAgain)]
+    [InlineData("msg.recv", """{"peek":true}""", (int)HandoverRule.Here)]
+    [InlineData("msg.send", """{"mode":"typed"}""", (int)HandoverRule.PassOnUnwaited)]
+    [InlineData("msg.send", """{"to":"host/%1"}""", (int)HandoverRule.PassOnUnwaited)]
+    [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
+    [InlineData("process.transcript", "{}", (int)HandoverRule.Here)]
+    [InlineData("process.transcript", """{"forget":true}""", (int)HandoverRule.PassOn)]
+    [InlineData("nobody.saidWhat", "{}", (int)HandoverRule.PassOn)]
+    public void TheRuleOfARequest(string method, string parameters, int rule)
     {
         var request = JsonRpcProtocol.TryParseRequest($$"""{"jsonrpc":"2.0","id":1,"method":"{{method}}","params":{{parameters}}}""")!;
-        Assert.Equal((HandoverRule)rule, HandoverPolicy.RuleFor(request, RpcWork.Plumbing, ownsFleet));
+        Assert.Equal((HandoverRule)rule, HandoverPolicy.RuleFor(request, RpcWork.Plumbing));
     }
 }

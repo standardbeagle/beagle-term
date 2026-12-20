@@ -210,6 +210,13 @@ alias "state-docs" {
 // `exec` is required: `check` is a package.json script so `pnpm --dir X check` runs it, but
 // vitest is a binary — without exec, pnpm reads "vitest" as a script name and fails with
 // ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL.
+// The daemon's state models (testwalk.kdl, tests/Statewalk/README.md). Linux or WSL only; CI runs them in models.yml.
+alias "models" {
+    command "testwalk"
+    args "--tier" "models,models-tlc"
+    max-time "60m"
+}
+
 alias "vitest" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "vitest" "vitest" "--dir" "src/BeagleTerm.Frontend" "exec" "vitest" "run"

@@ -103,6 +103,9 @@ export interface HostCell {
   stageMessage: string | null;
   /** What the host lacks (failureReason `hostsetupneeded`), and the command that fixes it. */
   setup?: HostSetup | null;
+  /** Reconnecting, but long absent, and when it was last seen (epoch ms). */
+  away?: boolean;
+  lastSeen?: number | null;
 }
 
 // --- Projections -------------------------------------------------------------------------------
@@ -265,6 +268,8 @@ export interface ConnectionStateLike {
   error?: string;
   stageMessage?: string;
   setup?: HostSetup | null;
+  away?: boolean;
+  lastSeen?: number | null;
 }
 
 export function projectHosts(
@@ -281,7 +286,8 @@ export function projectHosts(
       failureReason: s.failureReason ?? null,
       error: s.error ?? null,
       stageMessage: s.stageMessage ?? null,
-      ...(s.setup ? { setup: { ...s.setup } } : {})
+      ...(s.setup ? { setup: { ...s.setup } } : {}),
+      ...(s.away ? { away: true, lastSeen: s.lastSeen ?? null } : {})
     });
   }
   return out;

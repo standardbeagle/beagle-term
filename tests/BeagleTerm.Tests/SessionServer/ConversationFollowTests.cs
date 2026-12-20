@@ -1,0 +1,697 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Following;
+
+/// <summary>
+/// What waits for an agent follows it when it is closed and resumed as a new process (<see cref="ConversationFollow"/>),
+/// through the RPCs an agent and the window use. tests/Statewalk/models/follow-resumed-agent.kdl walks the whole model;
+/// these are its edges: what a claim gets, which process a conversation's mail belongs to, what a full disk does, and how
+/// long anything is kept.
+/// </summary>
+public sealed class ConversationFollowTests : IDisposable
+{
+    private const string Uuid = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    private const string OtherUuid = "7aa1f0c2-5b6d-4c3e-9f10-aabbccddeeff";
+
+    private readonly string _dir = Directory.CreateTempSubdirectory("bt-follow-").FullName;
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly string _tag = Guid.NewGuid().ToString("N")[..8];
+    private readonly List<Rig> _rigs = [];
+
+    public void Dispose()
+    {
+        foreach (var r in _rigs) r.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
+
+    // ---- the rig -------------------------------------------------------------------------------------
+
+    private sealed class EndablePty : IPtyConnection
+    {
+        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public EndablePty() => ReaderStream = new Reader(_ended.Task);
+        public Stream ReaderStream { get; }
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 0;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => _ended.Task.IsCompleted;
+        public void Kill() => _ended.TrySetResult();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _ended.TrySetResult();
+
+        private sealed class Reader(Task ended) : Stream
+        {
+            public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
+            {
+                await ended.WaitAsync(ct);
+                return 0;
+            }
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+            public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+            public override long Length => 0; public override long Position { get => 0; set { } }
+            public override void Flush() { } public override long Seek(long o, SeekOrigin w) => 0;
+            public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
+        }
+    }
+
+    /// <summary>One daemon's handlers over the files; another one over the same files is the next daemon.</summary>
+    private sealed class Rig : IDisposable
+    {
+        private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
+        private readonly Dictionary<string, (ManagedProcess Process, EndablePty Pty)> _terminals = [];
+        public ProcessRpcHandler Processes { get; }
+        public MessageRpcHandler Messages { get; }
+        public SurfaceRpcHandler Surfaces { get; }
+        public PostRpcHandler Posts { get; }
+        public ConversationFollow Follow { get; }
+
+        public Rig(string db, TimeProvider time)
+        {
+            Processes = new ProcessRpcHandler(new(), _clients);
+            var posts = new PostStore(db);
+            Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db)));
+            Surfaces = new SurfaceRpcHandler(Messages.Resolve);
+            Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
+            {
+                DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,
+                MailReply = async (pid, sender, text, ct) => (await Messages.SendFromDaemonAsync(pid, sender, text, typed: false, ct)).Delivered,
+            };
+            Posts.UseDelivery(Surfaces.UsePosts(posts));
+            Follow = ConversationFollow.Over(Processes, Messages, Surfaces, Posts, time);
+        }
+
+        public void Run(string id, string name, string command)
+        {
+            var pty = new EndablePty();
+            var process = new ManagedProcess(new ProcessModel
+            {
+                Id = id, SessionManagerId = "sm-1", Kind = ProcessKind.Pty, Command = command, Name = name,
+                StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+            }, pty, Processes.OnProcessExited, hasScreen: true);
+            process.AttachAndStartReading(null);
+            Processes.SeedProcessForTest(process);
+            _terminals[id] = (process, pty);
+            Follow.Changed(id);
+        }
+
+        public async Task EndAsync(string id)
+        {
+            await GoneAsync(id);
+            await PassAsync();
+        }
+
+        /// <summary>The terminal ends; done once the daemon has told everyone, whatever the pass over the conversations does.</summary>
+        public async Task GoneAsync(string id)
+        {
+            var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Processes.ProcessGone = pid =>
+            {
+                Messages.OnProcessGone();
+                Surfaces.OnProcessGone(pid);
+                Follow.Changed(pid);
+                if (pid == id) gone.TrySetResult();
+            };
+            _terminals[id].Pty.Kill();
+            await gone.Task.WaitAsync(TestTimeouts.Hang);
+        }
+
+        public Task PassAsync() => Follow.Schedule().WaitAsync(TestTimeouts.Hang);
+
+        /// <param name="as">The process whose terminal's token the call carries; null is the user's window.</param>
+        public async Task<JsonElement> CallAsync(RpcHandlerBase handler, string? @as, string method, object args)
+        {
+            var sink = new MemoryStream();
+            var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+            _clients[client.Id] = client;
+            var node = JsonSerializer.SerializeToNode(args)!.AsObject();
+            if (@as is null) Assert.True(client.TryDeclareWindow());
+            else node[ProcessTokens.Param] = ProcessTokens.Issue(@as);
+            await handler.HandleAsync(method, client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, node))!, CancellationToken.None);
+            _clients.TryRemove(client.Id, out _);
+            return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(l => JsonDocument.Parse(l).RootElement.Clone()).Single(f => f.TryGetProperty("id", out _));
+        }
+
+        public void Dispose()
+        {
+            Processes.ProcessGone = null;
+            Follow.Dispose();
+            foreach (var (id, t) in _terminals)
+            {
+                ProcessTokens.Revoke(id);
+                t.Process.Dispose();
+            }
+        }
+    }
+
+    private Rig Daemon()
+    {
+        var rig = new Rig(Path.Combine(_dir, "posts.db"), _time);
+        _rigs.Add(rig);
+        rig.Run(P("peer"), "peer", "bash");
+        return rig;
+    }
+
+    private string P(string name) => $"p-{name}-{_tag}";
+
+    private Task StartAsync(Rig rig, string name, params string[] options) => StartInAsync(rig, name, "/src", options);
+
+    private async Task StartInAsync(Rig rig, string name, string cwd, params string[] options)
+    {
+        rig.Follow.Seen(P(name), ClaudeResumeArgv.ForNamedSession(["claude", .. options], cwd));
+        rig.Run(P(name), name, "claude");
+        await rig.PassAsync();
+    }
+
+    private static JsonElement Result(JsonElement reply) =>
+        reply.TryGetProperty("result", out var r) ? r : throw new Xunit.Sdk.XunitException("error reply: " + reply);
+
+    private static string Reason(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString()!;
+
+    private async Task<string> SendAsync(Rig rig, string to, string text) =>
+        Result(await rig.CallAsync(rig.Messages, P("peer"), "msg.send", new { to = P(to), text })).GetProperty("messageId").GetString()!;
+
+    /// <summary>The mail a terminal reads, without what BeagleTerm itself tells it.</summary>
+    private async Task<string[]> ReadAsync(Rig rig, string name) => [.. (await ReadAllAsync(rig, name)).Where(t => !t.StartsWith("You resumed", StringComparison.Ordinal))];
+
+    private async Task<string[]> ReadAllAsync(Rig rig, string name) =>
+        [.. Result(await rig.CallAsync(rig.Messages, P(name), "msg.recv", new { })).GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
+
+    private async Task<string> AskAsync(Rig rig, string name, string title = "Ship it?") =>
+        Result(await rig.CallAsync(rig.Posts, P(name), "notice.post", new
+        {
+            kind = "action", title, scope = "host",
+            question = new { options = new[] { new { id = "yes", label = "Yes" }, new { id = "no", label = "No" } } },
+        })).GetProperty("post").GetProperty("id").GetString()!;
+
+    private static Task<JsonElement> AnswerAsync(Rig rig, string post, string choice = "yes") =>
+        rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, choices = new[] { choice } });
+
+    private async Task<JsonElement[]> HearAsync(Rig rig, string name)
+    {
+        var events = Result(await rig.CallAsync(rig.Surfaces, P(name), "surface.waitEvent", new { waitMs = 0, ack = Array.Empty<string>() }))
+            .GetProperty("events").EnumerateArray().ToArray();
+        if (events.Length > 0)
+            Result(await rig.CallAsync(rig.Surfaces, P(name), "surface.ack", new { ids = events.Select(e => e.GetProperty("eventId").GetString()).ToArray() }));
+        return events;
+    }
+
+    private static Post? Notice(Rig rig) => rig.Posts.Store.List(filter: p => p.Category == ConversationFollow.Category && p.DismissedAt is null).SingleOrDefault();
+
+    // ---- what follows --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task MailSentWhileItRan_AndAnswersGivenAfterItEnded_ReachTheResumedAgent_OnceAndInOrder()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await SendAsync(rig, "old", "two");
+        var first = await AskAsync(rig, "old", "First?");
+        var second = await AskAsync(rig, "old", "Second?");
+        await rig.EndAsync(P("old"));
+
+        Result(await AnswerAsync(rig, first));
+        Result(await AnswerAsync(rig, second, "no"));
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.Equal(["one", "two"], await ReadAsync(rig, "new"));
+        Assert.Empty(await ReadAllAsync(rig, "new"));
+        var heard = await HearAsync(rig, "new");
+        Assert.Equal([rig.Posts.Store.Get(first)!.AnswerThread, rig.Posts.Store.Get(second)!.AnswerThread],
+            heard.Select(e => e.GetProperty("surfaceId").GetString()!));
+        Assert.Empty(await HearAsync(rig, "new"));
+    }
+
+    [Fact]
+    public async Task TheResumedAgentIsTold_WhatItInherits()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var answered = await AskAsync(rig, "old", "First?");
+        var open = await AskAsync(rig, "old", "Second?");
+        await rig.EndAsync(P("old"));
+        Result(await AnswerAsync(rig, answered));
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        var told = Assert.Single(await ReadAllAsync(rig, "new"));
+        Assert.Contains($"bctl notice wait {answered}", told);
+        Assert.Contains($"still open: \"Second?\" ({open})", told);
+        Assert.Contains("(Claude Code)", told);
+    }
+
+    [Fact]
+    public async Task AnOpenQuestionOfAnEndedAgent_StaysAnswerable_AndSaysItWaits()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+
+        var shown = Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        Assert.True(shown.GetProperty("answerable").GetBoolean());
+        Assert.True(shown.GetProperty("awaitsResume").GetBoolean());
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        shown = Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        Assert.Equal(P("new"), shown.GetProperty("from").GetProperty("processId").GetString());
+        Assert.False(shown.TryGetProperty("awaitsResume", out var waits) && waits.ValueKind == JsonValueKind.True);
+        Result(await AnswerAsync(rig, post));
+        Assert.Single(await HearAsync(rig, "new"));
+    }
+
+    [Fact]
+    public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old", "First?");
+        await rig.EndAsync(P("old"));
+        Result(await rig.CallAsync(rig.Posts, null, "post.dismiss", new { ids = new[] { post } }));
+        await rig.PassAsync();
+        Assert.Null(Notice(rig));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        var told = Assert.Single(await ReadAllAsync(rig, "new"));
+        Assert.Contains("the user dismissed \"First?\" without an answer", told);
+        Assert.DoesNotContain("the user answered", told);
+        Assert.Equal("dismissed", Reason(await rig.CallAsync(rig.Posts, P("new"), "notice.waitAction", new { id = post, timeoutMs = 1 })));
+        Assert.Empty(await HearAsync(rig, "new"));
+    }
+
+    [Fact]
+    public async Task AWindowThatShowsTheQuestion_IsToldItsAgentEnded_AndThatItWasResumed()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        var told = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        var changed = rig.Posts.Store.Changed;
+        rig.Posts.Store.Changed = p =>
+        {
+            changed?.Invoke(p);
+            if (p.Id != post) return;
+            var wire = JsonSerializer.SerializeToElement(rig.Posts.Store.Wire(p, withHtml: false));
+            told.Enqueue(wire.GetProperty("awaitsResume").ValueKind == JsonValueKind.True);
+        };
+
+        await rig.EndAsync(P("old"));
+        Assert.Equal([true], told);
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal([true, false], told);
+    }
+
+    [Fact]
+    public async Task TheQuestionOfAProcessWithNoKnownConversation_EndsWithIt_AndItsMailIsGone()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old"); // a bare `claude`: the daemon does not know which conversation it runs
+        var post = await AskAsync(rig, "old");
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+
+        Assert.True((await AnswerAsync(rig, post)).TryGetProperty("error", out _));
+        Assert.Equal(0, rig.Messages.Mailboxes.HeldCount);
+        Assert.Null(Notice(rig));
+    }
+
+    [Fact]
+    public async Task ALinkMadeAfterARestart_IsAsGoodAsOneMadeBefore()
+    {
+        var first = Daemon();
+        await StartAsync(first, "old", "--session-id", Uuid);
+        await SendAsync(first, "old", "one");
+        var post = await AskAsync(first, "old");
+        await first.EndAsync(P("old"));
+        Result(await AnswerAsync(first, post));
+        first.Follow.Freeze();
+
+        var next = Daemon();
+        await next.PassAsync();
+        Assert.Equal("1 message and 1 answer wait for an agent that ended", Notice(next)!.Title);
+        await StartAsync(next, "new", "--resume", Uuid);
+        Assert.Equal(["one"], await ReadAsync(next, "new"));
+        Assert.Single(await HearAsync(next, "new"));
+        await next.PassAsync();
+        Assert.Null(Notice(next));
+    }
+
+    [Fact]
+    public async Task AReplyToANoticeOfAnEndedAgent_IsKeptForTheOneThatResumesIt()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "action", title = "Look at this", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        await rig.EndAsync(P("old"));
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "use the other branch" }));
+        await rig.PassAsync();
+        Assert.Equal("1 message waits for an agent that ended", Notice(rig)!.Title);
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        // Once in the mailbox, and as the event a `notice wait` on that notice returns: as for an agent that runs.
+        Assert.Contains("use the other branch", Assert.Single(await ReadAllAsync(rig, "new")));
+        Assert.Single(await HearAsync(rig, "new"));
+    }
+
+    private async Task<string> AskWithASurfaceAsync(Rig rig, string name, string title)
+    {
+        Result(await rig.CallAsync(rig.Surfaces, P(name), "surface.post", new
+        {
+            id = "plan", kind = "form", title,
+            data = new { fields = new object[] { new { name = "user" }, new { name = "pin", type = "password" } } },
+            actions = new[] { new { id = "ok", label = "OK" } },
+        }));
+        Result(await rig.CallAsync(rig.Surfaces, P(name), "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 })); // now it asks
+        return rig.Posts.Store.OpenFrom(P(name)).Single(p => p.Title == title).Id;
+    }
+
+    [Fact]
+    public async Task ASurfacesQuestion_IsAnsweredForTheResumedAgent_ButNeverWithAMaskedValue()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskWithASurfaceAsync(rig, "old", "Sign in");
+        await rig.EndAsync(P("old"));
+
+        // It could only be kept without the value, which the agent would never get.
+        var refused = await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" } });
+        Assert.Equal("not-saved", Reason(refused));
+        Assert.True(InboxRule.IsOpen(rig.Posts.Store.Get(post)!));
+
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam" } }));
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal("sam", Assert.Single(await HearAsync(rig, "new")).GetProperty("values").GetProperty("user").GetString());
+    }
+
+    [Fact]
+    public async Task AQuestionTheResumedAgentAlreadyAsksAgain_ReplacesTheOldOne()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var before = await AskWithASurfaceAsync(rig, "old", "First draft");
+        await rig.EndAsync(P("old"));
+        // The agent asks again under the same surface id before the daemon has heard which conversation it runs.
+        await StartAsync(rig, "new");
+        var again = await AskWithASurfaceAsync(rig, "new", "Second draft");
+        rig.Follow.Seen(P("new"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        await rig.PassAsync();
+
+        Assert.Equal(Post.Withdrawn, rig.Posts.Store.Get(before)!.State);
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = again, actionId = "ok", values = new { user = "sam" } }));
+        Assert.Single(await HearAsync(rig, "new"));
+    }
+
+    // ---- proof ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AProcessThatOnlySaysWhoItIs_GetsNothing()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+
+        // Its own token, another's name.
+        Assert.Equal("not-you", Reason(await rig.CallAsync(rig.Messages, P("peer"), "msg.recv", new { @as = P("old") })));
+        Assert.Equal("not-you", Reason(await rig.CallAsync(rig.Surfaces, P("peer"), "surface.waitEvent", new { @as = P("old"), waitMs = 0 })));
+        // Another conversation, the newest of the folder, and a fork of this one.
+        await StartAsync(rig, "other", "--resume", OtherUuid);
+        await StartAsync(rig, "newest", "--continue");
+        await StartAsync(rig, "fork", "--resume", Uuid, "--fork-session");
+        foreach (var name in new[] { "other", "newest", "fork" }) Assert.Empty(await ReadAllAsync(rig, name));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal(["one"], await ReadAsync(rig, "new"));
+    }
+
+    [Fact]
+    public async Task ASecondResume_GetsNothing_IsSaidInTheInbox_AndTakesOverWhenTheFirstEnds()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        await StartAsync(rig, "b", "--resume", Uuid);
+        await SendAsync(rig, "a", "one");
+        Assert.Null(Notice(rig)); // closing one and resuming in another overlaps for a moment
+
+        _time.Advance(ConversationFollow.SecondAfter);
+        await rig.PassAsync();
+        Assert.Equal("One conversation runs in two terminals", Notice(rig)!.Title);
+        Assert.Empty(await ReadAllAsync(rig, "b"));
+
+        await rig.EndAsync(P("a"));
+        Assert.Equal(["one"], await ReadAsync(rig, "b"));
+        Assert.Null(Notice(rig));
+    }
+
+    [Fact]
+    public async Task AnAgentThatLeavesItsConversation_OwnsTheNextOne()
+    {
+        // `/clear` starts another conversation in the same terminal: what came before was read there, what waits is the terminal's.
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        rig.Follow.Seen(P("a"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        await SendAsync(rig, "a", "after the clear");
+        await rig.EndAsync(P("a"));
+
+        await StartAsync(rig, "before", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(rig, "before"));
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task ATerminalThatEndsBeforeThePassAfterAClear_KeepsItsMailAndItsQuestion()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        using var go = new ManualResetEventSlim();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Follow.Settled = () =>
+        {
+            reached.TrySetResult();
+            return go.Wait(TestTimeouts.Hang);
+        };
+        rig.Follow.Seen(P("a"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        await reached.Task.WaitAsync(TestTimeouts.Hang);
+        // The pass that /clear started is held. Everything until the end happens before it.
+        await SendAsync(rig, "a", "after the clear");
+        var post = await AskAsync(rig, "a");
+        await rig.GoneAsync(P("a"));
+        go.Set();
+        await rig.PassAsync();
+
+        var shown = Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        Assert.True(shown.GetProperty("answerable").GetBoolean());
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task AClearReadFromATerminalThatHasJustExited_KeepsItsMail()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        await SendAsync(rig, "a", "one");
+        rig.Processes.ExitObserved = (id, _) =>
+        {
+            if (id == P("a")) rig.Follow.Seen(id, ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        };
+        await rig.EndAsync(P("a"));
+
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(["one"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task APassThatFailed_IsTriedAgainByItself()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+        var (address, told) = (rig.Follow.AddressOf, rig.Follow.MailArrived);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Follow.MailArrived = id =>
+        {
+            told?.Invoke(id);
+            arrived.TrySetResult();
+        };
+        rig.Follow.AddressOf = _ => throw new InvalidOperationException("injected");
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal(0, rig.Messages.Mailboxes.Count(rig.Messages.CurrentAddress(P("new"))!));
+
+        rig.Follow.AddressOf = address;
+        _time.Advance(ConversationFollow.RetryAfter);
+        await arrived.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(["one"], await ReadAsync(rig, "new"));
+    }
+
+    [Fact]
+    public async Task AnAgentThatQuitInAShellThatStillRuns_IsFollowedWhenItIsResumedElsewhere()
+    {
+        var rig = Daemon();
+        rig.Run(P("shell"), "shell", "bash");
+        rig.Follow.Seen(P("shell"), ClaudeResumeArgv.ForNamedSession(["claude", "--session-id", Uuid], "/src"));
+        await SendAsync(rig, "shell", "one");
+        rig.Follow.Seen(P("shell"), null);
+        await rig.PassAsync();
+        Assert.Null(Notice(rig)); // the shell has it
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal(["one"], await ReadAsync(rig, "new"));
+        Assert.Empty(await ReadAllAsync(rig, "shell"));
+    }
+
+    // ---- when it cannot be done now --------------------------------------------------------------------
+
+    [Fact]
+    public async Task NothingIsGivenAway_WhileAnEarlierDaemonsTerminalsMayStillCome()
+    {
+        var first = Daemon();
+        await StartAsync(first, "old", "--session-id", Uuid);
+        await SendAsync(first, "old", "one");
+        first.Follow.Freeze();
+
+        var settled = false;
+        var next = Daemon();
+        next.Follow.Settled = () => settled;
+        await StartAsync(next, "new", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(next, "new"));
+
+        // It comes: it holds the conversation, and the one that resumed it meanwhile does not.
+        next.Run(P("old"), "old", "claude");
+        next.Messages.OnProcessesAdopted();
+        settled = true;
+        next.Follow.OnProcessesAdopted();
+        await next.PassAsync();
+        Assert.Empty(await ReadAllAsync(next, "new"));
+        Assert.Equal(["one"], await ReadAsync(next, "old"));
+    }
+
+    [Fact]
+    public async Task AnswersThatCouldNotBeMoved_AreMovedLater_Once()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Result(await AnswerAsync(rig, post));
+        var full = true;
+        rig.Posts.Store.Answers.Fault = op => { if (full && op == "follow") throw new IOException("no space left on device"); };
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Empty(await HearAsync(rig, "new"));
+        Assert.Equal(P("old"), rig.Posts.Store.Get(post)!.From.ProcessId);
+
+        full = false;
+        _time.Advance(ConversationFollow.RetryAfter);
+        await rig.PassAsync();
+        Assert.Single(await HearAsync(rig, "new"));
+        Assert.Single(await ReadAllAsync(rig, "new")); // told once, whatever the retries
+    }
+
+    [Fact]
+    public async Task MailOnItsWayToTheOldReader_IsNotGivenToTheNewOne_UntilThatReaderIsGone()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        var box = rig.Messages.Mailboxes;
+        var sink = new MemoryStream();
+        var reader = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        var args = new JsonObject { ["willAck"] = true, [ProcessTokens.Param] = ProcessTokens.Issue(P("old")) };
+        await rig.Messages.HandleAsync("msg.recv", reader, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "msg.recv", args))!, CancellationToken.None);
+        Assert.Contains("one", Encoding.UTF8.GetString(sink.ToArray()));
+        await rig.EndAsync(P("old"));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Empty(await ReadAsync(rig, "new"));
+        rig.Messages.CleanupClient(reader.Id); // gone without saying it has it
+        await rig.PassAsync();
+        Assert.Equal(["one"], await ReadAsync(rig, "new"));
+        Assert.Equal(0, box.HeldCount);
+    }
+
+    // ---- what the user sees, and for how long ----------------------------------------------------------
+
+    [Fact]
+    public async Task WhatWaitsForAnAgentNobodyResumed_IsInTheInbox_WithTheCommandThatResumesIt()
+    {
+        var rig = Daemon();
+        await StartInAsync(rig, "old", "/work/app", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+
+        var notice = Notice(rig)!;
+        Assert.Equal("1 message waits for an agent that ended", notice.Title);
+        Assert.Contains($"claude --resume {Uuid}", notice.Body);
+        Assert.Contains("/work/app", notice.Body);
+        Assert.Equal(1, rig.Messages.Mailboxes.HeldCount);
+    }
+
+    [Fact]
+    public async Task ADismissedNotice_DoesNotComeBack_UntilSomethingNewWaits()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Result(await rig.CallAsync(rig.Posts, null, "notice.dismiss", new { ids = new[] { Notice(rig)!.Id } }));
+
+        await rig.PassAsync();
+        Assert.Null(Notice(rig));
+        rig.Follow.Freeze();
+        var next = Daemon();
+        await next.PassAsync();
+        Assert.Null(Notice(next));
+
+        Result(await AnswerAsync(next, post));
+        await next.PassAsync();
+        Assert.NotNull(Notice(next));
+    }
+
+    [Fact]
+    public async Task WhatNobodyCameFor_IsLetGo_AfterNinetyDays()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+        _time.Advance(ConversationFollow.MaxAge - TimeSpan.FromHours(1));
+        await rig.PassAsync();
+        Assert.True(rig.Follow.AwaitsResume(P("old")));
+
+        _time.Advance(TimeSpan.FromHours(2));
+        await rig.PassAsync();
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+    }
+
+    [Fact]
+    public async Task AnAgentThatEndedWithNothingWaiting_LeavesNoRecordBehind()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await rig.EndAsync(P("old"));
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+        Assert.Null(Notice(rig));
+    }
+}

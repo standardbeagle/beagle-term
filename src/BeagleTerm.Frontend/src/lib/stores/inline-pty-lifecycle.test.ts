@@ -40,7 +40,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
 import { dockStore } from './dock.svelte';
-import { onConnectionChange } from '$lib/stores/messages';
+import { getConnectionStatus, onConnectionChange } from '$lib/stores/messages';
 import { processConnectionKey } from './connection.svelte';
 import { frontKindOf } from '$lib/utils/placeholder';
 import { processSuspension } from './process-suspension.svelte';
@@ -378,6 +378,32 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude', sessionManagerId: 'sm-1' })]);
     const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
     expect(block.stopEscalated).toBeFalsy();
+  });
+
+  it('with the page link down, Dismiss keeps the restore record of the terminal it could not end', () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+    vi.mocked(getConnectionStatus).mockReturnValue('disconnected');
+    try {
+      desktopStore.dismissExecution(executionId);
+      expect(sent('desktop:forgetAttachment')).toEqual([]);
+    } finally {
+      vi.mocked(getConnectionStatus).mockReturnValue('connected');
+    }
+  });
+
+  it('with the page link down, closing a process does nothing: the row never goes without the kill', () => {
+    restoreTwoDesktops();
+    mockSend.mockClear();
+    vi.mocked(getConnectionStatus).mockReturnValue('disconnected');
+    try {
+      desktopStore.killProcess('d1', 'd1-p0');
+      expect(mockSend).not.toHaveBeenCalled();
+      expect(desktopStore.desktops.find((d) => d.id === 'd1')?.processes.some((p) => p.id === 'd1-p0')).toBe(true);
+    } finally {
+      vi.mocked(getConnectionStatus).mockReturnValue('connected');
+    }
   });
 
   it('Dismiss kills its process and forgets its restore record', () => {
