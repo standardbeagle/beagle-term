@@ -294,6 +294,41 @@ public class AwayHostTests
         Assert.Equal(dials + 1, manager.PoliciesSoFar().Count); // the new loop's attempt, and no other
     }
 
+    /// <summary>
+    /// The same, with the terminal running again only once "Stop trying" has ended the new loop too: nothing is left to
+    /// find, and it must not take that for a host nobody is connecting to and dial it.
+    /// </summary>
+    [Fact]
+    public async Task ATerminalThatHearsOfTheReplacementOnlyAfterTheStop_DoesNotDialTheHostItself()
+    {
+        using var manager = new FakeHostManager();
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await DropAsync(manager, c =>
+        {
+            if (stopped.Task.IsCompleted) throw Absent(); // a connect nobody asked for
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
+            else if (probing.Task.IsCompleted) asked.TrySetResult();
+            else throw Absent();
+            return new TaskCompletionSource().Task; // it never answers
+        });
+        await probing.Task.WaitAsync(TestTimeouts.Hang);
+        manager.JoinerResumingForTests = () => stopped.Task;
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var dials = manager.PoliciesSoFar().Count;
+
+        Assert.True(manager.AskedFor("box"));
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        var replacement = manager.Loop("box");
+        manager.CancelReconnect("box");
+        await replacement.WaitAsync(TestTimeouts.Hang);
+        stopped.SetResult();
+
+        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(dials + 1, manager.PoliciesSoFar().Count); // the new loop's attempt, and no other
+    }
+
     [Fact]
     public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
     {
