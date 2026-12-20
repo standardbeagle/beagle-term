@@ -1226,32 +1226,38 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <returns>The loop's connection, or null when there is no loop to join.</returns>
     private async Task<TConn?> TryJoinReconnectAsync(string key, TConfig config, CancellationToken ct)
     {
-        if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
-        if (_finishingReconnects.ContainsKey(key)) return null;
-        if (!_nextAttempt.TryGetValue(key, out var next)) return null;
-
-        Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
-        // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
-        // still one of the loop's attempts and counts toward its ceiling, which is why a loop is
-        // woken ONCE (the loop removes its waker after using it): callers arriving every few
-        // seconds against a host that stays down would otherwise spend all thirty attempts in a
-        // minute and report the host failed long before the backoff would have.
-        if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
-        var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
-
-        if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
+        TaskCompletionSource<Exception?>? joined = null;
+        while (true)
         {
-            ThrowIfReuseConflicts(connection, config);
-            return connection;
+            if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
+            if (_finishingReconnects.ContainsKey(key)) return null;
+            if (!_nextAttempt.TryGetValue(key, out var next) || ReferenceEquals(next, joined)) return null;
+            joined = next;
+
+            Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
+            // Somebody wants the host now: the attempt runs without waiting out the backoff. It is
+            // still one of the loop's attempts and counts toward its ceiling, which is why a loop is
+            // woken ONCE (the loop removes its waker after using it): callers arriving every few
+            // seconds against a host that stays down would otherwise spend all thirty attempts in a
+            // minute and report the host failed long before the backoff would have.
+            if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
+            var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+
+            if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
+            {
+                ThrowIfReuseConflicts(connection, config);
+                return connection;
+            }
+            // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
+            // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
+            // "The request failed on the backend (IOException)".
+            if (failure is ConnectionFailedException classified)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
+            if (failure is not null)
+                throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
+            // The loop ended without a verdict. When "Reconnect now" replaced it, its successor is joined the same way:
+            // a connect of this caller's own would run beside it, out of reach of "Stop trying".
         }
-        // A classified failure is the answer this caller would have got from a connect of its own, and it is the one
-        // that says what is wrong ("WSL isn't responding", "connection refused"); wrapped, it reached the user as
-        // "The request failed on the backend (IOException)".
-        if (failure is ConnectionFailedException classified)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
-        if (failure is not null)
-            throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
-        return null;
     }
 
     private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
@@ -1703,6 +1709,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
         CancellationTokenSource? superseded = null;
         CancellationTokenSource? cts = null;
+        var first = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var left = false;
         lock (_reconnectGate)
         {
@@ -1733,6 +1740,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     try
                     {
                         cts = CreateReconnectCts(key);
+                        // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
+                        _nextAttempt[key] = first;
                     }
                     catch (ObjectDisposedException)
                     {
@@ -1787,7 +1796,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         {
             try
             {
-                await ReconnectAsync(key, config, loopCts).ConfigureAwait(false);
+                await ReconnectAsync(key, config, loopCts, first).ConfigureAwait(false);
             }
             finally
             {
@@ -1811,11 +1820,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// a deliberate disconnect (<see cref="IsReconnectAbandoned"/>) raises BridgeReconnectFailed
     /// alone, to release its waiters without reporting a failure nobody had.
     /// </summary>
-    protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts)
+    /// <param name="first">The first attempt's outcome, when it was registered with the loop (<see cref="StartReconnect"/>).</param>
+    protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts,
+        TaskCompletionSource<Exception?>? first = null)
     {
         var ct = cts.Token;
         Exception lastException = new IOException(ReconnectFailedMessage);
-        TaskCompletionSource<Exception?>? next = null;
+        var next = first;
         var wokenOnce = false;
         TaskCompletionSource? armedWake = null;
         // Settles the attempt joiners are waiting on (TryJoinReconnectAsync). Null: look at the
@@ -1839,9 +1850,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _away[key] = cts;
                 }
 
-                SettleAttempt(null);
-                next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _nextAttempt[key] = next;
+                if (attempt > 1 || next is null)
+                {
+                    SettleAttempt(null);
+                    next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _nextAttempt[key] = next;
+                }
 
                 OnReconnectAttemptStarting(key, attempt);
 

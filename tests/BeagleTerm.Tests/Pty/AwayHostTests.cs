@@ -270,6 +270,31 @@ public class AwayHostTests
     }
 
     [Fact]
+    public async Task ATerminalWaitingOnALoopThatIsReplaced_WaitsOnTheNewOne()
+    {
+        using var manager = new FakeHostManager();
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await DropAsync(manager, c =>
+        {
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
+            else if (probing.Task.IsCompleted) asked.TrySetResult();
+            else throw Absent();
+            return new TaskCompletionSource().Task; // it never answers
+        });
+        await probing.Task.WaitAsync(TestTimeouts.Hang);
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var dials = manager.PoliciesSoFar().Count;
+
+        Assert.True(manager.AskedFor("box"));
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        manager.CancelReconnect("box"); // "Stop trying" reaches the terminal too
+
+        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(dials + 1, manager.PoliciesSoFar().Count); // the new loop's attempt, and no other
+    }
+
+    [Fact]
     public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
     {
         using var manager = new FakeHostManager();
