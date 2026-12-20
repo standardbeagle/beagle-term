@@ -44,6 +44,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`

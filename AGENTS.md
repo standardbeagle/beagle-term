@@ -1511,6 +1511,16 @@ Inbox's open-review act redirect there. Surfaces that ask nothing keep their pla
 posts has no post to open, so its questions keep the old placement. Every card names the agent, project
 and host, links to the owner, and answers go to that owner, never to the focused terminal.
 
+**The post column sits beside the tiles or above them, decided from the area the two share** (`NoticeFrame`,
+`notice-placement.ts`). Beside (right) when the tiles keep 560px next to a column of the default 460 and the area
+is not taller than wide; also when it is under 520 high and at least 640 wide (too short to stack); otherwise above, at
+full width. Each boundary has a 32px margin in favour of where the column is. The area is what the rail, file tree, ports
+drawer and dock leave; never feed the column's own or chosen size into the rule, it would change its own input. The
+move is the frame's `flex-direction` and nothing else: the same elements in the same order, so a half-typed answer, focus and the
+terminals stay. Never render the column in two branches. While the handle is dragged it does not move, and the drag's end
+decides again (model: `question-panel-placement`). Above, it fits its content up to 45% of the area (never capped below
+260px), or takes the height the user chose, up to 70% (`noticeColumn.height`, apart from `noticeColumn.width`).
+
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`
 with the real OS paths WebView2 attaches to dropped items — folders included, as ONE path each; a
