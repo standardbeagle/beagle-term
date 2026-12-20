@@ -465,3 +465,61 @@ sealed class OutboxNowDriver(string directory) : IScenarioDriver
         },
     });
 }
+
+/// <summary>
+/// models/outbox-same-id.kdl. Bindings: newId = TakeNewHostId on the copy; handFirst / handRepeat = list, delivery.accept under that machine's id, report;
+/// read = msg.recv. Observed: both host ids, each machine's outbox row, the mate's mailbox.
+/// </summary>
+sealed class OutboxSameIdDriver(string directory) : IScenarioDriver
+{
+    public const string Fixture = "a-copied-disk";
+    private const string Text = "on both disks";
+
+    private readonly OutboxHosts _hosts = new(directory);
+    private string _id = "";
+    private bool _read;
+
+    public void Dispose() => _hosts.Dispose();
+
+    public async Task<Reply?> StartAsync()
+    {
+        var window = _hosts.Near.NewPeer();
+        if (await _hosts.IntroduceAsync(window) is { } no) return no;
+        _hosts.Near.Messages.CleanupClient(window.Client.Id);
+        (var id, var refused) = await _hosts.SendAsync(Text);
+        _id = id ?? "";
+        if (refused is null) _hosts.CopyNear();
+        return refused;
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        switch (r.Action)
+        {
+            case "newId":
+                return _hosts.Copy.Messages.TakeNewHostId() ? Reply.Done() : Reply.Fault("no new id");
+            case "read":
+                _read = true;
+                return await _hosts.ReadAsync();
+            case "handFirst" or "handRepeat":
+            {
+                var daemon = r.Instance == "copied" ? _hosts.Copy : _hosts.Near;
+                var window = daemon.NewPeer();
+                if (await _hosts.ListAsync(window, _id, daemon) is not { } item) return Reply.Fault("the message is not on offer");
+                var (outcome, refused) = await _hosts.HandAsync(item, originId: daemon.Messages.Deliveries!.HostId());
+                return refused ?? await _hosts.ReportAsync(window, _id, outcome, daemon: daemon) ?? Reply.Done();
+            }
+        }
+        return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    public async Task<Reply> ObserveAsync(string machine, string instance) => Reply.Ok(machine switch
+    {
+        "Copy" => _hosts.Copy.Messages.Deliveries!.HostId() == _hosts.NearId ? "Same" : "Own",
+        "Item" => (instance == "copied" ? _hosts.CopyFile : _hosts.NearFile).Read("SELECT state FROM outbox WHERE id = $v", _id).Single() switch
+        {
+            "queued" => "Waiting", "delivered" => "Delivered", var s => $"Other({s})",
+        },
+        _ => (await _hosts.CountAsync(Text), _read) switch { (0, false) => "None", (1, false) => "One", (0, true) => "Read", _ => "Two" },
+    });
+}

@@ -267,4 +267,31 @@ public sealed class HostNoticesTests
         Assert.DoesNotContain("text 4\n", all.Body);
     }
 
+    [Fact]
+    public void ASharedId_IsAskedOnce_TakenBackWhenItEnds_AndAFailedNewIdIsAskedAgain()
+    {
+        var (store, notices, _, _) = Make();
+        var saved = false;
+        var asked = 0;
+        notices.NewId = () => { asked++; return saved; };
+
+        notices.SameId(null);
+        Assert.Empty(Open(store));
+        notices.SameId("far");
+        notices.SameId("far");
+        var post = Assert.Single(Open(store));
+        Assert.Equal("decide", post.Demand);
+        Assert.Equal([HostNotices.ActNewId, HostNotices.ActKeepId], post.Actions.Select(a => a.Id));
+
+        Assert.True(notices.OnPressed(Pressed(post, HostNotices.ActKeepId)));
+        Assert.Equal(0, asked);
+        Assert.True(notices.OnPressed(Pressed(post, HostNotices.ActNewId)));
+        Assert.Equal(1, asked);
+        Assert.Equal("The new BeagleTerm id could not be saved", Assert.Single(Open(store)).Title);
+
+        notices.SameId(null);
+        Assert.Empty(Open(store));
+    }
+
+    private Post Pressed(Post post, string action) => post with { Pressed = new(action, _time.GetUtcNow().UtcDateTime) };
 }

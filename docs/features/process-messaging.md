@@ -518,7 +518,8 @@ each other and do not trust each other: a window is the only component that reac
 **courier**. The owners are `MessageRpcHandler.Delivery` and `DeliveryStore` in the daemon, and `DeliveryCourier` with
 `MessageHosts` in the GUI backend. The states are in [outbox-courier](../states/outbox-courier.md),
 [outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md),
-[outbox-now](../states/outbox-now.md) and
+[outbox-now](../states/outbox-now.md),
+[outbox-same-id](../states/outbox-same-id.md) and
 [outbox-old-receiver](../states/outbox-old-receiver.md).
 
 1. The sender's daemon proves the sender by its token, as for a local send, and writes the message to its `outbox` (a
@@ -575,6 +576,10 @@ newest 2 000 of that host.
 **A receiver that is older than this** cannot tell a repeat. A window claims the message first (`delivery.claim`, granted once)
 and then sends it through `msg.relay`. If the window or the daemon goes before the answer is recorded, the message is
 `uncertain`: the sender is told that it may or may not have arrived and was not sent again.
+
+**A copied disk.** A cloned machine has the same host id. A window connected to both sees two daemons with one id and carries nothing to or from
+either. Both put a question in the Inbox, with a button that gives that machine an id of its own. What waits there is then sent
+under the new id. A message sent to one of the two meanwhile is kept under that machine's name, and goes to that machine whichever of them gets the new id. Both disks may hold the same waiting message, so a receiver knows a message by its own random id, whichever host brings it.
 
 **Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer. The sending host's
 id and the sender's name are the courier's word, so a connection that shows a terminal's token is refused (`not-window`), even

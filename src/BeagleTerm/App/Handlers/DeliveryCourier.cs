@@ -94,6 +94,14 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in kick) runner.Kick();
     }
 
+    /// <summary><c>delivery.hostChanged</c>: the daemon on <paramref name="host"/> has a new id.</summary>
+    public void HostChanged(string? host)
+    {
+        Runner? introduce;
+        lock (_gate) introduce = _ends.GetValueOrDefault(host ?? "")?.Introduce;
+        introduce?.Kick();
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -109,7 +117,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private async Task<bool> IntroduceAsync(End end, CancellationToken ct)
     {
         List<object>? hosts;
-        lock (_gate) hosts = end.Id is null ? null : HostsLocked();
+        lock (_gate) hosts = end.Id is null ? null : HostsLocked(end);
         var args = window.Params();
         if (hosts is not null) args["hosts"] = hosts;
         var r = await CallAsync(end, "delivery.courier", args, ct).ConfigureAwait(false);
@@ -148,16 +156,32 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in all) runner.Kick();
     }
 
-    private List<object> HostsLocked() =>
-        [.. _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id).Select(g => (object)new
+    /// <summary>
+    /// The hosts, as <paramref name="told"/> is told of them. Machines with one id are each named as a host without an id is, so that what is sent to one
+    /// of them meanwhile is kept for that one, whichever of them gets a new id. The id itself has the names of
+    /// <paramref name="told"/> when it is one of them, else none.
+    /// </summary>
+    private List<object> HostsLocked(End told)
+    {
+        static object Row(string id, string label, IEnumerable<End> named, bool keeps, string? problem) => new
         {
-            hostId = g.Key,
-            label = First(g).Label,
-            exact = g.SelectMany(e => e.Exact).Distinct(),
-            names = g.SelectMany(e => e.Names).Distinct(),
-            takes = First(g).Keeps,
-            problem = Clashes(g) ? SameId : null,
-        })];
+            hostId = id,
+            label,
+            exact = named.SelectMany(e => e.Exact).Distinct().ToArray(),
+            names = named.SelectMany(e => e.Names).Distinct().ToArray(),
+            takes = keeps,
+            problem,
+        };
+        var hosts = new List<object>();
+        foreach (var g in _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id!))
+        {
+            var first = g.Contains(told) ? told : First(g);
+            if (!Clashes(g)) { hosts.Add(Row(g.Key, First(g).Label, g, first.Keeps, null)); continue; }
+            hosts.Add(Row(g.Key, first.Label, g.Where(e => e == told), first.Keeps, SameId));
+            hosts.AddRange(g.Where(e => e != told).Select(e => Row(OldHost + e.Label, e.Label, [e], e.Keeps, SameId)));
+        }
+        return hosts;
+    }
 
     private static End First(IEnumerable<End> same) => same.OrderBy(e => e.Key, StringComparer.Ordinal).First();
 

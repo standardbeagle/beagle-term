@@ -31,6 +31,7 @@ public partial class MessageRpcTests
         public DeliveryStore Store => Rig.Handler.Deliveries!;
         public string Id => Store.HostId()!;
         private Rig Open() => NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(_dir.Db), Time));
+        public string Folder => Path.GetDirectoryName(_dir.Db)!;
         public void Restart() => Rig = Open();
         public void LoseFiles()
         {
@@ -71,6 +72,8 @@ public partial class MessageRpcTests
         public Action<string>? Before { get; set; }
         /// <summary>The same with what is asked, as JSON.</summary>
         public Action<string, string>? Sending { get; set; }
+        /// <summary>The daemon process it says it is: here every daemon is this one.</summary>
+        public string? Instance { get; set; }
         /// <summary>Called when the daemon has handled a request, before its answer is seen; throws to lose the answer.</summary>
         public Action<string>? After { get; set; }
 
@@ -99,6 +102,8 @@ public partial class MessageRpcTests
             await _rig.Handler.HandleAsync(method, _client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, @params))!, ct);
             var r = await answer.Task.WaitAsync(Bound, ct);
             After?.Invoke(method);
+            if (Instance is not null && method == "delivery.courier" && !r.IsError)
+                r = r with { Result = JsonSerializer.SerializeToElement(new { hostId = r.Result!.Value.GetProperty("hostId").GetString(), daemonInstanceId = Instance }) };
             return r;
         }
 

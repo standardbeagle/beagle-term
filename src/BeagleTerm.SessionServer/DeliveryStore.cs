@@ -95,8 +95,9 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     /// <param name="Exact">Names only this host goes by: its bridge key and connection key.</param>
     /// <param name="Names">Every name it answers to.</param>
+    /// <param name="Shared">Another machine has the same id now (a copied disk): which names are its own is only what is said last.</param>
     /// <param name="Takes">Its daemon takes hand-overs (<c>delivery.accept</c>); false: through <c>msg.relay</c> only.</param>
-    internal sealed record Peer(string HostId, string Label, IReadOnlyList<string> Exact, IReadOnlyList<string> Names, bool Takes);
+    internal sealed record Peer(string HostId, string Label, IReadOnlyList<string> Exact, IReadOnlyList<string> Names, bool Takes, bool Shared = false);
 
     // ---- this host ----------------------------------------------------------------------------
 
@@ -134,6 +135,44 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
             {
                 ServerLog.Log($"deliveries: this host's id could not be read or made ({ex.GetType().Name}: {ex.Message})");
                 return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives this host a new id, because another machine has the same one (a copied disk). What waits here stays and is sent under the new
+    /// id; a receiver knows an item by its own id whichever host brings it (<see cref="OutcomeOf"/>), so what both machines
+    /// hold arrives once. False (logged) when it could not be saved: the old one stays.
+    /// </summary>
+    internal bool NewHostId()
+    {
+        lock (_lock)
+        {
+            var path = Path.Combine(Path.GetDirectoryName(file.DbPath)!, "host-id");
+            var temp = $"{path}.{RandomHex()}.tmp";
+            try
+            {
+                using (var f = new FileStream(temp, FileMode.CreateNew))
+                {
+                    f.Write(System.Text.Encoding.ASCII.GetBytes("h-" + RandomHex()));
+                    f.Flush(flushToDisk: true);
+                }
+                File.Move(temp, path, overwrite: true);
+                var was = _hostId;
+                _hostId = ReadHostId(path);
+                // Under its old id it is another host now, and not one a window reaches by this host's names.
+                if (was is not null) Do("the old host id", 0, db => Run(db, null, "DELETE FROM peers WHERE host_id = $h", ("$h", was)));
+                return _hostId is not null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Log($"deliveries: a new id for this host could not be saved ({ex.GetType().Name}: {ex.Message})");
+                return false;
+            }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ServerLog.Log($"deliveries: {temp} was left ({ex.GetType().Name})"); }
             }
         }
     }
@@ -366,13 +405,16 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     // ---- receiving ----------------------------------------------------------------------------
 
-    /// <summary>The answer an item of another host was given; <c>Known</c> is false when it never arrived, null when the file cannot say.</summary>
+    /// <summary>
+    /// The answer an item was given; <c>Known</c> is false when it never arrived, null when the file cannot say. Its id is random, so it is
+    /// the same item also when another host brought it: one of two machines that had one id, and has a new one now.
+    /// </summary>
     internal (bool? Known, Outcome? Outcome) OutcomeOf(string originHost, string id)
     {
         lock (_lock)
         {
             return Do<(bool?, Outcome?)>("an item another host sent", (null, null), db =>
-                Scalar(db, null, "SELECT outcome_json FROM inbox_outcomes WHERE origin_host = $o AND id = $i", ("$o", originHost), ("$i", id)) is string json
+                Scalar(db, null, "SELECT outcome_json FROM inbox_outcomes WHERE id = $i ORDER BY origin_host = $o DESC LIMIT 1", ("$o", originHost), ("$i", id)) is string json
                     ? (true, JsonSerializer.Deserialize<Outcome>(json, Json)) : (false, null));
         }
     }
@@ -450,7 +492,8 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     /// <summary>
     /// Records hosts a window is connected to. What is known of a host is added to, never replaced: two windows may call it
-    /// by different names. A host that had no id of its own (<see cref="OldHostPrefix"/>) and now has one keeps its mail.
+    /// by different names. A host that had no id of its own (<see cref="OldHostPrefix"/>) and now has one keeps its mail, and so does one
+    /// of two machines that shared an id.
     /// </summary>
     internal void Seen(IReadOnlyCollection<Peer> hosts)
     {
@@ -463,7 +506,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                 foreach (var h in hosts)
                 {
                     var was = Peers(db, tx).FirstOrDefault(p => p.HostId == h.HostId);
-                    var now = h with { Exact = Union(h.Exact, was?.Exact), Names = Union(h.Names, was?.Names) };
+                    var now = h.Shared ? h : h with { Exact = Union(h.Exact, was?.Exact), Names = Union(h.Names, was?.Names) };
                     Run(db, tx, """
                         INSERT INTO peers(host_id, names_json, last_seen, takes) VALUES ($i, $n, $t, $d)
                         ON CONFLICT(host_id) DO UPDATE SET names_json = $n, last_seen = $t, takes = $d
@@ -563,6 +606,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                       takes INTEGER NOT NULL DEFAULT 0);
                     CREATE TABLE IF NOT EXISTS process_successors(n INTEGER PRIMARY KEY AUTOINCREMENT,
                       from_process TEXT NOT NULL UNIQUE, to_process TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS inbox_outcomes_id ON inbox_outcomes(id);
                     CREATE TABLE IF NOT EXISTS save_check(id INTEGER PRIMARY KEY, at TEXT NOT NULL);
                     """);
                 _ready = true;

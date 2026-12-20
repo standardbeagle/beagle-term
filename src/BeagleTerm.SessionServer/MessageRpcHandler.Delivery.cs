@@ -65,6 +65,9 @@ internal sealed partial class MessageRpcHandler
 
     internal sealed record GivenUp(string Id, string From, string To, DateTime SentAt, string Begins);
 
+    /// <summary>Another machine has this host's id (its label), or none has any more (null).</summary>
+    internal Action<string?>? SameIdElsewhere { get; set; }
+
     private void RegisterDelivery()
     {
         if (Mailboxes.Store is { } file) Deliveries = new DeliveryStore(file, Mailboxes.Time);
@@ -446,6 +449,21 @@ internal sealed partial class MessageRpcHandler
         return false;
     }
 
+    private void TellCouriers(string method)
+    {
+        var line = JsonRpcProtocol.SerializeNotification(method, new { });
+        foreach (var courier in _couriers.Values) _ = courier.Client.WriteLineAsync(line, CancellationToken.None);
+    }
+
+    /// <summary>The user gives this host an id of its own (<see cref="Posts.HostNotices.SameId"/>). Its couriers ask for it again.</summary>
+    internal bool TakeNewHostId()
+    {
+        if (Mailboxes.IsFrozen || Deliveries is not { } store || !store.NewHostId()) return false;
+        ServerLog.Log("delivery: this host has a new id");
+        TellCouriers("delivery.hostChanged");
+        return true;
+    }
+
     private string ClaimerOf(ServerClient client) => DaemonId + ":" + client.Id;
 
     private static bool IsPeerId(string? id) =>
@@ -476,10 +494,11 @@ internal sealed partial class MessageRpcHandler
             {
                 if (Str(h, "hostId") is not { } id || !IsPeerId(id) || Str(h, "label") is not { Length: > 0 } label || !IsCleanToken(label, MaxHostChars)) continue;
                 reaches[id] = Str(h, "problem") is { } p && IsCleanToken(p, 32) ? p : null;
-                peers.Add(new(id, label, Names(h, "exact"), Names(h, "names"), h.TryGetProperty("takes", out var t) && t.ValueKind == JsonValueKind.True));
+                peers.Add(new(id, label, Names(h, "exact"), Names(h, "names"), h.TryGetProperty("takes", out var t) && t.ValueKind == JsonValueKind.True, Shared: reaches[id] == "same-id"));
             }
             _couriers[client.Id] = new Courier(client, reaches);
             store.Seen(peers);
+            if (reaches.TryGetValue(hostId, out var clash)) SameIdElsewhere?.Invoke(clash == "same-id" ? peers.First(p => p.HostId == hostId).Label : null);
             if (client.IsFaulted) _couriers.TryRemove(client.Id, out _);
         }
         await client.ReplyAsync(request, new { hostId, daemonInstanceId = SessionServer.InstanceId }, ct);

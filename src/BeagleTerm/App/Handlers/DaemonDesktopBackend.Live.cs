@@ -196,6 +196,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _courier?.Changed(host == LocalKey ? null : host, p);
                     break;
+                case "delivery.hostChanged":
+                    _courier?.HostChanged(host == LocalKey ? null : host);
+                    break;
                 case "msg.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformMessageForwardAsync(host, bridge, p.Clone());
                     break;

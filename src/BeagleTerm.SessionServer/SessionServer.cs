@@ -1014,6 +1014,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
         _smHandler.Prompts.Closed = (id, outcome, on) => _hostNotices.PromptClosed(id, outcome, on);
         _messageHandler.GaveUp = _hostNotices.MailGivenUp;
+        _messageHandler.SameIdElsewhere = _hostNotices.SameId;
+        _hostNotices.NewId = _messageHandler.TakeNewHostId;
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
