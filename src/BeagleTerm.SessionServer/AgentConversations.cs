@@ -52,11 +52,12 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
     internal Row? Get(string process) { lock (_lock) return _rows.GetValueOrDefault(process); }
 
     /// <summary>The process runs this conversation from now on, after every process that took it up before.</summary>
-    internal Row Take(string process, string conversation, string? name, string? cwd, DateTime now)
+    /// <param name="starting">It is being started: this daemon has not got it yet.</param>
+    internal Row Take(string process, string conversation, string? name, string? cwd, DateTime now, bool starting)
     {
         lock (_lock)
         {
-            var row = new Row(process, conversation, ++_claim, false, name, cwd, now) { Starting = true };
+            var row = new Row(process, conversation, ++_claim, false, name, cwd, now) { Starting = starting };
             _rows[process] = row;
             _owed.Add(process);
             return row;

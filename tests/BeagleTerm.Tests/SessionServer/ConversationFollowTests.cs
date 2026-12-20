@@ -112,6 +112,13 @@ public sealed class ConversationFollowTests : IDisposable
 
         public async Task EndAsync(string id)
         {
+            await GoneAsync(id);
+            await PassAsync();
+        }
+
+        /// <summary>The terminal ends; done once the daemon has told everyone, whatever the pass over the conversations does.</summary>
+        public async Task GoneAsync(string id)
+        {
             var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Processes.ProcessGone = pid =>
             {
@@ -122,7 +129,6 @@ public sealed class ConversationFollowTests : IDisposable
             };
             _terminals[id].Pty.Kill();
             await gone.Task.WaitAsync(TestTimeouts.Hang);
-            await PassAsync();
         }
 
         public Task PassAsync() => Follow.Schedule().WaitAsync(TestTimeouts.Hang);
@@ -450,6 +456,73 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Empty(await ReadAllAsync(rig, "before"));
         await StartAsync(rig, "after", "--resume", OtherUuid);
         Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task ATerminalThatEndsBeforeThePassAfterAClear_KeepsItsMailAndItsQuestion()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        using var go = new ManualResetEventSlim();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Follow.Settled = () =>
+        {
+            reached.TrySetResult();
+            return go.Wait(TestTimeouts.Hang);
+        };
+        rig.Follow.Seen(P("a"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        await reached.Task.WaitAsync(TestTimeouts.Hang);
+        // The pass that /clear started is held. Everything until the end happens before it.
+        await SendAsync(rig, "a", "after the clear");
+        var post = await AskAsync(rig, "a");
+        await rig.GoneAsync(P("a"));
+        go.Set();
+        await rig.PassAsync();
+
+        var shown = Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        Assert.True(shown.GetProperty("answerable").GetBoolean());
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task AClearReadFromATerminalThatHasJustExited_KeepsItsMail()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        await SendAsync(rig, "a", "one");
+        rig.Processes.ExitObserved = (id, _) =>
+        {
+            if (id == P("a")) rig.Follow.Seen(id, ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        };
+        await rig.EndAsync(P("a"));
+
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(["one"], await ReadAsync(rig, "after"));
+    }
+
+    [Fact]
+    public async Task APassThatFailed_IsTriedAgainByItself()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await SendAsync(rig, "old", "one");
+        await rig.EndAsync(P("old"));
+        var (address, told) = (rig.Follow.AddressOf, rig.Follow.MailArrived);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Follow.MailArrived = id =>
+        {
+            told?.Invoke(id);
+            arrived.TrySetResult();
+        };
+        rig.Follow.AddressOf = _ => throw new InvalidOperationException("injected");
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal(0, rig.Messages.Mailboxes.Count(rig.Messages.CurrentAddress(P("new"))!));
+
+        rig.Follow.AddressOf = address;
+        _time.Advance(ConversationFollow.RetryAfter);
+        await arrived.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(["one"], await ReadAsync(rig, "new"));
     }
 
     [Fact]

@@ -44,6 +44,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal bool TryGetLiveProcess(string processId, out ManagedProcess managed) =>
         _processIndex.TryGetValue(processId, out managed!) && managed.Model.State != ProcessModelState.Exited;
 
+    /// <summary>This daemon has the process: it runs, or has exited and is still being retired (its last output read, its exit told).</summary>
+    internal bool HasProcess(string processId) => _processIndex.ContainsKey(processId);
+
     /// <summary>Every indexed process that is not over, for the activity publisher's poll.</summary>
     internal IEnumerable<ManagedProcess> LiveProcesses() =>
         _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);

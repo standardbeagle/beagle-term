@@ -77,10 +77,13 @@ sealed class ResumableDaemon : IDisposable
     /// </summary>
     public async Task SpawnAsync(string id, string name, params string[] argv)
     {
-        ProgramResumeStore.Save(_records, id, ClaudeResumeArgv.ForNamedSession(argv, "/src"));
+        Record(id, argv);
         Run(id, name, argv[0]);
         await Follow.Schedule();
     }
+
+    /// <summary>What the terminal runs now, by its resume record.</summary>
+    public void Record(string id, params string[] argv) => ProgramResumeStore.Save(_records, id, ClaudeResumeArgv.ForNamedSession(argv, "/src"));
 
     /// <summary>A terminal this daemon has: started here, or taken over from the daemon before it.</summary>
     public void Run(string id, string name, string command)
@@ -111,7 +114,8 @@ sealed class ResumableDaemon : IDisposable
     public bool IsLive(string id) => Processes.TryGetLiveProcess(id, out _);
 
     /// <summary>The terminal's program ends; done once the daemon has told everyone, and what follows from it is done.</summary>
-    public async Task<bool> EndAsync(string id)
+    /// <param name="pass">False: not the pass over the conversations, which the caller holds.</param>
+    public async Task<bool> EndAsync(string id, bool pass = true)
     {
         var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var told = Processes.ProcessGone;
@@ -124,7 +128,7 @@ sealed class ResumableDaemon : IDisposable
         try { await gone.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
         catch (TimeoutException) { return false; }
         finally { Processes.ProcessGone = told; }
-        await Follow.Schedule();
+        if (pass) await Follow.Schedule();
         return true;
     }
 

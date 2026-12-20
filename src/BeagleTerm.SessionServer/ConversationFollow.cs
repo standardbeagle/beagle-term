@@ -74,6 +74,7 @@ internal sealed class ConversationFollow : IDisposable
         var follow = new ConversationFollow(messages.Mailboxes, surfaces.Store, posts.Store, time)
         {
             IsLive = pid => processes.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
+            IsHere = pid => processes.HasProcess(pid) || AgentChatCallers.IsLive(pid),
             RunsNoAgent = pid => processes.TryGetLiveProcess(pid, out var p) && p.DetectedAgent is null,
             AddressOf = messages.CurrentAddress,
             NameOf = pid => processes.NameOf(pid) ?? AgentChatCallers.Of(pid)?.Name,
@@ -94,6 +95,9 @@ internal sealed class ConversationFollow : IDisposable
 
     /// <summary>The process is one of this daemon's and runs.</summary>
     internal Func<string, bool> IsLive { get; set; } = _ => false;
+
+    /// <summary>This daemon has the process: it runs, or it has exited and what it said last is still being read.</summary>
+    internal Func<string, bool> IsHere { get; set; } = _ => false;
 
     /// <summary>This daemon has settled which processes run: none may still be on its way from another daemon.</summary>
     internal Func<bool> Settled { get; set; } = () => true;
@@ -147,7 +151,13 @@ internal sealed class ConversationFollow : IDisposable
         {
             var process = command.Kind == ResumeKinds.Acp ? AgentChatCallers.CallerIdOf(key) : key;
             if (_rows.Get(process) is not { Left: false } row || row.Conversation != conversation)
-                _rows.Take(process, conversation, NameOf(process), command.Cwd, Now);
+            {
+                // Only a process that is not here yet is starting. One that went on to another conversation (`/clear`) may end
+                // before the next pass, and what waits for it is kept from this moment on.
+                var starting = !IsHere(process);
+                _rows.Take(process, conversation, NameOf(process), command.Cwd, Now, starting);
+                if (starting && IsHere(process)) _rows.Change(process, r => r with { Starting = false }, save: false);
+            }
         }
         else return;
         Schedule();
@@ -163,7 +173,7 @@ internal sealed class ConversationFollow : IDisposable
     internal void Changed(string processId)
     {
         if (_rows.Get(processId) is not { } row) return;
-        if (row.Starting && IsLive(processId)) _rows.Change(processId, r => r with { Starting = false }, save: false);
+        if (row.Starting && IsHere(processId)) _rows.Change(processId, r => r with { Starting = false }, save: false);
         Schedule();
     }
 
@@ -178,7 +188,11 @@ internal sealed class ConversationFollow : IDisposable
             {
                 lock (_schedule) _scheduled = false;
                 try { Reconcile(); }
-                catch (Exception ex) { ServerLog.Log($"conversation follow: a pass failed ({ex.GetType().Name}); tried again later"); }
+                catch (Exception ex)
+                {
+                    ServerLog.Log($"conversation follow: a pass failed ({ex.GetType().Name}); tried again in {RetryAfter.TotalSeconds:0} s");
+                    lock (_run) if (!_disposed) LookAgain(RetryAfter);
+                }
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
     }

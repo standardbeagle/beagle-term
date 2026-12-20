@@ -144,3 +144,81 @@ sealed class FollowRecoveryDriver(string directory) : IScenarioDriver
         return Reply.Ok(_daemon.Notice?.Title.Contains("two terminals") == true ? "Second" : "Undecided");
     }
 }
+
+/// <summary>
+/// models/follow-clear-race.kdl: a terminal with one unread message reports another conversation (its resume record, as `/clear`
+/// makes the hook write it), with the pass that starts held where it asks whether the daemon is settled.
+/// Observed: msg.recv {peek} as each agent that runs; for a terminal that ended, what its mailbox still holds for it.
+/// </summary>
+sealed class FollowClearDriver(string directory) : IScenarioDriver
+{
+    public const string Fixture = "a-terminal-that-went-on";
+    private const string Next = "7c1e9a52-0b3d-4f68-9e21-5a4b3c2d1e0f";
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+
+    private readonly ResumableDaemon _daemon = new(directory, new FakeTimeProvider(DateTimeOffset.UtcNow));
+    private readonly string _id = "sw-went-on-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly string _new = "sw-new-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly string _peer = "sw-peer-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly ManualResetEventSlim _go = new();
+    private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private string _pass = "Idle";
+
+    public async Task<Reply?> StartAsync()
+    {
+        _daemon.Run(_peer, "peer", "bash");
+        await _daemon.SpawnAsync(_id, "agent", "claude", "--session-id", ResumableDaemon.Conversation);
+        var sent = await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.send",
+            new JsonObject { ["to"] = _id, ["text"] = "statewalk", ["callerToken"] = ProcessTokens.Issue(_peer) });
+        return Rpc.Refusal(sent) is { } refused ? Reply.Fault($"msg.send refused: {refused.Code}") : null;
+    }
+
+    public void Dispose()
+    {
+        _go.Set();
+        _daemon.Dispose();
+        foreach (var id in new[] { _id, _new, _peer }) ProcessTokens.Revoke(id);
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        switch (r.Action)
+        {
+            case "cleared":
+                _daemon.Follow.Settled = () =>
+                {
+                    _held.TrySetResult();
+                    return _go.Wait(Bound);
+                };
+                _daemon.Record(_id, "claude", "--resume", Next);
+                await _held.Task.WaitAsync(Bound);
+                _pass = "Running";
+                return Reply.Done();
+            case "passEnds":
+                _go.Set();
+                await _daemon.Follow.Schedule();
+                _pass = "Done";
+                return Reply.Done();
+            case "endsFirst":
+            case "endsAfter":
+                return await _daemon.EndAsync(_id, pass: r.Action == "endsAfter") ? Reply.Done() : Reply.Fault("the terminal did not end");
+            case "resume":
+                await _daemon.SpawnAsync(_new, "new", "claude", "--resume", Next);
+                return Reply.Done();
+        }
+        return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    private async Task<bool> OfferedAsync(string id) =>
+        (await _daemon.OfferedAsync(id, ProcessTokens.Issue(id))).Mail.Count(t => t == "statewalk") == 1;
+
+    public async Task<Reply> ObserveAsync(string machine, string instance)
+    {
+        if (machine == "Pass") return Reply.Ok(_pass);
+        var (runs, resumed) = (_daemon.IsLive(_id), _daemon.IsLive(_new));
+        if (machine == "Terminal") return Reply.Ok(resumed ? "Resumed" : runs ? "Runs" : "Ended");
+        if (runs) return Reply.Ok(await OfferedAsync(_id) ? "WithTerminal" : "Dropped");
+        if (resumed) return Reply.Ok(await OfferedAsync(_new) ? "WithResumed" : "Dropped");
+        return Reply.Ok(_daemon.Messages.Mailboxes.WaitingFor(_id) == 1 ? "Kept" : "Dropped");
+    }
+}
