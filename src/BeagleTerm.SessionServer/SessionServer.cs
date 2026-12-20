@@ -1266,17 +1266,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// Part of every listening start; internal so a test server driven over injected streams, which
     /// never listens, can run it too — a stop no keystroke started is only ever seen by this tick.
     /// </summary>
-    internal void StartActivityPublisher()
+    internal void StartActivityPublisher() => EnsureActivityPublisher().Start();
+
+    /// <summary>
+    /// The activity tick's state, whether or not it ticks yet: a crash recovery adopts terminals before this daemon
+    /// serves, and what they were handed with goes in here.
+    /// </summary>
+    private ActivityPublisher EnsureActivityPublisher()
     {
-        _activityPublisher ??= new ActivityPublisher(_processHandler)
+        if (_activityPublisher is { } made) return made;
+        var publisher = _activityPublisher = new ActivityPublisher(_processHandler)
         {
             Bus = _events,
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
             Summarizer = _stateSummarizer,
         };
-        _processHandler.TurnStartedAt = _activityPublisher.TurnStartedAt;
-        _activityPublisher.Start();
+        _processHandler.TurnStartedAt = publisher.TurnStartedAt;
+        return publisher;
     }
 
     /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>

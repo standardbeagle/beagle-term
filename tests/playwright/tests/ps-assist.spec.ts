@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea } from '../fixtures';
+import { resetAppState, textarea, completionDropdown } from '../fixtures';
 
 /**
  * Help and assist: Explain on a finished block, the help card on its command, parameter hints while typing, the
@@ -39,6 +39,9 @@ test('the help card on a command offers its examples', async ({ localPage: page 
 
 test('parameter hints appear while typing and add the parameter on click', async ({ localPage: page }) => {
   await textarea(page).fill('Get-ChildItem ');
+  // The folder's files are offered first, and an open list hides the hints: Escape closes it.
+  await expect(completionDropdown(page)).toBeVisible({ timeout: 10_000 });
+  await textarea(page).press('Escape');
   const hints = page.getByTestId('parameter-hints');
   await expect(hints).toBeVisible({ timeout: 10_000 });
   await hints.getByRole('button', { name: /-Path/ }).first().click();

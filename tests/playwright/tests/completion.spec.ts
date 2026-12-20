@@ -28,12 +28,15 @@ async function fillSettled(page: Page, text: string): Promise<void> {
 }
 
 test('phantom text or dropdown appears after Tab on partial command', async ({ localPage: page }) => {
-  // Write-Output is commonly unambiguous but we accept either outcome
+  // Write-Output is commonly unambiguous but we accept either outcome. In bash mode (the default) a single
+  // match goes straight in, as readline's Tab does, so the completed line is the third outcome.
   await textarea(page).fill('Write-Out');
   await textarea(page).press('Tab');
 
-  // Either the phantom text span is visible OR the dropdown appeared
-  await expect(phantomText(page).or(completionDropdown(page))).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () =>
+    (await textarea(page).inputValue()).startsWith('Write-Output')
+    || await phantomText(page).or(completionDropdown(page)).first().isVisible(),
+  { timeout: 10_000 }).toBe(true);
 });
 
 test('dropdown appears for Get-ChildItem - with multiple parameter completions', async ({ localPage: page }) => {
@@ -175,7 +178,8 @@ for (const position of ['bottom', 'top'] as const) {
     try {
       const ta = textarea(page);
       await ta.click();
-      await ta.pressSequentially('Get-ChildItem -Pat', { delay: 20 });
+      // A line no spec runs: one found in the history would be a second suggestion, and an open list hides the help.
+      await ta.pressSequentially('Get-Culture -NoUserO', { delay: 20 });
       const popup = page.locator('.desktop-content:not(.hidden) [data-testid="command-help"]');
       await expect(popup).toBeVisible({ timeout: 15_000 });
 
