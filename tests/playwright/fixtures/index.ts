@@ -1495,7 +1495,36 @@ export async function resetAppState(page: Page): Promise<void> {
       );
       return inTerminal;
     });
+  // Ends terminals still running in the transcript, and waits until they have: clearing DOCKS a running
+  // terminal (as Ctrl+Shift+D does), so one still going at Ctrl+L stays mounted, parked, and the next test's
+  // `.inline-pty .xterm` finds two. `withDocked` ends the docked ones too.
+  const stopTerminals = async (withDocked: boolean): Promise<number> => {
+    const live = (stop: boolean) => page.evaluate(async ({ stop, withDocked, active }) => {
+      const m = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
+        desktopStore: {
+          activeDesktopId: string | null;
+          executionsForDesktop(id: string): { id: string; endTime?: unknown; outputs: { type: string }[] }[];
+          stopExecution(id: string): void;
+        };
+      };
+      const s = m.desktopStore;
+      if (!s.activeDesktopId) return 0;
+      const shown = new Set([...document.querySelectorAll(`${active}.exec-slot:not(.parked) .execution-block`)]
+        .map((b) => b.getAttribute("data-execution-id")));
+      const running = s.executionsForDesktop(s.activeDesktopId)
+        .filter((e) => !e.endTime && e.outputs.some((o) => o.type === "pty") && (withDocked || shown.has(e.id)));
+      if (stop) for (const e of running) s.stopExecution(e.id);
+      return running.length;
+    }, { stop, withDocked, active }).catch(() => 0);
+    const stopped = await live(true);
+    if (stopped > 0) {
+      console.log(`[resetAppState] stopped ${stopped} terminal(s) still running in the transcript`);
+      await expect.poll(() => live(false), { timeout: 10_000 }).toBe(0).catch(() => {});
+    }
+    return stopped;
+  };
   const blocks = page.locator(`${active}.execution-block`);
+  await stopTerminals(false);
   for (let attempt = 1; attempt <= 3; attempt++) {
     const tookFocusFromTerminal = await sendClear();
     if (tookFocusFromTerminal) {
@@ -1507,32 +1536,12 @@ export async function resetAppState(page: Page): Promise<void> {
     if (cleared) break;
     console.log(`[resetAppState] Ctrl+L left ${await blocks.count()} execution block(s) (attempt ${attempt})`);
   }
-  // A running terminal survives Ctrl+L (clearing never ends a program). A docked terminal comes
-  // back INTO its shell's transcript now (inline-pty-dock mergeTile), so a spec that docked and
-  // restored one left it running there for every later spec on this page — and through a backend
-  // restart, since its inline record restores it. Reset means reset: end what is still running in
-  // the transcript, then clear again.
-  if ((await blocks.count()) > 0) {
-    const stopped = await page.evaluate(async () => {
-      const m = (await import("/src/lib/stores/desktop.svelte.ts" as string)) as {
-        desktopStore: {
-          activeDesktopId: string | null;
-          executionsForDesktop(id: string): { id: string; endTime?: unknown; outputs: { type: string }[] }[];
-          stopExecution(id: string): void;
-        };
-      };
-      const s = m.desktopStore;
-      if (!s.activeDesktopId) return 0;
-      const live = s.executionsForDesktop(s.activeDesktopId)
-        .filter((e) => !e.endTime && e.outputs.some((o) => o.type === "pty"));
-      for (const e of live) s.stopExecution(e.id);
-      return live.length;
-    }).catch(() => 0);
-    if (stopped > 0) {
-      console.log(`[resetAppState] stopped ${stopped} terminal(s) still running in the transcript`);
-      await expect.poll(async () => { await sendClear(); return blocks.count(); }, { timeout: 10_000 })
-        .toBe(0).catch(() => {});
-    }
+  // A docked terminal comes back INTO its shell's transcript now (inline-pty-dock mergeTile), so a spec that
+  // docked and restored one left it there for every later spec on this page — and through a backend restart,
+  // since its inline record restores it. Reset means reset: end those too, then clear again.
+  if ((await blocks.count()) > 0 && (await stopTerminals(true)) > 0) {
+    await expect.poll(async () => { await sendClear(); return blocks.count(); }, { timeout: 10_000 })
+      .toBe(0).catch(() => {});
   }
   const leftTerminals = await page.locator(`${active}.inline-pty .xterm`).count();
   if (leftTerminals > 0) {
