@@ -512,7 +512,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         // Recovery runs at daemon start: an unreadable file costs only itself (logged, skipped,
         // left on disk), never the daemon — it used to throw out of the handler constructors.
-        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.False(journal.TryGet("unreadable", out _));
         Assert.True(journal.TryGet("readable", out _));
         Assert.True(journal.TryGet("live", out var retained));
@@ -520,8 +520,8 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal(original, await File.ReadAllBytesAsync(path));
 
         unreadable = false;
-        Assert.Equal(1, journal.RecoverFromStore());
-        Assert.Equal(0, journal.RecoverFromStore());
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
+        Assert.Equal(0, journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.Equal(3, journal.Count);
         var entry = journal.Attach("unreadable", "client");
         Assert.NotNull(entry);
@@ -539,7 +539,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         before.RecordAndResolveOwner("s1", "{\"method\":\"acp.delta\",\"n\":2}");
 
         var after = new AgentSessionJournal("acp", _store);
-        Assert.Equal(1, after.RecoverFromStore());
+        Assert.Equal(1, after.RecoverFromStore(TestTimeouts.Hang));
 
         var s = Assert.Single(after.List());
         Assert.Equal("s1", s.SessionId);
@@ -561,7 +561,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         before.RecordAndResolveOwner("s1", "second");
 
         var after = new AgentSessionJournal("ai", _store);
-        after.RecoverFromStore();
+        after.RecoverFromStore(TestTimeouts.Hang);
 
         var entry = after.Attach("s1", "client-b");
         Assert.NotNull(entry);
@@ -577,7 +577,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         before.Register("s1", "client-a", null, null);
 
         var after = new AgentSessionJournal("acp", _store);
-        after.RecoverFromStore();
+        after.RecoverFromStore(TestTimeouts.Hang);
 
         // The exit window is for a client that missed an exit by minutes; a recovered transcript
         // is kept until the user closes it or the store's retention takes it.
@@ -596,7 +596,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         await before.ForgetAsync("s1");
 
         Assert.Null(await _store.LoadAsync("acp", "s1"));
-        Assert.Equal(0, new AgentSessionJournal("acp", _store).RecoverFromStore());
+        Assert.Equal(0, new AgentSessionJournal("acp", _store).RecoverFromStore(TestTimeouts.Hang));
     }
 
     /// <summary>
@@ -630,7 +630,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         // Listed and attachable exactly as a restart would have left it — without one.
         var restarted = new AgentSessionJournal(kind, _store);
-        Assert.Equal(1, restarted.RecoverFromStore());
+        Assert.Equal(1, restarted.RecoverFromStore(TestTimeouts.Hang));
         var afterSweep = Assert.Single(journal.List());
         var afterRestart = Assert.Single(restarted.List());
         foreach (var s in new[] { afterSweep, afterRestart })
@@ -677,7 +677,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
         // The same daemon's own sessions are live, not recovered; reading the store back must
         // not shadow them.
-        Assert.Equal(0, journal.RecoverFromStore());
+        Assert.Equal(0, journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.False(journal.List()[0].Recovered);
     }
 
@@ -696,7 +696,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         await _store.FlushAsync();
 
         var after = new AgentSessionJournal("acp", _store);
-        after.RecoverFromStore();
+        after.RecoverFromStore(TestTimeouts.Hang);
 
         var s = Assert.Single(after.List());
         Assert.Equal("agent-abc", s.AgentSessionId);
@@ -773,6 +773,63 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         }
         Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("never-existed"));
         Assert.Equal(2, journal.Count);
+    }
+
+    /// <summary>
+    /// An attach whose own read fails too, while the startup read is still running, has no proof
+    /// either way: the wire answer is "still reading", never SessionGone, which would make the
+    /// client forget the chat. The same attach succeeds once the recovery has finished.
+    /// </summary>
+    [Fact]
+    public async Task Journal_AnAttachDuringAnUnfinishedRecovery_IsRefusedAsUnverified_AndSucceedsOnceItFinishes()
+    {
+        var root = Path.Combine(_root, "unverified-attach");
+        await using (var writer = new TranscriptStore(root))
+        {
+            writer.Begin("acp", "a", new TranscriptHeader { Command = "agent", DaemonInstanceId = "previous" });
+            writer.Append("acp", "a", "{\"method\":\"acp.delta\",\"params\":{\"sessionId\":\"a\",\"content\":\"said-a\"}}");
+            await writer.FlushAsync();
+        }
+
+        var unreadable = false;
+        await using var store = new TranscriptStore(root, openRead: path =>
+            Volatile.Read(ref unreadable) ? throw new IOException("Read failed") : File.OpenRead(path));
+        var saved = store.LoadAll("acp", TestTimeouts.Hang);
+        Assert.Single(saved);
+        Volatile.Write(ref unreadable, true);
+
+        var journal = new AgentSessionJournal("acp", store);
+        var startupRead = new TaskCompletionSource<IReadOnlyList<RecoveredTranscript>>();
+        var recovery = journal.StartLateRecoveryForTest(startupRead.Task);
+
+        var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>();
+        var surface = new AgentSurface("acp", journal, clients);
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        clients[client.Id] = client;
+
+        async Task<JsonElement> AttachAsync(int id)
+        {
+            var from = (int)output.Length;
+            var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol
+                .SerializeRequest(id, "acp.attach", new { sessionId = "a", correlationId = "c" }))!;
+            await surface.AttachAsync(client, request, "a",
+                response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None)
+                .WaitAsync(TestTimeouts.Hang);
+            var written = System.Text.Encoding.UTF8.GetString(output.ToArray().AsSpan(from));
+            return JsonDocument.Parse(written.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
+        }
+
+        var refused = (await AttachAsync(1)).GetProperty("error");
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, refused.GetProperty("code").GetInt32());
+        Assert.Contains("still reading", refused.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        startupRead.SetResult(saved);
+        await recovery.WaitAsync(TestTimeouts.Hang);
+
+        Assert.True((await AttachAsync(2)).TryGetProperty("result", out _));
+        Assert.Contains("said-a", System.Text.Encoding.UTF8.GetString(output.ToArray()), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -931,7 +988,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     {
         var journal = new AgentSessionJournal("acp");
         journal.Register("s1", "client-a", null, null);
-        Assert.Equal(0, journal.RecoverFromStore());
+        Assert.Equal(0, journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.True(await journal.ForgetAsync("s1"));
     }
 
