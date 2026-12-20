@@ -9,12 +9,12 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
-import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { attentionStore } from './attention.svelte';
 import { compactSummary, failureHeadline, countsLabel, parseCheckRun, samePath, type CheckRun } from '$lib/utils/checks';
 
 interface ListResult { runs?: unknown[]; sessionManagerId?: string }
-interface ChangedPayload { sessionManagerId?: string; phase?: string; run?: unknown }
+interface ChangedPayload { sessionManagerId?: string; sessionId?: string; phase?: string; run?: unknown }
 
 /** Where a failed run raises attention: the desktop showing its terminal. Injected (desktop store). */
 export interface CheckDesktopResolver {
@@ -70,8 +70,7 @@ function createChecksStore() {
     const run = parseCheckRun(p?.run);
     if (!run) return;
     const prior = byId[run.id];
-    // Every tab on a host hears the daemon's broadcast; one copy is kept, under the first host it came by.
-    const host = prior?.hostSessionManagerId ?? p.sessionManagerId;
+    const host = prior?.hostSessionManagerId ?? p.sessionId ?? p.sessionManagerId;
     put({ ...run, hostSessionManagerId: host });
     flushSync();
     if (run.state === 'failed' && prior?.state !== 'failed' && !run.recovered) raiseFailure(run);
@@ -101,9 +100,11 @@ function createChecksStore() {
 
     /** The runs in one repository on one host (the panel's binding), newest first. */
     forRepo(sessionManagerId: string | null | undefined, repoPath: string | null | undefined): CheckRun[] {
+      const host = hostKeyOfRoute(sessionManagerId);
       return all()
         .filter((r) => samePath(r.repoRoot ?? r.cwd, repoPath)
-          && (!sessionManagerId || r.hostSessionManagerId === sessionManagerId || r.sessionManagerId === sessionManagerId))
+          && (!sessionManagerId || r.hostSessionManagerId === sessionManagerId || r.sessionManagerId === sessionManagerId
+            || (host !== undefined && hostKeyOfRoute(r.hostSessionManagerId) === host)))
         .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
     },
 
@@ -154,10 +155,8 @@ function createChecksStore() {
       if (unsubs.length) return;
       unsubs = [
         on<ChangedPayload>('check:changed', changed),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId);
-        }),
-        onSessionManagerGone(forgetHost)
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId)),
+        hostLinks.onGone((_hostKey, routeId) => forgetHost(routeId))
       ];
     },
     stop(): void {

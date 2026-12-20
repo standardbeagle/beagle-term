@@ -31,13 +31,40 @@ public partial class MessageRpcTests
         public DeliveryStore Store => Rig.Handler.Deliveries!;
         public string Id => Store.HostId()!;
         private Rig Open() => NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(_dir.Db), Time));
+        public string Folder => Path.GetDirectoryName(_dir.Db)!;
         public void Restart() => Rig = Open();
         public void LoseFiles()
         {
             foreach (var f in Directory.GetFiles(Path.GetDirectoryName(_dir.Db)!, "posts.db*")) File.Delete(f);
             Restart();
         }
-        public void Dispose() => _dir.Dispose();
+
+        private readonly object _calls = new();
+        private int _running;
+        private bool _closed;
+
+        /// <summary>One call of a courier on this host; none once it is disposed.</summary>
+        public async Task CallAsync(Func<Task> call)
+        {
+            lock (_calls)
+            {
+                if (_closed) throw new IOException("The host is gone");
+                _running++;
+            }
+            try { await call(); }
+            finally { lock (_calls) { _running--; Monitor.PulseAll(_calls); } }
+        }
+
+        /// <summary>A courier that was disposed may still have a call here, and it writes to these files: they go when it has ended.</summary>
+        public void Dispose()
+        {
+            lock (_calls)
+            {
+                _closed = true;
+                while (_running > 0) Assert.True(Monitor.Wait(_calls, Bound), "a courier's call did not end");
+            }
+            _dir.Dispose();
+        }
     }
 
     /// <summary>The window's bridge to a host's daemon, in memory.</summary>
@@ -61,6 +88,7 @@ public partial class MessageRpcTests
             public override long Seek(long o, SeekOrigin w) => 0; public override void SetLength(long v) { }
         }
 
+        private readonly Host _host;
         private readonly Rig _rig;
         private readonly bool _old;
         private readonly ServerClient _client;
@@ -71,13 +99,17 @@ public partial class MessageRpcTests
         public Action<string>? Before { get; set; }
         /// <summary>The same with what is asked, as JSON.</summary>
         public Action<string, string>? Sending { get; set; }
+        /// <summary>The daemon process it says it is: here every daemon is this one.</summary>
+        public string? Instance { get; set; }
+        /// <summary>With <see cref="Instance"/>: a daemon from before answers and settings were kept for a host.</summary>
+        public bool BeforeGiven { get; set; }
         /// <summary>Called when the daemon has handled a request, before its answer is seen; throws to lose the answer.</summary>
         public Action<string>? After { get; set; }
 
         /// <param name="old">A daemon from before <c>delivery.*</c>.</param>
         public Link(Host host, bool old = false)
         {
-            (_rig, _old) = (host.Rig, old);
+            (_host, _rig, _old) = (host, host.Rig, old);
             _client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(new Lines(OnLine), new UTF8Encoding(false)) { AutoFlush = true });
         }
 
@@ -96,9 +128,11 @@ public partial class MessageRpcTests
             var id = Interlocked.Increment(ref _next);
             if (_old && method.StartsWith("delivery.", StringComparison.Ordinal)) return new(id, null, new(-32601, "Method not found"));
             var answer = _waiting[id] = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await _rig.Handler.HandleAsync(method, _client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, @params))!, ct);
+            await _host.CallAsync(() => _rig.Handler.HandleAsync(method, _client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, @params))!, ct));
             var r = await answer.Task.WaitAsync(Bound, ct);
             After?.Invoke(method);
+            if (Instance is not null && method == "delivery.courier" && !r.IsError)
+                r = r with { Result = JsonSerializer.SerializeToElement(new { hostId = r.Result!.Value.GetProperty("hostId").GetString(), daemonInstanceId = Instance, given = !BeforeGiven }) };
             return r;
         }
 
@@ -647,6 +681,21 @@ public partial class MessageRpcTests
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.Get(id)!.State == "delivered", "handed over");
         Assert.Equal(["waited"], await MateReadsAsync(far));
+    }
+
+    [Fact]
+    public async Task AMessageGivenUp_IsToldToTheUserToo()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var told = new List<MessageRpcHandler.GivenUp>();
+        near.Rig.Handler.GaveUp = told.AddRange;
+        var id = IdOf(await SendFarAsync(near, "never read"));
+        near.Time.Advance(DeliveryStore.OfferedFor + TimeSpan.FromMinutes(1));
+        near.Rig.Handler.StartDeliveries();
+        near.Rig.Handler.StopDeliveries();
+        var one = Assert.Single(told);
+        Assert.Equal((id, FarLabel + "/reviewer", "never read"), (one.Id, one.To, one.Begins));
     }
 
     // ---- hosts --------------------------------------------------------------------------------

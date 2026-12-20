@@ -22,6 +22,7 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { sessionManagerStore } from './session-manager.svelte';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { parseShutdownPlan, type ShutdownPlan } from '$lib/utils/shutdown-alert';
 
 export type ShutdownChoice = 'now' | 'idle' | 'cancel';
@@ -78,12 +79,14 @@ function createShutdownAlertStore() {
     const known = hostOfManager.get(sessionId);
     if (known) return { hostKey: known, sessionId };
     // A manager nothing has placed on a host cannot be shown as a host's alert.
-    const model = sessionManagerStore.getSessionManager(sessionId);
-    return model ? { hostKey: hostOf(model.connectionKey), sessionId } : null;
+    const hostKey = hostKeyOfRoute(sessionId);
+    return hostKey ? { hostKey, sessionId } : null;
   }
 
-  /** A live manager on the host to address its daemon through: the alert's own unless it was retired. */
+  /** The route to the host's daemon: the host's link, else a live manager there, the alert's own unless it was retired. */
   function addressFor(alert: HostShutdown): string | null {
+    const link = hostLinks.get(alert.hostKey);
+    if (link) return link.sessionManagerId;
     if (!retired.has(alert.sessionId)) return alert.sessionId;
     let latest: string | null = null;
     for (const [id, host] of hostOfManager) if (host === alert.hostKey && !retired.has(id)) latest = id;
@@ -227,7 +230,7 @@ function createShutdownAlertStore() {
   function forgetManager(sessionManagerId: string) {
     const host = hostOfManager.get(sessionManagerId);
     hostOfManager.delete(sessionManagerId);
-    if (!host || !byHost[host]) return;
+    if (!host || !byHost[host] || hostLinks.get(host)) return;
     for (const [id, h] of hostOfManager) if (h === host && !retired.has(id)) return;
     const others = typeof sessionManagerStore.managersOn === 'function' ? sessionManagerStore.managersOn(host) : [];
     if (others.some((m) => m.id !== sessionManagerId && !retired.has(m.id))) return;
@@ -264,6 +267,12 @@ function createShutdownAlertStore() {
           daemonIs(host, p.daemonInstanceId);
           void learn(p.sessionManagerId);
         }),
+        // A host with no tab here has a plan too, and one with a tab is asked again after its connection was replaced.
+        hostLinks.onLinked((l) => {
+          hostOfManager.set(l.sessionManagerId, l.connectionKey);
+          void learn(l.sessionManagerId);
+        }),
+        hostLinks.onGone((_hostKey, routeId) => forgetManager(routeId)),
         // The host came back on a different daemon (a reconnect after the installer, a crash, a replace).
         on<{ connectionKey?: string; daemonInstanceId?: string }>('connection:daemonRestarted', (p) => {
           if (p.connectionKey) daemonIs(hostOf(p.connectionKey), p.daemonInstanceId);

@@ -203,6 +203,8 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
+            // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
+            "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads)
             .ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
@@ -210,6 +212,9 @@ internal static partial class DeviceGate
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
             "post:answer", "post:action", "post:dismiss", "post:read",
+            // The same answers, for a host that is away: kept by the user's computer until it is connected, or taken back. The daemon
+            // refuses every other kind from a device (DeliveryKinds.ForDevices), and removing the device takes back what waits.
+            "delivery:give", "delivery:takeBack",
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
@@ -295,6 +300,7 @@ internal static partial class DeviceGate
         "sm:daemon-stopped",
         "surface:changed", "surface:removed", "surface:archived", "surface:archiveRemoved",
         "post:changed", "post:removed",
+        "delivery:givenChanged",
         "notice:changed", "notice:removed",
         "project:changed", "project:removed",
         "desktop:changed",

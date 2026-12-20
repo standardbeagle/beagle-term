@@ -146,6 +146,7 @@
   import { applyWindowCommand, type WindowCommand } from '$lib/stores/window-commands';
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
+  import { hostLinks } from '$lib/stores/host-links.svelte';
   import { connectionKindFromString } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
@@ -863,6 +864,8 @@
       outcomes: turnOutcomes
     });
     terminalAttention.start();
+    // What each connected host has for this window, with a tab on it or not.
+    hostLinks.start();
     // What the user is looking at goes to each host as a fact; the daemon decides what a look reads (InboxRule).
     const stopProcessLook = startProcessLook();
     // Where each terminal was last seen working goes on its layout row, so it keeps its project while its host is down.
@@ -1041,6 +1044,7 @@
       document.removeEventListener('focusin', handleFocusIn);
       uninstallFocusOwner();
       terminalAttention.stop();
+      hostLinks.stop();
       browserOpen.stop();
       unwireBrowserPlacement();
       uninstallLinks();

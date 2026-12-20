@@ -16,6 +16,7 @@ const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args) }));
 
 const { processActivity } = await import('./process-activity.svelte');
+const { hostLinks } = await import('./host-links.svelte');
 
 /** A reply the test settles when it chooses, so a push can land while the listing is in flight. */
 function deferred<T>() {
@@ -39,10 +40,11 @@ describe('processActivity seeding from process:listActivity', () => {
     // The daemon pushes once per state per client, and the client (the GUI backend's bridge) outlives
     // a page: a reloaded page is never pushed an idle agent's state again, and its row lost the label.
     tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p-track'), claudeRow('p-agnt')] } });
-    handlers.get('sm:connected')?.({ sessionManagerId: 'sm-buildhost2' });
+    hostLinks.start();
+    handlers.get('host:linked')?.({ sessionManagerId: 'host:buildhost2', connectionKey: 'buildhost2', epoch: 1 });
     await vi.waitFor(() => expect(processActivity.get('p-agnt')).toBeDefined());
 
-    expect(tryRequest).toHaveBeenCalledWith('process:listActivity', { sessionManagerId: 'sm-buildhost2' });
+    expect(tryRequest).toHaveBeenCalledWith('process:listActivity', { sessionManagerId: 'host:buildhost2' });
     expect(processActivity.get('p-track')).toMatchObject({ state: 'idle', agent: 'claude', title: 'Fix the label bug' });
     expect(processActivity.statusCell('p-agnt')?.state).toBe('idle');
   });

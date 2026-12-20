@@ -38,6 +38,19 @@ describe('sendLayoutCommand', () => {
     expect(showToast.mock.calls[0][1]).toContain('The desktop layout could not be saved');
   });
 
+  it('hands a change to the caller when the desktop’s own host did not answer, and only then', async () => {
+    const away = vi.fn();
+    tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'backend', message: 'x', payload: { code: 'unreachable', host: 'me@box:22' } } });
+    sendLayoutCommand('desktop:rename', { id: 'd1', name: 'A' }, away);
+    await flush();
+    expect(away).toHaveBeenCalledWith('me@box:22');
+    expect(showToast).not.toHaveBeenCalled();
+    tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'backend', message: 'x' } });
+    sendLayoutCommand('desktop:rename', { id: 'd1', name: 'B' }, away);
+    await flush();
+    expect([away.mock.calls.length, showToast.mock.calls.length]).toEqual([1, 1]);
+  });
+
   it('says nothing for a dropped link or a silent backend — the write is not known to have failed', async () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'disconnected', message: 'x' } });
     tryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'timeout', message: 'x' } });

@@ -1,0 +1,116 @@
+// UNPROTECTED VARIANT of ../outbox-phone.kdl, for evidence only: any open window holds the phone service back.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// The phone service as a courier (MessageRpcHandler.Delivery, App/RemoteAccess/PhoneCourier). It stays connected to the user's hosts also when
+// no BeagleTerm window is, and carries messages between them where no window does.
+//
+// The daemon decides which of the two carries, at every call and for the other host of that call: the phone service is given the list and may hand over
+// unless a window says that it reaches that host (`window-open`). An answer it already has it may always bring back. When a window
+// that reached the host no longer does, closed or not, the daemon tells the phone service.
+//
+// Safety: the window may come between any two steps of the phone service, and the mate still has the message once
+// (`arrives-once`), and what the sender is told is true (`delivered-is-true`). Liveness: a message never waits for good, whether the window stays
+// away, carries, closes, or stays open without reaching the other host (`Apart`, which nothing need end). If any open window held the phone service
+// back, statewalk check finds a message that waits for good (unprotected/outbox-phone.kdl).
+//
+// Driven: both couriers by hand, the phone service with its proof.
+model "unprotected-outbox-phone"
+fixture "a-window-and-the-phone-service"
+
+actor "daemon" role="daemon"
+
+machine "Window" {
+    state "Away" initial=#true terminal=#true observe="no window is open"
+    state "Open" terminal=#true observe="a window is open and says that it reaches the other host"
+    state "Apart" terminal=#true observe="a window is open, and not connected to the other host"
+    state "Closed" terminal=#true observe="it was closed"
+    instance "window"
+
+    action "opens" environment=#true description="delivery.courier of a window on this computer, on both hosts" {
+        move from="Away" to="Open"
+        roles "daemon"
+    }
+    action "opensApart" environment=#true description="delivery.courier on the sending host alone" {
+        move from="Away" to="Apart"
+        roles "daemon"
+    }
+    action "losesHost" environment=#true description="its connection to the other host ends, and it says so; the window stays" {
+        move from="Open" to="Apart"
+        roles "daemon"
+    }
+    action "closes" environment=#true description="its connections end" {
+        move from="Open" to="Closed"
+        roles "daemon"
+    }
+}
+
+machine "Phone" {
+    state "Idle" initial=#true terminal=#true observe="it holds nothing"
+    state "Listed" observe="it has read that the message waits"
+    state "Handed" observe="it handed the message over and has the answer"
+    instance "phone"
+
+    action "list" environment=#true description="delivery.pending" {
+        move from="Idle" to="Listed"
+        roles "daemon"
+        requires "m is Waiting and window in (Away, Closed)" bound=#true
+    }
+    action "listRefused" environment=#true description="delivery.pending while a window reaches the other host" {
+        move from="Idle" to="Idle"
+        roles "daemon"
+        requires "window is Open" bound=#true
+    }
+    action "handFirst" environment=#true description="delivery.accept of a message that daemon never had" {
+        move from="Listed" to="Handed"
+        roles "daemon"
+        requires "mate is None and window in (Away, Closed)" bound=#true
+        effect machine="Mate" from="None" to="One"
+    }
+    action "handRepeat" environment=#true description="delivery.accept of one it had: the stored answer" {
+        move from="Listed" to="Handed"
+        roles "daemon"
+        requires "mate is One and window in (Away, Closed)" bound=#true
+    }
+    action "handRefused" environment=#true description="delivery.accept after a window came" {
+        move from="Listed" to="Idle"
+        roles "daemon"
+        requires "window is Open" bound=#true
+    }
+    action "report" environment=#true description="delivery.settle, also while a window carries" {
+        move from="Handed" to="Idle"
+        roles "daemon"
+        effect machine="Message" from="Waiting" to="Delivered"
+    }
+    action "goes" environment=#true description="it stops, and starts again with nothing" {
+        move from="Listed" to="Idle"
+        move from="Handed" to="Idle"
+        roles "daemon"
+    }
+}
+
+machine "Message" {
+    state "Waiting" initial=#true observe="msg.status: queued"
+    state "Delivered" terminal=#true observe="msg.status: delivered"
+    instance "m"
+
+    action "byWindow" environment=#true description="the window lists it, hands it over and reports" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "window is Open and mate is None" bound=#true
+        effect machine="Mate" from="None" to="One"
+    }
+    action "byWindowAgain" environment=#true description="the same, of a message the phone service had handed over" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "window is Open and mate is One" bound=#true
+    }
+}
+
+machine "Mate" {
+    state "None" initial=#true terminal=#true observe="the mate has no message"
+    state "One" terminal=#true observe="one"
+    state "Two" terminal=#true observe="the same message twice"
+    instance "mate"
+}
+
+invariant "arrives-once" "count(Mate, Two) == 0"
+invariant "delivered-is-true" "m is Delivered => mate is One"

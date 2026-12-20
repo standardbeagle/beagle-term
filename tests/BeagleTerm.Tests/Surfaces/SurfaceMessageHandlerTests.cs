@@ -25,6 +25,7 @@ public sealed class SurfaceMessageHandlerTests
             var pipeline = new BridgeRequestPipeline(
                 new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), (_, _) => { }, "test");
             new SurfaceMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
+            new ProjectMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
         }
 
         public async Task<(string Type, JsonElement Payload)> SendAsync(string type, string json)
@@ -65,6 +66,21 @@ public sealed class SurfaceMessageHandlerTests
         Assert.Equal("surface:action:result", type);
         var (_, sent) = Assert.Single(rig.Bridge.Requests);
         Assert.Contains("\"comment\":\"ok\"", sent);
+    }
+
+    /// <summary>The page keeps an answer for later only when its host gave no word: that must not look like the host's refusal.</summary>
+    [Theory]
+    [InlineData("surface:action", """{"ownerProcessId":"p1","id":"plan","actionId":"approve"}""")]
+    [InlineData("post:answer", """{"id":"n-1","text":"yes"}""")]
+    [InlineData("project:pin", """{"key":"folder:/w/app","pinned":true}""")]
+    public async Task WhatTheHostDidNotAnswer_SaysSo_AndARefusalDoesNot(string type, string json)
+    {
+        var silent = new Rig();
+        silent.Bridge.Dead = true;
+        Assert.Equal(BridgeRequestPipeline.Unreachable, (await silent.SendAsync(type, json)).Payload.GetProperty("code").GetString());
+
+        var (_, refused) = await new Rig().SendAsync(type, json);
+        Assert.False(refused.TryGetProperty("code", out var code) && code.GetString() == BridgeRequestPipeline.Unreachable);
     }
 
     [Fact]
@@ -161,6 +177,8 @@ public sealed class SurfaceMessageHandlerTests
     {
         private readonly ConcurrentDictionary<string, JsonRpcResponse> _answers = new();
         private readonly ConcurrentQueue<(string, string)> _log = new();
+        /// <summary>Fails every request as a bridge whose transport closed.</summary>
+        public bool Dead;
         public IReadOnlyList<(string Method, string Params)> Requests => _log.ToArray();
 
         public void On(string method, string resultJson)
@@ -177,6 +195,7 @@ public sealed class SurfaceMessageHandlerTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             _log.Enqueue((method, JsonSerializer.Serialize(@params)));
+            if (Dead) throw new IOException("closed (stub)");
             return Task.FromResult(_answers.TryGetValue(method, out var r)
                 ? r
                 : new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found")));

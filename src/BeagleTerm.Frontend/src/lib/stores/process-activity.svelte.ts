@@ -10,6 +10,7 @@ import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { tryRequest } from './rpc';
+import { hostLinks } from './host-links.svelte';
 import { processMessages } from './process-messages.svelte';
 import { readUserVars, sameUserVars } from '$lib/terminal/user-vars';
 import { readBadges, sameBadges, type ActivityBadge } from '$lib/terminal/activity-badges';
@@ -370,7 +371,7 @@ function createProcessActivityStore() {
    * never told again about a terminal whose state had not changed since, and neither was a page that
    * missed the one push. Its row then lost the agent's mark, the project and the title the daemon
    * reports, and fell back to the bare command ("claude") until the terminal next changed state, which
-   * for an agent idling at its prompt can be hours. A listing on every connect closes that, whatever
+   * for an agent idling at its prompt can be hours. A listing for every host this window is connected to (host-links.svelte.ts) closes that, whatever
    * dropped the push. What a push said after the request was sent wins over the listing.
    */
   async function seed(sessionManagerId: string): Promise<void> {
@@ -590,9 +591,7 @@ function createProcessActivityStore() {
         on<ActivityPayload>('process:activity', apply),
         on<NotifyPayload>('process:notify', applyNotify),
         on<{ processId?: string }>('process:exited', (p) => p.processId && retire(p.processId)),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (p?.sessionManagerId) void seed(p.sessionManagerId);
-        })
+        hostLinks.onLinked((l) => void seed(l.sessionManagerId))
       ];
     },
     /** Fills in what a host says about processes this page has not heard of (see `seed`). */

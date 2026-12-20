@@ -114,7 +114,7 @@ describe('MobileApp', () => {
     });
     expect(host.querySelector('[data-testid="mobile-section-needs"] [data-surface-id="rv-1"]')).toBeNull();
     expect(host.querySelector('[data-testid="mobile-answered"]')?.textContent).toContain('Approve');
-    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String) });
+    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
   });
 
   it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
