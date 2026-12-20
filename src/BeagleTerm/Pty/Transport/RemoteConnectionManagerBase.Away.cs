@@ -70,16 +70,16 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig>
             .Remove(new KeyValuePair<string, CancellationTokenSource>(key, loop));
 
     /// <summary>
-    /// What one connection may do to its host: an unattended probe of an away host only ever attaches. It never
-    /// deploys, starts or replaces a server, and never asks anybody for anything.
+    /// What a connect outside the reconnect loop may do to its host: beside the unattended probes of an away host it
+    /// only ever attaches, as they do. It never deploys, starts or replaces a server, and never asks anybody for anything.
     /// </summary>
     private RemoteConnectPolicy PolicyFor(string key)
         => IsAway(key) ? RemoteConnectPolicy.AttachOnly : ConnectPolicy;
 
     /// <inheritdoc cref="ISessionBridgeManager.AskedFor"/>
     public bool AskedFor(string connectionKey)
-        => !IsDisposed && IsAway(connectionKey) && _configs.TryGetValue(connectionKey, out var config)
-           && StartReconnect(connectionKey, config, supersede: true);
+        => !IsDisposed && _configs.TryGetValue(connectionKey, out var config)
+           && StartReconnect(connectionKey, config, supersede: true, onlyIfAway: true);
 
     private ConnectionStateChangedEventArgs AwayState(string key, Exception? lastFailure) => new(
         key, ConnectionStateKind.Reconnecting,

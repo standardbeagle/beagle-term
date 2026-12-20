@@ -870,6 +870,7 @@ public sealed class WorkspaceConnectionManager
 
         // Cancel any in-progress reconnect first
         CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
+        StopSetupWatch(connectionKey);
 
         RemoveConnection(connectionKey, beforeDispose: () =>
         {

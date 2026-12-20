@@ -154,13 +154,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Makes this manager attach-only for the rest of its life (<see cref="ConnectPolicy"/>).</summary>
     public void RestrictToAttachOnly() => Interlocked.Exchange(ref _attachOnly, 1);
 
-    /// <summary>A new connection for <paramref name="key"/>, carrying this manager's <see cref="ConnectPolicy"/>.</summary>
-    private TConn NewConnection(string key, TConfig config)
+    /// <summary>A new connection for <paramref name="key"/>, which may do what <paramref name="policy"/> says.</summary>
+    private TConn NewConnection(string key, TConfig config, RemoteConnectPolicy policy)
     {
         SetupWatch.Stop(key); // this connect asks the same question, and answers it
         _configs[key] = config;
         var connection = CreateConnection(key, config);
-        connection.ConnectPolicy = PolicyFor(key);
+        connection.ConnectPolicy = policy;
         return connection;
     }
 
@@ -178,6 +178,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
     /// <summary>Test seam: whether <paramref name="key"/> is being asked about.</summary>
     internal bool IsWatchingSetup(string key) => _setupWatch?.IsWatching(key) == true;
+
+    /// <summary>Stops asking whether <paramref name="key"/> is set up. True when it was being asked.</summary>
+    protected bool StopSetupWatch(string key)
+    {
+        var watched = IsWatchingSetup(key);
+        _setupWatch?.Stop(key);
+        return watched;
+    }
 
     /// <summary>Starts the watch when <paramref name="ex"/> says the host lacks something. An attach-only manager has its own caller's retries.</summary>
     private void WatchSetup(string key, Exception? ex)
@@ -762,7 +770,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// rest of WSL's lean behaviour (no per-attempt events, its verify budgets) is untouched.
     /// </para>
     /// </summary>
-    public virtual void CancelReconnect(string connectionKey) => CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
+    public virtual void CancelReconnect(string connectionKey)
+    {
+        CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
+        StopSetupWatch(connectionKey);
+    }
 
     /// <summary>
     /// A deliberate disconnect of the key, with no reconnect to follow: cancels a connect still in
@@ -783,6 +795,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var owned = CancelConnect(connectionKey);
         owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
         owned |= RemoveConnection(connectionKey);
+        owned |= StopSetupWatch(connectionKey);
         if (!owned)
         {
             if (heldHere) ReleaseUserDetach(connectionKey);
@@ -874,6 +887,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     protected virtual async Task<TConn?> TryReconnectAttemptAsync(string key, TConfig config,
         int attempt, CancellationToken ct)
     {
+        // This attempt's own, not asked of the registry: by then the loop may have been cancelled or replaced,
+        // and a quiet probe must not become a connect that may deploy.
+        var away = attempt > MaxReconnectAttempts;
         var connectLock = GetConnectLock(key);
         await connectLock.WaitAsync(ct).ConfigureAwait(false);
 
@@ -898,7 +914,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     // A cancelled loop has stopped speaking for this key (see onState below), and an
                     // away host's probe is not news until it connects.
-                    if (token.IsCancellationRequested || IsAway(key)) return;
+                    if (token.IsCancellationRequested || away) return;
                     RaiseConnectionStateChanged(
                         new ConnectionStateChangedEventArgs(
                             key, ConnectionStateKind.Reconnecting,
@@ -918,7 +934,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         // deliberate disconnect's Disconnected that left the host showing
                         // "reconnecting" with nothing reconnecting it. Whoever cancelled owns the
                         // key's state now.
-                        if (token.IsCancellationRequested || IsAway(key)) return;
+                        if (token.IsCancellationRequested || away) return;
                         var forwarded = MapReconnectAttemptState(e, key, attempt);
                         if (forwarded is not null) RaiseConnectionStateChanged(forwarded);
                     },
@@ -950,7 +966,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                             $"[{LogPrefix}] Connection for {key} dropped as it was re-established; retrying");
                         return null;
                 }
-            }, ct).ConfigureAwait(false);
+            }, ct, away ? RemoteConnectPolicy.AttachOnly : ConnectPolicy).ConfigureAwait(false);
         }
         finally
         {
@@ -1251,7 +1267,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 existing.Dispose();
             }
 
-            var connection = NewConnection(key, config);
+            var connection = NewConnection(key, config, PolicyFor(key));
             ApplyReplaceApproval(key, connection);
             var published = false;
 
@@ -1360,9 +1376,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     protected async Task<TConn?> RunReconnectAttemptAsync(
         string key, TConfig config,
         Func<TConn, ConnectDeadline, CancellationToken, Task<TConn?>> attempt,
-        CancellationToken ct)
+        CancellationToken ct, RemoteConnectPolicy? policy = null)
     {
-        var connection = NewConnection(key, config);
+        var connection = NewConnection(key, config, policy ?? ConnectPolicy);
         // An approval is for the connect the user asked for, never for an unattended probe.
         if (connection.ConnectPolicy == RemoteConnectPolicy.Full) ApplyReplaceApproval(key, connection);
         TConn? published = null;
@@ -1647,8 +1663,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// rather than deferred to. A superseded loop is cancelled as <see cref="LoopCancel.Superseded"/>
     /// and ends silently: its successor owns the key's outcome.
     /// </remarks>
+    /// <param name="onlyIfAway">Only in place of a loop that is probing an away host; otherwise nothing is started.</param>
     /// <returns>True when a new loop was started.</returns>
-    protected bool StartReconnect(string key, TConfig config, bool supersede = false)
+    protected bool StartReconnect(string key, TConfig config, bool supersede = false, bool onlyIfAway = false)
     {
         // The registry holds this stand-in for the loop, completed when the loop has ended and
         // removed its own entry. The loop itself is started only once it is published and
@@ -1663,6 +1680,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         CancellationTokenSource? cts = null;
         lock (_reconnectGate)
         {
+            // Asked under the gate every cancel takes: a loop the user has just stopped is not started over.
+            if (onlyIfAway && !IsAway(key)) return false;
+
             while (true)
             {
                 if (ReconnectTasks.TryAdd(key, self))
@@ -1875,6 +1895,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 SettleAttempt(null);
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                     key, ConnectionStateKind.Connected));
+                // A Disconnect between the look above and that line has said Disconnected already, or is about
+                // to: Connected must not be the last word on a host the user left.
+                if (ct.IsCancellationRequested && IsReconnectAbandoned(key, cts))
+                {
+                    TakeFinishingMark(key, cts);
+                    RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
+                        key, ConnectionStateKind.Disconnected));
+                    break;
+                }
                 ReportOlderServer(key, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).
@@ -1918,6 +1947,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             Console.Error.WriteLine(
                 $"[{LogPrefix}] Reconnect ended for {key} " +
                 $"(cancelled={ct.IsCancellationRequested}) — giving up");
+
+            // Whoever joined this loop is told it failed. Told nothing, it took the host for free and connected by
+            // itself, so "Stop trying" was followed by a full connect.
+            SettleAttempt(lastException);
 
             // Forwarded to the frontend by EventBridge: same allowlist as a reply, so the raw
             // transport text (attach command lines, paths) stays in the log.

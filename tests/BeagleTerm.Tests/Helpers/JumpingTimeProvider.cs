@@ -11,6 +11,9 @@ internal sealed class JumpingTimeProvider : TimeProvider
     private long _elapsedTicks;
 
     public TimeSpan Elapsed => TimeSpan.FromTicks(Interlocked.Read(ref _elapsedTicks));
+    /// <summary>Time passes with nobody waiting for it.</summary>
+    public void Jump(TimeSpan by) => Interlocked.Add(ref _elapsedTicks, by.Ticks);
+
     public override DateTimeOffset GetUtcNow() => _start + Elapsed;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => Interlocked.Read(ref _elapsedTicks);

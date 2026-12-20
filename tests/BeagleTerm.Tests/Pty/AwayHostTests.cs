@@ -10,85 +10,14 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public class AwayHostTests
 {
-    private sealed record FakeConfig(string Key) : TransportConfig
-    {
-        public override string Kind => "fake";
-        public override string? ConnectionKey => Key;
-        public override string HostLabel => Key;
-    }
-
-    private sealed class FakeConnection(string host) : RemoteConnectionBase
-    {
-        public bool Connected { get; set; } = true;
-        public override string Host => host;
-        public override void Dispose() { }
-        protected override bool IsConnected => Connected;
-        internal override bool IsBridgeClosed => false;
-        protected override string NotConnectedMessage => "not connected";
-        protected override int BridgeVerifyTimeoutMs => 1000;
-        protected override void LogBridge(string message) { }
-        protected override string WatchdogDeadReason => "watchdog";
-        protected override string BridgeExitedImmediatelyMessage => "exited";
-        protected override Exception BridgeVerifyFailure(string message) => new IOException(message);
-        protected override bool OnDisconnecting(TransportDisconnectedEventArgs e) { Connected = false; return true; }
-        protected override Task<bool?> ProbeSocketAliveAsync(CancellationToken ct) => Task.FromResult<bool?>(null);
-        public void Drop() => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs("asleep"));
-    }
-
-    private sealed class FakeManager : RemoteConnectionManagerBase<FakeConnection, FakeConfig>
-    {
-        public readonly JumpingTimeProvider Clock = new();
-        public readonly List<RemoteConnectPolicy> Policies = [];
-        public readonly List<ConnectionStateChangedEventArgs> States = [];
-        public int Reconnected, GaveUp;
-
-        /// <summary>What the host does with a connect; throws while it is absent.</summary>
-        public Func<FakeConnection, Task> Host = _ => Task.CompletedTask;
-
-        public FakeManager()
-        {
-            BackoffTime = Clock;
-            AwayJitter = () => 0.5;
-            HostNeeded = _ => true;
-            ConnectionStateChanged += (_, e) => { lock (States) States.Add(e); };
-            BridgeReconnected += (_, _) => Interlocked.Increment(ref Reconnected);
-            BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref GaveUp);
-        }
-
-        public override TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromMinutes(2);
-        protected override string LogPrefix => "FakeManager";
-        protected override string ReconnectFailedMessage => "fake reconnect failed";
-        protected override string BuildKey(FakeConfig config) => config.Key;
-        protected override bool IsConnected(FakeConnection connection) => connection.Connected;
-        protected override FakeConfig GetConfig(FakeConnection connection) => new(connection.Host);
-        protected override FakeConnection CreateConnection(string key, FakeConfig config)
-        {
-            var connection = new FakeConnection(key);
-            connection.Disconnected += OnConnectionDisconnected;
-            return connection;
-        }
-
-        protected override Task BootstrapAsync(FakeConnection connection, CancellationToken ct,
-            IProgress<ConnectionProgress>? progress)
-        {
-            lock (Policies) Policies.Add(connection.ConnectPolicy);
-            progress?.Report(new ConnectionProgress("probe", "Probing..."));
-            return Host(connection);
-        }
-
-        public Task Loop(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : Task.CompletedTask;
-        public List<ConnectionStateChangedEventArgs> StatesSoFar() { lock (States) return [.. States]; }
-        public List<RemoteConnectPolicy> PoliciesSoFar() { lock (Policies) return [.. Policies]; }
-    }
-
     private const int Ramp = 30;
 
     private static Exception Absent() => new ConnectionFailedException(ConnectionFailureReason.HostUnreachable, "no route");
 
     /// <summary>Connects, then drops the connection; <paramref name="host"/> answers every connect after that.</summary>
-    private static async Task<Task> DropAsync(FakeManager manager, Func<FakeConnection, Task> host)
+    private static async Task<Task> DropAsync(FakeHostManager manager, Func<FakeHostConnection, Task> host)
     {
-        var connection = await manager.GetOrCreateAsync(new FakeConfig("box"));
+        var connection = await manager.GetOrCreateAsync(new FakeHostConfig("box"));
         lock (manager.Policies) manager.Policies.Clear();
         lock (manager.States) manager.States.Clear();
         // Held until the loop is in hand, so a fast run cannot end before the test looks at it.
@@ -103,7 +32,7 @@ public class AwayHostTests
     [Fact]
     public async Task AHostThatReturnsAfterTenHours_ComesBackByItself_AndWasOnlyEverAttachedTo()
     {
-        using var manager = new FakeManager();
+        using var manager = new FakeHostManager();
         var back = TimeSpan.FromHours(10);
 
         var loop = await DropAsync(manager, _ => manager.Clock.Elapsed >= back ? Task.CompletedTask : throw Absent());
@@ -146,7 +75,7 @@ public class AwayHostTests
     {
         foreach (var reason in new[] { ConnectionFailureReason.AuthFailed, ConnectionFailureReason.HostKeyNotTrusted })
         {
-            using var manager = new FakeManager();
+            using var manager = new FakeHostManager();
             var tries = 0;
             var loop = await DropAsync(manager, _ => throw (++tries < refusedAt
                 ? Absent() : new ConnectionFailedException(reason)));
@@ -165,7 +94,7 @@ public class AwayHostTests
     [InlineData(true)]
     public async Task TheUsersStop_EndsTheProbing(bool disconnect)
     {
-        using var manager = new FakeManager();
+        using var manager = new FakeHostManager();
         var tries = 0;
         var loop = await DropAsync(manager, _ =>
         {
@@ -187,7 +116,7 @@ public class AwayHostTests
     [Fact]
     public async Task AHostNothingUsesAnyMore_IsLeftAlone_WithoutAFailure()
     {
-        using var manager = new FakeManager();
+        using var manager = new FakeHostManager();
         var tries = 0;
         manager.HostNeeded = _ => tries < Ramp + 4;
         var loop = await DropAsync(manager, _ => { tries++; throw Absent(); });
@@ -201,7 +130,7 @@ public class AwayHostTests
     [Fact]
     public async Task AManagerNobodyToldWhatIsNeeded_FailsAtTheEndOfTheRamp()
     {
-        using var manager = new FakeManager { HostNeeded = null };
+        using var manager = new FakeHostManager { HostNeeded = null };
         var loop = await DropAsync(manager, _ => throw Absent());
         await loop.WaitAsync(TestTimeouts.Hang);
 
@@ -213,7 +142,7 @@ public class AwayHostTests
     public async Task AReconnectByTheUser_GetsFullAttemptsAgain_OnAHostThatIsBackWithoutItsServer()
     {
         // Rebooted overnight: the probes find it and may not start anything; the person asking may.
-        using var manager = new FakeManager();
+        using var manager = new FakeHostManager();
         var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = await DropAsync(manager, c =>
         {
@@ -231,6 +160,69 @@ public class AwayHostTests
         Assert.Equal(ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
         Assert.Equal(1, manager.Reconnected);
         Assert.Equal(0, manager.GaveUp);
+    }
+
+    // The three below were found by the state models (tests/Statewalk/models/host-*.kdl), which run more orders.
+
+    [Fact]
+    public async Task StopTrying_IsNotFollowedByTheConnectOfATerminalThatWaitedForTheLoop()
+    {
+        using var manager = new FakeHostManager();
+        var asked = new SemaphoreSlim(0);
+        var loop = await DropAsync(manager, _ => { asked.Release(); return new TaskCompletionSource().Task; });
+        Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var tries = manager.PoliciesSoFar().Count;
+
+        manager.CancelReconnect("box");
+        await loop.WaitAsync(TestTimeouts.Hang);
+
+        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(tries, manager.PoliciesSoFar().Count);
+        Assert.Equal(ConnectionStateKind.Failed, manager.StatesSoFar()[^1].State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheUsersStop_EndsTheQuestionWhetherTheHostIsSetUp(bool disconnect)
+    {
+        using var manager = new FakeHostManager();
+        var asked = new SemaphoreSlim(0);
+        var loop = await DropAsync(manager, c =>
+        {
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) { asked.Release(); return new TaskCompletionSource().Task; }
+            throw ConnectionFailedException.HostSetupNeeded(
+                new HostSetupProblem(HostSetupKind.MissingLibrary, "a library is missing", null, null), null);
+        });
+        await loop.WaitAsync(TestTimeouts.Hang);
+        Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+
+        if (disconnect) manager.Disconnect("box"); else manager.CancelReconnect("box");
+
+        Assert.False(manager.IsWatchingSetup("box"));
+        Assert.Equal(disconnect, manager.IsDetachedByUser("box"));
+    }
+
+    [Fact]
+    public async Task ADisconnectAsTheHostComesBack_LeavesTheTabDisconnected()
+    {
+        using var manager = new FakeHostManager();
+        var heard = new List<ConnectionStateKind>();
+        manager.ConnectionStateChanged += (_, e) =>
+        {
+            // The user disconnects while Connected is on its way to the tab.
+            if (e.State == ConnectionStateKind.Connected && manager.Reconnected == 0 && heard.Contains(ConnectionStateKind.Reconnecting))
+                manager.Disconnect("box");
+            heard.Add(e.State);
+        };
+        var loop = await DropAsync(manager, _ => Task.CompletedTask);
+        await loop.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ConnectionStateKind.Disconnected, heard[^1]);
+        Assert.Contains(ConnectionStateKind.Connected, heard);
+        Assert.Equal(0, manager.Reconnected); // nothing is reattached over a connection that is gone
+        Assert.Equal(1, manager.GaveUp);
     }
 
     [Fact]
