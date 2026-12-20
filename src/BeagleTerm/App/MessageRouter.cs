@@ -24,6 +24,7 @@ public sealed class MessageRouter : IDisposable
     private readonly MessageDispatcher _dispatcher;
     private readonly ServiceContainer _services;
     private UpdateHandler? _updateHandler;
+    private MotionMessageHandler? _motionHandler;
     private Telemetry.TelemetryMessageHandler? _telemetryHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
@@ -457,6 +458,10 @@ public sealed class MessageRouter : IDisposable
             // The window's build chip: this process's build plus the local daemon's build.status (docs/features/build-status.md).
             new BuildStatusHandler(_dispatcher.Sender, LocalDaemonBuildStatusAsync),
 
+            // The window's motion tier (full / calm / static), decided here from the machine's power, load and
+            // settings and the page's two facts. The desktop window's only: a paired device is not this machine.
+            _motionHandler = _options.RemoteWindow ? null : new MotionMessageHandler(_dispatcher.Sender),
+
             // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
@@ -646,6 +651,7 @@ public sealed class MessageRouter : IDisposable
         _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
+        _motionHandler?.Dispose();
         _telemetryHandler?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();

@@ -122,3 +122,32 @@ test('a working mark turns while output flows, holds still 4 s after it stops, a
     await closeAllSessions();
   }
 });
+
+/**
+ * The static motion tier, through the host: "Never animate" is a fact the page passes (motion:input); the host's
+ * MotionTierDecider answers static, the page writes `data-motion="static"`, and nothing on the page animates.
+ */
+test('Never animate: the host answers static, and nothing on the page animates', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const setPreference = (value: 'auto' | 'never') => page.evaluate(async (v) => {
+    const mod = (await import('/src/lib/stores/settings.svelte.ts' as string)) as {
+      settingsStore: { setMotionPreference(p: string): void };
+    };
+    mod.settingsStore.setMotionPreference(v);
+  }, value);
+  try {
+    await waitForSession(page, '/?auto-session');
+    // The host answers on start, whatever it decided.
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion ?? null), { timeout: 10_000 })
+      .toMatch(/^(full|calm|static)$/);
+    await setPreference('never');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe('static');
+    await expect.poll(() => runningLoops(page), { timeout: 5_000 }).toEqual([]);
+  } finally {
+    // A stored preference outlives the page: put it back for every spec after this one.
+    await setPreference('auto').catch(() => {});
+    await ctx.close();
+  }
+});

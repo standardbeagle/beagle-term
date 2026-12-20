@@ -173,7 +173,7 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} alert={ringAlert} still={inBackground} flow={ringFlow} body announce={false} tooltip={false} />
+    <StateRing state={ringState} alert={ringAlert} still={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>

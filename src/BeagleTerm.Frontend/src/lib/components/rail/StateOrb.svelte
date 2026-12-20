@@ -178,6 +178,14 @@
     .orb.flow .still-dot { display: inline; }
   }
 
+  /* Motion tiers (motion.svelte.ts): calm holds the working arc where it is; static stops everything, as reduced motion
+     does — the arc still, with its centre dot, so working and idle differ by shape. */
+  :global(:root[data-motion='calm']) .orb.flow .spin { animation-play-state: paused; }
+  :global(:root[data-motion='static']) .orb.flow .spin,
+  :global(:root[data-motion='static']) .orb.halo,
+  :global(:root[data-motion='static']) .orb[data-s='running'] .breathe { animation: none; }
+  :global(:root[data-motion='static']) .orb.flow .still-dot { display: inline; }
+
   :global(:root[data-dormant]) .orb.flow .spin,
   :global(:root[data-dormant]) .orb.halo,
   :global(:root[data-dormant]) .orb[data-s='running'] .breathe {
