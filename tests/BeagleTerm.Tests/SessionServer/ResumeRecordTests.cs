@@ -64,6 +64,17 @@ public class ResumeRecordTests
         Assert.Null(ClaudeResumeArgv.ForNamedSession(["claude"], "/src"));
     }
 
+    /// <summary>A fork names the conversation it copies. Recorded under that id it would be resumed, and followed, as the original.</summary>
+    [Fact]
+    public void AForkIsRecordedOnlyUnderTheIdItWasGiven()
+    {
+        const string own = "11111111-2222-4333-8444-555555555555";
+        Assert.Null(ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid, "--fork-session"], "/src"));
+        var given = ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid, "--fork-session", "--session-id", own], "/src");
+        Assert.Contains(own, given!.Argv);
+        Assert.DoesNotContain(Uuid, given.Argv);
+    }
+
     [Fact]
     public void TheInitScannerFindsTheConversation_SplitAnywhere_OnceEach()
     {

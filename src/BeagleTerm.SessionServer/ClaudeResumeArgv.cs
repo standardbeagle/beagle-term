@@ -96,12 +96,27 @@ internal static class ClaudeResumeArgv
     /// The record for a terminal whose argv already names its conversation (<c>--resume &lt;id&gt;</c>,
     /// <c>--session-id &lt;id&gt;</c>): the same conversation, with the same flags. Null otherwise — the
     /// newest conversation of a directory (<c>--continue</c>, a bare <c>claude</c>) is never guessed here;
-    /// the SessionStart hook reports the real id.
+    /// the SessionStart hook reports the real id. A fork (<c>--fork-session</c>) names the conversation it copies, not
+    /// its own: that one is never recorded, only the id a fork was given with <c>--session-id</c>.
     /// </summary>
-    internal static ResumeCommand? ForNamedSession(IReadOnlyList<string> argv, string? cwd) =>
-        ClaudeTurnTail.FromArgv(argv) is { SessionId: { } id } && Build(argv, id, keepPrint: false) is { } resume
+    internal static ResumeCommand? ForNamedSession(IReadOnlyList<string> argv, string? cwd)
+    {
+        var id = argv.TakeWhile(a => a != "--").Contains("--fork-session", StringComparer.Ordinal)
+            ? GivenSessionId(argv) : ClaudeTurnTail.FromArgv(argv)?.SessionId;
+        return id is not null && Build(argv, id, keepPrint: false) is { } resume
             ? new ResumeCommand(resume, cwd) { Synthesized = true }
             : null;
+    }
+
+    private static string? GivenSessionId(IReadOnlyList<string> argv)
+    {
+        for (var i = 1; i < argv.Count && argv[i] != "--"; i++)
+        {
+            if (argv[i].StartsWith("--session-id=", StringComparison.Ordinal)) return argv[i]["--session-id=".Length..];
+            if (argv[i] == "--session-id" && i + 1 < argv.Count) return argv[i + 1];
+        }
+        return null;
+    }
 }
 
 /// <summary>
