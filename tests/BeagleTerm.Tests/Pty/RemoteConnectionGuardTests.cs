@@ -493,7 +493,11 @@ public class RemoteConnectionGuardTests
         {
             _socketAlive = socketAlive;
             _reattach = reattach;
+            SuccessorGrace = TimeSpan.FromMilliseconds(1);
         }
+
+        /// <summary>What each probe answers, by its number from 1; null uses the fixed answer.</summary>
+        public Func<int, bool?>? SocketAt { get; init; }
 
         public int ProbeCount { get; private set; }
         public int ReattachCount { get; private set; }
@@ -515,7 +519,7 @@ public class RemoteConnectionGuardTests
         protected override Task<bool?> ProbeSocketAliveAsync(CancellationToken ct)
         {
             ProbeCount++;
-            return Task.FromResult(_socketAlive);
+            return Task.FromResult(SocketAt is { } at ? at(ProbeCount) : _socketAlive);
         }
 
         protected override Task<bool> TryReattachBridgeAsync(CancellationToken ct)
@@ -568,7 +572,29 @@ public class RemoteConnectionGuardTests
         Assert.NotNull(restartReason);
         Assert.Equal(0, connection.ReattachCount);
         Assert.Empty(confirmer.Calls);
-        Assert.Equal(1, connection.ProbeCount); // the re-probe ChannelClosed used to skip
+        Assert.Equal(2, connection.ProbeCount); // the re-probe ChannelClosed used to skip, and the wait for a successor
+    }
+
+    [Fact]
+    public async Task VerifyWithRetry_ChannelClosed_WhileTheDaemonIsReplaced_AttachesToItsSuccessor()
+    {
+        // A live upgrade: the old daemon dropped the attach and removed its socket; the new one binds the
+        // same path a moment later with every terminal. A restart would kill it by its pid file.
+        using var successor = new ScriptedDaemon((_, req) => Reply(req, new { status = "ok" }));
+        var confirmer = new RecordingConfirmer(answer: true);
+        using var connection = new FakeRemoteConnection(
+            socketAlive: false, reattach: c => { c.Adopt(successor); return true; })
+        {
+            ReplacementConfirmer = confirmer,
+            SuccessorGrace = TimeSpan.FromSeconds(30),
+            SocketAt = probe => probe switch { 1 => false, 2 => null, _ => true },
+        };
+
+        Assert.Null(await connection.VerifyBridgeWithRetryAsync(CancellationToken.None));
+
+        Assert.Equal(3, connection.ProbeCount);
+        Assert.Equal(1, connection.ReattachCount);
+        Assert.Empty(confirmer.Calls);
     }
 
     [Fact]
