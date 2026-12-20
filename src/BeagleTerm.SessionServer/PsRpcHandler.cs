@@ -294,6 +294,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                     sessionId,
                     executionId,
                     exitCode = -1,
+                    cancelled = true,
                     cwd = sm.Cwd
                 });
                 await client.WriteLineAsync(complete, CancellationToken.None);

@@ -22,7 +22,7 @@ public interface ISessionContext : IDisposable
     /// <summary>
     /// Execute a command, streaming output/object/error callbacks. Returns the command's
     /// exit code: the real $LASTEXITCODE for a failed native command, 0 on success, -1 when
-    /// cancelled. Callers that don't need the code can simply await and ignore the result.
+    /// cancelled (which is also reported through <paramref name="onError"/>). Callers that don't need the code can simply await and ignore the result.
     /// </summary>
     Task<int> ExecuteAsync(
         string command,

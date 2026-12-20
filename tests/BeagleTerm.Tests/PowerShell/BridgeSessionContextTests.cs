@@ -386,7 +386,8 @@ public class BridgeSessionContextTests : IDisposable
     [Fact]
     public async Task Cancel_NamesTheRunningCommand()
     {
-        var execute = _context.ExecuteAsync("Start-Sleep 60", _ => { }, _ => { }, _ => { });
+        var errors = new List<string>();
+        var execute = _context.ExecuteAsync("Start-Sleep 60", _ => { }, _ => { }, errors.Add);
         await SentAsync("ps.execute");
 
         _context.Cancel();
@@ -395,8 +396,9 @@ public class BridgeSessionContextTests : IDisposable
         Assert.NotNull(ExecutionIdOf("ps.execute"));
         Assert.Equal(ExecutionIdOf("ps.execute"), ExecutionIdOf("ps.cancel"));
 
-        _manager.Bridge.SimulateNotification("ps.complete", new { sessionId = "test-session", exitCode = -1 });
+        _manager.Bridge.SimulateNotification("ps.complete", new { sessionId = "test-session", exitCode = -1, cancelled = true });
         Assert.Equal(-1, await execute.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(BridgeSessionContext.CancelledMessage, Assert.Single(errors));
     }
 
     [Fact]

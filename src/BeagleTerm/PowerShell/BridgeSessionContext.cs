@@ -283,6 +283,9 @@ public sealed class BridgeSessionContext : ISessionContext
                     }
                     if (p.TryGetProperty("exitCode", out var exitEl) && exitEl.ValueKind == JsonValueKind.Number)
                         exitCode = exitEl.GetInt32();
+                    // Said as an error: a caller that reads only the output (bctl exec) took it for a success.
+                    if (p.TryGetProperty("cancelled", out var cancelledEl) && cancelledEl.ValueKind == JsonValueKind.True)
+                        onError(CancelledMessage);
                     completeTcs.TrySetResult();
                     break;
             }
@@ -360,6 +363,8 @@ public sealed class BridgeSessionContext : ISessionContext
 
         return exitCode;
     }
+
+    internal const string CancelledMessage = "The command was cancelled before it finished";
 
     /// <summary>A <c>ps.execute</c> of this context that has not completed. <c>Answered</c> completes with the daemon's acknowledgement.</summary>
     private sealed record RunningCommand(string ExecutionId, TaskCompletionSource Answered);

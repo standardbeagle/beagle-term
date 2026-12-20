@@ -105,8 +105,7 @@ public sealed class PsCancelNamesItsCommandTests : IAsyncLifetime
     [Fact]
     public async Task ALateCancel_LeavesTheRunningCommandAlone()
     {
-        var late = await CompleteAsync("late", "$null");
-        Assert.Equal(0, late);
+        Assert.Equal((0, false), await CompleteAsync("late", "$null"));
 
         var marker = Path.Combine(Path.GetTempPath(), $"bt-cancel-{Guid.NewGuid():N}");
         try
@@ -120,7 +119,7 @@ public sealed class PsCancelNamesItsCommandTests : IAsyncLifetime
             Assert.False(reply.Result!.Value.GetProperty("cancelled").GetBoolean());
 
             await File.WriteAllTextAsync(marker, "");
-            Assert.Equal(0, await next.ExitCode.WaitAsync(TestTimeouts.Hang));
+            Assert.Equal((0, false), await next.Ending.WaitAsync(TestTimeouts.Hang));
         }
         finally { File.Delete(marker); }
     }
@@ -139,24 +138,24 @@ public sealed class PsCancelNamesItsCommandTests : IAsyncLifetime
             Assert.True(reply.Result!.Value.GetProperty("cancelled").GetBoolean());
         }
 
-        Assert.Equal(-1, await running.ExitCode.WaitAsync(TestTimeouts.Hang));
-        Assert.Equal(-1, await queued.ExitCode.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((-1, true), await running.Ending.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((-1, true), await queued.Ending.WaitAsync(TestTimeouts.Hang));
     }
 
-    private async Task<int> CompleteAsync(string executionId, string command)
+    private async Task<(int ExitCode, bool Cancelled)> CompleteAsync(string executionId, string command)
     {
         var started = StartAsync(executionId, command);
         await started.Accepted;
-        return await started.ExitCode.WaitAsync(TestTimeouts.Hang);
+        return await started.Ending.WaitAsync(TestTimeouts.Hang);
     }
 
-    private (Task Accepted, Task<int> ExitCode) StartAsync(string executionId, string command)
+    private (Task Accepted, Task<(int ExitCode, bool Cancelled)> Ending) StartAsync(string executionId, string command)
     {
-        var done = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<(int, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
         _bridge.NotificationReceived += (_, e) =>
         {
             if (e.Method == "ps.complete" && e.Params is { } p && p.GetProperty("executionId").GetString() == executionId)
-                done.TrySetResult(p.GetProperty("exitCode").GetInt32());
+                done.TrySetResult((p.GetProperty("exitCode").GetInt32(), p.TryGetProperty("cancelled", out var c) && c.GetBoolean()));
         };
         return (AcceptAsync(), done.Task);
 
