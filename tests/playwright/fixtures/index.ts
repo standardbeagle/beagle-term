@@ -1334,11 +1334,24 @@ export async function resetAppState(page: Page): Promise<void> {
   // Desktop 1's UI (e.g. sidebar toggle), those buttons may be covered and
   // hang for the full 30s action timeout.
   await selectSessionsLens(page).catch(() => {});
+  // On a page opened for a remote session (`?auto-session=<uri>`), the desktop in front is the one that
+  // session's tab is on, and it is KEPT wherever it sits. The auto-session tab goes on the ACTIVE desktop, and
+  // the E2E instance keeps its layout between specs, so that can be the second of two. Closing "every tab but
+  // the first" closed it, and Step 1b then shut it down: the daemon ended the tab's session manager (correctly,
+  // so the backend retired it), and the test typed into the first desktop's local console — `cd /tmp;
+  // Get-Location` printed C:\tmp in ssh-configs, whenever the restored layout had more than one desktop.
+  // Every other page keeps the first desktop: a spec that left a REMOTE desktop in front of the shared local
+  // page must not hand it to the next spec as "a usable local desktop".
+  const keepIndex = remoteUriIn(page.url())
+    ? await tabs(page).evaluateAll((els) => els.findIndex((el) => el.classList.contains("active"))).catch(() => -1)
+    : -1;
   let tabCount = await tabs(page).count();
   while (tabCount > 1) {
+    // The last tab, unless it is the one being kept (then the one before it).
+    const closeIndex = keepIndex === tabCount - 1 ? tabCount - 2 : tabCount - 1;
     // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
     // when a new desktop tab is still initializing its session.
-    const lastTab = tabs(page).nth(tabCount - 1);
+    const lastTab = tabs(page).nth(closeIndex);
     // Bounded, not the 30s default action timeout. `.tab-close` only renders while
     // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
     // left mid-rename (or a card still initializing) can leave it unresolvable. At the
@@ -1358,7 +1371,7 @@ export async function resetAppState(page: Page): Promise<void> {
       });
     }
   }
-  // Always click the first tab to ensure it's the active desktop.
+  // Always click the remaining tab to ensure it's the active desktop.
   await tabs(page).first().click();
 
   // ── Step 1b: shut down desktops earlier tests DETACHED ──────────────────────

@@ -88,6 +88,8 @@ fails when a page and its model are out of step.
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
+- [reset-keeps-session-desktop](reset-keeps-session-desktop.md): An E2E reset keeps the desktop a remote auto-session page is about (tests/playwright/fixtures/index.ts, resetAppState).
+
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
