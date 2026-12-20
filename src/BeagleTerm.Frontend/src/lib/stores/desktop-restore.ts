@@ -2901,6 +2901,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
   return {
     renderRestoredLayout,
+    bringBackDesktopPty,
     rememberDetached,
     forgetDetached,
     forgetDesktop,

@@ -293,6 +293,9 @@ describe('desktop-level PTY restore', () => {
     });
 
     interruptions.entryFor('p-pwsh')?.restart?.('p-pwsh');
+    // Every open window may restart it: the spawn names the process this one takes the place of.
+    const restartedBlock = ptyBlocks().find((b) => !b.lostSessionId && !b.endTime)!;
+    expect(desktopStore.tileStartOf(restartedBlock.id)).toEqual({ startOf: 'tile', replaces: 'p-pwsh' });
 
     const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
     expect(spawned?.outputs[0]).toMatchObject({
@@ -525,6 +528,9 @@ describe('desktop-level PTY restore', () => {
     expect((blocks[0].outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
     expect(sent('desktop:removeProcess')).toHaveLength(0);
 
+    // Another window may be starting it too: it names the tile, which the daemon starts once (TileStarts).
+    expect(desktopStore.tileStartOf(blocks[0].id)).toEqual({ startOf: 'tile' });
+
     // And a reconnect before the spawn lands does not add a second.
     reconnectLink('local');
     await settle();
@@ -680,7 +686,10 @@ describe('recording a desktop-level PTY', () => {
     expect(attachSessionId).toBe('p-pwsh');
     expect(cwd).toBe('/work/proj');
     expect(restoredRest).toEqual(
-      Object.fromEntries(Object.entries(created.outputs[0]).filter(([k]) => k !== 'attachSessionId' && k !== 'cwd')));
+      Object.fromEntries(Object.entries(created.outputs[0]).filter(([k]) => !['attachSessionId', 'cwd', 'tileStart'].includes(k))));
+    // Only the created one starts the tile's command, and says so.
+    expect(created.outputs[0]).toMatchObject({ tileStart: { startOf: 'tile' } });
+    expect(restoredRest.tileStart).toBeUndefined();
   });
 
   it('stamps the daemon process, daemon instance and session key once the block\'s spawn is named', () => {

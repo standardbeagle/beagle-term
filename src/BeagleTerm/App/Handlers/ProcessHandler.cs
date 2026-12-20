@@ -316,6 +316,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
         if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        // The tile this starts, and the process it takes the place of: the daemon starts a tile's command once, whichever
+        // window asks (TileStarts). This hop only carries it.
+        if (JsonPayload.String(payload, "startOf") is { Length: > 0 and <= 128 } startOf) rpcParams["startOf"] = startOf;
+        if (JsonPayload.String(payload, "replaces") is { Length: > 0 and <= 64 } replaces) rpcParams["replaces"] = replaces;
         // A split or new pane opened from a terminal: the daemon starts it where that terminal is now (WorkCwd), which
         // only the daemon can see. This hop only carries it.
         if (JsonPayload.String(payload, "cwdOf") is { Length: > 0 and <= 64 } cwdOf) rpcParams["cwdOf"] = cwdOf;
