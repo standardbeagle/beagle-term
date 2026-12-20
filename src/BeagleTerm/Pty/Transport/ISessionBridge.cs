@@ -218,6 +218,12 @@ public interface ISessionBridgeManager
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
     /// <summary>
+    /// Fired for every connection this manager has made, the first and each one after a drop, once
+    /// <see cref="TryGetConnectedBridge"/> hands it out.
+    /// </summary>
+    event EventHandler<SessionBridgeConnectedEventArgs>? BridgeConnected { add { } remove { } }
+
+    /// <summary>
     /// The terminal answer for everything waiting on a key's reconnect: fired once when a
     /// reconnect loop ends with no bridge and nothing taking over. That is (1) its attempts were
     /// exhausted, (2) the user cancelled the reconnect, or (3) the user disconnected the host
@@ -296,6 +302,13 @@ public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities
 {
     public string ConnectionKey { get; } = connectionKey;
     public Utilities.OlderServerNotice Notice { get; } = notice;
+}
+
+/// <summary>A connection was made (<see cref="ISessionBridgeManager.BridgeConnected"/>).</summary>
+public sealed class SessionBridgeConnectedEventArgs(TransportConfig config, ISessionBridge bridge) : EventArgs
+{
+    public TransportConfig Config { get; } = config;
+    public ISessionBridge Bridge { get; } = bridge;
 }
 
 /// <summary>Event args for bridge reconnection.</summary>

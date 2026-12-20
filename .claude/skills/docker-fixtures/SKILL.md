@@ -79,7 +79,7 @@ points above rather than by hand.
 
 ## SSH container topology
 
-One image, eight containers, parameterized by `AUTH_MODE` / `INSTALL_DOTNET` build
+One image, ten containers, parameterized by `AUTH_MODE` / `INSTALL_DOTNET` build
 args (`tests/playwright/fixtures/ssh/docker-compose.yml`):
 
 | Port | Container | Auth | .NET | Server binary | Covers |
@@ -93,6 +93,7 @@ args (`tests/playwright/fixtures/ssh/docker-compose.yml`):
 | 2228 | `beagleterm-ssh-passphrase` | passphrase RSA key | yes | FD | key-decrypt prompt |
 | 2229 | `beagleterm-ssh-nodotnet` | RSA key | **no** | linux-x64 (SC) | self-contained deploy path |
 | 2230 | `beagleterm-ssh-stock` | RSA key | **no** | none | first connect to a stock Ubuntu 26.04 (no ICU) |
+| 2231 | `beagleterm-ssh-away` | RSA key | yes | FD | a host that goes away and comes back; only `answer-away-host.spec.ts` uses it |
 
 - **Port 2232, not 2222**, for the primary fixture: on some dev hosts a netsh
   portproxy or other service squats `0.0.0.0:2222` and silently shadows the

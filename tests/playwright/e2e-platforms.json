@@ -19,6 +19,7 @@
     "agent-detail.spec.ts": "windows: local shell or ConPTY terminal",
     "agent-stats.spec.ts": "linux",
     "alias-pty-routing.spec.ts": "windows: drives WSL",
+    "answer-away-host.spec.ts": "windows: types at an SSH prompt, whose session never binds its foreground process on a Linux backend (see ssh-output-routing)",
     "app-menu.spec.ts": "linux",
     "attach-session-adopt.spec.ts": "windows: drives WSL",
     "background-badge.spec.ts": "linux",

@@ -71,6 +71,15 @@ internal sealed class SessionManagerBridgeResolver
                 IsLocal: true, IsKnown: true, HasBridgeManager: false);
         }
 
+        // A host's own route is the connection that is up, or nothing: never this computer's daemon in its place, and
+        // never a reason to connect.
+        if (named && sessionManagerId!.StartsWith(SessionTransportRegistry.HostLinkPrefix, StringComparison.Ordinal))
+            return _registry.TryGetHostLink(sessionManagerId, out var link)
+                ? new SessionRoute(new LinkedHostBridge(link.Bridge), link.Config, IsLocal: link.Config.ServedByLocalDaemon, IsKnown: true,
+                    HasBridgeManager: true, IsHostLink: true)
+                : new SessionRoute(new LinkedHostBridge(null), new LocalTransportConfig(), IsLocal: false, IsKnown: false,
+                    HasBridgeManager: true, IsHostLink: true);
+
         // A named id this backend retired because its daemon was replaced is not "unknown": the
         // route says so, and every caller answers it the same way (the processes are gone) instead
         // of one refusing it as unknown while another asks the local daemon about it.
@@ -149,7 +158,11 @@ internal sealed class SessionManagerBridgeResolver
 /// </param>
 internal readonly record struct SessionRoute(
     ISessionBridgeManager Manager, TransportConfig Config, bool IsLocal, bool IsKnown, bool HasBridgeManager,
-    RetiredWithDaemon? RetiredWithDaemon = null);
+    RetiredWithDaemon? RetiredWithDaemon = null, bool IsHostLink = false)
+{
+    /// <summary>The id whose notifications the route's bridge carries: none for this computer's, nor for a host's own route.</summary>
+    public string? WireId(string? sessionManagerId) => IsLocal || IsHostLink ? null : sessionManagerId;
+}
 
 /// <summary>
 /// The session manager a request names cannot be reached. Its message is one of a few fixed,

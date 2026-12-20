@@ -56,7 +56,7 @@ public sealed class SharedAttentionTests : IDisposable
         {
             DescribeProcess = pid => pid == Agent ? ("claude · app", "claude", Cwd) : null,
         };
-        h.MailReply = (_, _, _, _) => Task.FromResult(true);
+        h.MailReply = (_, _, _, _, _) => Task.FromResult(true);
         return new Rig(h, NewPeer(WindowOrigin.Local), NewPeer(WindowOrigin.Local), NewPeer(WindowOrigin.Remote),
             NewPeer(token: ProcessTokens.Issue(Agent)));
     }

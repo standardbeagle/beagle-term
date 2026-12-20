@@ -3,6 +3,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
 
+const bus = vi.hoisted(() => new Map<string, Set<(p: unknown) => void>>());
+vi.mock('./messages', async (orig) => ({
+  ...(await orig<typeof import('./messages')>()),
+  on: (type: string, h: (p: unknown) => void) => {
+    bus.set(type, (bus.get(type) ?? new Set()).add(h));
+    return () => bus.get(type)?.delete(h);
+  }
+}));
+const emit = (type: string, p: unknown) => bus.get(type)?.forEach((h) => h(p));
+
 const attention = vi.hoisted(() => ({ request: vi.fn(), clear: vi.fn() }));
 vi.mock('./attention.svelte', () => ({ attentionStore: attention }));
 
@@ -18,6 +28,9 @@ vi.mock('./desktop.svelte', () => ({
 
 import { notices, parsePost, MAX_GONE_NOTICES } from './posts.svelte';
 import { noticeColumn } from './notice-column.svelte';
+import { given } from './given.svelte';
+import { surfaces, type Surface } from './surfaces.svelte';
+import { hostLinks } from './host-links.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
@@ -241,6 +254,116 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
     expect(mockTryRequest).toHaveBeenLastCalledWith('notice:read', { sessionManagerId: 'sm-old', ids: ['a'] });
   });
 
+  describe('an answer while its host is away', () => {
+    const HOST = 'u@away:22';
+    const question = { options: [{ id: 'pg', label: 'Postgres' }], recommended: [], multiple: false, freeText: true };
+    const refuse = (code: string, message = code) => ({ ok: false, error: { code: 'backend', message, payload: { code } } });
+    const item = (id: string) => ({ id, kind: 'answer', to: 'q', host: 'away', hostNames: [HOST], state: 'waiting', at: '2026-12-01T10:00:00Z' });
+    const ROUTE = `host:${HOST}`;
+    const leaves = () => emit('host:unlinked', { sessionManagerId: ROUTE, connectionKey: HOST });
+
+    // Connected, and with no tab here: no session manager is on it.
+    beforeEach(async () => {
+      given.apply({ daemonInstanceId: Math.random(), rev: 1, items: [] });
+      const posts = [
+        wire('q', { kind: 'action', question, answerable: true }),
+        wire('r', { kind: 'action', answerable: true, round: { protocol: 'question', id: 'round-1', state: 'open', questions: [{ id: 'a', kind: 'text', prompt: 'A?' }] } }),
+        wire('s', { kind: 'action', answerable: true, surface: { id: 'form', kind: 'form', placement: 'inline', actions: [{ id: 'send', label: 'Send', effect: { type: 'event' } }] } })
+      ];
+      // By method: other stores list a linked host too, in no order this test may lean on.
+      const replies: Record<string, unknown> = { 'host:links': { links: [{ sessionManagerId: ROUTE, connectionKey: HOST, epoch: 1 }] }, 'post:list': { posts } };
+      mockTryRequest.mockReset();
+      mockTryRequest.mockImplementation(async (m) => ({ ok: true, value: replies[m] ?? {} }));
+      hostLinks.start();
+      await vi.waitFor(() => expect(notices.find(HOST, 'q')).toBeDefined());
+      mockTryRequest.mockReset();
+      return () => {
+        hostLinks.stop();
+        hostLinks.reset();
+        notices.reset();
+      };
+    });
+
+    it('is given live while the window is connected to the host, with no tab there, and waits once that connection is gone', async () => {
+      const form = { sessionManagerId: ROUTE, ownerProcessId: 'p-agent', id: 'form', kind: 'form' } as Surface;
+      mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+      expect(await notices.answer(notices.find(HOST, 'q')!, { choices: ['pg'] })).toBeNull();
+      expect(await surfaces.act(form, 'send', { size: 'l' })).toBeNull();
+      expect(mockTryRequest.mock.calls.map((c) => [c[0], c[1].sessionManagerId, c[1].id])).toEqual([['post:answer', ROUTE, 'q'], ['post:answer', ROUTE, 's']]);
+      expect(given.underway).toEqual([]);
+
+      leaves();
+      mockTryRequest.mockClear();
+      mockTryRequest.mockImplementation(async (_m, p) => ({ ok: true, value: { item: { ...item(p.id), to: p.to } } }));
+      expect(await notices.answer(notices.find(HOST, 'q')!, { choices: ['pg'] })).toBeNull();
+      expect(await surfaces.act(form, 'send', { size: 'l' })).toBeNull();
+      expect(mockTryRequest.mock.calls.map((c) => [c[0], c[1].to])).toEqual([['delivery:give', 'q'], ['delivery:give', 's']]);
+      expect(given.underway.map((i) => i.to).sort()).toEqual(['q', 's']);
+    });
+
+    it('is listed from this computer for each connection to it, with no tab here', async () => {
+      const here = (epoch: number) => ({ sessionManagerId: 'host:local', connectionKey: 'local', epoch });
+      const asked = () => mockTryRequest.mock.calls.filter((c) => c[0] === 'delivery:given').length;
+      mockTryRequest.mockImplementation(async (m) => ({ ok: true, value: m === 'delivery:given' ? { daemonInstanceId: 'here', rev: 1, items: [{ ...item('d-1'), state: 'waiting' }] } : {} }));
+      emit('host:linked', here(1));
+      await vi.waitFor(() => expect(given.underway.map((i) => i.id)).toEqual(['d-1']));
+      emit('host:linked', here(2));
+      expect(asked()).toBe(2);
+      await notices.whenListed('host:local');
+    });
+
+    it('is kept at once when the host is known to be away, and the question no longer asks', async () => {
+      leaves();
+      mockTryRequest.mockImplementationOnce(async (_m, p) => ({ ok: true, value: { item: item(p.id) } }));
+      expect(await notices.answer(notices.find(HOST, 'q')!, { choices: ['pg'] })).toBeNull();
+      expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['delivery:give']);
+      expect(mockTryRequest.mock.calls[0][1]).toMatchObject({ host: HOST, kind: 'answer', to: 'q', data: { seen: '2026-12-01T09:00:00Z', choices: ['pg'] } });
+      expect(notices.questions.map((p) => p.id)).not.toContain('q');
+      // A second one is not given beside it.
+      expect(await notices.answer(notices.find(HOST, 'q')!, { choices: ['pg'] })).toMatch(/answered this already/);
+      expect(mockTryRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('that got no reply is kept under the same id, so the host can tell the repeat', async () => {
+      mockTryRequest.mockResolvedValueOnce(refuse('unreachable'));
+      mockTryRequest.mockImplementationOnce(async (_m, p) => ({ ok: true, value: { item: item(p.id) } }));
+      expect(await notices.answer(notices.find(HOST, 'q')!, { text: 'x' })).toBeNull();
+      const [live, kept] = mockTryRequest.mock.calls;
+      expect([live[0], kept[0]]).toEqual(['post:answer', 'delivery:give']);
+      expect(kept[1].id).toBe(live[1].answerId);
+    });
+
+    it('that the host refused is never kept', async () => {
+      mockTryRequest.mockResolvedValueOnce(refuse('bad-answer', 'Choose one'));
+      expect(await notices.answer(notices.find(HOST, 'q')!, { text: 'x' })).toBe('Choose one');
+      expect(mockTryRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('to a program’s own question is not sent and not kept', async () => {
+      leaves();
+      expect(await notices.answer(notices.find(HOST, 'r')!, { answers: {} })).toMatch(/^Not sent: .* is away\. Send it again when it is connected$/);
+      expect(mockTryRequest).not.toHaveBeenCalled();
+    });
+
+    it('shows why nothing was kept, and the question still asks', async () => {
+      leaves();
+      mockTryRequest.mockResolvedValueOnce(refuse('looks-secret', 'This looks like it holds a key'));
+      expect(await notices.answer(notices.find(HOST, 'q')!, { text: 'x' })).toBe('This looks like it holds a key');
+      expect(notices.find(HOST, 'q')!.answerable).toBe(true);
+    });
+
+    it('in a form is the answer to its post; one part of an answer is not', async () => {
+      leaves();
+      const form = { sessionManagerId: ROUTE, ownerProcessId: 'p-agent', id: 'form', kind: 'form' } as Surface;
+      mockTryRequest.mockImplementationOnce(async (_m, p) => ({ ok: true, value: { item: { ...item(p.id), to: 's' } } }));
+      expect(await surfaces.act(form, 'send', { size: 'l' })).toBeNull();
+      expect(mockTryRequest.mock.calls[0]).toEqual(['delivery:give', expect.objectContaining({ to: 's', data: expect.objectContaining({ actionId: 'send', values: { size: 'l' } }) })]);
+      mockTryRequest.mockResolvedValueOnce(refuse('unreachable'));
+      expect(await surfaces.act(form, 'upload', { part: 1 }, { partial: true })).toMatch(/^Not sent: /);
+      expect(mockTryRequest.mock.calls[1][0]).toBe('surface:action');
+    });
+  });
+
   it('answers a question in place, and a dismissed question stays as the closed record, out of the queue', async () => {
     const question = { options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }], recommended: ['pg'], multiple: false, freeText: false };
     mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: [wire('q', { kind: 'action', question, answerable: true }), wire('r', { kind: 'action', question, answerable: true })] } });
@@ -249,7 +372,7 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
 
     mockTryRequest.mockResolvedValueOnce({ ok: true, value: { post: wire('q', { kind: 'action', question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x' } }) } });
     expect(await notices.answer(notices.find('local', 'q')!, { choices: ['pg'], text: '  ' })).toBeNull();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'], seen: expect.any(String) });
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:answer', { sessionManagerId: 'sm1', id: 'q', choices: ['pg'], seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
     expect(notices.find('local', 'q')!.state).toBe('answered');
     const closedHere = () => notices.closed.map((p) => p.id).filter((id) => id === 'q' || id === 'r').sort();
     expect(closedHere()).toEqual(['q']);

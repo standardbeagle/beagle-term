@@ -61,6 +61,8 @@ export interface AcpPermissionPrompt {
   elicitation?: AcpElicitation;
   /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
   failure?: string;
+  /** What the user had filled in then, so that it is still there (this page's memory only). */
+  draft?: Record<string, unknown>;
   /** At "BeagleTerm reviews": why this is asked, and whether a standing answer can be made from it. */
   review?: { reason: string; risky: boolean; canRemember: boolean; subject: string | null };
 }

@@ -37,7 +37,7 @@
   /** This computer, every connected host, and any host a command already names. */
   const hosts = $derived.by(() => {
     const out = new Map<string, string>([['local', hostLabelOf('local')]]);
-    for (const sm of statusItemsDeps.connectedSessionManagers()) {
+    for (const sm of statusItemsDeps.connectedHosts()) {
       const h = statusItemsDeps.hostOf(sm);
       if (h && !out.has(h.key)) out.set(h.key, h.label);
     }

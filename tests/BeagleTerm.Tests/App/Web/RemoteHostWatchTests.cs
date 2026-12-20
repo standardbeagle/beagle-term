@@ -357,7 +357,7 @@ public sealed class RemoteHostWatchTests
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             Watch = new RemoteHostWatch(sender, hosts ?? (_ => Task.FromResult(new HostCandidates([Box], 0, 1, 0, []))), _ => Manager, Registry,
                 (_, route) => WiredQueue.Enqueue(route),
-                _ => { Interlocked.Increment(ref _announced); return Task.CompletedTask; },
+                (_, _) => { Interlocked.Increment(ref _announced); return Task.CompletedTask; },
                 Time);
         }
 

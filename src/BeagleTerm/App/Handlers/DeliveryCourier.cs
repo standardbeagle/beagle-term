@@ -14,8 +14,15 @@ namespace BeagleTerm.App.Handlers;
 /// host. One pass at a time runs from one host to another; a pass that could not finish is tried again after
 /// <see cref="FirstRetry"/>, doubling to <see cref="LastRetry"/>, and at once when a daemon says something new waits.
 /// </para>
+///
+/// <para>
+/// The phone service uses it as well, between hosts no window connects (<see cref="RemoteAccess.PhoneCourier"/>): each daemon decides that. It shows each
+/// host a proof made from <paramref name="key"/>, which the window has told that host to expect (<see cref="Messaging.CourierProof"/>). It does
+/// not carry to or from a daemon from before <c>delivery.*</c>, which takes messages from a window only.
+/// </para>
 /// </summary>
-internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null) : IDisposable
+/// <param name="key">This computer's courier key: the window makes it, the phone service reads it.</param>
+internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null, Func<string?>? key = null) : IDisposable
 {
     internal static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(5);
@@ -50,6 +57,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         public string? Instance;
         /// <summary>Its daemon keeps messages and takes hand-overs; else it is reached through <c>msg.relay</c>.</summary>
         public bool Keeps;
+        /// <summary>It also takes the answers and settings the user gave while it was away.</summary>
+        public bool TakesGiven;
         public Runner? Introduce;
     }
 
@@ -100,6 +109,26 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in kick) runner.Kick();
     }
 
+    /// <summary><c>delivery.windowGone</c>: the daemon on <paramref name="host"/> let only a window carry to or from some host, and none does now.</summary>
+    public void WindowGone(string? host)
+    {
+        List<Runner> kick;
+        lock (_gate)
+        {
+            if (!_ends.TryGetValue(host ?? "", out var end) || end.Id is null) return;
+            kick = [.. PairsLocked().Where(x => x.Key.From.Id == end.Id || x.Key.To.Id == end.Id).Select(x => x.Value)];
+        }
+        foreach (var runner in kick) runner.Kick();
+    }
+
+    /// <summary><c>delivery.hostChanged</c>: the daemon on <paramref name="host"/> has a new id.</summary>
+    public void HostChanged(string? host)
+    {
+        Runner? introduce;
+        lock (_gate) introduce = _ends.GetValueOrDefault(host ?? "")?.Introduce;
+        introduce?.Kick();
+    }
+
     /// <summary>Ends the passes and waits for them, so that nothing is carried or asked of a host once this returns.</summary>
     public void Dispose()
     {
@@ -135,16 +164,33 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private async Task<bool> IntroduceAsync(End end, CancellationToken ct)
     {
         List<object>? hosts;
-        lock (_gate) hosts = end.Id is null ? null : HostsLocked();
-        var args = window.Params();
-        if (hosts is not null) args["hosts"] = hosts;
-        var r = await CallAsync(end, "delivery.courier", args, ct).ConfigureAwait(false);
+        string? known;
+        lock (_gate) (known, hosts) = (end.Id, end.Id is null ? null : HostsLocked(end));
+        JsonRpcResponse r;
+        for (var again = false; ; again = true)
+        {
+            var args = window.Params();
+            if (hosts is not null) args["hosts"] = hosts;
+            if (known is not null && key?.Invoke() is { } k)
+            {
+                var proof = Messaging.CourierProof.For(k, known);
+                if (window.IsRemote) args["proof"] = proof;
+                else args["phone"] = Messaging.CourierProof.Expected(proof);
+            }
+            r = await CallAsync(end, "delivery.courier", args, ct).ConfigureAwait(false);
+            // The phone service's proof is made for one host: the refusal says which one this is (now).
+            if (!window.IsRemote || again || Reason(r) != "not-window" || r.Error!.Data is not { ValueKind: JsonValueKind.Object } d
+                || Text(d, "hostId") is not { } said || said == known) break;
+            known = said;
+        }
         string? id, instance = null;
         var keeps = !r.IsError;
+        var takesGiven = keeps && r.Result is { ValueKind: JsonValueKind.Object } said2 && said2.TryGetProperty("given", out var g) && g.ValueKind == JsonValueKind.True;
         if (r.Error is { } error)
         {
             // Only a daemon that does not know the call is an older one; any other refusal is asked again.
             if (error.Code != -32601) return false;
+            if (window.IsRemote) return true;
             id = OldHost + end.Label;
         }
         else
@@ -158,7 +204,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_gate)
         {
             isNew = end.Id != id || end.Instance != instance;
-            (end.Id, end.Instance, end.Keeps) = (id, instance, keeps);
+            (end.Id, end.Instance, end.Keeps, end.TakesGiven) = (id, instance, keeps, takesGiven);
             // It has heard of every host: what waits there for one of them, and elsewhere for it, can go.
             if (!isNew && hosts is not null) carry = [.. PairsLocked().Where(x => x.Key.From == end).Select(x => x.Value)];
         }
@@ -174,16 +220,33 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in all) runner.Kick();
     }
 
-    private List<object> HostsLocked() =>
-        [.. _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id).Select(g => (object)new
+    /// <summary>
+    /// The hosts, as <paramref name="told"/> is told of them. Machines with one id are each named as a host without an id is, so that what is sent to one
+    /// of them meanwhile is kept for that one, whichever of them gets a new id. The id itself has the names of
+    /// <paramref name="told"/> when it is one of them, else none.
+    /// </summary>
+    private List<object> HostsLocked(End told)
+    {
+        static object Row(string id, string label, IEnumerable<End> named, End which, string? problem) => new
         {
-            hostId = g.Key,
-            label = First(g).Label,
-            exact = g.SelectMany(e => e.Exact).Distinct(),
-            names = g.SelectMany(e => e.Names).Distinct(),
-            takes = First(g).Keeps,
-            problem = Clashes(g) ? SameId : null,
-        })];
+            hostId = id,
+            label,
+            exact = named.SelectMany(e => e.Exact).Distinct().ToArray(),
+            names = named.SelectMany(e => e.Names).Distinct().ToArray(),
+            takes = which.Keeps,
+            given = which.TakesGiven,
+            problem,
+        };
+        var hosts = new List<object>();
+        foreach (var g in _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id!))
+        {
+            var first = g.Contains(told) ? told : First(g);
+            if (!Clashes(g)) { hosts.Add(Row(g.Key, First(g).Label, g, first, null)); continue; }
+            hosts.Add(Row(g.Key, first.Label, g.Where(e => e == told), first, SameId));
+            hosts.AddRange(g.Where(e => e != told).Select(e => Row(OldHost + e.Label, e.Label, [e], e, SameId)));
+        }
+        return hosts;
+    }
 
     private static End First(IEnumerable<End> same) => same.OrderBy(e => e.Key, StringComparer.Ordinal).First();
 
@@ -226,6 +289,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             var args = window.Params();
             args["toHost"] = to.Id;
             args["afterSeq"] = read;
+            // Answers and settings as well, for a daemon that takes them: one from before them would refuse each, again and again.
+            if (to.TakesGiven) args["given"] = true;
             var r = await CallAsync(from, "delivery.pending", args, ct).ConfigureAwait(false);
             if (r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } list || !list.TryGetProperty("items", out var items)
                 || items.ValueKind != JsonValueKind.Array) return false;
@@ -240,9 +305,12 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (claimed && !await ClaimAsync(from, id, ct).ConfigureAwait(false)) { stuck.Add(id); continue; }
 
                 var handed = await HandOverAsync(from, to, id, item, list, claimed, ct).ConfigureAwait(false);
+                // What the user gave is known there by its id, so one that was not answered is handed over again (DeliveryStore.OfferAgain).
+                var again = handed is { Outcome: not null, Fault: Fault.Unknown } && Text(item, "kind") != "message";
                 if (handed.Outcome is { } outcome)
                 {
                     if (!await SettleAsync(from, id, outcome, ct).ConfigureAwait(false)) return false;
+                    if (again) stuck.Add(id);
                 }
                 else
                 {
@@ -252,7 +320,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
                 if (handed.Fault == Fault.None) continue;
                 // Whose fault was it? A daemon that takes nothing now keeps the rest waiting, and the item is not blamed.
                 if (handed.Fault == Fault.Host || !await TakesAsync(to, ct).ConfigureAwait(false)) return false;
-                if (handed.Outcome is null && !await SettleAsync(from, id, new { state = "failed" }, ct).ConfigureAwait(false)) return false;
+                if ((again || handed.Outcome is null) && !await SettleAsync(from, id, new { state = "failed" }, ct).ConfigureAwait(false)) return false;
             }
         }
     }
@@ -307,7 +375,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         if (why == "wrong-host") to.Introduce!.Kick();
         return (null, why switch
         {
-            "wrong-host" or "upgrading" => Fault.Host,
+            "wrong-host" or "upgrading" or "window-open" => Fault.Host,
             "out-of-order" or "starting" or "unsupported" => Fault.None,
             _ => Fault.Unknown,
         });

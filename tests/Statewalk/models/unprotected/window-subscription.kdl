@@ -32,6 +32,14 @@ machine "Name" {
         roles "window"
         requires "s is None" bound=#true
         effect instance="s" from="None" to="One"
+        effect instance="w" from="Waiting" to="Heard"
+    }
+    action "connects" environment=#true description="the window connects to the host, and nothing in it uses the host yet" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is None" bound=#true
+        effect instance="s" from="None" to="One"
+        effect instance="w" from="Waiting" to="Heard"
     }
     action "joins" environment=#true description="the other name leads to the same connection" {
         move from="Away" to="Here"
@@ -65,6 +73,42 @@ machine "Request" {
     }
 }
 
+machine "Tab" {
+    state "Closed" initial=#true terminal=#true observe="(no tab of this window is on the host)" description="No tab of this window is on the host."
+    state "Open" terminal=#true observe="(a tab of this window is on the host)" description="A tab of this window is on the host."
+    instance "t"
+
+    action "opens" environment=#true description="a tab is opened on the host" {
+        move from="Closed" to="Open"
+        roles "window"
+        requires "s is One and count(Name, Moved) == 0" bound=#true
+    }
+    action "closes" environment=#true description="the last tab on the host is closed, and the connection stays" {
+        move from="Open" to="Closed"
+        roles "window"
+        requires "s is One and count(Name, Moved) == 0" bound=#true
+    }
+}
+
+machine "Question" {
+    state "None" initial=#true terminal=#true observe="(no program on the host has asked the user)" description="No program on the host has asked the user anything."
+    state "Waiting" terminal=#true observe="(the host keeps it, and the window does not show it)" description="The host keeps the question; this window does not show it."
+    state "Heard" terminal=#true observe="(the window shows it)" description="The window shows the question, and the user can answer it."
+    instance "w"
+
+    action "posted" environment=#true description="a program on the host asks, and the window is connected" {
+        move from="None" to="Heard"
+        roles "window"
+        requires "s is One and count(Name, Moved) == 0" bound=#true
+    }
+    action "missed" environment=#true description="a program on the host asks while the window is not connected" {
+        move from="None" to="Waiting"
+        roles "window"
+        requires "s is None and count(Name, Moved) == 0" bound=#true
+    }
+}
+
 invariant "a-host-in-use-is-heard" "count(Name, Here) >= 1 => s is One"
 invariant "nothing-is-heard-for-nobody" "count(Name, Here) == 0 => s is None"
 invariant "done-once" "count(Request, Twice) == 0"
+invariant "a-connected-host-s-question-is-shown" "s is One => count(Question, Waiting) == 0"

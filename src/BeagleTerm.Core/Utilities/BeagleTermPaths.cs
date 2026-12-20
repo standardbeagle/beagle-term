@@ -90,6 +90,9 @@ public static class BeagleTermPaths
     /// </summary>
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
+    /// <summary>The key by which this computer's phone service is known to the user's hosts (<see cref="Messaging.CourierProof"/>).</summary>
+    public static string CourierKeyPath => Path.Combine(DataDirectory, "courier-key");
+
     /// <summary>
     /// The fleet's resources (<c>bctl fleet resources</c>): the machines agents take turns on. Read
     /// and written only by the LOCAL daemon, which owns the lease table; per instance, like the vault,

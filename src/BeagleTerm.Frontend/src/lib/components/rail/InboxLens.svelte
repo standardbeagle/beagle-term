@@ -67,6 +67,8 @@
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
+  import GivenSection from '../posts/GivenSection.svelte';
+  import { given } from '$lib/stores/given.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -342,6 +344,7 @@
 {/snippet}
 
 <div class="inbox" bind:this={listEl} data-testid="inbox-lens">
+  <GivenSection list={given} />
   {#if empty}
     <div class="zero" data-testid="inbox-zero">
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>

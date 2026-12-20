@@ -197,8 +197,9 @@ from the window.
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
   Pinned ones and published widgets stay as `state:"closed"` with no actions until the user dismisses them. Queued events
   leave the queue and any waiter is woken; the ones on disk stay there until the room is needed.
-- GUIs subscribe per host with `surface.list {subscribe:true}` on every `sm:connected`. A client's
-  subscription ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.
+- A window subscribes to every host it is connected to with `surface.list {subscribe:true}`, whether or not it has
+  a tab there (`host:linked`, AGENTS.md "A window hears every host it is connected to"). A client's subscription
+  ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.
 
 ## Reviews: what waits on the user, and the archive of what was answered
 
@@ -257,7 +258,7 @@ The window shows "not saved" for it rather than losing it silently.
 - The **Projects** lens ends with **Reviews**, grouped by project key (else by folder). Each group shows its pending reviews and an "Archive" fold, newest first.
 - A pending row brings the asking desktop forward and focuses the panel. The panel expands, scrolls into view and flashes. The focus request is held in the surfaces store, so a card that mounts later still answers it.
 - An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is not re-run, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.
-- The archive is re-read from each host on `sm:connected`, so it survives a reload and a daemon restart.
+- The archive is re-read from each host on every connect, so it survives a reload and a daemon restart.
 
 ## Apps
 

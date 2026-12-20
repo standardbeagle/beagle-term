@@ -13,6 +13,7 @@
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
+  import { hostLinks, hostKeyOfRoute } from '$lib/stores/host-links.svelte';
   import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
   import { openSurfaceTarget, pickViewerOwner } from './surface-open';
@@ -149,6 +150,8 @@
     return typeof v === 'object' ? JSON.stringify(v) : String(v);
   }
 
+  const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
+
   async function press(action: SurfaceAction) {
     if (closed || busy) return;
     error = null;
@@ -156,18 +159,15 @@
       busy = true;
       try {
         // Imported where it is used, as openCommandForm does: the card does not pull the desktop store in.
-        const [{ desktopStore }, { processConnectionKey }, { sessionManagerStore }] = await Promise.all([
-          import('$lib/stores/desktop.svelte'),
-          import('$lib/stores/connection.svelte'),
-          import('$lib/stores/session-manager.svelte')
-        ]);
-        const host = processConnectionKey({ sessionManagerId: surface.sessionManagerId });
+        const { desktopStore } = await import('$lib/stores/desktop.svelte');
+        const host = hostKeyOfRoute(surface.sessionManagerId);
         error = await openSurfaceTarget(surface, action.effect.target, {
-          openPage,
+          // A port is forwarded by a session on the host.
+          openPage: (r) => openPage({ ...r, sessionManagerId: sessionOnHost() ?? r.sessionManagerId }),
           viewerOwner: () => pickViewerOwner(
-            desktopStore.desktops, surface.sessionManagerId,
+            desktopStore.desktops,
             [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
-            (sm) => !!sessionManagerStore.getSessionManager(sm) && processConnectionKey({ sessionManagerId: sm }) === host),
+            (sm) => host !== undefined && hostKeyOfRoute(sm) === host),
           activeDesktopId: () => desktopStore.activeDesktopId,
           setActiveDesktop: (id) => desktopStore.setActiveDesktop(id),
           openViewer: overlays
@@ -205,7 +205,7 @@
   /** A `command` surface: the agent offers a command; the form runs in the PowerShell session the user is in. */
   async function openCommandForm(command: string | undefined, line: string | undefined) {
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
-    commandForm.open({ command, line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId ?? surface.sessionManagerId });
+    commandForm.open({ command, line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId ?? sessionOnHost() ?? surface.sessionManagerId });
   }
 </script>
 

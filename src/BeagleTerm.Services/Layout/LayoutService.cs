@@ -375,6 +375,29 @@ public sealed partial class LayoutService
     }
 
     /// <summary>
+    /// <see cref="RenameDesktop"/>, if the name is one of <paramref name="seen"/>: compared and set in one step. <c>Was</c>: the name it had.
+    /// </summary>
+    public (bool Found, string? Was, bool Renamed) RenameDesktopIf(string id, IReadOnlyCollection<string> seen, string name)
+    {
+        lock (_lock)
+        {
+            Load();
+            if (_desktops.FirstOrDefault(d => d.Id == id) is not { } entry) return (false, null, false);
+            var was = entry.Name;
+            if (string.IsNullOrWhiteSpace(name) || was == name || !seen.Contains(was)) return (true, was, false);
+            entry.Name = name;
+            try { PersistLocked(id); }
+            catch
+            {
+                // Not renamed: the same change comes again, and must not find its name here already.
+                entry.Name = was;
+                throw;
+            }
+            return (true, was, true);
+        }
+    }
+
+    /// <summary>
     /// The user's choice of a desktop's home machine (<c>Desktop → Home machine…</c>): the only act that changes it once
     /// its first terminal set it. Answers whether the desktop exists and the key was acceptable.
     /// </summary>

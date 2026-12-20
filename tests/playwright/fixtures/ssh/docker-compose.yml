@@ -168,6 +168,26 @@ services:
       retries: 3
       start_period: 10s
 
+  # RSA key auth + workspace server, for tests/answer-away-host.spec.ts alone, which takes it off the network and back.
+  ssh-away:
+    build:
+      context: .
+      args:
+        AUTH_MODE: keyauth
+    container_name: beagleterm-ssh-away
+    hostname: beagle-test-ssh-away
+    labels:
+      tman.run: "${TMAN_RUN_ID:-}"
+    mem_limit: 768m
+    ports:
+      - "2231:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
   # A stock Ubuntu 26.04: no .NET, no ICU, no session server — the first connect to a new host
   ssh-stock:
     build:
