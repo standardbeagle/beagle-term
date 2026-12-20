@@ -331,6 +331,9 @@ public sealed class PowerShellHost : IDisposable
             ? sessionEnvironment.ResolveExecutable
             : NativeExeAliases.FindOnProcessPath);
 
+        // `bc` for bctl, with the user's profile only and only where the host has no bc (BctlShortName).
+        if (!noPsBashProfile) DefineBctlShortName(sessionEnvironment);
+
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
             $"(iss={issMs} psbashExtract={extractMs} " +
@@ -713,7 +716,10 @@ public sealed class PowerShellHost : IDisposable
         {
             var result = BashTranspiler.Transpile(command);
 
-            if (result != null && IsGenuineBashTranspilation(result))
+            // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
+            // command named "NAME=value"), so its transpilation is taken whatever it contains:
+            // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
                 return KeepObjectsForObjectCmdlets(result);
 
             return null;
@@ -725,8 +731,18 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Whether the transpiler's output runs a bash builtin of its own (<c>Invoke-Bash*</c>), which
-    /// is what says the line was written as bash rather than merely parsing as bash.
+    /// Whether the transpiler's output runs one of ps-bash's own builtins — an <c>Invoke-Bash*</c>
+    /// command, the variable store / shell state behind <c>export</c>, <c>readonly</c>,
+    /// <c>declare</c> and <c>( … )</c>, or its native-stdin plumbing — which is what says the line
+    /// was written as bash rather than merely parsing as bash.
+    ///
+    /// <para>
+    /// Only <c>Invoke-Bash</c> used to count, and several builtins the transpiler implements inline
+    /// name none: <c>export X=1</c> is <c>$env:X = "1"; [PsBash.Cmdlets.BashVariableStore]::Export('X')</c>,
+    /// <c>(exit 5)</c> saves <c>[PsBash.Cmdlets.BashShellState]</c>, <c>cmd &lt; /dev/null</c> wraps
+    /// <c>Enter-BashNativeStdin</c>. Each was refused, and the line ran as PowerShell text: "export
+    /// is not recognized", "The '&lt;' operator is reserved", and nothing was set.
+    /// </para>
     ///
     /// <para>
     /// PsBash 0.15 follows every resolved command with a signal check,
@@ -739,8 +755,17 @@ public sealed class PowerShellHost : IDisposable
     /// </para>
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
-        SignalPollTrailer.Replace(transpiled, string.Empty)
-            .Contains("Invoke-Bash", StringComparison.Ordinal);
+        PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
+    // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
+    // which this deliberately does not list. Nor is every [PsBash.*] type evidence: a lone `cd`
+    // transpiles to `[PsBash.Cmdlets.BashRuntime]::CdBase(…)` and must stay untranspiled, so it
+    // reaches the session's own `cd` (the smart cd wraps it).
+    private static readonly System.Text.RegularExpressions.Regex PsBashRuntimeUse = new(
+        @"Invoke-Bash|\[PsBash\.Cmdlets\.(?:BashVariableStore|BashShellState)\]|Enter-BashNativeStdin",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     private static readonly System.Text.RegularExpressions.Regex SignalPollTrailer = new(
         @"if\s*\(\s*\[PsBash\.Cmdlets\.ShellSignalPoll\]::Pending\s*\)\s*\{\s*Invoke-BashPendingSignals\s*\}",
@@ -1044,6 +1069,28 @@ public sealed class PowerShellHost : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ps-bash] shell aliases: {ex.Message}");
+        }
+    }
+
+    /// <summary>Whether this session defined <c>bc</c> as bctl (BctlShortName); false where the host has its own bc.</summary>
+    public bool DefinedBctlShortName { get; private set; }
+
+    private void DefineBctlShortName(SessionEnvironment? sessionEnvironment)
+    {
+        try
+        {
+            Func<string, string?> resolve = sessionEnvironment is not null
+                ? sessionEnvironment.ResolveExecutable
+                : name => BctlShortName.FindOnPath(name, Environment.GetEnvironmentVariable("PATH"),
+                    Environment.GetEnvironmentVariable("PATHEXT"), OperatingSystem.IsWindows());
+            var taken = IsTranspilerCommand(BctlShortName.Name) || BctlShortName.DefinedIn(_runspace);
+            if (BctlShortName.TargetFor(resolve, taken, Utilities.ServerImage.ToolDirectory) is not { } target) return;
+            BctlShortName.Define(_runspace, target);
+            DefinedBctlShortName = true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[beagleterm] bc short name: {ex.Message}");
         }
     }
 

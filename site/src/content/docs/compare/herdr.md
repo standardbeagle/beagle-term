@@ -35,7 +35,7 @@ BeagleTerm's limits sit in the same table. "Not documented in the sources checke
 | Reboot or server stop | Processes end; history and transcripts stay on disk. | Processes end; programs that report a resume command restart. |
 | Agent status | Detects 13 agent CLIs with no setup; also reads OSC 7501. | Reads OSC 7501; TUI marks panes working, blocked, or idle. |
 | Agent questions | One Inbox with question cards, plus the dock. | App Priority view: waiting, just finished, working. |
-| Agent automation | `beaglectl`, MCP server, 15-skill plugin, tmux shim. | `hc` CLI, OpenRPC schema, installable agent skill. |
+| Agent automation | `bctl`, MCP server, 15-skill plugin, tmux shim. | `hc` CLI, OpenRPC schema, installable agent skill. |
 | Phone | Phone browser over your tailnet, through an optional web host. | Native iPhone, iPad, and Android apps. |
 | Ports and files | Automatic SSH port forwarding; drag-and-drop upload. | Not documented in the sources checked. |
 | Install | Windows installer (self-updating, not yet Authenticode-signed) or portable zip; Linux archive. | curl, PowerShell, `brew`, `mise`, Nix, or `cargo`; the app self-updates. |
@@ -65,7 +65,7 @@ Live processes end in both tools when the machine reboots or the server stops.
 Both tools read **OSC 7501**, the Program Status Protocol Mitchell Hashimoto published, so an agent can report whether it is working, waiting on you, or finished.
 
 - **herdr** focuses on agents driving other agents. The `hc` CLI runs, lists, attaches to, waits on, reads, and sends to terminals, and `hc schema` prints the client API as OpenRPC. The Herdr app adds a Priority view and pinned agents.
-- **BeagleTerm** follows agents without OSC 7501 or hooks. The session server recognizes 13 agent CLIs by process name, including `claude`, `codex`, `gemini`, `agy`, and `opencode`, and reads the approval prompts of Claude Code, Codex CLI, and Gemini CLI on screen. Their questions land in one Inbox, and the dock shows each agent's screen as a live miniature. Agents drive BeagleTerm through `beaglectl`, its MCP server (`beaglectl mcp`), the 15-skill agent plugin, or the built-in tmux shim, which opens Claude Code agent teams as real tiles.
+- **BeagleTerm** follows agents without OSC 7501 or hooks. The session server recognizes 13 agent CLIs by process name, including `claude`, `codex`, `gemini`, `agy`, and `opencode`, and reads the approval prompts of Claude Code, Codex CLI, and Gemini CLI on screen. Their questions land in one Inbox, and the dock shows each agent's screen as a live miniature. Agents drive BeagleTerm through `bctl`, its MCP server (`bctl mcp`), the 15-skill agent plugin, or the built-in tmux shim, which opens Claude Code agent teams as real tiles.
 
 <!-- SCREENSHOT: beagleterm-inbox-dock.png | BeagleTerm desktop showing local, WSL, and SSH agent sessions in the right-hand dock with live screen miniatures and an approval card in the Inbox -->
 
@@ -96,6 +96,6 @@ Checked on 2026-12-12:
 - [BeagleTerm vs Rex](../rex/): comparing BeagleTerm with Superlogical's `libghostty` terminal.
 - [BeagleTerm vs tmux and Zellij](../tmux-zellij/): host-installed multiplexers and BeagleTerm's built-in tmux shim.
 - [What BeagleTerm keeps](../../guide/features/persistence/): what survives closing the window, upgrading, or restarting the session server.
-- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/acp`, hooks, and `beaglectl mcp`.
+- [Coding agents in BeagleTerm](../../guide/features/coding-agents/): `/claude`, `/acp`, hooks, and `bctl mcp`.
 - [BeagleTerm's current limits](../../guide/reference/limitations/): the full list.
 - [Install BeagleTerm](../../guide/install/): Windows installer, portable zip, and Linux archive.

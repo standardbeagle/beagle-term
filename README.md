@@ -19,7 +19,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 - **Automatic port forwarding for SSH workspaces.** The daemon notices a new listening TCP port, and the Ports drawer offers Forward, Always, Ignore, or Never.
 - **Live output.** Commands that return objects render as interactive tables, git panels, and progress cards instead of text.
 - **Cross-platform bash.** Each command line is tried as bash first (through PsBash) and falls back to PowerShell. `ls -la | Select-Object -First 5` keeps its rich table.
-- **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `beaglectl op start` runs a command that outlives the GUI.
+- **A dock for background work.** Long-running terminals show their activity state, status line, progress, and a live miniature of their screen. `bctl op start` runs a command that outlives the GUI. (`bctl` is BeagleTerm's command-line tool, pronounced *beagle control*, or *B control*; it was called `beaglectl` before.)
 - **Coding agents.** `/claude` and `/acp` (`/acp copilot` for GitHub Copilot CLI, `/acp agy` for Antigravity, `/acp opencode`, `/acp codex`, `/acp cursor`, or any ACP agent) run as daemon-owned chats that survive a reload and show up in the dock when they need input.
 - **Agents use the window, not just text.** An agent in a BeagleTerm terminal asks you questions as option cards, posts "done" and "needs you" to the Inbox and your phone, shows results as tables and charts, and opens dev servers in a browser panel. See [Agents in BeagleTerm](site/src/content/docs/guide/features/agents-in-beagleterm.md).
 
@@ -39,14 +39,14 @@ Linux x64 and macOS (macOS from the first release that carries its archive; the 
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
 ```
 
-The installer checks the download against the release's `SHA256SUMS`, installs for your user only, puts `beaglectl` on your `PATH`, and starts BeagleTerm. On Linux the window needs WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0`), and the installer tells you if it is missing.
+The installer checks the download against the release's `SHA256SUMS`, installs for your user only, puts `bctl` on your `PATH`, and starts BeagleTerm. On Linux the window needs WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0`), and the installer tells you if it is missing.
 
 **First run, in about a minute:**
 
 1. Type `ls -la | Select-Object -First 5` in the first tab. A local session server is now running your shell.
 2. Open another machine: `/wsl` (your default WSL distro) or `/workspace my-host` (any alias in `~/.ssh/config`). Or press **+** in the sidebar, then **Manage Connections... > Import SSH** or **Detect WSL** to list them all. BeagleTerm deploys its session server there for you.
 3. Run `claude` (or `codex`, `gemini`, `opencode`) in that terminal. Close the window and reopen it: the agent is still running.
-4. Let the agent drive BeagleTerm (questions as cards, notices, terminals): inside BeagleTerm, Claude Code loads the plugin on its own. For agents outside it, or other CLIs: `beaglectl agents setup --agent claude` (or `codex`, `opencode`, `gemini`, `copilot`, `all`).
+4. Let the agent drive BeagleTerm (questions as cards, notices, terminals): inside BeagleTerm, Claude Code loads the plugin on its own. For agents outside it, or other CLIs: `bctl agents setup --agent claude` (or `codex`, `opencode`, `gemini`, `copilot`, `all`).
 5. Optional: answer your agents from your phone. **Settings > Remote access > Start the web host**, then **Pair a device** (needs Tailscale).
 
 **Next:** [Your first session](site/src/content/docs/guide/first-session.md) · [Remoting](site/src/content/docs/guide/features/remoting.md) · [Coding agents](site/src/content/docs/guide/features/coding-agents.md) · [Phone access](site/src/content/docs/guide/features/phone-access.md) · [Install options](site/src/content/docs/guide/install.md)
@@ -56,7 +56,7 @@ The installer checks the download against the release's `SHA256SUMS`, installs f
 - **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. From the next release the Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
 - **Remote hosts:** Linux x64 only.
 - **Releases:** the current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1) (no macOS archive; its Linux archive still needs the .NET 10 runtime, which `install.sh` installs into `~/.dotnet` for you); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
-- **beaglectl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh`, or `go install github.com/standardbeagle/beagle-term/tools/beaglectl@latest`.
+- **bctl** on its own (v1.2.0-beta.1 still installs it under its old name, `beaglectl`): `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
 - **Updates and signing:** the Windows app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so SmartScreen warns when a browser downloaded `Setup.exe` (the one-line installer downloads it without that prompt and checks its checksum).
 
 ## Build and run from source

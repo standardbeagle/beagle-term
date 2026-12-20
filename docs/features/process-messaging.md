@@ -2,7 +2,7 @@
 
 Agents and scripts running in BeagleTerm terminals (Claude Code teammates in panes, other CLIs, people)
 can list every process a session-server daemon owns and send each other messages. This works through
-the CLI (`beaglectl msg …`), the fake tmux (`tmux list-panes -a`, `tmux send-message`, `tmux wait-for`)
+the CLI (`bctl msg …`), the fake tmux (`tmux list-panes -a`, `tmux send-message`, `tmux wait-for`)
 and MCP tools (`process_list`, `message_send`, `message_read`, `message_ack`).
 
 Scope: the processes of **one daemon** (one host). See the end of this note for how cross-host routing
@@ -21,9 +21,9 @@ GUI reloads and reconnects. They are held **in memory only** and do **not** surv
 | GUI forwarding of `process.message` | `src/BeagleTerm/App/Handlers/ProcessHandler.cs` (router map) |
 | Unread counts in the window | `src/BeagleTerm.Frontend/src/lib/stores/process-messages.svelte.ts` |
 | The mark, and the list it opens | `src/BeagleTerm.Frontend/src/lib/components/marks/` |
-| CLI | `tools/beaglectl/msg.go` |
-| tmux extension | `tools/beaglectl/tmux_msg.go` |
-| MCP tools | `tools/beaglectl/msg_mcp.go` |
+| CLI | `tools/bctl/msg.go` |
+| tmux extension | `tools/bctl/tmux_msg.go` |
+| MCP tools | `tools/bctl/msg_mcp.go` |
 
 The handler reads processes and panes through `ProcessRpcHandler`'s existing internal surface
 (`LiveProcesses`, `Panes`, `TryGetOwnerClient`), the same way `OperationRpcHandler` does. It adds no
@@ -233,14 +233,14 @@ command.
 - A lone Esc does not clear: a shell reads it as Meta, an editor as "leave insert mode". On an ambiguous
   key the tracker holds (a delay) rather than clears (a splice).
 - The same wait applies to `process.input` from anyone but the window when the input presses Enter
-  (`beaglectl term send --enter`, `tmux send-keys … Enter`, `link`'s report to a parent): its reply then
+  (`bctl term send --enter`, `tmux send-keys … Enter`, `link`'s report to a parent): its reply then
   carries `waitedForDraftMs` / `draftExpired`. Input without an Enter is not held — it submits nothing.
 - The window is `BEAGLE_DRAFT_WAIT_SECONDS` in the daemon's environment: default 60, `0` turns the wait
   off, at most 600. It is read once at daemon start (`ProcessRpcHandler.DraftWait`).
 - Mailbox delivery and exit reports (`DeliverExitReport`) never type, so they never wait. The idle
   ping (below) does type, and waits like a typed send — but never goes in over an unsent line.
 
-### Typed when ready (`whenReady`, `beaglectl msg send --typed --when-ready`)
+### Typed when ready (`whenReady`, `bctl msg send --typed --when-ready`)
 
 A plain typed send is refused `busy` while the target works, which leaves the sender to poll and retry.
 With `whenReady` the daemon holds the line instead and types it when the target is next ready. It is the
@@ -271,7 +271,7 @@ With `whenReady` the daemon holds the line instead and types it when the target 
   `typed`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
   announces. A held message lives in the daemon's memory, like a mailbox, and does not survive its restart.
 
-Mailbox delivery reaches anything that runs `beaglectl`. Typed delivery reaches anything that reads its
+Mailbox delivery reaches anything that runs `bctl`. Typed delivery reaches anything that reads its
 own terminal. An agent idle at its prompt reads nothing until something types into it, so the daemon
 does that for mailbox mail: the idle ping.
 
@@ -280,7 +280,7 @@ does that for mailbox mail: the idle ping.
 When a terminal has unread mailbox messages and is, or becomes, `idle`, the daemon types one line and
 presses Enter:
 
-    [beagleterm] 1 unread message from %9 claude (m1-3f9a1c): read it with message_read (or beaglectl msg recv)
+    [beagleterm] 1 unread message from %9 claude (m1-3f9a1c): read it with message_read (or bctl msg recv)
 
 Several messages name the count, up to three senders and five ids. The line carries addresses and ids,
 never a body.
@@ -305,13 +305,13 @@ never a body.
   it; a ping disarms it; a read (`msg.recv` without `peek`) or an ack re-arms it for whatever is left
   unread. So an agent that ignores a ping is not pinged again until new mail comes, and a message read
   before the terminal goes idle is never pinged.
-- **Switches.** `noPing: true` on `msg.send` (`beaglectl msg send --no-ping`, MCP `message_send`
+- **Switches.** `noPing: true` on `msg.send` (`bctl msg send --no-ping`, MCP `message_send`
   `no_ping`) for one message; `BEAGLE_MAILBOX_PING=off` in the daemon's environment for all of them.
 - Every ping is logged to the daemon's `server.log` (`msg.ping:` address, trigger, ids, senders).
 
 ## Mail from linked children (`op start --report-to`)
 
-A process spawned with `BEAGLE_REPORT_TO` in its environment (`beaglectl op start --report-to
+A process spawned with `BEAGLE_REPORT_TO` in its environment (`bctl op start --report-to
 <id|%N|self>`, MCP `run_command {report_to}`) is linked to that parent. The daemon mails the parent
 on the child's behalf: the message comes from the child's address, in mailbox mode.
 
@@ -335,7 +335,7 @@ it is noted once the spacing has passed, if the child is still waiting.
 ### End with parent (`process.spawn {endWithParent: true}`)
 
 By default a child outlives its parent: `op start` exists to run work that outlives you. When it
-should not, opt in with `beaglectl op start --end-with-parent` (MCP `run_command {end_with_parent}`).
+should not, opt in with `bctl op start --end-with-parent` (MCP `run_command {end_with_parent}`).
 The daemon then ends the child when its parent leaves the process index, whether it exited, was
 killed or was swept (`RaiseProcessGone` is the one place every way out passes). It uses the
 termination `process.kill` uses. A chain ends link by link: each ended child leaves the index the
@@ -455,14 +455,14 @@ component that reaches every host.
 
 Mailbox only (`remote-typed`). With no window attached the send is refused `no-window` with
 `data.host`. A refusal is a word from `MessageRpcHandler.RemoteReasons`, never a window's free text.
-`msg.directory {allHosts: true}` (`beaglectl msg peers`, `process_list all_hosts`) asks the window for
+`msg.directory {allHosts: true}` (`bctl msg peers`, `process_list all_hosts`) asks the window for
 every host's directory: `{hosts: [{host, label, self, processes | reason}]}`. The asking host's own
 rows come from itself (with `you`). With no window it lists this host alone, with `note: "no-window"`.
 
 ## Delivery to an agent without typing
 
 A mailbox message reaches an agent only when the agent reads it. The beagleterm plugin's Claude Code
-hooks (`hooks/hooks.json`, `beaglectl msg hook <event>`) do that reading for the agent:
+hooks (`hooks/hooks.json`, `bctl msg hook <event>`) do that reading for the agent:
 `SessionStart`, `UserPromptSubmit` and `PostToolUse` add unread mail as `additionalContext`, and `Stop`
 blocks with the mail as its `reason`. Each hook peeks `msg.recv {render: "agent"}`, prints the output,
 and only then acks those ids with `via: "hook"` (at least once). The framing is the daemon's

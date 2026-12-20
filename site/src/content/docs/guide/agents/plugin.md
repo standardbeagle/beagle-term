@@ -6,13 +6,13 @@ head:
     content: BeagleTerm MCP server and agent plugin for coding agents
 ---
 
-The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`beaglectl mcp`) and 16 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
+The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`bctl mcp`) and 16 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
 
 ## Inside a BeagleTerm terminal
 
-You do not need to install the agent plugin for Claude Code inside a BeagleTerm terminal. Every packaged build ships `agent-plugin/beagleterm` beside `beaglectl` locally and on every WSL or SSH host the session server deploys to.
+You do not need to install the agent plugin for Claude Code inside a BeagleTerm terminal. Every packaged build ships `agent-plugin/beagleterm` beside `bctl` locally and on every WSL or SSH host the session server deploys to.
 
-When the session server starts a terminal, it appends that directory to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code (2.1.280 or later) loads it for that session only, writes no config, and replaces any installed copy of the same name so nothing loads twice. Other agent CLIs have no equivalent environment variable; use `beaglectl agents setup` below.
+When the session server starts a terminal, it appends that directory to `CLAUDE_CODE_PLUGIN_DIRS`. Claude Code (2.1.280 or later) loads it for that session only, writes no config, and replaces any installed copy of the same name so nothing loads twice. Other agent CLIs have no equivalent environment variable; use `bctl agents setup` below.
 
 ## Claude Code elsewhere
 
@@ -23,29 +23,29 @@ To use the plugin from a Claude Code session outside a BeagleTerm terminal, add 
 /plugin install beagleterm@beagleterm
 ```
 
-## Offline install with `beaglectl`
+## Offline install with `bctl`
 
-`beaglectl` embeds the full plugin, so you can install the exact copy matching your `beaglectl` binary on any local, WSL, or SSH host with no network access:
+`bctl` embeds the full plugin, so you can install the exact copy matching your `bctl` binary on any local, WSL, or SSH host with no network access:
 
 ```bash
-beaglectl plugin install                 # user scope (default)
-beaglectl plugin install --scope project # project scope (.claude/settings.json)
-beaglectl plugin install --scope local   # local scope (.claude/settings.local.json)
-beaglectl plugin install --dry-run       # preview without writing
+bctl plugin install                 # user scope (default)
+bctl plugin install --scope project # project scope (.claude/settings.json)
+bctl plugin install --scope local   # local scope (.claude/settings.local.json)
+bctl plugin install --dry-run       # preview without writing
 ```
 
-`beaglectl plugin install` exports the embedded marketplace to `%LOCALAPPDATA%\BeagleTerm\agent-marketplace` (Windows) or `$XDG_DATA_HOME/beagleterm/agent-marketplace` (default `~/.local/share/beagleterm/agent-marketplace` on Linux and macOS; override with `--dir` or `BEAGLE_AGENT_PLUGIN_DIR`), then runs `claude plugin marketplace add` and `claude plugin install beagleterm@beagleterm`. Without `claude` on `PATH`, it merges `extraKnownMarketplaces` and `enabledPlugins` into Claude Code's `settings.json` instead.
+`bctl plugin install` exports the embedded marketplace to `%LOCALAPPDATA%\BeagleTerm\agent-marketplace` (Windows) or `$XDG_DATA_HOME/beagleterm/agent-marketplace` (default `~/.local/share/beagleterm/agent-marketplace` on Linux and macOS; override with `--dir` or `BEAGLE_AGENT_PLUGIN_DIR`), then runs `claude plugin marketplace add` and `claude plugin install beagleterm@beagleterm`. Without `claude` on `PATH`, it merges `extraKnownMarketplaces` and `enabledPlugins` into Claude Code's `settings.json` instead.
 
-Other `plugin` subcommands inspect or export without registering: `beaglectl plugin path`, `beaglectl plugin list`, and `beaglectl plugin export`.
+Other `plugin` subcommands inspect or export without registering: `bctl plugin path`, `bctl plugin list`, and `bctl plugin export`.
 
 ## Codex, opencode, Gemini CLI, and Copilot CLI
 
-`beaglectl agents setup` registers `beaglectl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 16 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
+`bctl agents setup` registers `bctl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 16 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
 
 ```bash
-beaglectl agents setup --agent codex
-beaglectl agents setup --agent codex,opencode,gemini,copilot
-beaglectl agents setup --agent all --dry-run
+bctl agents setup --agent codex
+bctl agents setup --agent codex,opencode,gemini,copilot
+bctl agents setup --agent all --dry-run
 ```
 
 | `--agent` value | User-scope MCP config | Project-scope MCP config |
@@ -56,28 +56,28 @@ beaglectl agents setup --agent all --dry-run
 | `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` |
 | `copilot` | `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) | `.github/mcp.json` |
 
-Both `plugin install` and `agents setup` are idempotent, leave existing entries you set differently untouched, and save `<file>.beagle-bak-<timestamp>` before modifying any non-empty file. Running `beaglectl agents setup` without `--agent` prints which agent CLIs are on your `PATH` and writes nothing.
+Both `plugin install` and `agents setup` are idempotent, leave existing entries you set differently untouched, and save `<file>.beagle-bak-<timestamp>` before modifying any non-empty file. Running `bctl agents setup` without `--agent` prints which agent CLIs are on your `PATH` and writes nothing.
 
 Preview changes first with `--dry-run`:
 
 ```text
-$ beaglectl agents setup --agent codex --dry-run
+$ bctl agents setup --agent codex --dry-run
 # dry run: would append to /home/you/.codex/config.toml
 [mcp_servers.beagleterm]
-command = "beaglectl"
+command = "bctl"
 args = ["mcp"]
 
-# dry run: would write /home/you/.agents/skills/beaglectl/SKILL.md
+# dry run: would write /home/you/.agents/skills/bctl/SKILL.md
 # dry run: would write /home/you/.agents/skills/beagleterm-agent-teams/SKILL.md
 ...
 ```
 
 ## Any MCP client
 
-`beaglectl mcp` speaks the Model Context Protocol over standard input and output. Register it directly in any MCP client that supports stdio servers:
+`bctl mcp` speaks the Model Context Protocol over standard input and output. Register it directly in any MCP client that supports stdio servers:
 
 ```bash
-claude mcp add beagleterm -- beaglectl mcp
+claude mcp add beagleterm -- bctl mcp
 ```
 
 For clients that read a `.mcp.json` file, add this entry:
@@ -86,7 +86,7 @@ For clients that read a `.mcp.json` file, add this entry:
 {
   "mcpServers": {
     "beagleterm": {
-      "command": "beaglectl",
+      "command": "bctl",
       "args": ["mcp"]
     }
   }
@@ -112,7 +112,7 @@ The server exposes 83 tools in these groups:
 
 Most session-server tools accept an optional `host` (`wsl://...` or `ssh://...`); `BEAGLE_HOST` sets the default. [MCP tools](../../reference/mcp-tools/) lists every tool and the exceptions to `host`.
 
-To check the connection, ask the agent to call `beagleterm_capabilities`, then `terminal_list`. MCP calls require a reachable BeagleTerm session server and `beaglectl` on `PATH`. See [beaglectl on its own](../../install/#beaglectl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
+To check the connection, ask the agent to call `beagleterm_capabilities`, then `terminal_list`. MCP calls require a reachable BeagleTerm session server and `bctl` on `PATH`. See [bctl on its own](../../install/#bctl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
 
 ## The 16 skills
 
@@ -120,7 +120,7 @@ Each skill teaches an agent to use one part of BeagleTerm instead of printing te
 
 | Skill | What it teaches the agent |
 | --- | --- |
-| `beaglectl` | Map from situation to window surface, plus basic terminal and operation commands. |
+| `bctl` | Map from situation to window surface, plus basic terminal and operation commands. |
 | `beagleterm-agent-teams` | Built-in `tmux` support (`TMUX`, `TMUX_PANE`) opening panes as tiles and windows as desktops. |
 | `beagleterm-backlog` | Queue agent sessions (`claude` or `agy`) per project and import tracker tasks. |
 | `beagleterm-catch-up` | Get back into an old branch, PR or worktree in fifteen seconds, or clear it out: drop what is superseded, rebase what is still needed, and ask the next step as one question. |

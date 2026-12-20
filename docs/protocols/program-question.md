@@ -990,7 +990,7 @@ apart from other output.
 
 **Terminal-specific command-line tools and remote-control sockets**
 (such as kitty's `kitten ask` and remote control, tmux `display-menu`,
-and BeagleTerm's own `beaglectl notice` and `surface_ask` before this
+and BeagleTerm's own `bctl notice` and `surface_ask` before this
 protocol). They work, but each works only in its own terminal, so a
 program needs separate code for every terminal. This protocol is what a
 terminal's own tool can become a client of.
@@ -1283,11 +1283,11 @@ so they get no variables and fall back as described in
 
 ### Clients
 
-- **`program-ask`** ships beside `beaglectl` in every payload (local,
+- **`program-ask`** ships beside `bctl` in every payload (local,
   WSL, SSH), and the daemon sets `PROGRAM_QUESTION_ASK` to it.
-- **`beaglectl ask`** (new) is a thin client of the protocol. It speaks
+- **`bctl ask`** (new) is a thin client of the protocol. It speaks
   only `PROGRAM_QUESTION_SOCKET` and works in any terminal that
-  implements the protocol, not only BeagleTerm. `beaglectl notice post
+  implements the protocol, not only BeagleTerm. `bctl notice post
   --option … --ask` and `notice wait` use the protocol when the
   variables are set, and fall back to `notice.post` on daemons that
   predate it.
@@ -1301,14 +1301,14 @@ so they get no variables and fall back as described in
   option id in the user's order). These are the interview's slider and
   ranking.
 - **Skills.** `beagleterm-notices` leads its "Ask the user" section with
-  `beaglectl ask` and this protocol, and says plainly that status
+  `bctl ask` and this protocol, and says plainly that status
   updates, activity reports and OSC 7501 messages carry no answer back.
   That is the mistake this protocol exists to remove.
 
 ### Compatibility
 
 - **Old daemon:** it sets no variables, so programs fall back, and
-  `beaglectl` falls back to `notice.post`.
+  `bctl` falls back to `notice.post`.
 - **Old window on a new daemon:** a round is a post, and `notice.list`
   already shows posts with a question to old windows. A multi-question
   round reaches an old window as its first question plus the body,
@@ -1321,7 +1321,7 @@ so they get no variables and fall back as described in
 
 - Only rounds from this protocol drop automatic `https:` images. Other
   posts keep them.
-- `beaglectl ask` and `beaglectl notice post --option` both stay
+- `bctl ask` and `bctl notice post --option` both stay
   documented. Both are clients of the protocol.
 - A host with no BeagleTerm daemon gets no endpoint. Forwarding is
   forbidden, so such a host uses the OSC 7501 fallback.

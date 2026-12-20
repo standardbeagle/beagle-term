@@ -35,7 +35,7 @@ BeagleTerm's limits sit in the same table as its strengths. For local Windows se
 | Native Windows local sessions | Built-in local session server on Windows 11 x64 | Windows is not in tmux's platform list (OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris) (`2026-12-12`) | Native since 0.44; without a newer `conpty.dll`, nested sessions, Sixel images, and color queries do not work in panes (`2026-12-12`) |
 | Ports and file transfer | SSH workspaces detect listening TCP ports and offer to forward them (forwarding stops when the window closes); drag-and-drop upload (`/upload` capped at 50 MiB, no SFTP browser, no directory download, no mounted share) | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` |
 | Network roaming | Reconnects to the session server after drops; not `mosh` (no UDP roaming or input prediction) | Pair with `mosh` | Pair with `mosh` |
-| Coding-agent visibility | Five terminal states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`), permission-prompt detection, one Inbox, optional Tailscale phone client, and `beaglectl mcp` | Not documented in the sources checked | An inbox of panes that need you across sessions (since 0.46), with status reported by Claude Code, Codex CLI, GitHub Copilot CLI, and others (`2026-12-12`) |
+| Coding-agent visibility | Five terminal states (`disconnected`, `needs-input`, `stalled`, `working`, `ready`), permission-prompt detection, one Inbox, optional Tailscale phone client, and `bctl mcp` | Not documented in the sources checked | An inbox of panes that need you across sessions (since 0.46), with status reported by Claude Code, Codex CLI, GitHub Copilot CLI, and others (`2026-12-12`) |
 | Maturity and signing | Beta; Apache-2.0; Windows installer not Authenticode-signed yet (SmartScreen warns); not yet on winget | Signing and package managers not documented in the sources checked <!-- VERIFY: tmux signing and package-manager availability; no source in the compare research --> | Not documented in the sources checked <!-- VERIFY: Zellij release status and package-manager availability; no source in the compare research --> |
 
 ## What survives
@@ -71,7 +71,7 @@ You can still run real tmux on hosts that already use it:
 
 ## Built-in tmux commands for agent teams
 
-Tools such as Claude Code agent teams expect a tmux pane to spawn teammates into. Inside a packaged BeagleTerm terminal, `TMUX` and `TMUX_PANE` are already set and a `tmux-shim/` directory sits first on `PATH`, backed by `beaglectl tmux`.
+Tools such as Claude Code agent teams expect a tmux pane to spawn teammates into. Inside a packaged BeagleTerm terminal, `TMUX` and `TMUX_PANE` are already set and a `tmux-shim/` directory sits first on `PATH`, backed by `bctl tmux`.
 
 Supported commands open panes as visible BeagleTerm tiles (up to 12 tiled panes per desktop; extra panes become taskbar tabs) and tmux windows as BeagleTerm desktops. To turn the shim off for one terminal or command, set `BEAGLE_FAKE_TMUX=off`. Every release payload includes the shim, including the WSL and SSH payloads.
 

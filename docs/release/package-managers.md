@@ -15,7 +15,7 @@ prints a notice, the release is unaffected, and the manifest is in the run's art
 
 Homebrew gets a **formula**, not a cask: Homebrew quarantines what a cask installs, and Gatekeeper refuses an app that
 is not notarized. A formula is not quarantined, installs on Linux too, and keeps the archive's directory whole in
-`libexec` with `beagleterm` and `beaglectl` on `PATH`. Once the macOS build is signed and notarized, a cask with a real `.app` becomes possible.
+`libexec` with `beagleterm` and `bctl` on `PATH`. Once the macOS build is signed and notarized, a cask with a real `.app` becomes possible.
 
 Scoop installs the portable build. It also updates itself from the signed feed, as every Velopack copy does;
 `scoop update beagleterm` moves it to the next release's zip all the same.

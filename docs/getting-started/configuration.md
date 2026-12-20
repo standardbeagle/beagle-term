@@ -61,9 +61,9 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 |----------|-------------|
 | `BEAGLETERM_INSTANCE` | Runs an isolated instance with its own database, sockets and remote install directory. |
 | `BEAGLE_UPDATE`, `BEAGLE_UPDATE_CHANNEL`, `BEAGLE_UPDATE_URL` | Update behaviour; see [Auto-update](../auto-update.md). |
-| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `beaglectl`; exported by the app into local terminals). |
+| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `bctl`; exported by the app into local terminals). |
 | `BEAGLE_CONTROL_KEY` | Authentication key for the control socket. |
-| `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `beaglectl op`). |
+| `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `bctl op`). |
 | `BEAGLE_DAEMON_KEY` | Authentication key for the daemon, if it needs one. |
 | `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. `BEAGLE_TERMINAL_SOCKET` and `BEAGLE_TERMINAL_AUTH` carry the same socket and key under the names the SDKs read. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
@@ -121,7 +121,7 @@ If a socket path doesn't fit, BeagleTerm tries these in order:
 
 If none of these fit, the app stops with a message that tells you to set `runtime`. A `runtime` you configured is used exactly as given: BeagleTerm doesn't fall back from it to another folder.
 
-To see where everything is and which setting decided it, run `BeagleTerm.SessionServer --paths` (in the install folder) or `beaglectl paths`.
+To see where everything is and which setting decided it, run `BeagleTerm.SessionServer --paths` (in the install folder) or `bctl paths`.
 
 **WSL and SSH hosts.** The session server on a host reads that host's own `~/.config/beagleterm/paths.conf` and environment. The connection scripts read the `runtime` key from that same file, so they find the server's socket. The install folder on the host (`~/.beagle-term`) can't be moved. On a host, `logs` moves `server.log`, but the app's diagnostics still look for it in the install folder.
 

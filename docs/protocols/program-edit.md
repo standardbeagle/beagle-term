@@ -280,7 +280,7 @@ Every existing tool works unchanged through a small client set as the
 editor:
 
 ```sh
-export EDITOR="program-edit --wait"     # or a terminal's own, e.g. "beaglectl edit --wait"
+export EDITOR="program-edit --wait"     # or a terminal's own, e.g. "bctl edit --wait"
 ```
 
 The shim:
@@ -394,8 +394,8 @@ Informative.
 | --- | --- | --- |
 | Endpoint, token | — | The same per-daemon listener (see the Program Question Protocol's appendix) also serves `edit.*`, and the shared `hello` lists both protocols. |
 | File access | The daemon's `file.*` on the program's host, capped at 50 MB. `FileRpcHandler.ResolveRemotePath` is not containment (AGENTS.md, security item 1). | `edit.*` resolves through a new checked open in the `GitRpcHandler.ResolveContainedChild` + `EnsureHandleRemainsContained` shape: resolve, open, check the handle (regular file, same owner). It adds a compare-and-write (`expectedSha256`) to the daemon's write path, with a staged write that keeps mode and owner. |
-| Offer | `beaglectl editor open` / `viewer open` and `ui {domain:"editor"}` open an overlay beside the caller at once. | `edit.open` and `edit.request` become posts with a marker on the owner's terminal. Clicking the marker opens the editor or viewer overlay, as questions do. The existing `beaglectl editor` verbs stay for agents that drive an editor the user already has open. |
+| Offer | `bctl editor open` / `viewer open` and `ui {domain:"editor"}` open an overlay beside the caller at once. | `edit.open` and `edit.request` become posts with a marker on the owner's terminal. Clicking the marker opens the editor or viewer overlay, as questions do. The existing `bctl editor` verbs stay for agents that drive an editor the user already has open. |
 | Drafts | The `editor` desktop attachment carries the unsaved draft in its payload, and a reload hands back unsaved edits. | Unchanged. The attachment also records the edit round id, so a restored editor still answers its round. If the round is `owner-gone`, the editor shows a "program ended" notice and keeps Save and Discard. |
 | Outcome | — | Closing the overlay ends the round. `saved`/`cancelled`/`conflict` go through the same `Settled`/waiter path as `question.wait`. |
-| Shim | — | `beaglectl edit --wait` implements [the shim](#program-behavior-the-editor-shim). BeagleTerm sets `EDITOR`/`VISUAL` to it only if the user opts in, with the user's previous editor as `PROGRAM_EDIT_EDITOR`. |
+| Shim | — | `bctl edit --wait` implements [the shim](#program-behavior-the-editor-shim). BeagleTerm sets `EDITOR`/`VISUAL` to it only if the user opts in, with the user's previous editor as `PROGRAM_EDIT_EDITOR`. |
 | Remote | A WSL/SSH workspace's daemon owns its files. | Nothing extra. The daemon on that host is the program's host, and content crosses the bridge only to the editor that displays it. |

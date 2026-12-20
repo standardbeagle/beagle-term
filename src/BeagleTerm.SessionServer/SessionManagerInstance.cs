@@ -51,6 +51,15 @@ internal sealed class SessionManagerInstance : IDisposable
     /// must not be written with (SPEC §7.2).
     /// </summary>
     internal bool RecordsHistory { get; init; } = true;
+
+    /// <summary>
+    /// This session's command history: the history file read once, then every line it runs (<see cref="SessionCommandHistory"/>).
+    /// What <c>!!</c>, Up-with-text, Ctrl+R and the <c>history</c> builtin all read.
+    /// </summary>
+    internal SessionCommandHistory CommandHistory { get; } = new();
+
+    /// <summary>Whether the runspace's <c>history</c> builtin has been given <see cref="CommandHistory"/>'s list.</summary>
+    private bool _historyListBound;
     private readonly BeagleJobManager _jobManager;
     private readonly object _cwdLock = new();
     private readonly SessionEnvironment _env;
@@ -688,7 +697,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? syncCwd = null,
         Action<BeagleTerm.PowerShell.Xray.XrayReport>? onXray = null,
         string? executionId = null,
-        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null)
+        BeagleTerm.PowerShell.Prompts.IConsolePromptHandler? prompts = null,
+        string? historyLine = null)
     {
         if (ConnectionKind is not (ConnectionKind.Local or ConnectionKind.PsRemote))
         {
@@ -742,6 +752,7 @@ internal sealed class SessionManagerInstance : IDisposable
             }
             // A grid selection made while the runspace was busy becomes $sel now, inside this command's turn.
             ApplyPendingSelection();
+            BindHistoryList();
             // Cleared before every run, or a command that ends before the suffix (exit, return,
             // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
             if (CapturesExitCode)
@@ -771,11 +782,28 @@ internal sealed class SessionManagerInstance : IDisposable
             // what you typed, not only what succeeded. Never let a history-file problem surface
             // as a command failure.
             // A line carrying a held secret's value is never written (SPEC §7.2).
-            try { if (RecordsHistory && !Secrets.SecretText.ContainsHeldValue(command)) PowerShellHost.AppendToHistoryFile(command); }
+            // The line the user ran (`historyLine`: typed, or history-expanded), never what bash mode transpiled it to:
+            // ↑ after a reload read `Invoke-BashLs …` back from the file.
+            var recorded = historyLine ?? command;
+            try { if (RecordsHistory && !Secrets.SecretText.ContainsHeldValue(recorded)) PowerShellHost.AppendToHistoryFile(recorded); }
             catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
 
             _execGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Gives the runspace's ps-bash <c>history</c> builtin this session's list (<see cref="BashHistoryList.VariableName"/>),
+    /// so <c>history</c>, <c>history 5</c>, <c>history | grep x</c> list what <c>!!</c> and ↑ recall. Once, on the
+    /// command's own turn (the exec gate is held). Only a runspace in this process can share the list object: a remote
+    /// runspace would get a serialized copy, and a hosted one lives in another process; theirs keep ps-bash's own list.
+    /// </summary>
+    private void BindHistoryList()
+    {
+        if (_historyListBound || _remote is not null) return;
+        _historyListBound = true;
+        try { _host.SetVariable(PsBash.Core.BashHistoryList.VariableName, CommandHistory.List); }
+        catch (Exception ex) { ServerLog.Log($"history list bind failed for {Id}: {ex.GetType().Name}"); }
     }
 
     /// <summary>
@@ -2809,75 +2837,51 @@ internal sealed class ConsoleProcess
     /// </summary>
     public long EvictedThroughSeq { get { lock (_lock) return _evictedThroughSeq; } }
 
+    /// <summary>The <c>event</c> of the System entry that records the user's "clear" (<see cref="MarkViewCleared"/>).</summary>
+    internal const string ViewClearedEvent = "view-cleared";
+
     /// <summary>
-    /// The user's "clear": forgets every entry up to now EXCEPT those of an execution that is
-    /// still running, which must still restore as running with the output it has produced.
-    /// Everything else goes — completed executions, and entries that belong to none.
+    /// The user's "clear": a line drawn under the view, never a deletion. Appends a System entry
+    /// (<c>{ event: "view-cleared" }</c>) through the normal path, so it is persisted with the rest of
+    /// the timeline and survives a restart in its place. Every entry before it is still here and
+    /// still in the transcript; <c>sm.getHistory</c> names the line (<see cref="ViewClearedThroughSeq"/>)
+    /// and the window folds what lies above it away, where the user can open it again.
     ///
     /// <para>
-    /// The cut is persisted, or it is not made. The transcript file is rewritten to exactly what
-    /// is kept (a control: it throws when the store cannot accept it, and nothing is cleared), so
-    /// a daemon restart cannot seed the next timeline with what the user cleared. The returned
-    /// task faults if the rewrite then fails on disk — the timeline is already cut by then, and
-    /// the caller reports the failure so the clear can be retried rather than believed durable.
+    /// It used to rewrite the transcript to the running executions alone, so a reflex Ctrl+L deleted
+    /// the record of everything that had run — the one thing AGENTS.md says only the user's own end of
+    /// a session may delete.
     /// </para>
     /// </summary>
-    /// <param name="isRunning">
-    /// Whether an execution id is still in flight. Asked under the timeline lock: an execution
-    /// is registered before its Command entry is appended and released after its Complete, so an
-    /// id that has entries here and answers false has finished.
-    /// </param>
-    /// <returns>The seq of the last entry the clear considered, and how many it removed.</returns>
-    public async Task<(long ThroughSeq, int Cleared)> ClearHistoryAsync(Func<string, bool> isRunning,
-        CancellationToken ct = default)
-    {
-        long throughSeq;
-        int cleared;
-        Task persisted = Task.CompletedTask;
-        lock (_lock)
+    /// <returns>The marker entry; its seq is the line.</returns>
+    public HistoryEntryModel MarkViewCleared()
+        => Append(HistoryEntryKind.System, new Dictionary<string, object?>
         {
-            throughSeq = _nextSeq - 1;
-            // A Complete entry settles it whatever the caller's bookkeeping says: the entry is
-            // written before the execution is released, and a clear landing in between must not
-            // keep a finished command.
-            var running = new Dictionary<string, bool>(StringComparer.Ordinal);
-            foreach (var (e, _) in _history)
-                if (e.Kind == HistoryEntryKind.Complete && e.ExecutionId is { } done)
-                    running[done] = false;
+            ["event"] = ViewClearedEvent,
+            ["at"] = DateTime.UtcNow,
+        });
 
-            var kept = new List<(HistoryEntryModel Entry, long Bytes)>();
-            foreach (var slot in _history)
-            {
-                if (slot.Entry.ExecutionId is not { } xid) continue;
-                if (!running.TryGetValue(xid, out var live))
-                    running[xid] = live = isRunning(xid);
-                if (live) kept.Add(slot);
-            }
-            cleared = _history.Count - kept.Count;
-
-            // Before the timeline is touched: a refused reset throws and leaves everything as it was.
-            if (_store is { } store && _storeKey is { } key && _storeHeader is { } header)
-            {
-                persisted = store.ResetAsync(TranscriptKind, key, header, kept.Select(s => Serialize(s.Entry)).ToList(), ct);
-                _persistedThroughSeq = throughSeq;
-            }
-
-            _history.Clear();
-            _bytes = 0;
-            foreach (var slot in kept)
-            {
-                _history.Enqueue(slot);
-                _bytes += slot.Bytes;
-            }
-
-            // Nothing recovered is left to draw a line under.
-            if (Recovery is { } recovery && !kept.Any(s => s.Entry.Seq <= recovery.ThroughSeq))
-                Recovery = null;
-        }
-
-        await persisted.ConfigureAwait(false);
-        return (throughSeq, cleared);
+    /// <summary>
+    /// The seq of the newest "clear" marker in <paramref name="entries"/>, or 0 when there is none.
+    /// A marker evicted by the caps takes everything older with it, so a missing marker never hides
+    /// what came after it. Reads the marker both as written live and as seeded from a file.
+    /// </summary>
+    public static long ViewClearedThroughSeq(IEnumerable<HistoryEntryModel> entries)
+    {
+        long through = 0;
+        foreach (var e in entries)
+            if (e.Kind == HistoryEntryKind.System && IsViewClearedMarker(e.Data) && e.Seq > through)
+                through = e.Seq;
+        return through;
     }
+
+    private static bool IsViewClearedMarker(object? data) => data switch
+    {
+        IReadOnlyDictionary<string, object?> d => d.TryGetValue("event", out var v) && v as string == ViewClearedEvent,
+        JsonElement { ValueKind: JsonValueKind.Object } j => j.TryGetProperty("event", out var ev)
+            && ev.ValueKind == JsonValueKind.String && ev.GetString() == ViewClearedEvent,
+        _ => false,
+    };
 
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null,
         (long? Seq, string? AcceptId)? consoleOrder = null)

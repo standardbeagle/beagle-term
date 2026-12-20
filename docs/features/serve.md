@@ -84,14 +84,14 @@ A dev server that prints its `Local:` address still raises one.
 
 ## From a terminal or an agent
 
-    beaglectl serve                     # what the current folder can be served with
-    beaglectl serve list ~/web --json   # the session server's answer, as JSON
-    beaglectl serve run dev             # start it as an operation here, wait until it listens, print its URL
-    beaglectl serve run static site/    # the static server for a folder
+    bctl serve                     # what the current folder can be served with
+    bctl serve list ~/web --json   # the session server's answer, as JSON
+    bctl serve run dev             # start it as an operation here, wait until it listens, print its URL
+    bctl serve run static site/    # the static server for a folder
 
 `--host wsl://Distro` or `--host ssh://host` asks another host; give the folder's absolute path
 there. `serve run` does not start an entry that is already running: it prints `alreadyRunning`
-and the terminal's id. Open the URL with `beaglectl open --panel <url>`.
+and the terminal's id. Open the URL with `bctl open --panel <url>`.
 
 An agent has the same two acts as MCP tools: `serve_list {path}` returns the session server's
 answer, and `serve_run {path, entry}` starts one and returns its `url`, `operationId` and
@@ -111,4 +111,4 @@ answer, and `serve_run {path, entry}` starts one and returns its `url`, `operati
   - It is opened from `FilePopoverLayer`, `FileListing` and `FileTreeNode`.
 - Ports on Windows: `WindowsListeningPorts` beside `ProcessTreeProbe` in
   `src/BeagleTerm.SessionServer/Capabilities/ProjectView/`.
-- CLI and MCP tools (`serve_list`, `serve_run`): `tools/beaglectl/serve.go`.
+- CLI and MCP tools (`serve_list`, `serve_run`): `tools/bctl/serve.go`.

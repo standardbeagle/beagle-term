@@ -31,12 +31,12 @@ mailbox `Peer.Name`, the pane listing). They agreed only by accident.
 | Kill / close confirm, picker, overview, drag ghost | `processTitle` | layout row name |
 | Phone cards | `cardIdentity` | project + agent face; given name in line 2 |
 | Phone hosts | `TerminalsView` | `Your computer` for local, `hostLabelOf` otherwise |
-| `beaglectl term list`, MCP `terminal_list` | `process.listActivity` | `name` = the spawn name (often the whole launch line) |
+| `bctl term list`, MCP `terminal_list` | `process.listActivity` | `name` = the spawn name (often the whole launch line) |
 | MCP `process_list`, mailbox sender | `MessageRpcHandler.Peer.Name` | pane title, else spawn name |
 | Consent questions | `ProcessRpcHandler.NameOf` | pane title, else spawn name |
 
 Name sources that existed but were used unevenly: the user's Rename (`desktop:updateProcess
-{nameSource:"user"}`, the layout row; `beaglectl term rename` relayed through the window), a tmux pane
+{nameSource:"user"}`, the layout row; `bctl term rename` relayed through the window), a tmux pane
 title (`select-pane -T`), the program's OSC 0/2 title (`ManagedProcess._title`, Claude Code's session
 title), the daemon's agent detection (`AgentProcessDetector`), the project the terminal started in
 (`ProjectOfCwd`), the spawn name, and the command line.
@@ -96,7 +96,7 @@ bounded (256 conversations, oldest dropped), written atomically, and holds title
 command line or a path. A user's rename is stored on the layout row (as before) and, through
 `process.rename`, on the process and its row together, so it survives a reload and a restart.
 
-`beaglectl term rename` and MCP `terminal_rename` call `process.rename` on the terminal's daemon: it no
+`bctl term rename` and MCP `terminal_rename` call `process.rename` on the terminal's daemon: it no
 longer needs a window, and the window hears it as a name change on the push.
 
 ## Decision 3: one host label per machine
@@ -178,7 +178,7 @@ one tap away and is where "New terminal here" lives.
 ## Decision 5: CLI and MCP
 
 `process.listActivity` rows carry `name`, `nameSource`, `commandLine`, and the reply carries
-`hostName` (the daemon's computer). `beaglectl term list` / MCP `terminal_list` print them; MCP
+`hostName` (the daemon's computer). `bctl term list` / MCP `terminal_list` print them; MCP
 `process_list` / `msg.directory` rows carry the same `name` (the old spawn name moves to `spawnName`;
 addressing by either still works).
 
@@ -188,7 +188,7 @@ addressing by either still works).
   is enough when the desktop lives on the daemon that runs the terminal (the usual case). A terminal on
   a desktop owned by ANOTHER host's daemon (a WSL tab on a Windows desktop) keeps its old daemon name
   until the window also sends `process.rename` to the terminal's daemon; the window does not yet.
-  `beaglectl term rename` and MCP `terminal_rename` call `process.rename` directly.
+  `bctl term rename` and MCP `terminal_rename` call `process.rename` directly.
 - The dock card still leads with the project (its task line carries the name); the dock's own design
   is unchanged here.
 - `hostName` from the daemon is its computer's name: the alias a user reaches it by is the GUI's

@@ -1,6 +1,6 @@
 ---
 title: Environment variables
-description: Environment variables that BeagleTerm and beaglectl read.
+description: Environment variables that BeagleTerm and bctl read.
 ---
 
 | Variable | Used by | Effect |
@@ -9,10 +9,10 @@ description: Environment variables that BeagleTerm and beaglectl read.
 | `BEAGLE_UPDATE_CHANNEL` | App | Update channel. `beta-win` selects pre-releases. |
 | `BEAGLE_UPDATE_URL` | App | Overrides the update feed location. |
 | `BEAGLETERM_INSTANCE` | App, daemon | Isolates database, sockets, and remote install directory per named instance. |
-| `BEAGLE_CONTROL_SOCKET`, `BEAGLE_CONTROL_KEY` | `beaglectl` | Address and auth key of the app's control socket. The app exports them into terminals. |
-| `BEAGLE_DAEMON_SOCKET`, `BEAGLE_DAEMON_KEY` | `beaglectl` | Address and key of the session server. |
-| `BEAGLE_PROCESS_ID` | `beaglectl activity report` | Identifies the terminal reporting state. |
-| `BEAGLE_HOST` | `beaglectl op` | Default `--host`, for example `wsl://Ubuntu`. |
+| `BEAGLE_CONTROL_SOCKET`, `BEAGLE_CONTROL_KEY` | `bctl` | Address and auth key of the app's control socket. The app exports them into terminals. |
+| `BEAGLE_DAEMON_SOCKET`, `BEAGLE_DAEMON_KEY` | `bctl` | Address and key of the session server. |
+| `BEAGLE_PROCESS_ID` | `bctl activity report` | Identifies the terminal reporting state. |
+| `BEAGLE_HOST` | `bctl op` | Default `--host`, for example `wsl://Ubuntu`. |
 | `BEAGLE_ACP_COMMAND` | App | Agent command for bare `/acp`. |
 | `BEAGLE_PHOTINO_LOG_VERBOSITY` | App | `0`-`3`. Photino's own console logging, off (`0`) by default. It logs every message the window sends, on the UI thread, so set it only to debug Photino. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Daemon | Server-side scrollback lines. Default 500. |

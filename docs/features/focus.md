@@ -16,7 +16,7 @@ appear in the right place and nowhere else).
 - **Typing target**: a text field, a textarea, a contentEditable, a CodeMirror editor or an xterm.
   `isTypingTarget`. A button, a checkbox or a rail row is not.
 - **User act**: a keystroke or click of the user's that asks for the move: switching a desktop,
-  submitting a command, opening a layer, splitting a pane, "Go to source", `beaglectl desktop
+  submitting a command, opening a layer, splitting a pane, "Go to source", `bctl desktop
   focus`. A **request** (`centerFocus.request`) is a user act; it waits (up to 10s) for its target
   to mount and is dropped if the user moves focus somewhere else meanwhile.
 - **Offer**: something that happened on its own (a session came up, a process exited, a pane
@@ -26,7 +26,7 @@ appear in the right place and nowhere else).
 
 ## The contract
 
-**a. Desktop switch.** Click, Ctrl+1..9 / Ctrl+Tab, the rail, `beaglectl desktop focus`, or a tab
+**a. Desktop switch.** Click, Ctrl+1..9 / Ctrl+Tab, the rail, `bctl desktop focus`, or a tab
 close moving to its neighbour: focus lands on the element it was last on in that desktop
 (remembered per desktop on every `focusin`), else the front's primary input. It is applied
 synchronously as the switch is noted, so there is no frame in which a key goes to the previous
@@ -39,7 +39,7 @@ that opens no PTY leaves focus in the input. When the process exits, focus goes 
 pane's input (`handBack`), only if it was in the terminal or lost. Local, WSL and SSH are the same
 path; a slow remote bind changes when the claim happens, not whether.
 
-**c. Nothing else steals focus.** Agents (`beaglectl` / MCP: chat, editor, viewer, split),
+**c. Nothing else steals focus.** Agents (`bctl` / MCP: chat, editor, viewer, split),
 tmux `split-window` / `new-window`, restore, other windows, surfaces, consent and permission
 questions, inbox prompts and toasts may draw attention (ring, badge, flash) but never move the
 keyboard. A dialog that appears while the user types is shown without focus

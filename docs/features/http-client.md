@@ -5,19 +5,19 @@ with history, collections, environments and stored secrets. It is a widget panel
 (`httpRequest`) bound to a session, and every request it makes goes out from that session's host.
 
 **It never takes over curl or wget.** A `curl` or `wget` typed in the input bar, sent with
-`beaglectl exec`, run in a PTY or in your own shell runs the real program, exactly as it would
-without BeagleTerm. Nothing in `sm.exec`, the bash transpiler, PTY routing or `beaglectl exec`
+`bctl exec`, run in a PTY or in your own shell runs the real program, exactly as it would
+without BeagleTerm. Nothing in `sm.exec`, the bash transpiler, PTY routing or `bctl exec`
 knows about HTTP (`TypedCurlRunsTheRealProgramTests` pins that, and an integration test checks
 that a typed curl reaches a loopback server with curl's own User-Agent). You open the panel on
 purpose.
 
-## Opening it: `beaglectl http`
+## Opening it: `bctl http`
 
-    beaglectl http -X POST https://api.example/x -H 'A: b' -d '{}'   # curl's arguments
-    beaglectl http curl -sS 'https://api.example/x' -H 'A: b'          # import a pasted curl command
-    beaglectl http wget --header='A: b' https://api.example/x          # ... or a wget one
-    beaglectl http --send https://api.example/x                        # send, then open with the response
-    beaglectl http --send --json https://api.example/x                 # send, print JSON, open nothing
+    bctl http -X POST https://api.example/x -H 'A: b' -d '{}'   # curl's arguments
+    bctl http curl -sS 'https://api.example/x' -H 'A: b'          # import a pasted curl command
+    bctl http wget --header='A: b' https://api.example/x          # ... or a wget one
+    bctl http --send https://api.example/x                        # send, then open with the response
+    bctl http --send --json https://api.example/x                 # send, print JSON, open nothing
 
 Run from any terminal - local, WSL or SSH - it opens the panel on the desktop holding that terminal
 (else the active one; `--desktop` chooses), bound to that terminal's session, filled in and **not
@@ -25,12 +25,12 @@ sent**. `--send` sends it from that host first. `--send --json` prints `{request
 exitCode}` and opens nothing (`--open` opens it as well). With `--send` the exit status is curl's
 exit code for the same outcome. `--env NAME` substitutes a saved environment of that host.
 
-beaglectl parses nothing. Its own flags come first (and `--send`/`--json`/`--pretty`/`--open` may
+bctl parses nothing. Its own flags come first (and `--send`/`--json`/`--pretty`/`--open` may
 also come last, where curl's `--json`, which always takes a value, cannot be meant); `--` ends them.
 Everything else is sent verbatim, with the terminal's `callerToken`, as `http.request {args}` to
 the host's own daemon. The daemon parses it (`HttpCommandLine.ParseArgs`), sends it if asked, and
 asks the window to open the panel beside the caller through the window relay (`window.callRequested`
-`panel http`, the same path as `beaglectl editor open`). Without a window: `no-window`, unless
+`panel http`, the same path as `bctl editor open`). Without a window: `no-window`, unless
 the request was only being sent, in which case the reply carries the response and
 `panel: {opened: false, reason}`.
 
@@ -99,7 +99,7 @@ it at send time, and its value is never written to a file, sent to the frontend 
 
 ## RPCs
 
-`http.request` (parse + send and/or open, for `beaglectl http` / MCP), `http.send`,
+`http.request` (parse + send and/or open, for `bctl http` / MCP), `http.send`,
 `http.history`, `http.parse`, `http.format`, `http.collections.*`, `http.environments.*`. Cancel
 aborts `http.send` through `$/cancelRequest`. The window relays its panel's `http:*` messages to
 the session's host.

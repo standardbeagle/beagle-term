@@ -19,7 +19,7 @@ hosts (`--all-hosts`) and rules ("when X then Y", §4.3) are not built yet.
 | Wiring (log, desktop lookup, producers' `Bus`) | `SessionServer.WireEvents()` |
 | Tags (`process.tag`) | `src/BeagleTerm.SessionServer/ProcessRpcHandler.Tags.cs` |
 | Schema, held by C# and Go | `tests/fixtures/event-schema.v1.json` |
-| CLI and MCP tools | `tools/beaglectl/events.go`, `tools/beaglectl/tag.go` |
+| CLI and MCP tools | `tools/bctl/events.go`, `tools/bctl/tag.go` |
 
 Producers emit where the fact is already known; none of them polls for it:
 
@@ -29,7 +29,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
 | `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
-| `process.badgeClicked` | `ProcessRpcHandler.HandlePressBadge`, when the user's window presses one of the terminal's status badges that carries an action (`process.pressBadge`; badges are set with `process.reportActivity {badges}`, `beaglectl activity report --badge`) | `key`, `action`, `value` (the badge as shown) |
+| `process.badgeClicked` | `ProcessRpcHandler.HandlePressBadge`, when the user's window presses one of the terminal's status badges that carries an action (`process.pressBadge`; badges are set with `process.reportActivity {badges}`, `bctl activity report --badge`) | `key`, `action`, `value` (the badge as shown) |
 | `process.programStatus` | the activity tick (`ActivityPublisher.EmitProgramStatus`), when a terminal's program-status record (OSC 7501 or an alias — [program-status.md](program-status.md)) is new or changed since the last tick, or gone (`state: "clear"`). Rate-limited with the tick, at most 16 records per terminal per tick | `id` (null = root record), `state` (`idle`/`working`/`done`/`blocked`/`error`/`clear`), `kind`, `progress`, `app` (inherited), `title`, `msg` (untrusted text, never markup), `source` |
 | `process.exited` | `ProcessRpcHandler.OnProcessExited` | `exitCode`, `endedWithParent` (only when the daemon ended it with its parent) |
 | `message.received` | `MessageRpcHandler.HandleSend`, about the recipient | `messageId`, `thread`, `from`, `mode`, never the text |
@@ -97,7 +97,7 @@ process's input chain.
 
 A subscription's events arrive as `events.event {subscriptionId, event}` notifications. They can
 arrive before the subscribe reply, because the replay is written as soon as the subscription exists.
-A client must therefore hold notifications while it waits for the reply; beaglectl's `Client` does.
+A client must therefore hold notifications while it waits for the reply; bctl's `Client` does.
 
 ### `events.unsubscribe {subscriptionId}` → `{unsubscribed}`
 
@@ -110,7 +110,7 @@ Raises a `custom` event.
 - `name`: 1–64 of `[A-Za-z0-9._:-]`, starting with a letter or digit.
 - `payload`: a JSON object of at most 4096 bytes.
 - **The subject is never a claim.** It is the caller's own process, proven by its token
-  (`CallerIdentity`, `callerToken` on every `events.*` call beaglectl makes). Only a live process is
+  (`CallerIdentity`, `callerToken` on every `events.*` call bctl makes). Only a live process is
   named; anyone else's custom event has no subject.
 
 ### `events.query {selectors?, types?, since?, until?, limit?}` → `{events, fromLog, daemonInstanceId}`
@@ -178,7 +178,7 @@ is bound to (`desktop_processes.tags_json`, migration 15), so a restart keeps it
 
 ## `term wait` on the bus
 
-`process.waitActivity` (beaglectl `term wait`, MCP `terminal_wait`) subscribes an in-daemon watcher
+`process.waitActivity` (bctl `term wait`, MCP `terminal_wait`) subscribes an in-daemon watcher
 (`EventBus.Watch`) for its process. Any event about that process wakes the wait at once, for example
 a state change or an exit. The poll (`ActivityWaitPoll`) stays as the fallback for a verdict that
 changes between activity ticks. The wait is still decided by the daemon and the CLI does not poll.
@@ -195,11 +195,11 @@ stays as the fallback, and it is all an older daemon (which refuses `events.subs
 ## CLI and MCP
 
 ```
-beaglectl events watch [--select S]... [--type T]... [--since <id>] [--count N] [--timeout <s>] [--json] [--host H]
-beaglectl events query [--since 10m|2h|3d|<RFC 3339>|<unix ms>] [--until …] [--limit N] [--select S]... [--type T]...
-beaglectl events emit <name> [--payload '{…}']
-beaglectl tag <id|%N|self> [tag ...] [--remove <tag>]... [--clear]
-beaglectl op start --tag team:x -- <cmd>
+bctl events watch [--select S]... [--type T]... [--since <id>] [--count N] [--timeout <s>] [--json] [--host H]
+bctl events query [--since 10m|2h|3d|<RFC 3339>|<unix ms>] [--until …] [--limit N] [--select S]... [--type T]...
+bctl events emit <name> [--payload '{…}']
+bctl tag <id|%N|self> [tag ...] [--remove <tag>]... [--clear]
+bctl op start --tag team:x -- <cmd>
 ```
 
 `watch` exits 0 after `--count` events and 124 on `--timeout`, and reports a gap on stderr.
@@ -220,5 +220,5 @@ MCP:
 | Log days, retention, size bound, low disk | `tests/BeagleTerm.Tests/Events/EventLogTests.cs` |
 | Schema (real producers) | `tests/BeagleTerm.Tests/Events/EventSchemaTests.cs` |
 | Tags, bus-woken waits | `tests/BeagleTerm.Tests/SessionServer/ProcessSurfaceRpcTests.cs` |
-| CLI, MCP long-poll, held notifications, schema examples | `tools/beaglectl/events_test.go`, `events_schema_test.go`, `tag_test.go` |
+| CLI, MCP long-poll, held notifications, schema examples | `tools/bctl/events_test.go`, `events_schema_test.go`, `tag_test.go` |
 | End to end, against a real daemon | `tests/playwright/tests/events.spec.ts` |
