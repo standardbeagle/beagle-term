@@ -48,14 +48,26 @@ public sealed class MessageRouter : IDisposable
     /// </param>
     public MessageRouter(IMessageTransport transport, SessionManager sessionManager,
         WindowAttention? attention = null, MessageRouterOptions? options = null)
+        : this(transport, sessionManager, attention, options, null) { }
+
+    /// <summary>What a test puts in place of the user's own database, session servers and courier key.</summary>
+    internal sealed record Seams(BeagleTerm.Store.SessionStore Store, Func<CancellationToken, Task<ISessionBridge?>> LocalBridge,
+        Func<TransportConfig, ISessionBridgeManager?> RemoteManager, Func<string?> CourierKey);
+
+    private readonly Seams? _seams;
+
+    internal MessageRouter(IMessageTransport transport, SessionManager sessionManager,
+        WindowAttention? attention, MessageRouterOptions? options, Seams? seams)
     {
+        _seams = seams;
         _sessionManager = sessionManager;
         _attention = attention;
         _options = options ?? MessageRouterOptions.DesktopWindow;
         _window = WindowDeclaration.For(_options.RemoteWindow);
         _dispatcher = new MessageDispatcher(transport, _options.Gate);
-        _services = new ServiceContainer(sessionManager, controlSocket: _options.ControlSocket,
+        _services = new ServiceContainer(sessionManager, seams?.Store, controlSocket: _options.ControlSocket,
             localDaemonAttachOnly: !_options.StartsLocalDaemon);
+        if (seams is not null) _services.LocalBridgeManager.BridgeFactory = seams.LocalBridge;
 
         _ptyCoordinator = new PtyEventCoordinator(
             _services.PtySessionManager,
@@ -214,8 +226,8 @@ public sealed class MessageRouter : IDisposable
     }
 
     /// <summary>
-    /// The web host is connected to this computer's session server (again): while no window is open it carries the messages that wait
-    /// between it and the hosts it is attached to.
+    /// The web host is connected to this computer's session server (again): it carries the messages that wait between it and the
+    /// hosts it is attached to, where no window does.
     /// </summary>
     internal void CarryMessagesOn(ISessionBridge home) => _phoneCourier?.Attach(null, home);
 
@@ -277,7 +289,7 @@ public sealed class MessageRouter : IDisposable
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
         if (_options.RemoteWindow)
-            _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, () => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath));
+            _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath)));
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
         {
             TransportConfig config = new LocalTransportConfig();
@@ -510,7 +522,7 @@ public sealed class MessageRouter : IDisposable
             _remoteHosts = _options.RemoteHosts && _options.RemoteWindow
                 ? new RemoteAccess.RemoteHostWatch(_dispatcher.Sender,
                     SavedRemoteHostsAsync,
-                    config => _services.Bridges.ManagerFor(config),
+                    _seams?.RemoteManager ?? (config => _services.Bridges.ManagerFor(config)),
                     _sessionTransportRegistry,
                     (bridge, routeId) =>
                     {
