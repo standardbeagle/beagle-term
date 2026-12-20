@@ -189,8 +189,9 @@ internal static partial class PsRemoteSshProbe
             ("Windows", _) => "winget install --id Microsoft.PowerShell --source winget",
             ("Darwin", _) => "brew install powershell",
             (_, PackageManager.Apt) when x64 =>
+                // Any failed download is tried again: one that breaks off partway is no transient error to curl by itself.
                 "sudo apt-get update && sudo apt-get install -y curl ca-certificates && " +
-                $"curl -fsSL -o /tmp/powershell.deb {release}_{PowerShellVersion}-1.deb_amd64.deb && sudo apt-get install -y /tmp/powershell.deb",
+                $"curl -fsSL --retry 3 --retry-all-errors -o /tmp/powershell.deb {release}_{PowerShellVersion}-1.deb_amd64.deb && sudo apt-get install -y /tmp/powershell.deb",
             (_, PackageManager.Dnf) when x64 => $"sudo dnf install -y {release}-{PowerShellVersion}-1.rh.x86_64.rpm",
             (_, PackageManager.Yum) when x64 => $"sudo yum install -y {release}-{PowerShellVersion}-1.rh.x86_64.rpm",
             _ => null,
