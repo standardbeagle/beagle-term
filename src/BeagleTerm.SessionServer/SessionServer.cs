@@ -480,7 +480,12 @@ public sealed partial class SessionServer : IAsyncDisposable
             var wait = p.BeginUserWait(thread, evidence);
             return answered => p.EndUserWait(wait, answered, DateTime.UtcNow);
         };
-        _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler);
+        _pqService = new ProgramQuestion.ProgramQuestionService(_noticeHandler, settled: () => _follow?.Settled() == true)
+        {
+            AgentAsking = (processId, asker) => _processHandler.TryGetLiveProcess(processId, out var p)
+                ? AgentProcessDetector.AgentAsking(p.Model.Pid ?? 0, asker, AgentProcessDetector.Snapshot()) : null,
+            KnowsConversation = processId => _follow?.Knows(processId) == true,
+        };
     }
 
     /// <summary>What waits for an agent that is closed and resumed follows it to its new process (docs/features/process-messaging.md).</summary>

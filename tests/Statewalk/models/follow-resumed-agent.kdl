@@ -8,6 +8,13 @@
 // and it takes over when the holder ends. While nobody holds it, everything stays on disk, the Inbox says what waits and how
 // to resume it, and a question stays answerable.
 //
+// Whether a question outlives its agent depends on who asked, never on how. The agent asks with `notice.post` or as a round of the
+// Program Question protocol (what bctl sends when the question is a title and choices): both are the one machine Question here. A
+// script the agent ran asks for itself (machine ScriptQuestion): its question ends with it, and with the terminal.
+//
+// The user may also dismiss a question instead of answering it. That is an outcome like an answer: the agent that resumes the
+// conversation is told "dismissed", once, and does not wait for it. The Inbox does not ask the user to resume an agent for it.
+//
 // What must hold:
 //   - each message and each answer is offered to the holder and to no other process, once, in the order sent;
 //   - nothing that waits is lost: whatever ends, in whatever order, it is offered to the next holder;
@@ -42,9 +49,11 @@ machine "Daemon" {
         roles "host"
         effect machine="Agent" from="Holding" to="Ended"
         effect machine="Agent" from="Second" to="Ended"
+        effect machine="ScriptQuestion" from="Asked" to="Over"
         effect machine="Mail" from="Offered" to="Kept"
         effect machine="Question" from="Open" to="OpenKept"
         effect machine="Question" from="AnswerOffered" to="AnswerKept"
+        effect machine="Question" from="DismissalOffered" to="DismissalKept"
     }
     action "crashRecovery" environment=#true description="the daemon dies and starts again over its files; the terminals kept running and are taken back" {
         move from="Serving" to="Serving"
@@ -73,6 +82,7 @@ machine "Agent" {
         effect machine="Mail" from="Kept" to="Offered"
         effect machine="Question" from="OpenKept" to="Open"
         effect machine="Question" from="AnswerKept" to="AnswerOffered"
+        effect machine="Question" from="DismissalKept" to="DismissalOffered"
     }
     action "resumeSecond" environment=#true creates=#true description="the same while another terminal holds it: it gets nothing, and the Inbox says so" {
         move from="NotStarted" to="Second"
@@ -83,15 +93,18 @@ machine "Agent" {
         move from="Holding" to="Ended"
         roles "host"
         requires "count(Agent, Second) == 0" bound=#true
+        effect machine="ScriptQuestion" from="Asked" to="Over"
         effect machine="Mail" from="Offered" to="Kept"
         effect machine="Question" from="Open" to="OpenKept"
         effect machine="Question" from="AnswerOffered" to="AnswerKept"
+        effect machine="Question" from="DismissalOffered" to="DismissalKept"
     }
     action "exitsToSecond" environment=#true description="the holder ends while a second one runs: the second takes over" {
         move from="Holding" to="Ended"
         roles "host"
         requires "count(Agent, Second) == 1" bound=#true
         effect machine="Agent" from="Second" to="Holding"
+        effect machine="ScriptQuestion" from="Asked" to="Over"
     }
     action "secondExits" environment=#true description="the second one ends: nothing changes for the holder" {
         move from="Second" to="Ended"
@@ -130,10 +143,19 @@ machine "Question" {
     state "AnswerOffered" observe="post.get: answered; the holder's surface.waitEvent offers the answer once, nobody else's does"
     state "AnswerKept" observe="post.get: answered; nobody is offered it; the Inbox says an answer waits for the conversation"
     state "Heard" terminal=#true observe="post.get: answered; nobody is offered it"
+    state "DismissalOffered" observe="post.get: dismissed; the holder's surface.waitEvent says so once, nobody else's does"
+    state "DismissalKept" observe="post.get: dismissed; nobody is offered it, and the Inbox does not ask for anything"
+    state "DismissalHeard" terminal=#true observe="post.get: dismissed; nobody is offered it"
 
     instance "q1" initial="Unasked"
 
     action "ask" creates=#true description="notice.post with a question, as the holder" {
+        move from="Unasked" to="Open"
+        roles "agent"
+        requires "count(Agent, Holding) == 1" bound=#true
+        no-route "user" "sender" "host"
+    }
+    action "askRound" creates=#true description="question.ask of the Program Question protocol, bound to the agent's own process" {
         move from="Unasked" to="Open"
         roles "agent"
         requires "count(Agent, Holding) == 1" bound=#true
@@ -144,12 +166,46 @@ machine "Question" {
         move from="OpenKept" to="AnswerKept"
         roles "user"
         refusal "answered" from="AnswerOffered,AnswerKept,Heard" reason="state" text="Already answered"
+        refusal "dismissed" from="DismissalOffered,DismissalKept,DismissalHeard" reason="state" text="Already dismissed"
         no-route "sender" "agent" "host"
     }
-    action "hear" description="surface.ack as the holder, once it was offered the answer" {
+    action "dismiss" description="post.dismiss from the window: the user does not care any more" {
+        move from="Open" to="DismissalOffered"
+        move from="OpenKept" to="DismissalKept"
+        // A card that is settled is only cleared: an answer already given still reaches the agent, and nothing is told twice.
+        move from="AnswerOffered" to="AnswerOffered"
+        move from="AnswerKept" to="AnswerKept"
+        move from="Heard" to="Heard"
+        move from="DismissalOffered" to="DismissalOffered"
+        move from="DismissalKept" to="DismissalKept"
+        move from="DismissalHeard" to="DismissalHeard"
+        roles "user"
+        no-route "sender" "agent" "host"
+    }
+    action "hear" description="the holder waits for its question (notice.waitAction, or question.wait for a round) and is told the outcome" {
         move from="AnswerOffered" to="Heard"
+        move from="DismissalOffered" to="DismissalHeard"
         roles "agent"
         no-route "user" "sender" "host"
+    }
+}
+
+machine "ScriptQuestion" {
+    state "Unasked" unborn=#true observe="no post"
+    state "Asked" observe="post.get: open and answerable"
+    state "Over" terminal=#true observe="post.get: closed, because who asked has ended"
+
+    instance "s1" initial="Unasked"
+
+    action "scriptAsks" creates=#true description="question.ask from a script in the holder's terminal, bound to the script's own process" {
+        move from="Unasked" to="Asked"
+        roles "agent"
+        requires "count(Agent, Holding) == 1" bound=#true
+        no-route "user" "sender" "host"
+    }
+    action "scriptEnds" environment=#true description="the script ends; the terminal goes on" {
+        move from="Asked" to="Over"
+        roles "host"
     }
 }
 
@@ -168,6 +224,6 @@ machine "Stranger" {
 }
 
 invariant "one-holder" "count(Agent, Holding) <= 1"
-invariant "offered-only-to-a-holder" "count(Agent, Holding) == 0 => count(Mail, Offered) + count(Question, Open, AnswerOffered) == 0"
-invariant "nothing-kept-from-a-holder" "count(Agent, Holding) == 1 => count(Mail, Kept) + count(Question, OpenKept, AnswerKept) == 0"
+invariant "offered-only-to-a-holder" "count(Agent, Holding) == 0 => count(Mail, Offered) + count(Question, Open, AnswerOffered, DismissalOffered) + count(ScriptQuestion, Asked) == 0"
+invariant "nothing-kept-from-a-holder" "count(Agent, Holding) == 1 => count(Mail, Kept) + count(Question, OpenKept, AnswerKept, DismissalKept) == 0"
 invariant "a-second-has-a-holder" "count(Agent, Second) >= 1 => count(Agent, Holding) == 1"

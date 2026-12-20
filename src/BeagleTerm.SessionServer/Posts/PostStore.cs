@@ -673,11 +673,8 @@ internal sealed class PostStore
     internal Waiting? WaitingOf(string processId)
     {
         IReadOnlyList<Surfaces.SurfaceEvent>? answers = Answers.IsDurable ? Answers.Read(processId) : [];
-        return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(Follows)]);
+        return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent)]);
     }
-
-    /// <summary>A program's own round ends with the program; the rest is the agent's, and outlives its process.</summary>
-    private static bool Follows(Post p) => p.Round is null;
 
     /// <summary>
     /// What <paramref name="from"/> asked and has not heard the end of is posted by <paramref name="to"/>, the process
@@ -696,13 +693,16 @@ internal sealed class PostStore
             var threads = unheard.Select(e => e.SurfaceId).ToHashSet(StringComparer.Ordinal);
             var asked = _posts.Where(p => p.From.ProcessId == to && p.State == Post.Open && p.Answer is null)
                 .Select(p => p.AnswerThread).ToHashSet(StringComparer.Ordinal);
+            // A round is replaced by its asker's key, which says nothing in its thread.
+            var keys = _posts.Where(p => p.From.ProcessId == to && p.State == Post.Open && p.Answer is null && p.Round?.Key is not null)
+                .Select(p => (p.Round!.Protocol, p.Round.Key)).ToHashSet();
             var now = Now;
-            foreach (var p in _posts.Where(p => p.From.ProcessId == from && Follows(p)))
+            foreach (var p in _posts.Where(p => p.From.ProcessId == from && p.OfAgent))
             {
                 var open = InboxRule.IsOpen(p);
                 if (!open && !threads.Contains(p.AnswerThread)) continue;
                 var moved = p with { From = p.From with { ProcessId = to, PaneId = paneId } };
-                if (open && p.Asks && asked.Contains(p.AnswerThread))
+                if (open && p.Asks && (asked.Contains(p.AnswerThread) || (p.Round?.Key is { } k && keys.Contains((p.Round.Protocol, k)))))
                     moved = moved with
                     {
                         State = Post.Withdrawn, ReadAt = p.ReadAt ?? now, Resolved = p.Resolved ?? new PostResolved("withdrawn", now), DismissedAt = now,

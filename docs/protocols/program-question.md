@@ -487,7 +487,11 @@ As with the `pid` key of OSC 7577, `pid` concerns lifetime only. It is
 not a security mechanism.
 
 Whatever the binding, every round closes as `owner-gone` when its
-pseudo-terminal ends.
+pseudo-terminal ends. There is one exception. When the bound process is
+an agent whose conversation can be resumed in another pseudo-terminal, a
+terminal MAY keep the round open for that conversation, and hand it to
+the pseudo-terminal that resumes it. A terminal that does so MUST NOT
+keep the rounds of other programs that ran in the pseudo-terminal.
 
 ### Updating a round
 

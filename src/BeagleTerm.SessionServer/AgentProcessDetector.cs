@@ -24,7 +24,30 @@ internal static class AgentProcessDetector
         { "node", "bun", "deno", "python", "python3", "npx", "dotnet" };
 
     /// <summary>The agent running under <paramref name="rootPid"/> (the root itself included), or null.</summary>
-    internal static string? Find(int rootPid, IReadOnlyList<ProcInfo> processes)
+    internal static string? Find(int rootPid, IReadOnlyList<ProcInfo> processes) =>
+        FindProcess(rootPid, processes) is { } found ? Match(found) : null;
+
+    /// <summary>
+    /// The pid of the terminal's agent when <paramref name="asker"/> is that agent or a shell it ran a command in
+    /// (<c>bash -c "bctl …"</c>), else null: a program the agent started acts for itself.
+    /// </summary>
+    internal static int? AgentAsking(int rootPid, int asker, IReadOnlyList<ProcInfo> processes)
+    {
+        if (FindProcess(rootPid, processes)?.Pid is not { } agent) return null;
+        var pid = asker;
+        for (var i = 0; i < 16; i++)
+        {
+            if (pid == agent) return agent;
+            if (processes.FirstOrDefault(p => p.Pid == pid) is not { } at || !Shells.Contains(Normalise(at.Name))) return null;
+            pid = at.ParentPid;
+        }
+        return null;
+    }
+
+    private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
+        { "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "busybox", "cmd", "powershell", "pwsh" };
+
+    private static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
     {
         if (rootPid <= 0) return null;
         var byParent = processes.ToLookup(p => p.ParentPid);
@@ -39,7 +62,7 @@ internal static class AgentProcessDetector
         while (queue.Count > 0 && seen.Count < 4096)
         {
             var pid = queue.Dequeue();
-            if (byPid.TryGetValue(pid, out var info) && Match(info) is { } agent) return agent;
+            if (byPid.TryGetValue(pid, out var info) && Match(info) is not null) return info;
             foreach (var child in byParent[pid])
                 if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
         }

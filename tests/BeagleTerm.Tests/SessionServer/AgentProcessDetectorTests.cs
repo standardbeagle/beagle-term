@@ -75,4 +75,19 @@ public class AgentProcessDetectorTests
         Assert.True(snap.Count > 0 || !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()));
         Assert.Contains(snap, p => p.Pid == Environment.ProcessId);
     }
+
+    /// <summary>The terminal's shell is 10, its agent 20; 30 is a shell the agent ran a command in, 40 a script of the agent's.</summary>
+    [Theory]
+    [InlineData(20, 20)] // its MCP server's parent
+    [InlineData(30, 20)] // bash -c "bctl …"
+    [InlineData(40, null)] // a script that asks for itself
+    [InlineData(50, null)] // a shell the script ran
+    [InlineData(10, null)] // the terminal's own shell
+    [InlineData(99, null)] // no such process
+    public void AgentAsking_IsTheAgentOrAShellItRanACommandIn(int asker, int? expected) =>
+        Assert.Equal(expected, AgentProcessDetector.AgentAsking(10, asker,
+        [
+            new(10, 1, "bash", ["bash"]), new(20, 10, "claude", ["claude"]), new(30, 20, "bash", ["bash", "-c", "x"]),
+            new(40, 30, "python3", ["python3", "deploy.py"]), new(50, 40, "sh", ["sh", "-c", "x"]),
+        ]));
 }

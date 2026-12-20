@@ -409,6 +409,12 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
+- **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
+  open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
+  waits for the conversation (`Post.OfAgent`).
+- **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
+  the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
+  resume an agent for a dismissal.
 - **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
   live upgrade, a crash recovery, or while a terminal's host does not answer.
 - **The resumed agent is told** by a message from BeagleTerm, which lists the answers and the questions that are still open.
@@ -424,8 +430,9 @@ Limits:
   an answer") and can no longer be answered. Its unread mail is dropped, and the sender's `msg.status` says `dropped`. An
   answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
   answered.
-- A question with only a title, a body and options is asked by `bctl` as a round of the open question protocol, which ends
-  with the program that asked, also when the agent can be resumed. One with a summary (`--summary`) is a notice and is kept.
+- A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
+  ends with that script. The daemon reads from the process table whether the agent or a program it ran is asking. Where there
+  is no process table (macOS), a title-only question by `bctl` counts as a program's own.
 - A masked value is never saved, so a form with one cannot be answered while its agent is gone.
 - A program in a terminal holds that terminal's secret and could report a conversation that is not its own. It runs as the
   same user, who can read the conversation's file anyway.
