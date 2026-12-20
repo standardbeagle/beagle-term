@@ -171,7 +171,7 @@ describe('ClaudeChat whose daemon restarted', () => {
     expect(session.isConnected).toBe(false);
     expect(session.isProcessing).toBe(false);
     const notice = host!.querySelector('[data-testid="recovered-transcript"]');
-    expect(notice?.textContent).toContain('session daemon restarted');
+    expect(notice?.textContent).toContain('background service restarted');
     // Not an exit: nothing forgets the record a reload restores from.
     expect(sent('desktop:forgetAttachment')).toEqual([]);
 
@@ -253,7 +253,7 @@ describe('ClaudeChat whose daemon restarted', () => {
     await settle();
 
     expect(session.isConnected).toBe(false);
-    expect(host!.querySelector('[data-testid="recovered-transcript"]')?.textContent).toContain('session daemon restarted');
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')?.textContent).toContain('background service restarted');
   });
 });
 

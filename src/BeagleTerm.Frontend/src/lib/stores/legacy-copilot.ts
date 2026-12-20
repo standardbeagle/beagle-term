@@ -70,5 +70,5 @@ export function legacyTranscriptMessages(
 }
 
 export const LEGACY_COPILOT_NOTICE =
-  'Recovered Copilot transcript — BeagleTerm no longer runs the Copilot SDK. Copilot CLI is available as an ACP agent.';
+  'Saved Copilot transcript — BeagleTerm no longer runs the Copilot SDK. Copilot CLI is available as an ACP agent.';
 export const LEGACY_COPILOT_RESTART_LABEL = 'Start an ACP chat';

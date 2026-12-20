@@ -323,7 +323,7 @@
     recoveredNotice = {
       message: (lostWithTerminalHost
         ? 'This Claude session ended because the background process that ran it stopped. '
-        : 'This Claude session ended when the session daemon restarted. ') + resumeSentence(),
+        : 'This Claude session ended when the background service restarted. ') + resumeSentence(),
       ...restartOffer()
     };
     // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
@@ -405,9 +405,9 @@
       sess.isProcessing = false;
       sess.pendingPermission = null;
       sess.pendingQuestion = null;
-      sess.updateStatus('Recovered (read-only)', sess.lastResponse);
+      sess.updateStatus('Saved record (read-only)', sess.lastResponse);
       recoveredNotice = {
-        message: 'Recovered transcript — this Claude session has ended (it exited, or the session daemon restarted). '
+        message: 'Saved record — this Claude session has ended (it exited, or the background service restarted). '
           + resumeSentence(),
         ...restartOffer()
       };
@@ -1299,7 +1299,7 @@
         flushSync(() => {
           sess.sessionId = attachProcessId;
           sess.isConnected = false;
-          sess.updateStatus('Reading recovered transcript...', sess.lastResponse);
+          sess.updateStatus('Reading the saved record...', sess.lastResponse);
         });
         void loadRecoveredTranscript(sess, attachProcessId, helpers);
       }
