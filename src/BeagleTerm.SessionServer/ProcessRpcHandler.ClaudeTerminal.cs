@@ -198,6 +198,9 @@ internal sealed partial class ProcessRpcHandler
             var terminal = await StartHandoverTerminalAsync(sm, terminalArgv, record.Cwd, cols, rows, ct);
             _terminalHandovers.TryMove(chatId, ClaudeHandoverPhase.Stopping, ClaudeHandoverPhase.InTerminal,
                 rec => rec.TerminalProcessId = terminal.Id);
+            // A claude that ended at once may have been reported before the record named its terminal, and is never
+            // reported again: without this look the chat would say "in a terminal" for good.
+            if (!TryGetLiveProcess(terminal.Id, out _)) _terminalHandovers.OnTerminalExited(terminal.Id);
             ServerLog.Log($"process.handover: chat {chatId} continues in terminal {terminal.Id}");
         }
         catch (Exception ex)

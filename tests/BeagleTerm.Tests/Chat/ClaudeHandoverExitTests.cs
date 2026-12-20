@@ -123,6 +123,20 @@ public sealed class ClaudeHandoverExitTests : IAsyncLifetime
         Assert.Equal("terminal", (await again).GetProperty("result").GetProperty("handover").GetProperty("state").GetString());
     }
 
+    /// <summary>Its exit is reported before the handover has recorded which terminal it opened, and is not reported again.</summary>
+    [Fact]
+    public async Task ATerminalWhoseClaudeEndsAtOnce_IsToldAsExited_SoTheChatCanComeBack()
+    {
+        _terminal.Finish("claude: could not start\r\n");
+        var handover = CallAsync("process.handover", new { processId = _chat, to = "terminal" });
+        await _cli.Killed.WaitAsync(TestTimeouts.Hang);
+        _cli.Finish(LastWords);
+
+        var answer = (await handover).GetProperty("result").GetProperty("handover");
+        Assert.Equal("terminal-exited", answer.GetProperty("state").GetString());
+        Assert.True(answer.GetProperty("canReturn").GetBoolean());
+    }
+
     /// <summary>A program whose output the test feeds. Killed, it is gone; its output ends then, or at <see cref="Finish"/>.</summary>
     private sealed class HeldProgram : IPtyConnection
     {
