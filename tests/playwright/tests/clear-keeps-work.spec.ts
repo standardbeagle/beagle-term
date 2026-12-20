@@ -16,7 +16,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { closeAllSessions, runCommand, textarea, readXtermContentIn, typeInXtermIn } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden)';
-const blocks = (page: Page) => page.locator(`${active} .execution-block`);
+// A docked terminal's block stays mounted, hidden in a parked slot: only what is on screen counts here.
+const blocks = (page: Page) => page.locator(`${active} .exec-slot:not(.parked) .execution-block`);
 const liveTerminalBlock = (page: Page) => blocks(page).filter({ has: page.locator('.inline-pty:not(.exited) .xterm') });
 const clearedFold = (page: Page) => page.locator(`${active} [data-testid="cleared-fold"]`);
 
