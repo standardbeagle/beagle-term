@@ -178,7 +178,12 @@ public sealed partial class SessionServer
             // After the reply, and whether or not it could be written: a daemon that handed its terminals on owns
             // nothing any more, and one that stays is a second daemon still parent of every shell, holding every
             // master and its fleet holds. Ending the run loop disposes this daemon, whose terminals are no longer its own.
-            if (outcome.Upgraded) EndAfterHandover();
+            if (outcome.Upgraded)
+            {
+                if (!await _handoverGate.SettledAsync(PassOnTimeout).ConfigureAwait(false))
+                    ServerLog.Log($"live-upgrade: {_handoverGate.Unsettled} request(s) were not answered before this session server stopped");
+                EndAfterHandover();
+            }
         }
     }
 
@@ -374,7 +379,7 @@ public sealed partial class SessionServer
         IHandoverWire? channel = null;
         var frozen = new List<Func<Task>>();
         var temporaryFds = new List<int>();
-        Stopwatch? frozenFor = null;
+        Stopwatch? frozenFor = null, closedFor = null;
         try
         {
             string adoptArg;
@@ -440,6 +445,23 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(false, "format", "the new session server cannot read this one's handover format");
             }
             var features = hello["features"]?.AsArray().Select(n => n?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? [];
+
+            // From here no request changes what is described below: what is under way is finished, what arrives waits for
+            // whoever serves next. Before the freeze, so a slow request costs the terminals nothing.
+            var closing = Stopwatch.StartNew();
+            if (await _handoverGate.CloseAsync(RequestDrainTimeout).ConfigureAwait(false) is { Count: > 0 } busy)
+            {
+                ServerLog.Log($"live-upgrade: still under way after {RequestDrainTimeout.TotalSeconds:0}s: {string.Join(", ", busy)}");
+                return new UpgradeOutcome(false, "requests", "a request to this session server did not finish in time");
+            }
+            closedFor = closing;
+            if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
+            // A terminal started while the successor did moves too.
+            processes = _processHandler.HandoverCandidates();
+            sessions = _sessionHandler.HandoverCandidates();
+            if (HandoverPreflight(processes, sessions) is { } changed) return new UpgradeOutcome(false, "preflight", changed);
+            if (UsesHostWire(processes, sessions) != hostWire) return new UpgradeOutcome(false, "preflight", "the terminals changed while the new session server started");
+
             // Pipes processes in the PTY host go only to a successor that says it adopts them; otherwise they stay
             // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
             IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
@@ -585,6 +607,8 @@ public sealed partial class SessionServer
         }
         finally
         {
+            // Who serves is decided. Last thing here, and whatever the rest of it does: no request waits for ever.
+            using var decided = new DecideRequests(this);
             // Not handed over: the mail is still ours, with whatever the successor did to it before it gave up.
             if (!HandedOver) _messageHandler.Mailboxes.Thaw();
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
@@ -595,10 +619,21 @@ public sealed partial class SessionServer
             }
             // Until the successor said it serves, which is a little after it started reading them; or until the thaw.
             if (frozenFor is not null) ServerLog.Log($"live-upgrade: terminals paused for {frozenFor.ElapsedMilliseconds} ms");
+            if (closedFor is not null) ServerLog.Log($"live-upgrade: {_handoverGate.HeldSinceClose} requests held, over {closedFor.ElapsedMilliseconds} ms");
             channel?.Dispose();
             pipeServer?.Dispose();
             listener?.Dispose();
             if (socketPath is not null) try { File.Delete(socketPath); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>Lets the requests that waited go on: to the successor when it has the terminals, else here.</summary>
+    private readonly struct DecideRequests(SessionServer server) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (server.HandedOver) server._handoverGate.PassOn();
+            else server._handoverGate.Reopen();
         }
     }
 

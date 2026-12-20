@@ -384,7 +384,9 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   masked. Reading or dropping a message deletes its text. The newest 4 096 settled rows stay, without text, for
   `msg.status`, `replyTo` and the duplicate check.
 - **Live upgrade**: the old daemon stops taking and handing out mail before it gives up its socket. The new one gives
-  each adopted terminal its mailbox back. If the hand-over fails, the old daemon carries on with the same mail.
+  each adopted terminal its mailbox back. A message sent or acknowledged meanwhile waits and is passed on to the new
+  daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
+  fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown. Nothing
   delivers it to a resumed agent's new process yet.
 - **Exit**: a process that the running daemon saw end loses its unread mail, as before (`dropped` in `msg.status`).

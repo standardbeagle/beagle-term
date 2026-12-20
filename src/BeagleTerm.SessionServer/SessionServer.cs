@@ -2270,44 +2270,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
-            switch (request.Method)
-            {
-                case "health":
-                    await HandleHealth(client, request, cancellationToken);
-                    break;
-                case "auth":
-                    await HandleAuth(client, request, cancellationToken);
-                    break;
-                case "server.shutdown":
-                    await HandleServerShutdown(client, request, cancellationToken);
-                    break;
-                case UpgradeMethod:
-                    await HandleServerUpgrade(client, request, cancellationToken);
-                    break;
-                case ClientSupersedeMethod:
-                    await HandleClientSupersede(client, request, cancellationToken);
-                    break;
-                case ServerCapabilities.Method:
-                    if (!request.IsNotification)
-                        await client.WriteResponseAsync(request.Id,
-                            ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
-                                _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
-                    break;
-                case var m when HandlerFor(m) is { } owner:
-                    // Every handler method is routed by the table it registered into (RouteByMethod), never by a
-                    // prefix: project.summary sat behind the "project." prefix's handler and turn.report behind no
-                    // prefix at all, so both answered "method not found" on every daemon while their handler was
-                    // registered, advertised by server.capabilities and green in its own tests.
-                    await owner.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                default:
-                    if (!request.IsNotification)
-                    {
-                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
-                            $"Method '{request.Method}' not found", cancellationToken);
-                    }
-                    break;
-            }
+            // While this daemon hands over, a request that changes what it hands over is served by whichever daemon serves next.
+            var rule = HandoverRuleOf(request);
+            await _handoverGate.RunAsync(rule, request.Method,
+                () => ServeAsync(client, request, cancellationToken),
+                () => PassOnAsync(client, request, rule, cancellationToken));
             // A remote window (the phone client) is counted once per connection, after it declared itself.
             _telemetryHandler.NoteClient(client);
         }
@@ -2330,6 +2297,49 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                     RpcErrorScrub.PublicInternalError, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>The request itself, by the method that names it.</summary>
+    private async Task ServeAsync(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        switch (request.Method)
+        {
+            case "health":
+                await HandleHealth(client, request, cancellationToken);
+                break;
+            case "auth":
+                await HandleAuth(client, request, cancellationToken);
+                break;
+            case "server.shutdown":
+                await HandleServerShutdown(client, request, cancellationToken);
+                break;
+            case UpgradeMethod:
+                await HandleServerUpgrade(client, request, cancellationToken);
+                break;
+            case ClientSupersedeMethod:
+                await HandleClientSupersede(client, request, cancellationToken);
+                break;
+            case ServerCapabilities.Method:
+                if (!request.IsNotification)
+                    await client.WriteResponseAsync(request.Id,
+                        ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
+                            _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
+                break;
+            case var m when HandlerFor(m) is { } owner:
+                // Every handler method is routed by the table it registered into (RouteByMethod), never by a
+                // prefix: project.summary sat behind the "project." prefix's handler and turn.report behind no
+                // prefix at all, so both answered "method not found" on every daemon while their handler was
+                // registered, advertised by server.capabilities and green in its own tests.
+                await owner.HandleAsync(m, client, request, cancellationToken);
+                break;
+            default:
+                if (!request.IsNotification)
+                {
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
+                        $"Method '{request.Method}' not found", cancellationToken);
+                }
+                break;
         }
     }
 

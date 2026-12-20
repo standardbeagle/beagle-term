@@ -67,8 +67,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
   connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
-- `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is
-  the interleaving, so no pause point is needed.
+- `two-daemons-one-file` (`Durable/HandoverRequestsDriver`): both daemons of an upgrade at once, with the gate every
+  request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
+  been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
+  between them is `LiveUpgradeRequestTests`'.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -130,15 +132,14 @@ the poll inside `FleetMachinePoller.Run`.
 ## Not covered
 
 Fleet: `bctl`'s own argument handling and the window relay (a lease or reply forwarded from another host's
-daemon); a kind target over several resources and capacity above 1; FIFO among more than one waiter; the
+daemon); a lease asked for during a live upgrade; a kind target over several resources and capacity above 1; FIFO among more than one waiter; the
 `whileConnected` tie of a waiting lease; leases restored after the owner's restart; reservations; a raised
 booking, a busy agent's mailbox and nudge, an agent on another host, nested runs and unattributed load.
 
 Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then
 skips), a mate that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
 
-Durable answers and mail: an answer or an acknowledgement that reaches the old daemon of a live upgrade after the new one
-has read the file; mail whose process never comes back; dismissed and withdrawn posts; masked values.
+Durable answers and mail: mail whose process never comes back; dismissed and withdrawn posts; masked values.
 
 Program status: a root record (its app is what children inherit; here they carry their own), two tasks
 vouched for at once, a vouched task that changes its record before the next Stop, a blocked record while the

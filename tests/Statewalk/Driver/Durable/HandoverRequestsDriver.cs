@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.Statewalk;
 
@@ -21,6 +22,8 @@ sealed class HandoverRequestsDriver : IScenarioDriver
     private const string Surface = "plan";
 
     private readonly SeamControl _seams = new();
+    private readonly HandoverGate _gate = new();
+    private Task<IReadOnlyList<string>> _closing = Task.FromResult<IReadOnlyList<string>>([]);
     private readonly string _lead = "sw-lead-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _mate = "sw-mate-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _leadToken;
@@ -31,7 +34,7 @@ sealed class HandoverRequestsDriver : IScenarioDriver
     private string _seed = "";
     private string _post = "";
     private string _state = "Serving";
-    private BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner? _handed;
+    private HandedSurfaceOwner? _handed;
 
     public HandoverRequestsDriver(string directory)
     {
@@ -88,8 +91,16 @@ sealed class HandoverRequestsDriver : IScenarioDriver
             new JsonObject { ["to"] = _mate, ["text"] = text, ["callerToken"] = _leadToken }),
     };
 
-    /// <summary>The request as the first daemon takes it.</summary>
-    private Task<JsonElement> TakeAsync(string request) => SendAsync(_first, request);
+    /// <summary>The request as the first daemon takes it: through the gate, under the rule its method has.</summary>
+    private async Task<JsonElement> TakeAsync(string request)
+    {
+        var method = request switch { "ack" => "msg.ack", "answer" => "post.answer", _ => "msg.send" };
+        JsonElement frame = default;
+        await _gate.RunAsync(HandoverPolicy.RuleFor(method, null), method,
+            async () => frame = await SendAsync(_first, request),
+            async () => frame = await SendAsync(_second, request));
+        return frame;
+    }
 
     public async Task<Reply> PerformAsync(Request r)
     {
@@ -97,9 +108,12 @@ sealed class HandoverRequestsDriver : IScenarioDriver
         switch (r.Action)
         {
             case "close":
+                // Closed from the moment it is asked; done when the requests under way are.
+                _closing = _gate.CloseAsync(TimeSpan.FromSeconds(20));
                 _state = "Closing";
                 return Reply.Done();
             case "describe":
+                if (await _closing is { Count: > 0 } busy) return Reply.Fault("still under way: " + string.Join(", ", busy));
                 _handed = _first.Surfaces.Store.ExportOwner(_mate);
                 _first.Messages.Mailboxes.Freeze();
                 _state = "Described";
@@ -110,10 +124,12 @@ sealed class HandoverRequestsDriver : IScenarioDriver
                 _second.Posts.Store.Reload();
                 if (_handed is not null) _second.Surfaces.Store.ImportOwner(_handed);
                 _second.Messages.OnProcessesAdopted();
+                _gate.PassOn();
                 _state = "Adopted";
                 return await AnsweredAsync(waiting);
             case "giveUp":
                 _first.Messages.Mailboxes.Thaw();
+                _gate.Reopen();
                 _state = "Serving";
                 return await AnsweredAsync(waiting);
             case "send":
