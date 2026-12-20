@@ -1,0 +1,64 @@
+// UNPROTECTED VARIANT of ../cancel-names-its-command.kdl, for evidence only: a cancel names no command and stops whatever runs
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-cancel-names-its-command"
+
+actor "caller" role="caller"
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Running" initial=#true observe="it holds the session's runspace" description="The command the user wants to stop."
+    state "Ended" terminal=#true observe="ps.complete with its exit code" description="It finished by itself."
+    state "Stopped" terminal=#true observe="ps.complete with exit code -1" description="The cancel stopped it."
+    instance "c"
+
+    action "end" environment=#true description="the command finishes by itself" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "NextCommand" {
+    state "Waiting" initial=#true observe="(queued behind the first, or not typed yet)" description="The command after it."
+    state "Running" observe="it holds the session's runspace" description="The next command is running."
+    state "Ended" terminal=#true observe="ps.complete with its exit code" description="It finished by itself."
+    state "Stopped" terminal=#true observe="ps.complete with exit code -1" description="A cancel meant for another command stopped it."
+    instance "n"
+
+    action "start" environment=#true description="the first command has left the runspace, and the next one takes it" {
+        move from="Waiting" to="Running"
+        roles "daemon"
+        requires "not (c is Running)" bound=#true
+    }
+    action "endNext" environment=#true description="the next command finishes by itself" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Cancel" {
+    state "None" initial=#true terminal=#true observe="(nobody asked)" description="No cancel was asked for."
+    state "Sent" observe="(on its way to the daemon)" description="The cancel is travelling."
+    state "Applied" terminal=#true observe="cancelled: true" description="It stopped its command."
+    state "Missed" terminal=#true observe="cancelled: false" description="Its command had already ended, so it did nothing."
+    instance "x"
+
+    action "send" environment=#true description="the user cancels the command they see running" {
+        move from="None" to="Sent"
+        roles "caller"
+        requires "c is Running" bound=#true
+    }
+    action "stopIt" environment=#true description="the daemon finds the named command running and stops it" {
+        move from="Sent" to="Applied"
+        roles "daemon"
+        requires "c is Running" bound=#true
+        effect instance="c" from="Running" to="Stopped"
+    }
+    action "tooLate" environment=#true description="the command it was sent for has ended: the daemon stops the one that runs now" {
+        move from="Sent" to="Missed"
+        roles "daemon"
+        requires "not (c is Running)" bound=#true
+        effect instance="n" from="Running" to="Stopped"
+    }
+}
+
+invariant "the-next-command-is-left-alone" "not (n is Stopped)"

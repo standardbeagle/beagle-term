@@ -1597,7 +1597,10 @@ cases are different on purpose: a client-supplied `cwd` is applied INSIDE the co
 for the running command (30s) rather than reporting busy, because the caller is about to queue the
 next command anyway and "busy" would leave it unroutable. The PS version is read once at
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
-asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+asked for it against a busy runspace on every reload that landed mid-command). The working directory is read after
+every command however it ended, without a pipeline on a local runspace; a read that fails is logged and
+read again before the next answer (`_cwdUnread`), never taken for "it did not move". `ps.cancel` names
+its execution: an unnamed one that arrived late ended the NEXT command with a bare -1. Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
 **A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
