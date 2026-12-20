@@ -25,7 +25,7 @@ internal sealed partial class FleetRpcHandler
             // Reads, subscriptions, and the machines' own queues with this daemon's picture of them, which a successor starts
             // over: a hold ends with the daemon that placed it, and an over-use incident is found again under a new id.
             "fleet.status" or "fleet.resources" or "fleet.home" or "fleet.allocation" or "fleet.stats" or "fleet.leaseRows"
-                or "fleet.forwardResult" or "fleet.subscribe" or "fleet.unsubscribe"
+                or "fleet.hostRead" or "fleet.forwardResult" or "fleet.subscribe" or "fleet.unsubscribe"
                 or "fleet.unreserve" or "fleet.cancel" or "fleet.retry" or "fleet.startNow" or "fleet.prio" or "fleet.overuseReply" => HandoverRule.Here,
             _ => null,
         };
