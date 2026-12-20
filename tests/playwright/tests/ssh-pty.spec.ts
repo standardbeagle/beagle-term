@@ -16,6 +16,7 @@ import {
   checkWorkspaceServer,
   checkNoDotnetFixture,
   closeAllSessions,
+  activeTab,
 } from '../fixtures';
 
 // All describe groups run serially; each manages its own context/page.
@@ -257,16 +258,24 @@ test('/ssh opens the host it names, and runs a command there, not here', async (
   // The header names the far host too. ssh's own -F: the fixture's aliases and keys, never the user's SSH files (security rule 4).
   const config = resolve(__dirname, '../.ssh-test-state', process.platform === 'win32' ? 'config.windows' : 'config.posix');
 
+  // A LOCAL tab. `?auto-session` alone opens the desktop's own console wherever it is, and the E2E instance keeps its
+  // layout between specs: after this file's SSH groups that console was the ED25519 host's, so /ssh ran on a Linux
+  // container, where the Windows -F path does not exist ("Can't open user config file C:\\Users\\...": OpenSSH escapes the
+  // backslashes in what it prints, on every platform). A fresh layout gives Desktop 1 a console on this computer.
+  await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
     await waitForSession(page, '/?auto-session');
+    await expect(activeTab(page).locator('.connection-badge'), 'the /ssh tab must be on this computer').toHaveCount(0);
     // The container's hostname is its alias, so this can only be printed by the far end.
     await textarea(page).fill(`/ssh -F '${config}' beagle-test-ssh echo "on:$(hostname)"`);
     await textarea(page).press('Enter');
     await expect(xtermContainer(page).first()).toBeVisible({ timeout: 20_000 });
     await expectXtermText(page, 'on:beagle-test-ssh', 30_000);
-    await expect(page.getByTestId('pty-host').first()).toHaveText('beagle-test-ssh');
+    // The BLOCK's header (its pty-context) names where the program took the user. The console tile's own header has a
+    // pty-host too, naming the console's machine, and comes first in the page: `.first()` read this computer's name.
+    await expect(page.locator('[data-testid="pty-context"] [data-testid="pty-host"]').first()).toHaveText('beagle-test-ssh');
   } finally {
     await context.close();
   }
