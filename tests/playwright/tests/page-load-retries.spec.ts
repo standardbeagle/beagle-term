@@ -11,10 +11,11 @@ const MODULE = /\/src\/lib\/stores\/desktop\.svelte\.ts(\?|$)/;
 
 /** Fails the first `times` requests for `url`; counts them, and the page's loads. */
 async function failing(page: Page, url: RegExp, times: number) {
-  const seen = { asked: 0, loads: 0, left: times };
+  const seen = { asked: 0, loads: 0, left: times, urls: [] as string[] };
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) seen.loads++; });
   await page.route(url, (route) => {
     seen.asked++;
+    seen.urls.push(route.request().url());
     return seen.left-- > 0 ? route.abort('connectionreset') : route.continue();
   });
   return seen;
@@ -70,14 +71,16 @@ test.describe('a start-up file that does not arrive', () => {
     await page.goto('/?auto-session');
     await ready(page);
     for (const [part, loader] of [['FileEditor.svelte', 'loadFileEditor'], ['viewers/MarkdownViewer.svelte', 'loadMarkdownViewer']] as const) {
-      const seen = await failing(page, new RegExp(`/src/lib/components/${part.replace('.', '\\.')}(\\?|$)`), 2);
+      // The module itself, not the stylesheet Vite serves for a component beside it (`?svelte&type=style`).
+      const url = new RegExp(`/src/lib/components/${part.replace('.', '\\.')}(\\?(?!svelte&type=style)|$)`);
+      const seen = await failing(page, url, 2);
       const loaded = await page.evaluate(async (name) => {
-        const url = '/src/lib/components/lazy-components.ts';
-        const parts = (await import(url)) as Record<string, () => Promise<{ default: unknown }>>;
+        const parts = (await import('/src/lib/components/lazy-components.ts' as string)) as Record<string, () => Promise<{ default: unknown }>>;
         return typeof (await parts[name]()).default;
       }, loader);
       expect(loaded).toBe('function');
-      expect(seen.asked).toBe(3);
+      expect(seen.asked, `${part} was asked for: ${seen.urls.join(', ')}`).toBe(3);
+      await page.unroute(url);
     }
   });
 });
