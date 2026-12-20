@@ -192,6 +192,15 @@ alias "flakes" {
     max-time "2m"
 }
 
+// The state documentation (docs/states/), generated from tests/Statewalk/models by statewalk
+// (dotnet tool install -g Statewalk). Light: about 10 s, one core.
+//   tman state-docs                   tman state-docs -Check
+alias "state-docs" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/state-docs.ps1"
+    max-time "5m"
+}
+
 // Frontend unit tests (vitest) and type/template check (svelte-check).
 //
 // pnpm is invoked through pwsh, not as `command "pnpm"`: on Windows the bare name

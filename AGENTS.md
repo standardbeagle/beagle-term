@@ -296,6 +296,11 @@ file or directory in a test goes through those two, never `Path.GetTempPath()` /
 Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
 files a day on a Windows box.
 
+**State models are the tests and the state documentation.** A lifecycle (a lease, a message, an answer, a hand-over) gets
+a statewalk model in `tests/Statewalk/models`, driven against the daemon's own handlers (`fleet-run -- testwalk --tier
+models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. Never
+edit a page or describe the same states by hand elsewhere: link the page. `StateDocsTests` (gate) fails when they differ.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost

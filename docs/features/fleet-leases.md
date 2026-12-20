@@ -77,6 +77,11 @@ A holder is a process its daemon PROVED, never a name:
 
 ## When a lease ends
 
+The states of a lease are generated from the model that tests them: [lease](../states/lease.md). The races around them
+have their own: [lease-takeover-race](../states/lease-takeover-race.md) (the owner restarts),
+[lease-exit-race](../states/lease-exit-race.md) (the holder exits while it asks) and
+[lease-waiter-race](../states/lease-waiter-race.md) (a waiter redials). In short, it ends when:
+
 - its holder releases it (`fleet.release {leaseId}` or `{all: true}`);
 - its holder's process goes: locally `ProcessRpcHandler.ProcessGone`; remotely the holder's daemon
   remembers what it forwarded for each process and forwards a release-all when it goes;

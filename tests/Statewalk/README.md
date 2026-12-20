@@ -9,6 +9,7 @@ checkout, comparing state and data after every step.
 
 ```
 fleet-run -- testwalk --tier models        # build the driver, generate the scenarios, check and run every model
+tman state-docs [-Check]                   # write (or compare) docs/states; about 10 s, light enough for any machine
 fleet-run -- testwalk --tier models-tlc    # TLC on every model (docker: the container is --rm, --network none, labelled)
 testwalk --tier models --select mailbox    # one model's checks and scenarios (ids match by substring)
 ```
@@ -26,24 +27,18 @@ nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `s
 the tier does, so `models-tlc` (and any tier added later) builds none of it. Needs dotnet, statewalk and testwalk;
 it is not part of `tman gate` or CI.
 
-| model | what it holds the daemon to |
-|---|---|
-| `lease.kdl` | a lease on runner-a (kind e2e, capacity 1): held at once or queued behind the holder; renewed; ended by its holder (`released`), by the user from the window (`released-by-user`), by its holder's exit (`holder-exited`) or by nobody renewing it within the TTL (`expired`); the waiter gets runner-a when the holder's lease ends, however it ends; runner-a's held list always counts the held leases. Refused: `not-found` for an ended lease, `not-yours` for another terminal, `no-identity` for a window acting as a holder |
-| `overuse.kdl` | an over-use incident: told the agent; its answers (finishing, fixed-future, restarting, killed, needs-user); the user asked only for needs-user, no reply in 5 minutes, killed but still over 5 minutes later, or severe (at once, with or without an agent); watched without asking when nobody can be told; the user's Kill / Let it finish; ended. Refused: `no-incident` for an id nothing issued, `no-question` for an answer with no open question |
-| `mailbox.kdl` | a lead terminal mails a Claude Code mate: queued, read by `msg.recv` (everything waiting) or acked one at a time; `msg.waiting`'s unread count; the idle ping — typed at once when mail arrives at an idle agent, else when it next becomes idle, once per batch, owed again only after a new message or a read or ack that leaves mail unread; the agent titling itself from the ping line never renames the terminal (`msg.directory`'s name keeps the last real title). Refused: `not-you` for another terminal naming the mate's mailbox, `not-queued` (the driver's word for `msg.ack` answering `acked: 0`) for a message not waiting |
-| `mailbox-ids.kdl` (checked only) | message ids across daemon lifetimes: a question minted by one daemon, a live upgrade, a note minted by the next; an answer by `replyTo` alone reaches the asker or is refused (`no-recipient`), never whoever sent the new daemon's message of the same number. `unprotected/mailbox-ids-sequential.kdl` (ids `m1, m2, …` from every daemon) must fail it; `MessageRpcTests` and `ProcessMailboxesTests` drive the interleaving through two real stores |
-| `program-status.kdl` | Claude Code's child status records under a shell (OSC 7501): its Stop hook closes the records of tasks that ended, and every working one when it speaks the records' ids, keeping blocked ones unless named; a working record unrenewed for 12 h goes unless the last Stop vouched for its task (blocked and done never age); the agent quitting drops working, blocked and idle records and keeps done; after a Stop with a task still running the turn reads phase `background` until a new turn. Refused: `not-you` for another terminal's hook, `no-identity` for one with no token |
-| `lease-takeover-race.kdl` | concurrent: a hub taking its lease table back after a restart, raced by the requests that waited for its address check (the holder's renew, a newcomer's lease). Every request waits for the take-over (`_taken`), so a renew of a lease the file gives back is never answered `not-found` and a newcomer never takes the machine from its restored holder |
-| `lease-exit-race.kdl` | concurrent: a terminal asking for a lease while it exits (out of the process index, then ProcessGone). The handler asks the index again after the table took the request, so no lease is ever held for a gone holder |
-| `lease-waiter-race.kdl` | concurrent: a waiter's place in line against the cleanup of the connection it redialled from. Untie-and-shorten and renew-and-tie are one lock each way, so a renewed waiter's long poll never watches its lease expire under it |
-| `overuse-escalation-race.kdl` | concurrent: the over-use tick asking the user against the agent's reply and the user's Kill. The decision and the mark are one hold of the check's lock (a reply is seen, or answered `asked`), and a question's id is on the incident before the question is broadcast |
-| `machine-poll-race.kdl` | concurrent: two overlapping polls of one machine and a hold tman admits between them. The later-started poll's picture wins, and a report printed before a hold's admission never ends it |
-| `file-stage-race.kdl` | concurrent, check and TLC only (two processes): two daemons saving one fleet file during a live upgrade. Each stages under its own name, so the file is never a half-written stage |
-| `activity-quiet.kdl` | when a working agent terminal is "quiet" (the window's "no output for a while", `ActivityQuiet`): never while its hooks say a tool call or a subagent runs (PreToolUse … PostToolUse, SubagentStart … SubagentStop), never at rest, and only after silence with nothing running — a hook is a sign of life that ends it. Its unprotected variant (`models/unprotected/`, never run) is the window's old rule, silence alone, which `statewalk check` shows calling a running tool stalled |
-| `activity-hook-order.kdl` | an agent's hooks landing out of order (each is its own `bctl` on its own connection; `process.reportActivity` is unordered): PreToolUse, PostToolUse, Stop and SessionEnd, fired in that order, delivered in any. Each carries when it fired (`at`), and a hook that fired earlier never overwrites one that fired later — a late PostToolUse does not undo the Stop, a late start does not start a tool, nothing lands after SessionEnd. The unprotected variant stamps hooks on arrival, as before |
-| `outcome-settle-race.kdl` | a read of an ended turn (`process.settleOutcome`) landing after the next turn ended: the settle names the outcome it read (`at`), so the newer one, which nobody has seen, stays in every Inbox. The unprotected variant settles whatever is there, as before |
-| `leftover-reaper.kdl` (checked only) | a terminal's agent and what it leaves: its Monitor tail (a follower) and a server it started. The daemon notices either only once the agent has ended - being reparented to init is no evidence, a live Monitor's wrapper dies too - ends the tail after the grace (SIGTERM, then SIGKILL), and only reports the server: the user's Clean up ends it, Keep leaves it. `unprotected/leftover-reaper.kdl` notices by orphanhood and must fail `no-live-work-reaped`; `LeftoverRulesTests`, `LeftoverWatchTests` and `LeftoverReapLinuxTests` drive the cases through the rule, the watch and the real `/proc` |
-| `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
+What each model holds the daemon to is in its page under [docs/states](../../docs/states/index.md), generated from the
+model: its states and how each is seen, its actions, refusals and rules, and how the rule breaks without the protection.
+Never edit a page. After a change to a model run `tman state-docs` (statewalk on PATH) and commit the pages with it;
+`StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
+compares the whole text, where statewalk is installed.
+
+Three models are checked only, because their cases are driven by .NET tests or need two processes: `mailbox-ids`
+(`MessageRpcTests`, `ProcessMailboxesTests`), `leftover-reaper` (`LeftoverRulesTests`, `LeftoverWatchTests`,
+`LeftoverReapLinuxTests`) and `file-stage-race`.
+
+A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the
+protection, so it must fail `statewalk check`: generating the pages stops when one passes.
 
 ## The driver
 
@@ -68,6 +63,12 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
+- `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
+  messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
+  of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
+  connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
+- `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is
+  the interleaving, so no pause point is needed.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -123,6 +124,8 @@ the poll inside `FleetMachinePoller.Run`.
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
+| `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
+| `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 
 ## Not covered
 
@@ -133,6 +136,9 @@ booking, a busy agent's mailbox and nudge, an agent on another host, nested runs
 
 Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then
 skips), a mate that exits (its mailbox is dropped), broadcast and remote addresses, peek and render "agent".
+
+Durable answers and mail: an answer or an acknowledgement that reaches the old daemon of a live upgrade after the new one
+has read the file; mail whose process never comes back; dismissed and withdrawn posts; masked values.
 
 Program status: a root record (its app is what children inherit; here they carry their own), two tasks
 vouched for at once, a vouched task that changes its record before the next Stop, a blocked record while the
