@@ -1,0 +1,71 @@
+// UNPROTECTED VARIANT of ../answer-ack-race.kdl, for evidence only: no lock: an acknowledgement lands while the wait has read the row and not queued it.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// An acknowledgement against a wait that is reading the file (SurfaceStore.SyncLocked and Heard). The daemon has just
+// started over a file with one answer in it, which the terminal heard from the daemon before: the terminal acknowledges
+// it, while another wait of the same terminal (a second tool of the agent's, its own connection) is the first to ask for its
+// answers here. That wait reads the rows from the file, then queues what it does not hold yet. If the acknowledgement
+// removed the row between the two, the wait would queue, and hand over, an answer the terminal has acknowledged.
+//
+// The protection is one lock (_unheardGate) held from the read until the rows are queued, and by everything that removes
+// one: the acknowledgement waits (`ackBlocked`) and removes the answer from the file and the queue together.
+//
+// Safety: a wait's reply never carries an answer whose acknowledgement was answered before the wait went on
+// (`acknowledged-is-not-offered`). Without the lock `ackSent` is enabled while the wait is Reading, and statewalk check finds:
+// waitReads, ackSent, waitAnswersStale.
+//
+// Driven (tests/Statewalk/Driver/Durable/AnswerAckRaceDriver.cs): the wait parks at `surface.unheard.read`, inside the
+// lock. Observed: the row in the file, and the two replies.
+model "unprotected-answer-ack-race"
+fixture "one-answer-in-the-file"
+
+actor "daemon" role="daemon"
+
+machine "Answer" {
+    state "OnDisk" initial=#true terminal=#true observe="its row is in the table of unheard answers"
+    state "Removed" terminal=#true observe="its row is gone"
+    instance "a"
+}
+
+machine "Ack" {
+    state "Unsent" initial=#true terminal=#true observe="surface.ack has not been sent"
+    state "Answered" terminal=#true observe="surface.ack has been answered"
+    instance "k"
+
+    action "ackSent" environment=#true description="surface.ack {ids: [a]}: the row goes, then the reply" {
+        move from="Unsent" to="Answered"
+        roles "daemon"
+        // unprotected: whatever the wait is doing
+        effect instance="a" from="OnDisk" to="Removed"
+    }
+}
+
+machine "Wait" {
+    state "Unsent" initial=#true terminal=#true observe="surface.waitEvent has not been sent"
+    state "Reading" observe="it has read the row and has not queued it: parked, holding the lock"
+    state "Answered" terminal=#true observe="answered, and with no answer acknowledged before it went on"
+    state "Stale" terminal=#true observe="answered with an answer whose acknowledgement had already been answered"
+    instance "w"
+
+    action "waitReads" environment=#true description="surface.waitEvent {ack: []}: takes the lock and reads the row" {
+        move from="Unsent" to="Reading"
+        roles "daemon"
+        requires "a is OnDisk" bound=#true
+    }
+    action "waitFindsNothing" environment=#true description="the same once the row is gone" {
+        move from="Unsent" to="Answered"
+        roles "daemon"
+        requires "a is Removed" bound=#true
+    }
+    action "waitAnswers" environment=#true description="it queues the answer, lets the lock go and replies with it" {
+        move from="Reading" to="Answered"
+        roles "daemon"
+        requires "k is Unsent" bound=#true
+    }
+    action "waitAnswersStale" environment=#true description="it queues the answer it read and replies with it, acknowledged or not" {
+        move from="Reading" to="Stale"
+        roles "daemon"
+        requires "k is Answered" bound=#true
+    }
+}
+
+invariant "acknowledged-is-not-offered" "not (w is Stale)"

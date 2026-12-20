@@ -1,14 +1,15 @@
 // UNPROTECTED VARIANT of mailbox-ids.kdl (ids m1, m2, … from every daemon) — must FAIL `statewalk check`.
-// Message ids across daemon lifetimes (ProcessMailboxes.NextId). The mailbox lives in the daemon's memory, and a
-// live upgrade (silent, automatic) or a restart starts a new daemon with a new store. The lead mails the mate a
+// Message ids across daemon lifetimes (ProcessMailboxes.NextId). The mailboxes are in a file, and a live
+// upgrade (silent, automatic) or a restart starts a new daemon that reads the newest messages back, not every one. The lead mails the mate a
 // question (q, minted by the first daemon); the mate reads it. Later, maybe after the upgrade, something else is
 // mailed (n): the mate's own note, minted by whichever daemon is serving then. The mate answers q by its id
 // alone (msg.send {replyTo: q}, no `to`), which routes to the sender the serving daemon recalls for that id.
-//   protection: every store mints ids with its own random mark (m<seq>-<epoch>), so the second daemon does not
-//   know q's id: the answer is refused (no-recipient) and the mate names its recipient. Before (2026-12-17),
+//   protection: every store mints ids with its own random mark (m<seq>-<epoch>), so q's id is q's alone. The second
+//   daemon finds q in the file and the answer reaches its sender, or no longer has it (the newest 4096 read ones are
+//   kept) and refuses the answer (no-recipient): the mate names its recipient. Before (2026-12-17),
 //   both daemons minted m1, m2, … and n took q's id after an upgrade: the answer went to n's sender
 //   (unprotected/mailbox-ids-sequential.kdl). Seen on the hub: the daemon log reuses m1..m3 after 14:51's upgrade.
-// Checked only: the handler tests (MessageRpcTests: a reply to a message from before a restart; ProcessMailboxesTests:
+// Checked only: the handler tests (MessageRpcTests: a reply to a message from before a restart, kept and not kept; ProcessMailboxesTests:
 // ids from two lifetimes) drive the same interleaving through two real stores.
 model "mailbox-ids-sequential"
 fixture "lead-mate-across-an-upgrade"
@@ -21,7 +22,7 @@ machine "Daemon" {
     state "Second" terminal=#true observe="health's instanceId is the upgraded daemon's"
     instance "d"
 
-    action "upgrade" environment=#true description="live upgrade: the terminals are handed over, the mailbox store is not" {
+    action "upgrade" environment=#true description="live upgrade: the terminals are handed over, and the mailboxes are read from the file" {
         move from="First" to="Second"
         roles "host"
     }
@@ -60,7 +61,7 @@ machine "Note" {
 machine "Answer" {
     state "Unsent" initial=#true terminal=#true observe="the mate has not answered"
     state "ToLead" terminal=#true observe="msg.send {replyTo: q} delivered to the lead, in q's thread"
-    state "Refused" terminal=#true observe="msg.send {replyTo: q} refused: no-recipient (the daemon does not know q)"
+    state "Refused" terminal=#true observe="msg.send {replyTo: q} refused: no-recipient (the daemon no longer knows q)"
     state "Misrouted" terminal=#true observe="the answer went to whoever sent the message that now has q's id"
     instance "a"
 
@@ -70,7 +71,7 @@ machine "Answer" {
         requires "q is Read and d is First"
     }
     action "replyAfterUpgradeNoClash" description="sequential ids, and the new daemon has not minted q's number yet" {
-        move from="Unsent" to="Refused"
+        move from="Unsent" to="ToLead"
         roles "reader"
         requires "q is Read and d is Second and not (n is NewDaemon)"
     }

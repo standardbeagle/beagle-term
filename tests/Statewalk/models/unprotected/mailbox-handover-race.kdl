@@ -1,0 +1,57 @@
+// UNPROTECTED VARIANT of ../mailbox-handover-race.kdl, for evidence only: the first daemon never freezes: it goes on taking mail the second has no reason to look for.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A message sent to a daemon that is handing over (ProcessMailboxes.Freeze, SessionServer.LiveUpgrade). The connections a
+// daemon already has stay served while its successor starts, so a send can still reach it after the successor has read the
+// mailboxes from the file. Such a message would be saved where nobody looks: its sender is told "queued", and no reader
+// of the successor is ever offered it.
+//
+// The protection is the order: the old daemon freezes its mailboxes before it lets the successor go on, and a frozen mailbox
+// refuses mail (`upgrading`), so a sender is either told the message is queued and the successor has it, or told to
+// send again.
+//
+// Safety: a message its sender was told is queued is never stranded (`queued-is-not-stranded`). Without the freeze,
+// statewalk check finds: adopt, sendStranded.
+//
+// Driven (tests/Statewalk/Driver/Durable/MailHandoverRaceDriver.cs): two stores over one file, the order of the calls being
+// the interleaving, so no pause point is needed. Observed: the reply to msg.send, and what a reader of the successor is
+// offered.
+//
+// Not modelled: an acknowledgement that reaches the old daemon after the successor has read the file.
+model "unprotected-mailbox-handover-race"
+fixture "two-daemons-one-file"
+
+actor "daemon" role="daemon"
+
+machine "Handover" {
+    state "Serving" initial=#true terminal=#true observe="the first daemon serves the mailboxes"
+    state "Adopted" terminal=#true observe="the second daemon has read the file and has the terminals"
+    instance "h"
+
+    action "adopt" environment=#true description="the second daemon takes the terminals and reads their mail from the file" {
+        move from="Serving" to="Adopted"
+        roles "daemon"
+        effect machine="Message" from="Queued" to="Carried"
+    }
+}
+
+machine "Message" {
+    state "Unsent" initial=#true terminal=#true observe="not sent"
+    state "Queued" terminal=#true observe="answered delivered; the second daemon has not read the file yet"
+    state "Carried" terminal=#true observe="answered delivered, and the second daemon offers it to the mate"
+    state "Stranded" terminal=#true observe="answered delivered, and the second daemon does not offer it"
+    instance "m1"
+    instance "m2"
+
+    action "send" environment=#true description="msg.send {to: mate} on a connection to the first daemon" {
+        move from="Unsent" to="Queued"
+        roles "daemon"
+        requires "h is Serving" bound=#true
+    }
+    action "sendStranded" environment=#true description="the same after the second daemon read the file: saved, and told queued" {
+        move from="Unsent" to="Stranded"
+        roles "daemon"
+        requires "h is Adopted" bound=#true
+    }
+}
+
+invariant "queued-is-not-stranded" "count(Message, Stranded) == 0"

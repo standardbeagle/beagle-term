@@ -33,6 +33,11 @@ tier "models" {
     statewalk "gen" "tests/Statewalk/models/activity-quiet.kdl" "--out" ".statewalk/features/activity-quiet"
     statewalk "gen" "tests/Statewalk/models/activity-hook-order.kdl" "--out" ".statewalk/features/activity-hook-order"
     statewalk "gen" "tests/Statewalk/models/outcome-settle-race.kdl" "--out" ".statewalk/features/outcome-settle-race"
+    statewalk "gen" "tests/Statewalk/models/answers.kdl" "--out" ".statewalk/features/answers"
+    statewalk "gen" "tests/Statewalk/models/mailbox-durable.kdl" "--out" ".statewalk/features/mailbox-durable"
+    statewalk "gen" "tests/Statewalk/models/answer-ack-race.kdl" "--out" ".statewalk/features/answer-ack-race"
+    statewalk "gen" "tests/Statewalk/models/mailbox-handover-race.kdl" "--out" ".statewalk/features/mailbox-handover-race"
+    statewalk "gen" "tests/Statewalk/models/mailbox-reader-gone-race.kdl" "--out" ".statewalk/features/mailbox-reader-gone-race"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
@@ -49,6 +54,11 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/activity-hook-order.kdl"
     statewalk "check" "tests/Statewalk/models/outcome-settle-race.kdl"
     statewalk "check" "tests/Statewalk/models/leftover-reaper.kdl"
+    statewalk "check" "tests/Statewalk/models/answers.kdl"
+    statewalk "check" "tests/Statewalk/models/mailbox-durable.kdl"
+    statewalk "check" "tests/Statewalk/models/answer-ack-race.kdl"
+    statewalk "check" "tests/Statewalk/models/mailbox-handover-race.kdl"
+    statewalk "check" "tests/Statewalk/models/mailbox-reader-gone-race.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
     statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
@@ -64,6 +74,11 @@ tier "models" {
     statewalk "run" "tests/Statewalk/models/activity-quiet.kdl" ".statewalk/features/activity-quiet" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/activity-hook-order.kdl" ".statewalk/features/activity-hook-order" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outcome-settle-race.kdl" ".statewalk/features/outcome-settle-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/answers.kdl" ".statewalk/features/answers" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/mailbox-durable.kdl" ".statewalk/features/mailbox-durable" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/answer-ack-race.kdl" ".statewalk/features/answer-ack-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/mailbox-handover-race.kdl" ".statewalk/features/mailbox-handover-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/mailbox-reader-gone-race.kdl" ".statewalk/features/mailbox-reader-gone-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -86,4 +101,9 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/activity-hook-order.kdl"
     statewalk "tlc" "tests/Statewalk/models/outcome-settle-race.kdl"
     statewalk "tlc" "tests/Statewalk/models/leftover-reaper.kdl"
+    statewalk "tlc" "tests/Statewalk/models/answers.kdl"
+    statewalk "tlc" "tests/Statewalk/models/mailbox-durable.kdl"
+    statewalk "tlc" "tests/Statewalk/models/answer-ack-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/mailbox-handover-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/mailbox-reader-gone-race.kdl"
 }
