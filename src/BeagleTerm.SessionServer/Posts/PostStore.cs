@@ -750,11 +750,15 @@ internal sealed class PostStore
     }
 
     /// <summary>The open post in a terminal's thread (an asking surface's id, or <c>notice:&lt;id&gt;</c>), if any.</summary>
-    public Post? OpenIn(string processId, string thread)
+    public Post? OpenIn(string processId, string thread) =>
+        LastIn(processId, thread, n => n.State == Post.Open && n.Answer is null);
+
+    /// <summary>The latest post of <paramref name="processId"/>'s in <paramref name="thread"/>, whatever became of it.</summary>
+    internal Post? LastIn(string processId, string thread, Func<Post, bool>? where = null)
     {
         lock (_lock)
             return _posts.LastOrDefault(n => n.From.ProcessId == processId && n.AnswerThread == thread
-                && n.State == Post.Open && n.Answer is null);
+                && where?.Invoke(n) != false);
     }
 
     /// <summary>
