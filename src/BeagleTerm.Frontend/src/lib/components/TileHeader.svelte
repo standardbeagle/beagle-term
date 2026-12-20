@@ -47,6 +47,7 @@
      * launched from the bar must never start somewhere the user cannot see (a failed `cd` before `claude`).
      */
     showWhere?: boolean;
+    /**
      * Whether a working orb turns: the daemon's flow (`processRingFlow`) where the caller has it, else undefined —
      * a working orb turns, as it always did.
      */

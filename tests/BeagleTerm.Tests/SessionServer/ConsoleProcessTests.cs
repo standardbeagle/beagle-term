@@ -386,6 +386,32 @@ public class ConsoleProcessTests
         Assert.Equal(second.Seq, ConsoleProcess.ViewClearedThroughSeq(console.GetHistory()));
     }
 
+    /// <summary>One output among others is cleared by name: no line is drawn, and nothing is deleted.</summary>
+    [Fact]
+    public void MarkExecutionsCleared_NamesThoseExecutions_AndDrawsNoLine()
+    {
+        var console = new ConsoleProcess("test-sm-clear-one");
+        console.AppendCommand("ls", "x1");
+        console.AppendComplete(0, "x1");
+        console.AppendCommand("ps", "x2");
+        console.AppendComplete(0, "x2");
+
+        console.MarkExecutionsCleared(["x1"]);
+
+        var history = console.GetHistory();
+        Assert.Equal(5, history.Count);
+        Assert.Equal(new[] { "x1" }, ConsoleProcess.ClearedExecutionIds(history));
+        Assert.Equal(0, ConsoleProcess.ViewClearedThroughSeq(history));
+
+        // As read back from the transcript file after a restart.
+        var seeded = history.Select(e => new HistoryEntryModel
+        {
+            Id = e.Id, Seq = e.Seq, Timestamp = e.Timestamp, Kind = e.Kind, ExecutionId = e.ExecutionId,
+            Data = JsonSerializer.SerializeToElement(e.Data),
+        });
+        Assert.Equal(new[] { "x1" }, ConsoleProcess.ClearedExecutionIds(seeded));
+    }
+
     [Fact]
     public void ViewClearedThroughSeq_IsZeroWithoutAClear_AndIgnoresOtherSystemEntries()
     {

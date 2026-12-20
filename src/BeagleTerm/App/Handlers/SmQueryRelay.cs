@@ -31,7 +31,10 @@ internal sealed class SmQueryRelay : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("sm:get-history", HandleSmGetHistoryAsync);
-        register("sm:mark-cleared", HandleSmMarkClearedAsync);
+        register("sm:mark-cleared", p => RelayMarkClearedAsync(p, "sm:mark-cleared", "sm.markCleared"));
+        // Single outputs: the same mark, naming executions instead of drawing a line.
+        register("sm:mark-executions-cleared",
+            p => RelayMarkClearedAsync(p, "sm:mark-executions-cleared", "sm.markExecutionsCleared", "executionIds"));
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
@@ -110,6 +113,11 @@ internal sealed class SmQueryRelay : IMessageHandler
                 && clearedEl.ValueKind == JsonValueKind.Number && clearedEl.TryGetInt64(out var cleared)
                 ? cleared
                 : 0L,
+            // Outputs cleared one by one (sm.markExecutionsCleared); an older daemon sends none.
+            ["clearedExecutionIds"] = result.TryGetProperty("clearedExecutionIds", out var clearedIdsEl)
+                && clearedIdsEl.ValueKind == JsonValueKind.Array
+                ? clearedIdsEl.Clone()
+                : Array.Empty<string>(),
         });
     }
 
@@ -120,11 +128,11 @@ internal sealed class SmQueryRelay : IMessageHandler
     /// line (<c>clearedThroughSeq</c>). Answers <c>sm:mark-cleared:result { throughSeq }</c>. Every
     /// entry stays on the host: a clear is a view act, never the end of a session.
     /// </summary>
-    private async Task HandleSmMarkClearedAsync(JsonElement payload)
+    private async Task RelayMarkClearedAsync(JsonElement payload, string route, string method, string? forward = null)
     {
         var ids = RequestIds.From(payload);
         var sessionManagerId = ResolveSessionManagerId(ids);
-        var scope = MethodScope("sm:mark-cleared", ids, sessionManagerId);
+        var scope = MethodScope(route, ids, sessionManagerId);
 
         // The daemon marks a timeline only for a caller that names its shell (the stop rule's
         // `processIds`). The page says only WHICH process asks (`ending`); what that names is read
@@ -132,11 +140,12 @@ internal sealed class SmQueryRelay : IMessageHandler
         // safe side: the daemon refuses a mark that does not name the shell.
         var rpcParams = SessionParams(sessionManagerId);
         if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.markCleared", rpcParams, scope);
+        if (forward is not null && payload.TryGetProperty(forward, out var forwarded)) rpcParams[forward] = forwarded.Clone();
+        var reply = await _pipeline.SendAsync(sessionManagerId, method, rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "sm.markCleared failed");
+            scope.Error(reply.Refusal!.Message ?? $"{method} failed");
             return;
         }
         if (!reply.TryGetResult(out var result)
@@ -145,7 +154,7 @@ internal sealed class SmQueryRelay : IMessageHandler
             || !throughEl.TryGetInt64(out var throughSeq))
         {
             // Not a silent success: without throughSeq the caller cannot know the line was drawn.
-            scope.Error(BridgeRefusals.NoResult("sm.markCleared"));
+            scope.Error(BridgeRefusals.NoResult(method));
             return;
         }
 

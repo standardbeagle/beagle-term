@@ -72,6 +72,7 @@ import {
   rebuildExecutionsFromHistory,
   rerunsOf,
   isStillRunning,
+  clearedExecutionsOf,
   clearedThroughOf,
   type HistoryEntryWire,
   type HistoryRecoveryWire
@@ -1941,11 +1942,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const info = consoleStore.shellInfo(shellId);
     if (!info?.sessionManagerId) return;
     const sessionManagerId = info.sessionManagerId;
-    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null }>(
+    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null }>(
       'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
         if (!outcome.ok || !Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
-          outcome.value.recovered, clearedThroughOf(outcome.value));
+          outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
         ctx.updateProcessState(info.cliId, (state) => {
           const have = new Set(state.executions.map((e) => e.id));
           for (const e of rebuilt) {
@@ -1975,6 +1976,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       entries: HistoryEntryWire[] | null;
       recovered?: HistoryRecoveryWire | null;
       clearedThroughSeq?: number | null;
+      clearedExecutionIds?: string[] | null;
     }>('sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId,
     (outcome) => {
       unsubComplete();
@@ -2008,7 +2010,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // those are marked so the transcript shows where the restart fell. `clearedThroughSeq` is the
       // user's last clear: what ran before it opens folded, as it was left (console-clear.ts).
       const rebuilt = rebuildExecutionsFromHistory(
-        payload.entries, sessionManagerId, sessionManagerId, payload.recovered, clearedThroughOf(payload));
+        payload.entries, sessionManagerId, sessionManagerId, payload.recovered, clearedThroughOf(payload),
+        clearedExecutionsOf(payload));
       if (rebuilt.length === 0) {
         settleHistory([]);
         return;

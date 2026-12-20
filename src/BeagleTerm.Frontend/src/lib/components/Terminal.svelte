@@ -1634,7 +1634,15 @@ import type { Execution } from '$lib/types';
         break;
       }
       case 'block:toggle': clickInBlock(header, '.collapse-toggle'); break;
-      case 'block:stop': clickInBlock(header, '[data-testid="execution-stop"]'); break;
+      case 'block:stop':
+        clickInBlock(header, '[data-testid="execution-stop"], [data-testid="execution-clear"]');
+        // A cleared block is gone from the list: on to the one that took its place, else the input.
+        if (!header.isConnected) {
+          const left = blockHeaders();
+          if (left.length > 0) focusBlockAt(left, i);
+          else commandInputRef?.focus();
+        }
+        break;
       case 'block:dock': clickInBlock(header, '[data-testid="execution-dock"]'); break;
       case 'block:fullscreen': clickInBlock(header, '[data-action="fullscreen"]'); break;
       case 'block:exit': commandInputRef?.focus(); break;
@@ -2754,6 +2762,7 @@ import type { Execution } from '$lib/types';
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
         onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
