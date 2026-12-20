@@ -856,8 +856,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (result == Posts.AnswerDelivery.Result.Answered)
         {
             // First answer wins: told where it was given, as post.answer is, until the emitter posts the surface again.
-            var settled = Posts.PostRpcHandler.AlreadyAnswered(answered);
-            await RefuseAsync(client, request, new(settled.Message!, settled.Data!), ct);
+            var first = Posts.PostRpcHandler.AlreadyAnswered(answered);
+            await RefuseAsync(client, request, new(first.Message!, first.Data!), ct);
             return;
         }
         if (result != Posts.AnswerDelivery.Result.Delivered)
