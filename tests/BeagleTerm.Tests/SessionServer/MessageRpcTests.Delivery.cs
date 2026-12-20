@@ -133,6 +133,10 @@ public partial class MessageRpcTests
         }
     }
 
+    /// <summary>An item's end is stored first and its sender told next, so only then is there a note to read.</summary>
+    private static bool EndedAndTold(Host host, string id, string state) =>
+        host.Store.Get(id)!.State == state && host.Store.Untold().All(i => i.Id != id);
+
     /// <summary>The near host has heard of the far one from a window, which is gone.</summary>
     private static void Heard(Host near, Host far, bool old = false) =>
         near.Store.Seen([new(old ? "old:" + FarLabel : far.Id, FarLabel, [Far, FarLabel], [Far, FarLabel, "buildhost3"], !old)]);
@@ -513,7 +517,7 @@ public partial class MessageRpcTests
         Assert.Empty(await LeadReadsAsync(near));
 
         near.Time.Advance(TimeSpan.FromDays(2)); // also what a clock that jumps does
-        await Eventually(() => near.Store.Get(old)!.State == "expired", "given up by the timer");
+        await Eventually(() => EndedAndTold(near, old, "expired"), "given up by the timer");
         near.Rig.Handler.StopDeliveries();
         var told = Assert.Single(await LeadReadsAsync(near));
         Assert.Contains(old, told);
@@ -566,7 +570,7 @@ public partial class MessageRpcTests
         var toFar = new Link(far, old: true);
         toFar.After = m => { if (m == "msg.relay") { toFar.After = null; throw new IOException("cut"); } };
         Join(courier, Far, toFar);
-        await Eventually(() => near.Store.Get(one)!.State == "uncertain", "nobody can say");
+        await Eventually(() => EndedAndTold(near, one, "uncertain"), "nobody can say");
 
         var told = Assert.Single(await LeadReadsAsync(near));
         Assert.Contains("may or may not have arrived", told);
