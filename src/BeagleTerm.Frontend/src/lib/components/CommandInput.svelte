@@ -1840,6 +1840,8 @@
   /* Hint shown when the command input is not focused: the key combo to focus it. */
   .focus-hint {
     position: absolute;
+    /* Above the textarea (z-index 1, full width): beneath it, a click on a hint was the textarea's. */
+    z-index: 2;
     top: 50%;
     right: var(--spacing-md);
     transform: translateY(-50%);
