@@ -143,6 +143,7 @@ internal sealed class MailboxPing
                 ServerLog.Log($"msg.ping: {peer.Address} skipped: the user has an unsent line");
             return OutcomeOf(written);
         }
+        _mailboxes.Pinged(unread!);
         // Who and how many, never what: bodies are the mailbox's.
         ServerLog.Log($"msg.ping: {peer.Address} ({why}) {unread!.Count} unread " +
                       $"[{string.Join(',', unread.Select(m => m.Id))}] from {string.Join(',', unread.Select(m => m.From.Address).Distinct())}" +
