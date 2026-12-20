@@ -8,8 +8,8 @@ namespace BeagleTerm.App.RemoteAccess;
 /// <summary>
 /// The phone service's part in carrying messages between the user's hosts (docs/features/process-messaging.md, "The phone service"):
 /// a <see cref="DeliveryCourier"/> over the bridges it holds anyway, to this computer and to each host
-/// <see cref="RemoteHostWatch"/> is attached to. It opens none. Each daemon lets it carry only while no BeagleTerm window is open, and tells it when
-/// the last one closed. It is this process that carries: no message type of a paired device reaches it.
+/// <see cref="RemoteHostWatch"/> is attached to. It opens none. Each daemon lets it carry only to and from a host no BeagleTerm window carries to, and
+/// tells it when a window that did no longer does. It is this process that carries: no message type of a paired device reaches it.
 /// </summary>
 internal sealed class PhoneCourier(string machineName, Func<string?> key, TimeProvider? time = null) : IDisposable
 {

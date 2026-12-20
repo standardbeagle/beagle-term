@@ -76,7 +76,7 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsLocalWindow) return true;"] =
             (Needs.Local, "delivery.*: which host a message comes from and who sent it are the courier's word, so only the desktop window carries, or the phone service with its proof (the IsWindow site below)"),
         [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsWindow && Deliveries is { } store)"] =
-            (Needs.Any, "delivery.*: a remote window that proves it holds this computer's courier key, and carries only while no desktop window is open; " +
+            (Needs.Any, "delivery.*: a remote window that proves it holds this computer's courier key, and carries only to and from hosts no desktop window carries to; " +
                         "any other is refused"),
         [Ss + "MessageRpcHandler.Delivery.cs::new { reason = \"not-window\", hostId = client.IsWindow ? Deliveries?.HostId() : null }), ct);"] =
             (Needs.Any, "delivery.*: only the refusal's words, the id a proof is made for, which is no secret"),

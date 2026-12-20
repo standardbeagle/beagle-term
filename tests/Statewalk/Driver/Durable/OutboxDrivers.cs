@@ -467,7 +467,7 @@ sealed class OutboxNowDriver(string directory) : IScenarioDriver
 }
 
 /// <summary>
-/// models/outbox-phone.kdl. Bindings: opens / closes = a window's connections to both daemons, with delivery.courier; the phone service = one connection to
+/// models/outbox-phone.kdl. Bindings: opens / opensApart / losesHost / closes = a window's connections to both daemons or the sending one, with delivery.courier; the phone service = one connection to
 /// each, with its proof; byWindow = the window's list, hand-over and report. Observed: the connections, msg.status, the mate's mailbox.
 /// </summary>
 sealed class OutboxPhoneDriver(string directory) : IScenarioDriver
@@ -509,6 +509,13 @@ sealed class OutboxPhoneDriver(string directory) : IScenarioDriver
             case "opens":
                 (_windowNear, _windowFar, _window) = (_hosts.Near.NewPeer(), _hosts.Far.NewPeer(), "Open");
                 return await _hosts.IntroduceAsync(_windowNear) ?? await _hosts.IntroduceFarAsync(_windowFar) ?? Reply.Done();
+            case "opensApart":
+                (_windowNear, _window) = (_hosts.Near.NewPeer(), "Apart");
+                return await _hosts.IntroduceAloneAsync(_windowNear) ?? Reply.Done();
+            case "losesHost":
+                _hosts.Far.Messages.CleanupClient(_windowFar!.Client.Id);
+                _window = "Apart";
+                return await _hosts.IntroduceAloneAsync(_windowNear!) ?? Reply.Done();
             case "closes":
                 _hosts.Near.Messages.CleanupClient(_windowNear!.Client.Id);
                 _hosts.Far.Messages.CleanupClient(_windowFar!.Client.Id);

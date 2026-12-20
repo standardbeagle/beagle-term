@@ -114,7 +114,6 @@ internal sealed partial class MessageRpcHandler
         Mailboxes.Release(clientId);
         _phoneServices.TryRemove(clientId, out _);
         CourierGone(clientId);
-        WindowGone();
     }
 
     internal static bool IsRemoteAddress(string t) => t.Contains('/');

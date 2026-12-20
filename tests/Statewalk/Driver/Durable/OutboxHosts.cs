@@ -110,9 +110,16 @@ sealed class OutboxHosts : IDisposable
         return (null, null);
     }
 
-    /// <summary>A window says to the receiving daemon that it carries.</summary>
+    /// <summary>A window says to the receiving daemon that it reaches the sending one.</summary>
     public async Task<Reply?> IntroduceFarAsync(Peer window) =>
-        Rpc.Refusal(await Rpc.CallAsync(Far.Messages, window, "delivery.courier", new JsonObject { ["window"] = true, ["hosts"] = new JsonArray() }));
+        Rpc.Refusal(await Rpc.CallAsync(Far.Messages, window, "delivery.courier", new JsonObject
+        {
+            ["window"] = true, ["hosts"] = new JsonArray(new JsonObject { ["hostId"] = NearId, ["label"] = "near", ["takes"] = true }),
+        }));
+
+    /// <summary>A window says to the sending daemon that it reaches no other host.</summary>
+    public async Task<Reply?> IntroduceAloneAsync(Peer window) =>
+        Rpc.Refusal(await Rpc.CallAsync(Near.Messages, window, "delivery.courier", new JsonObject { ["window"] = true, ["hosts"] = new JsonArray() }));
 
     // ---- a copied disk ----
 

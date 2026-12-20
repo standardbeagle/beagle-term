@@ -103,7 +103,7 @@ public partial class MessageRpcTests
 
     /// <summary>The window tells both hosts what to expect and closes; the phone service then carries, and only then.</summary>
     [Fact]
-    public async Task ThePhoneService_CarriesWhileNoWindowIsOpen_AndStepsBackWhileOneIs()
+    public async Task ThePhoneService_CarriesWhenNoWindowDoes_AndStepsBackWhenOneDoes()
     {
         using Host near = new(), far = new();
         var window = new DeliveryCourier(WindowDeclaration.Local, Near, key: () => Key);
@@ -126,6 +126,65 @@ public partial class MessageRpcTests
         Assert.True(First(await SendFarAsync(near, "by the phone service")).GetProperty("delivered").GetBoolean());
         Assert.Contains("delivery.accept", phoneFar.Calls);
         Assert.Equal(["by the window", "by the phone service"], await MateReadsAsync(far));
+    }
+
+    /// <summary>
+    /// A window that stays open and is not connected to the other host holds nothing back, though it is subscribed and carries elsewhere. One
+    /// that is connected to it does, and when it loses that host the phone service is told: no clock moves here, so nothing is tried again by itself.
+    /// </summary>
+    [Fact]
+    public async Task AnOpenWindow_HoldsThePhoneServiceBackOnlyFromAHostItReaches()
+    {
+        using Host near = new(), far = new();
+        Expects(near);
+        Expects(far);
+        using var window = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        using var nearLink = Join(window, null, new Link(near));
+        var feed = new DesktopChangeFeed();
+        feed.Subscribe("the-window", window: true, _ => Task.CompletedTask);
+        near.Rig.Handler.Feed = feed;
+        Assert.True(feed.HasWindow);
+        using var phone = new PhoneCourier(Near, () => Key, near.Time);
+        var (phoneNear, phoneFar) = Phone(phone, near, far);
+        await Eventually(() => phoneNear.Calls.Contains("delivery.pending"), "the phone service is there");
+        Assert.True(First(await SendFarAsync(near, "past the window")).GetProperty("delivered").GetBoolean());
+        Assert.Equal(1, phoneFar.Calls.Count(c => c == "delivery.accept"));
+
+        // Now the window reaches it, so the message is the window's, whose hand-overs are cut.
+        var cut = 0;
+        var windowFar = Join(window, Far, new Link(far) { Before = m => { if (m == "delivery.accept") { Interlocked.Increment(ref cut); throw new IOException("cut"); } } });
+        await Eventually(() => nearLink.Calls.Contains("delivery.pending"), "the window carries");
+        var sending = SendFarAsync(near, "left by the window");
+        await Eventually(() => Volatile.Read(ref cut) > 0, "the window tried");
+        Assert.Equal(1, phoneFar.Calls.Count(c => c == "delivery.accept"));
+        Assert.False(sending.IsCompleted);
+
+        Part(window, Far, windowFar);
+        Assert.True(First(await sending.WaitAsync(Bound)).GetProperty("delivered").GetBoolean());
+        Assert.Equal(["past the window", "left by the window"], await MateReadsAsync(far));
+    }
+
+    /// <summary>The window sees two machines with the far host's id. The phone service is connected to one and cannot know: nothing goes until the window is gone.</summary>
+    [Fact]
+    public async Task AWindowThatSeesTwoMachinesWithOneId_HoldsThePhoneServiceBack()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        Expects(near);
+        Expects(far);
+        var window = new Link(near);
+        Assert.False((await window.SendRequestAsync("delivery.courier",
+            new { window = true, hosts = new[] { new { hostId = far.Id, label = FarLabel, exact = new[] { FarLabel }, takes = true, problem = "same-id" } } })).IsError);
+        using var phone = new PhoneCourier(Near, () => Key, near.Time);
+        var (phoneNear, _) = Phone(phone, near, far);
+        await Eventually(() => phoneNear.Calls.Contains("delivery.pending"), "the phone service asked");
+        var sent = await SendFarAsync(near, "for one of them");
+        Assert.Equal("same-id", First(sent).GetProperty("reason").GetString());
+        var asked = await phoneNear.SendRequestAsync("delivery.pending", new { window = true, remote = true, toHost = far.Id });
+        Assert.Equal("window-open", asked.Error!.Data!.Value.GetProperty("reason").GetString());
+        Assert.Equal("queued", near.Store.Get(IdOf(sent))!.State);
+        window.Dispose();
+        await Eventually(() => near.Store.Get(IdOf(sent))!.State == "delivered", "the phone service went on");
     }
 
     /// <summary>It had the message in hand when a window opened: not handed over, and the window's once the mate has it one time.</summary>

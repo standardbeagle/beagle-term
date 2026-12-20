@@ -17,7 +17,7 @@ namespace BeagleTerm.SessionServer;
 /// what it answered before. A daemon too old for that gets the message through <c>msg.relay</c>, claimed by one courier
 /// first (<c>delivery.claim</c>), so at most once; when nobody can say whether it arrived, its sender is told so.</item>
 /// <item><b>In order, and never stuck.</b> See <see cref="DeliveryStore.Pending"/>.</item>
-/// <item><b>Who may call.</b> Only the user's window on this computer, and while none is open the phone service, which proves
+/// <item><b>Who may call.</b> Only the user's window on this computer, and where that window does not carry the phone service, which proves
 /// itself (<see cref="IsCourierAsync"/>), for every <c>delivery.*</c>: which host a message comes from and who sent it are the courier's word. A program in a terminal is refused, whatever it declares, or it could post
 /// mail that seems to come from another machine.</item>
 /// <item><b>Nothing ends silently.</b> A sender that was told "queued" gets a message when its message was refused, may or
@@ -46,8 +46,9 @@ internal sealed partial class MessageRpcHandler
     private readonly ConcurrentDictionary<string, Courier> _couriers = new(StringComparer.Ordinal);
     /// <summary>Connections that proved to be the phone service.</summary>
     private readonly ConcurrentDictionary<string, bool> _phoneServices = new(StringComparer.Ordinal);
-    /// <summary>1: a phone service was held back by a window, and is told when the last one has gone.</summary>
-    private int _phoneWaits;
+    /// <summary>The hosts a window carries to and from (<see cref="HeldByWindow"/>) as of the last change, under <see cref="_holding"/>.</summary>
+    private HashSet<string> _held = new(StringComparer.Ordinal);
+    private readonly object _holding = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<DeliveryStore.Item>> _awaited = new(StringComparer.Ordinal);
     /// <summary>Hand-overs are taken one at a time: what was answered before is read and the new answer written in one step.</summary>
     private readonly object _accepting = new();
@@ -120,37 +121,53 @@ internal sealed partial class MessageRpcHandler
         if (lost.Count > 0) GaveUp?.Invoke(lost);
     }
 
-    /// <summary>Whether a BeagleTerm window on the user's computer is open here: then it carries, and the phone service does not.</summary>
-    private bool WindowOpen => _feed is { HasWindow: true } || _couriers.Values.Any(c => !c.Phone);
+    /// <summary>
+    /// Whether a window is the courier between here and <paramref name="hostId"/>: then the phone service is not. A window that does not reach
+    /// that host, or does not carry at all, holds nothing back, however long it stays open. One that sees two machines with that id does: the phone service
+    /// may be connected to only one of them, and would take it for the one that is meant.
+    /// </summary>
+    private bool HeldByWindow(string hostId) => _couriers.Values.Any(c => !c.Phone && c.Reaches.TryGetValue(hostId, out var why) && Holds(why));
 
-    /// <summary>The couriers that carry now.</summary>
-    private IEnumerable<Courier> Carrying
+    private static bool Holds(string? problem) => problem is null or "same-id";
+
+    /// <summary>The couriers that are connected to <paramref name="hostId"/> and may carry there, with what keeps them from it.</summary>
+    private IEnumerable<(Courier Courier, string? Problem)> CouriersTo(string hostId)
     {
-        get
+        var held = HeldByWindow(hostId);
+        foreach (var courier in _couriers.Values)
+            if (!(courier.Phone && held) && courier.Reaches.TryGetValue(hostId, out var why)) yield return (courier, why);
+    }
+
+    /// <summary>A courier came, went or said anew which hosts it reaches. A phone service that a window held back from a host is told when none does now.</summary>
+    private void CouriersChanged()
+    {
+        List<string> released;
+        lock (_holding)
         {
-            var window = WindowOpen;
-            return _couriers.Values.Where(c => !c.Phone || !window);
+            var now = _couriers.Values.Where(c => !c.Phone).SelectMany(c => c.Reaches).Where(r => Holds(r.Value)).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+            released = [.. _held.Except(now)];
+            _held = now;
         }
+        if (released.Count > 0) TellCouriers("delivery.windowGone", c => c.Phone && released.Any(c.Reaches.ContainsKey));
     }
 
     private static void LogEnd(DeliveryStore.Item item) =>
         ServerLog.Log($"delivery: {item.Id} to {item.ToHost} {item.State}{(item.Outcome?.Reason is { } r ? " reason=" + r : "")}");
 
-    /// <summary>Whether a window that carries is connected to <paramref name="hostId"/> now, and what keeps it from carrying.</summary>
+    /// <summary>Whether a courier is connected to <paramref name="hostId"/> now, and what keeps it from carrying.</summary>
     private (bool Reached, string? Problem) Reach(string hostId)
     {
         string? problem = null;
-        foreach (var courier in Carrying)
-            if (courier.Reaches.TryGetValue(hostId, out var why))
-            {
-                if (why is null) return (true, null);
-                problem = why;
-            }
+        foreach (var (_, why) in CouriersTo(hostId))
+        {
+            if (why is null) return (true, null);
+            problem = why;
+        }
         return (false, problem);
     }
 
     private HashSet<string> ReachedHosts() =>
-        [.. Carrying.SelectMany(c => c.Reaches).Where(r => r.Value is null).Select(r => r.Key)];
+        [.. _couriers.Values.SelectMany(c => c.Reaches.Keys).Distinct(StringComparer.Ordinal).Where(h => Reach(h).Reached)];
 
     // ---- sending ------------------------------------------------------------------------------
 
@@ -160,7 +177,7 @@ internal sealed partial class MessageRpcHandler
         var hits = store.Find(name, ReachedHosts());
         if (hits.Count == 1) return (hits[0], null);
         if (hits.Count > 1) return (null, "ambiguous-host");
-        return (null, Carrying.Any() ? "no-host" : _feed is { HasWindow: true } ? "old-window" : "no-window");
+        return (null, !_couriers.IsEmpty ? "no-host" : _feed is { HasWindow: true } ? "old-window" : "no-window");
     }
 
     /// <summary>What <c>host/target</c> names when the host is this one: the target, as any local one.</summary>
@@ -179,7 +196,7 @@ internal sealed partial class MessageRpcHandler
         if (reached) return ("no-answer", $"not delivered yet: {host.Label} is connected but has not answered. It is kept and handed over again");
         if (Deliveries!.Find(host.Exact.FirstOrDefault() ?? host.Label, ReachedHosts()) is [{ } now] && now.HostId != host.HostId)
             return ("host-replaced", $"not delivered yet: the BeagleTerm now at {host.Label} is another installation than the one this was sent to. Send it again if it is meant for the new one");
-        if (!Carrying.Any() && WindowOpen)
+        if (_couriers.IsEmpty && _feed is { HasWindow: true })
             return ("old-window", $"not delivered yet: it waits for an updated BeagleTerm window. The one attached to this host is too old to carry it to {host.Label}");
         return ("host-away", $"not delivered yet: it waits until a BeagleTerm window is connected to {host.Label}. Do not act as if it was read");
     }
@@ -226,7 +243,7 @@ internal sealed partial class MessageRpcHandler
         }
         if (request.GetParam("now") is { ValueKind: JsonValueKind.True } && !Reach(host.HostId).Reached)
         {
-            await RefuseRemoteAsync(client, request, Carrying.Any() ? "unreachable" : "no-window", host.Label, null, ct);
+            await RefuseRemoteAsync(client, request, _couriers.IsEmpty ? "no-window" : "unreachable", host.Label, null, ct);
             return;
         }
 
@@ -350,8 +367,8 @@ internal sealed partial class MessageRpcHandler
     private void NotifyCouriers(string hostId)
     {
         var line = JsonRpcProtocol.SerializeNotification("delivery.changed", new { toHosts = new[] { hostId } });
-        foreach (var courier in Carrying)
-            if (courier.Reaches.TryGetValue(hostId, out var why) && why is null) _ = courier.Client.WriteLineAsync(line, CancellationToken.None);
+        foreach (var (courier, why) in CouriersTo(hostId))
+            if (why is null) _ = courier.Client.WriteLineAsync(line, CancellationToken.None);
     }
 
     // ---- what became of it --------------------------------------------------------------------
@@ -463,9 +480,9 @@ internal sealed partial class MessageRpcHandler
     /// user's computer can make for this host, and what that computer's window said to expect (<see cref="Messaging.CourierProof"/>).
     /// A terminal's program never is a courier, and neither is any other remote window.
     /// </summary>
-    /// <param name="carries">It takes or hands over an item, which the phone service may only while no window is open. It may always bring back
-    /// an answer it has: what is already there cannot be handed over a second time, but its sender would not be told.</param>
-    private async Task<bool> IsCourierAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct, bool carries = false)
+    /// <param name="carries">The other host, when it takes an item for it or hands one over from it: the phone service may not where a window carries
+    /// (<see cref="HeldByWindow"/>). It may always bring back an answer it has: what is already there cannot be handed over a second time, but its sender would not be told.</param>
+    private async Task<bool> IsCourierAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct, string? carries = null)
     {
         client.TryDeclareWindow(request);
         if (client.IsLocalWindow) return true;
@@ -479,9 +496,8 @@ internal sealed partial class MessageRpcHandler
             }
             if (_phoneServices.ContainsKey(client.Id))
             {
-                if (!carries || !WindowOpen) return true;
-                Interlocked.Exchange(ref _phoneWaits, 1);
-                await RefuseAsync(client, request, new("A BeagleTerm window is open and carries the messages", new { reason = "window-open" }), ct);
+                if (carries is null || !HeldByWindow(carries)) return true;
+                await RefuseAsync(client, request, new("A BeagleTerm window is connected to that host and carries the messages", new { reason = "window-open" }), ct);
                 return false;
             }
         }
@@ -489,13 +505,6 @@ internal sealed partial class MessageRpcHandler
         await RefuseAsync(client, request, new("Only a BeagleTerm window may carry messages between hosts",
             new { reason = "not-window", hostId = client.IsWindow ? Deliveries?.HostId() : null }), ct);
         return false;
-    }
-
-    /// <summary>A client has gone. When it was the last window, a phone service that was held back carries again.</summary>
-    private void WindowGone()
-    {
-        if (Volatile.Read(ref _phoneWaits) == 0 || WindowOpen || Interlocked.Exchange(ref _phoneWaits, 0) == 0) return;
-        TellCouriers("delivery.windowGone", c => c.Phone);
     }
 
     private void TellCouriers(string method, Func<Courier, bool> which)
@@ -549,18 +558,19 @@ internal sealed partial class MessageRpcHandler
             }
             var phone = !client.IsLocalWindow;
             _couriers[client.Id] = new Courier(client, reaches, phone);
-            // Told when the window goes, whether or not it asked for anything meanwhile.
-            if (phone && WindowOpen) Interlocked.Exchange(ref _phoneWaits, 1);
             store.Seen(peers);
             if (reaches.TryGetValue(hostId, out var clash)) SameIdElsewhere?.Invoke(clash == "same-id" ? peers.First(p => p.HostId == hostId).Label : null);
             if (client.IsFaulted) _couriers.TryRemove(client.Id, out _);
+            CouriersChanged();
         }
         await client.ReplyAsync(request, new { hostId, daemonInstanceId = SessionServer.InstanceId }, ct);
     }
 
     private bool CourierGone(string clientId)
     {
-        if (!_couriers.TryRemove(clientId, out _) || Deliveries is not { } store) return false;
+        if (!_couriers.TryRemove(clientId, out _)) return false;
+        CouriersChanged();
+        if (Deliveries is not { } store) return true;
         lock (_ending)
             foreach (var item in store.Abandon(DaemonId + ":" + clientId)) Ended(item);
         return true;
@@ -583,7 +593,7 @@ internal sealed partial class MessageRpcHandler
     /// first, a page; none when nothing is left. <c>claim</c>: it is handed over only once claimed.</summary>
     private async Task HandlePending(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (!await IsCourierAsync(client, request, ct, carries: true)) return;
+        if (!await IsCourierAsync(client, request, ct, carries: request.GetStringParam("toHost"))) return;
         // The daemon that takes over has the same list.
         if (Deliveries is not { } store || Mailboxes.IsFrozen || request.GetStringParam("toHost") is not { } to || !IsPeerId(to))
         {
@@ -611,8 +621,9 @@ internal sealed partial class MessageRpcHandler
     /// a daemon that cannot tell a repeat, or one that is wanted now; the latter is granted only while its caller waits.</summary>
     private async Task HandleClaim(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (!await IsCourierAsync(client, request, ct, carries: request.GetParam("release") is not { ValueKind: JsonValueKind.True })) return;
         var id = request.GetStringParam("id");
+        var claims = request.GetParam("release") is not { ValueKind: JsonValueKind.True } && DeliveryStore.IsItemId(id);
+        if (!await IsCourierAsync(client, request, ct, carries: claims ? Deliveries?.Get(id!)?.ToHost : null)) return;
         var granted = false;
         if (Deliveries is { } store && DeliveryStore.IsItemId(id) && _couriers.ContainsKey(client.Id))
             lock (_ending)
@@ -664,7 +675,7 @@ internal sealed partial class MessageRpcHandler
     /// </summary>
     private async Task HandleAccept(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (!await IsCourierAsync(client, request, ct, carries: true)) return;
+        if (!await IsCourierAsync(client, request, ct, carries: request.GetParam("from") is { ValueKind: JsonValueKind.Object } origin ? Str(origin, "hostId") : null)) return;
         if (request.GetParam("check") is { ValueKind: JsonValueKind.True })
         {
             bool ready;

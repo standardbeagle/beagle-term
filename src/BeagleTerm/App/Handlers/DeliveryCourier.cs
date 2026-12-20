@@ -16,7 +16,7 @@ namespace BeagleTerm.App.Handlers;
 /// </para>
 ///
 /// <para>
-/// The phone service uses it as well, while no window is open (<see cref="RemoteAccess.PhoneCourier"/>): each daemon decides that. It shows each
+/// The phone service uses it as well, between hosts no window connects (<see cref="RemoteAccess.PhoneCourier"/>): each daemon decides that. It shows each
 /// host a proof made from <paramref name="key"/>, which the window has told that host to expect (<see cref="Messaging.CourierProof"/>). It does
 /// not carry to or from a daemon from before <c>delivery.*</c>, which takes messages from a window only.
 /// </para>
@@ -101,7 +101,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in kick) runner.Kick();
     }
 
-    /// <summary><c>delivery.windowGone</c>: the daemon on <paramref name="host"/> let only a window carry, and the last one closed.</summary>
+    /// <summary><c>delivery.windowGone</c>: the daemon on <paramref name="host"/> let only a window carry to or from some host, and none does now.</summary>
     public void WindowGone(string? host)
     {
         List<Runner> kick;

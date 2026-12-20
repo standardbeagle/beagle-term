@@ -577,10 +577,15 @@ newest 2 000 of that host.
 and then sends it through `msg.relay`. If the window or the daemon goes before the answer is recorded, the message is
 `uncertain`: the sender is told that it may or may not have arrived and was not sent again.
 
-**The phone service.** While no BeagleTerm window is open, the phone service (`bctl web`) is the courier: it stays attached to the user's hosts
-(`RemoteHostWatch`) and runs the same `DeliveryCourier` (`PhoneCourier`). The daemon decides at every call. It refuses the phone service the list,
-a claim and a hand-over while a window is open (`window-open`), always takes an answer it brings back, and tells it when the last window closed
-(`delivery.windowGone`). It carries messages only, and not to or from a host whose BeagleTerm is too old for `delivery.*`.
+**The phone service.** Between two hosts that no BeagleTerm window connects, the phone service (`bctl web`) is the courier: it stays attached to the
+user's hosts (`RemoteHostWatch`) and runs the same `DeliveryCourier` (`PhoneCourier`). The daemon decides at every call, for the other host of that call.
+Only a window that says it reaches that host (`delivery.courier`) holds the phone service back. One that is not connected to it, or is too old to carry,
+holds nothing back, however long it stays open. Held back, the phone service is refused the list, a claim and a hand-over (`window-open`). An answer it
+brings back is always taken. It is told when a window that reached a host no longer does, also when that window stays open (`delivery.windowGone`).
+
+The two may overlap for a moment, as two windows may: the receiver answers a repeat from what it stored, and a note that is wanted now is claimed first.
+A window that sees two machines with that host's id (`same-id`) holds the phone service back too, because the phone service may be connected to only
+one of them and could not tell that it is the wrong one. It carries messages only, and not to or from a host whose BeagleTerm is too old for `delivery.*`.
 
 It proves itself. "I am a remote window" is only a claim, so it opens nothing here. The window on the user's computer makes a random key
 (`courier-key` in its data directory, readable by the user only). It tells each host it connects to the hash of a proof made from that key for that
