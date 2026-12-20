@@ -38,12 +38,14 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private bool _disposed;
 
     /// <summary>How long <see cref="DisposeAsync"/> waits for the passes it cancelled and what they asked. Both end at once unless a bridge does not.</summary>
-    internal static readonly TimeSpan StopWait = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan DefaultStopWait = TimeSpan.FromSeconds(5);
+    /// <summary><see cref="DefaultStopWait"/>; a test shortens it.</summary>
+    internal TimeSpan StopWait { get; init; } = DefaultStopWait;
     /// <summary>
     /// The passes that run and the requests they have sent, and whether the courier is disposed: no pass starts any more. A pass that is
     /// cancelled, or has waited long enough, leaves its request behind, and the bridge may still be working on it. Under <see cref="_runningGate"/>.
     /// </summary>
-    private readonly HashSet<Task> _running = [];
+    private readonly Dictionary<Task, string> _running = [];
     private bool _stopped;
     private readonly object _runningGate = new();
 
@@ -149,7 +151,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     {
         Dispose();
         try { await NothingRunsAsync().WaitAsync(StopWait).ConfigureAwait(false); }
-        catch (TimeoutException) { Log("disposed with a pass or a request still running"); }
+        catch (TimeoutException) { Log($"disposed with these still running: {StillRunning()}"); }
         // Nothing here throws. Should something, the owner's cleanup goes on all the same.
         catch (Exception ex) { Log($"disposed; waiting for the passes failed: {ex.GetType().Name}"); }
     }
@@ -160,11 +162,21 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         while (true)
         {
             Task[] running;
-            lock (_runningGate) running = [.. _running.Where(t => !t.IsCompleted)];
+            lock (_runningGate) running = [.. _running.Keys.Where(t => !t.IsCompleted)];
             if (running.Length == 0) return;
             // A request that fails or is cancelled has ended as well.
             foreach (var task in running) await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    /// <summary>
+    /// What a bridge still holds when <see cref="StopWait"/> is over, by method and host. The owner ends that bridge next; the bridge
+    /// ends what it holds (a failed or cancelled request), and nothing of the courier's waits for it then.
+    /// </summary>
+    internal string StillRunning()
+    {
+        lock (_runningGate)
+            return string.Join(", ", _running.Where(r => !r.Key.IsCompleted).GroupBy(r => r.Value).Select(g => g.Count() > 1 ? $"{g.Key} x{g.Count()}" : g.Key));
     }
 
     private void Start(Func<Task> run)
@@ -172,14 +184,14 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_runningGate)
         {
             if (_stopped) return;
-            TrackLocked(Task.Run(run, CancellationToken.None));
+            TrackLocked(Task.Run(run, CancellationToken.None), "a pass");
         }
     }
 
-    private void TrackLocked(Task task)
+    private void TrackLocked(Task task, string what)
     {
         if (task.IsCompleted) return;
-        _running.Add(task);
+        _running[task] = what;
         task.ContinueWith(ended => { _ = ended.Exception; lock (_runningGate) _running.Remove(ended); },
             CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
@@ -507,7 +519,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         using var both = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
         both.Token.ThrowIfCancellationRequested();
         var request = end.Bridge.SendRequestAsync(method, args, both.Token);
-        lock (_runningGate) TrackLocked(request);
+        lock (_runningGate) TrackLocked(request, $"{method} on {end.Label}");
         return await request.WaitAsync(both.Token).ConfigureAwait(false);
     }
 

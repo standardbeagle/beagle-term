@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.Messaging;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
@@ -67,6 +68,29 @@ public sealed class RemoteRouterCourierTests
         Assert.False(closing.IsCompleted, "the router was disposed with a pass still running");
         home.Hold.SetResult();
         await closing.WaitAsync(TestTimeouts.Hang);
+    }
+
+    /// <summary>
+    /// A bridge that keeps a cancelled request past the courier's wait: the courier ends all the same and names what is still held, and
+    /// the bridge's own end of that request afterwards (it fails it, as a disposed bridge does) reaches no one and leaves nothing tracked.
+    /// </summary>
+    [Fact]
+    public async Task ACourierThatCannotWait_NamesTheHeldRequest_AndItsLaterEndIsHarmless()
+    {
+        using Daemon home = new(HomeId) { Hold = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var courier = new DeliveryCourier(WindowDeclaration.Remote, "here") { StopWait = TimeSpan.FromMilliseconds(100) };
+        try
+        {
+            courier.Attach(null, home);
+            await EventWaiters.WaitForConditionAsync(() => home.Introductions.Any(), TestTimeouts.Hang, "the courier asks home who it is");
+
+            await courier.DisposeAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+            Assert.StartsWith("delivery.courier on ", courier.StillRunning());
+
+            home.Hold.SetException(new ObjectDisposedException("bridge"));
+            await EventWaiters.WaitForConditionAsync(() => courier.StillRunning() == "", TestTimeouts.Hang, "the failed request is no longer tracked");
+        }
+        finally { home.Hold.TrySetResult(); }
     }
 
     /// <summary>A session server as far as a courier needs one: it has an id, and nothing waits.</summary>
