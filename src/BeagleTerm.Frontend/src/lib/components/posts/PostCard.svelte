@@ -30,7 +30,7 @@
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
@@ -90,6 +90,7 @@
   const surfaceActions = $derived(surfaceAnswerActions(post));
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));
+  const awaits = $derived(awaitsWord(post));
   const canSend = $derived(
     !sending && (post.question
       ? choices.length > 0 || (post.question.freeText && text.trim().length > 0)
@@ -194,6 +195,8 @@
       <p class="answered" data-testid="post-answered">{answeredLine}</p>
     {:else if ended}
       <p class="answered" data-testid="post-ended">{ended}</p>
+    {:else if awaits}
+      <p class="answered" data-testid="post-awaits">{awaits}</p>
     {/if}
 
     {#if earlier.length}
