@@ -62,6 +62,8 @@ fails when a page and its model are out of step.
 
 - [mailbox-reader-gone-race](mailbox-reader-gone-race.md): A reader whose connection ends while its read waits for mail (ProcessMailboxes.OfferAsync and Release).
 
+- [outbox-answer](outbox-answer.md): The user's answer to a question on a host that is away (docs/features/process-messaging.md, "Answers and settings"; MessageRpcHandler.Given, PostRpcHandler.Answer).
+
 - [outbox-courier](outbox-courier.md): Messages from a terminal on one host to a terminal on another (docs/features/process-messaging.md, "Across hosts"; DeliveryStore, MessageRpcHandler.Delivery, DeliveryCourier).
 
 - [outbox-drain](outbox-drain.md): A message behind another one never waits for good (DeliveryStore.Pending, MessageRpcHandler.Delivery).
@@ -69,6 +71,12 @@ fails when a page and its model are out of step.
 - [outbox-now](outbox-now.md): A note from BeagleTerm to a terminal on another host that is about now, such as "your run uses more than it booked" (MessageRpcHandler.SendFromDaemonToHostAsync).
 
 - [outbox-old-receiver](outbox-old-receiver.md): A message for a host whose daemon is older than the outbox (DeliveryStore.Claim, DeliveryCourier).
+
+- [outbox-phone](outbox-phone.md): The phone service as a courier (MessageRpcHandler.Delivery, App/RemoteAccess/PhoneCourier).
+
+- [outbox-same-id](outbox-same-id.md): A copied disk: two machines with one BeagleTerm id, and the same message waiting in both outboxes (DeliveryStore.NewHostId, the Inbox question of HostNotices.SameId).
+
+- [outbox-setting](outbox-setting.md): A setting the user changed on a host that is away: the name of a desktop, or whether a project is pinned (docs/features/process-messaging.md, "Answers and settings"; DeliveryKinds, MessageRpcHandler.Given).
 
 - [outbox-two-couriers](outbox-two-couriers.md): Two couriers at once: two windows, or a window and the phone service, connected to the same two hosts, both having read that a message waits (MessageRpcHandler.Delivery, MailboxStore).
 
@@ -80,4 +88,10 @@ fails when a page and its model are out of step.
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
-- [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive).
+- [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
+
+- [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
+
+- [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive, and HostLinks for what the page shows).
+
+- [windows-terminal-stop](windows-terminal-stop.md): Stopping a terminal on Windows (PtyTermination.EndJobOnWindows).

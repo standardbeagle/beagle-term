@@ -1,0 +1,179 @@
+// The user's answer to a question on a host that is away (docs/features/process-messaging.md, "Answers and settings"; MessageRpcHandler.Given,
+// PostRpcHandler.Answer). The daemon on the user's computer saves it and offers it like a message for that host. Until it gets there,
+// anything may happen to the question: it is answered elsewhere, changed or taken back. The user may take the answer back too, and
+// the same question may be answered on another computer.
+//
+// The protection, in three places:
+//   - the host that asked judges. The answer names the question and the version the user read, and the daemon there gives it
+//     through the code that a live answer takes, under the same lock. It is given or it is too late, and which one is saved in the commit that
+//     gives it, so a repeat is told the same (`Memory`);
+//   - a courier claims an answer before it hands it over. The user can take back only one that no courier ever had;
+//   - one answer to a question waits here. A second window, or the phone, is told that it is answered and waiting (`already-waiting`).
+//
+// Safety: an answer is given only to the question it was given for (`given-to-its-question`), one that was taken back is never given
+// (`taken-back-is-final`), what the user is told is true (`delivered-is-true`, `too-late-is-true`), and of two computers the terminal hears one
+// (`one-answer`, with `given-to-its-question`). Liveness: an answer always ends, also when every courier stops at the worst moment.
+// Without the check of the version, statewalk check finds an old answer given to a new question (unprotected/outbox-answer.kdl); without the
+// claim, one that was taken back and is given all the same (unprotected/outbox-answer-taken-back.kdl).
+//
+// Driven: two sending daemons and one that asks, each over its own files, with the real post.answer behind delivery.accept. The couriers by hand.
+model "outbox-answer"
+fixture "an-answer-for-a-host-that-is-away"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true terminal=#true observe="post.get: open, as the user read it"
+    state "Changed" terminal=#true observe="post.get: open, and posted again since with another text"
+    state "Withdrawn" terminal=#true observe="post.get: withdrawn"
+    state "Elsewhere" terminal=#true observe="post.get: answered, with another answer than the user's here"
+    state "Mine" terminal=#true observe="post.get: answered, with the user's answer from here"
+    instance "question"
+
+    action "changes" environment=#true description="notice.post under the same key: another question" {
+        move from="Open" to="Changed"
+        roles "daemon"
+    }
+    action "withdrawn" environment=#true description="notice.withdraw by the terminal that asked" {
+        move from="Open" to="Withdrawn"
+        roles "daemon"
+    }
+    action "answeredThere" environment=#true description="post.answer of a window that is connected to that host" {
+        move from="Open" to="Elsewhere"
+        roles "daemon"
+    }
+}
+
+machine "Answer" {
+    state "New" initial=#true terminal=#true observe="nothing saved"
+    state "Waiting" observe="delivery.given: waiting; no courier ever had it"
+    state "Held" observe="delivery.given: in hand; a courier claimed it"
+    state "Maybe" observe="delivery.given: waiting, and may be there already: the courier that had it has gone"
+    state "HeldAgain" observe="delivery.given: in hand, by another courier"
+    state "Delivered" terminal=#true observe="delivery.given: delivered"
+    state "TooLate" terminal=#true observe="delivery.given: refused, with the reason; the Inbox has a notice"
+    state "TakenBack" terminal=#true observe="not in the outbox any more"
+    instance "answer"
+
+    action "give" description="delivery.give" {
+        move from="New" to="Waiting"
+        roles "user"
+        refusal "already-waiting" from="Waiting,Held,Maybe,HeldAgain" reason="state" text="You answered this already. The answer waits until that computer is connected"
+        no-route "daemon"
+    }
+    action "takeBack" description="delivery.takeBack" {
+        move from="Waiting" to="TakenBack"
+        roles "user"
+        refusal "in-hand" from="Held,HeldAgain,Maybe" reason="state" text="It is being handed over, so it may be there already"
+        no-route "daemon"
+    }
+}
+
+machine "Courier" {
+    state "Idle" initial=#true terminal=#true observe="it holds nothing"
+    state "Listed" observe="it has read that the answer waits"
+    state "Claimed" observe="it was granted the answer and has not handed it over"
+    state "Handed" observe="it handed the answer over and has not reported"
+    instance "courier"
+
+    action "list" environment=#true description="delivery.pending" {
+        move from="Idle" to="Listed"
+        roles "daemon"
+        requires "count(Answer, Waiting, Maybe) == 1" bound=#true
+    }
+    action "claim" environment=#true description="delivery.claim: granted, and on disk" {
+        move from="Listed" to="Claimed"
+        roles "daemon"
+        requires "count(Answer, Waiting, Maybe) == 1" bound=#true
+        effect machine="Answer" from="Waiting" to="Held"
+        effect machine="Answer" from="Maybe" to="HeldAgain"
+    }
+    action "claimLate" environment=#true description="delivery.claim after the user took it back: not granted" {
+        move from="Listed" to="Idle"
+        roles "daemon"
+        requires "answer is TakenBack" bound=#true
+    }
+    action "release" environment=#true description="delivery.claim {release}: it was not handed over" {
+        move from="Claimed" to="Idle"
+        roles "daemon"
+        effect machine="Answer" from="Held" to="Waiting"
+        effect machine="Answer" from="HeldAgain" to="Maybe"
+    }
+    action "handGiven" environment=#true description="delivery.accept: the question stands as the user read it" {
+        move from="Claimed" to="Handed"
+        roles "daemon"
+        requires "question is Open and memory is None" bound=#true
+        effect machine="Question" from="Open" to="Mine"
+        effect machine="Memory" from="None" to="Given"
+    }
+    action "handTooLate" environment=#true description="delivery.accept: it does not any more" {
+        move from="Claimed" to="Handed"
+        roles "daemon"
+        requires "question in (Changed, Withdrawn, Elsewhere) and memory is None" bound=#true
+        effect machine="Memory" from="None" to="Refused"
+    }
+    action "handRepeat" environment=#true description="delivery.accept of one that daemon had: the stored outcome" {
+        move from="Claimed" to="Handed"
+        roles "daemon"
+        requires "memory in (Given, Refused)" bound=#true
+    }
+    action "reportGiven" environment=#true description="delivery.settle: delivered" {
+        move from="Handed" to="Idle"
+        roles "daemon"
+        requires "memory is Given" bound=#true
+        effect machine="Answer" from="Held" to="Delivered"
+        effect machine="Answer" from="HeldAgain" to="Delivered"
+    }
+    action "reportTooLate" environment=#true description="delivery.settle: refused, with the reason" {
+        move from="Handed" to="Idle"
+        roles "daemon"
+        requires "memory is Refused" bound=#true
+        effect machine="Answer" from="Held" to="TooLate"
+        effect machine="Answer" from="HeldAgain" to="TooLate"
+    }
+    action "goes" environment=#true description="its connection ends; the next one starts with nothing" {
+        move from="Claimed" to="Idle"
+        move from="Handed" to="Idle"
+        roles "daemon"
+        effect machine="Answer" from="Held" to="Maybe"
+        effect machine="Answer" from="HeldAgain" to="Maybe"
+    }
+}
+
+machine "Memory" {
+    state "None" initial=#true terminal=#true observe="the daemon that asked never had the answer"
+    state "Given" terminal=#true observe="it gave it, and says so to a repeat"
+    state "Refused" terminal=#true observe="it did not, and says why to a repeat"
+    instance "memory"
+}
+
+machine "Second" {
+    state "New" initial=#true terminal=#true observe="nothing saved on the second computer"
+    state "Waiting" terminal=#true observe="the user answered the same question there too; it waits"
+    state "Delivered" terminal=#true observe="it was given"
+    state "TooLate" terminal=#true observe="refused, with the reason"
+    instance "second"
+
+    action "giveThere" environment=#true description="delivery.give on the second computer, before it hears of the other" {
+        move from="New" to="Waiting"
+        roles "daemon"
+    }
+    action "secondFirst" environment=#true description="its courier hands it over while the question stands" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "question is Open" bound=#true
+        effect machine="Question" from="Open" to="Elsewhere"
+    }
+    action "secondLate" environment=#true description="its courier hands it over after another answer, or after the question changed" {
+        move from="Waiting" to="TooLate"
+        roles "daemon"
+        requires "question in (Changed, Withdrawn, Elsewhere, Mine)" bound=#true
+    }
+}
+
+invariant "given-to-its-question" "memory is Given => question is Mine"
+invariant "one-answer" "second is Delivered => question is Elsewhere"
+invariant "taken-back-is-final" "answer is TakenBack => memory is None"
+invariant "delivered-is-true" "answer is Delivered => memory is Given"
+invariant "too-late-is-true" "answer is TooLate => memory is Refused"

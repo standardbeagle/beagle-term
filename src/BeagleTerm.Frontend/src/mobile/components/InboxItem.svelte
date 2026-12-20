@@ -30,6 +30,7 @@
   import { cardAccessibleName, cardIdentity, chosenName, type CardIdentity } from '$lib/utils/card-identity';
   import { cardFactsOf, phoneCardOf } from '../card-facts';
   import CardHeader from './CardHeader.svelte';
+  import GivenNote from '$lib/components/posts/GivenNote.svelte';
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
@@ -86,6 +87,9 @@
   const answerElsewhere = $derived(
     !!post && row.section === 'needs' && !!(post.round || (post.surface && actions.length === 0))
   );
+
+  /** An earlier answer given while this host was away that did not arrive: why, above the question it may be answered again in. */
+  const ended = $derived(post && row.section === 'needs' ? store.given?.find('answer', post.hostKey, post.id) : undefined);
 
   let picked = $state<string[]>([]);
   let text = $state('');
@@ -237,6 +241,7 @@
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
+    {#if ended}<GivenNote item={ended} hostKey={post.hostKey} list={store.given} />{/if}
     {#if row.section === 'needs'}
       {#if markdown && markdown.trim() !== postHeadline(post)}
         <RichBody class="body" markdown={markdown} maxDiagrams={2} />

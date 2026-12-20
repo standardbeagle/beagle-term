@@ -25,6 +25,7 @@ import {
   type BacklogPriority
 } from '$lib/utils/backlog';
 import type { MobileTransport } from './transport';
+import { isRemoteRoute } from './inbox-model';
 
 /** The device scope that sends `backlog:add` (the web host's `DeviceGate.Agents`). */
 export const START_AGENTS_SCOPE = 'agents';
@@ -85,7 +86,7 @@ interface Stamped {
 
 /** The remote host a push came from (its route id), or null for this computer. */
 function routeOf(p: Stamped): string | null {
-  for (const id of [p.sessionId, p.sessionManagerId]) if (typeof id === 'string' && id.startsWith('host:')) return id;
+  for (const id of [p.sessionId, p.sessionManagerId]) if (isRemoteRoute(id)) return id;
   return null;
 }
 

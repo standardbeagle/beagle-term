@@ -1,0 +1,58 @@
+// A copied disk: two machines with one BeagleTerm id, and the same message waiting in both outboxes (DeliveryStore.NewHostId, the
+// Inbox question of HostNotices.SameId). Nobody could say which of them a message is from or for, so nothing is handed
+// to or from either until the user gives one of them an id of its own.
+//
+// From then on both hand over the copy they have. The receiving daemon knows an item by its own id, whichever host brings it, so the
+// mate has it once (`arrives-once`), also when it has read and deleted the first. With ids looked up per host,
+// statewalk check finds two.
+//
+// Driven: two daemons over a directory and its copy, and the receiving one.
+model "outbox-same-id"
+fixture "a-copied-disk"
+
+actor "daemon" role="daemon"
+
+machine "Copy" {
+    state "Same" initial=#true observe="both daemons say the same host id"
+    state "Own" terminal=#true observe="the copy has an id of its own"
+    instance "copy"
+
+    action "newId" environment=#true description="the user gives the copy an id of its own" {
+        move from="Same" to="Own"
+        roles "daemon"
+    }
+}
+
+machine "Item" {
+    state "Waiting" initial=#true observe="in that machine's outbox"
+    state "Delivered" terminal=#true observe="that machine was told that it arrived"
+    instance "original"
+    instance "copied"
+
+    action "handFirst" environment=#true description="list, delivery.accept, report" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "copy is Own and mate is None" bound=#true
+        effect machine="Mate" from="None" to="One"
+    }
+    action "handRepeat" environment=#true description="the same, of an item the other machine handed over" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "copy is Own and mate in (One, Read)" bound=#true
+    }
+}
+
+machine "Mate" {
+    state "None" initial=#true terminal=#true observe="no message"
+    state "One" terminal=#true observe="one, unread"
+    state "Read" terminal=#true observe="it read the one it had, and has none"
+    state "Two" terminal=#true observe="the message came a second time"
+    instance "mate"
+
+    action "read" environment=#true description="msg.recv" {
+        move from="One" to="Read"
+        roles "daemon"
+    }
+}
+
+invariant "arrives-once" "count(Mate, Two) == 0"

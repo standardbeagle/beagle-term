@@ -11,12 +11,12 @@ import { tick } from 'svelte';
 import { posts, type Post } from '$lib/stores/posts.svelte';
 import { surfaces, type Surface } from '$lib/stores/surfaces.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
-import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import { postOfSurface, routeSurface, type SurfaceRoute } from './post-placement';
 
-/** The host a surface lives on (its session manager's connection key). */
+/** The host a surface lives on (its connection key). */
 export function surfaceHostKey(s: Pick<Surface, 'sessionManagerId'>): string {
-  return (s.sessionManagerId ? sessionManagerStore.getSessionManager(s.sessionManagerId)?.connectionKey : null) || 'local';
+  return hostKeyOfRoute(s.sessionManagerId) ?? 'local';
 }
 
 /** Where a surface goes on this window (post-placement.ts, with the host's fact filled in). */

@@ -1,0 +1,64 @@
+// A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
+// A terminal can only be listed once its program has been started, so the program's first instructions run, with a real
+// token in their environment, while the daemon knows no process of that id. The daemon marks the token as starting before
+// the start, and ends the mark when the terminal is listed with its pane and its owner, or when the start fails.
+//
+// One terminal and one call from its program, made at any moment after it runs.
+//
+// Safety: a call from a program whose terminal starts is never refused for want of an identity
+// (`a-valid-token-is-not-refused`); one whose start fails acts as nobody. Progress: every call is answered, because both ways a
+// start can end release it (`statewalk check` reports a deadlock otherwise).
+// The unprotected variant (unprotected/terminal-start-call.kdl) answers at once, as before.
+// Checked only: CallBeforeListedTests makes the call from inside the start of the program, on both ways it can end.
+model "terminal-start-call"
+fixture "one-terminal-starting"
+
+actor "daemon" role="daemon"
+actor "program" role="program"
+
+machine "Terminal" {
+    state "Unstarted" initial=#true observe="no process has its id, and no token of its exists"
+    state "Running" observe="its program runs, with its token; process.list does not have it"
+    state "Listed" terminal=#true observe="process.list has it, with its pane"
+    state "Failed" terminal=#true observe="process.spawn answered an error; its token is revoked"
+    instance "terminal"
+
+    action "startProgram" description="the token is minted and marked as starting, then the program is started" {
+        move from="Unstarted" to="Running"
+        roles "daemon"
+    }
+    action "list" description="indexed, given its pane and its owner; the mark ends" {
+        move from="Running" to="Listed"
+        roles "daemon"
+    }
+    action "failStart" environment=#true description="the start reports an error, or the manager is stopping; the token is revoked and the mark ends" {
+        move from="Running" to="Failed"
+        roles "daemon"
+    }
+}
+
+machine "Call" {
+    state "Unmade" initial=#true terminal=#true observe="the program has not called"
+    state "Held" observe="the daemon has read it and has not answered"
+    state "Answered" terminal=#true observe="answered as the terminal"
+    state "Refused" terminal=#true observe="answered no-identity"
+    instance "call"
+
+    action "call" description="bctl, from the program, with its own token" {
+        move from="Unmade" to="Held"
+        roles "program"
+        requires "terminal is Running or terminal is Listed"
+    }
+    action "answer" description="the token names a listed terminal" {
+        move from="Held" to="Answered"
+        roles "daemon"
+        requires "terminal is Listed"
+    }
+    action "refuse" description="the token names no terminal, and none is starting under it" {
+        move from="Held" to="Refused"
+        roles "daemon"
+        requires "terminal is Failed"
+    }
+}
+
+invariant "a-valid-token-is-not-refused" "call is Refused => terminal is Failed"

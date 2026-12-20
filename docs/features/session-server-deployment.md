@@ -192,9 +192,10 @@ The E2E SSH fixtures use containers that cover both deployment paths:
 | 2228 | beagle-test-ssh-passphrase | Yes | FD |
 | 2229 | beagle-test-ssh-nodotnet | No | SC (`linux-x64`) |
 | 2230 | beagle-test-ssh-stock | No | none: a stock Ubuntu 26.04 without ICU, deployed to by the test |
+| 2231 | beagle-test-ssh-away | Yes | FD (`answer-away-host.spec.ts` takes it off the network and back) |
 
 Port 2229 is the only fixture without .NET, so every E2E run exercises the SC path end-to-end.
-Ports 2232 + 2223-2228 all have .NET installed and exercise the FD path.
+Ports 2232 + 2223-2228 and 2231 all have .NET installed and exercise the FD path.
 
 ## Related
 

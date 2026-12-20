@@ -7,30 +7,30 @@
  * (`status:configure`) when it connects and whenever Settings change. A host that is not connected is told nothing and
  * runs nothing.
  *
- * Keyed by daemon instance: two tabs on one host hear the same broadcast, and one copy is kept.
+ * Keyed by daemon instance, and heard from every host this window is connected to (host-links.svelte.ts).
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
-import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks } from './host-links.svelte';
 import { configureItemsFor, parseStatusItems, type HostedStatusItem, type StatusCommandSetting, type StatusItem } from '$lib/utils/status-items';
 
 interface ListResult { sessionManagerId?: string; daemonInstanceId?: string; items?: unknown }
-interface ChangedPayload { sessionManagerId?: string; daemonInstanceId?: string; items?: unknown }
+interface ChangedPayload { sessionManagerId?: string; sessionId?: string; daemonInstanceId?: string; items?: unknown }
 
 interface HostEntry {
   daemonInstanceId: string;
-  /** The session managers this daemon was heard through; the first live one addresses it. */
+  /** The routes this daemon was heard through; the first addresses it. */
   sessionManagerIds: string[];
   items: StatusItem[];
 }
 
 /** What the store needs from the rest of the window. Injected so the store is testable on its own. */
 export interface StatusItemsDeps {
-  /** The host a session manager is on (`local`, or its connection key) and how to name it. */
+  /** The host a route is to (`local`, or its connection key) and how to name it. */
   hostOf(sessionManagerId: string): { key: string; label: string } | null;
-  /** Every connected session manager, one per host is enough. */
-  connectedSessionManagers(): string[];
+  /** The route to each connected host. */
+  connectedHosts(): string[];
   /** The commands configured in Settings. */
   configured(): readonly StatusCommandSetting[];
 }
@@ -56,7 +56,7 @@ function createStatusItemsStore() {
 
   function changed(p: ChangedPayload): void {
     if (!p?.daemonInstanceId) return;
-    put(p.daemonInstanceId, p.sessionManagerId, p.items);
+    put(p.daemonInstanceId, p.sessionId ?? p.sessionManagerId, p.items);
   }
 
   function forget(sessionManagerId: string): void {
@@ -91,14 +91,9 @@ function createStatusItemsStore() {
     await tryRequest('status:configure', { sessionManagerId, items: configureItemsFor(deps.configured(), host.key) });
   }
 
-  /** A host's link came back (a daemon that restarted under it forgot everything) or went (its items go). */
+  /** A host went: its items go. */
   function connectionState(p: { connectionKey?: string; state?: string }): void {
     if (!deps || !p.connectionKey) return;
-    const on = deps.connectedSessionManagers().filter((sm) => deps?.hostOf(sm)?.key === p.connectionKey);
-    if (p.state === 'connected') {
-      if (on[0]) { void refresh(on[0]); void configure(on[0]); }
-      return;
-    }
     if (p.state !== 'disconnected' && p.state !== 'failed') return;
     const next: Record<string, HostEntry> = {};
     for (const [k, h] of Object.entries(hosts)) if (deps.hostOf(h.sessionManagerIds[0] ?? '')?.key !== p.connectionKey) next[k] = h;
@@ -111,7 +106,7 @@ function createStatusItemsStore() {
   function configureAll(): void {
     if (!deps) return;
     const seen = new Set<string>();
-    for (const sm of deps.connectedSessionManagers()) {
+    for (const sm of deps.connectedHosts()) {
       const key = deps.hostOf(sm)?.key;
       if (!key || seen.has(key)) continue;
       seen.add(key);
@@ -153,13 +148,13 @@ function createStatusItemsStore() {
       if (unsubs.length) return;
       unsubs = [
         on<ChangedPayload>('status:changed', changed),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (!p.sessionManagerId) return;
-          void refresh(p.sessionManagerId);
-          void configure(p.sessionManagerId);
+        // A connection that replaces one included: a daemon that restarted under it forgot everything.
+        hostLinks.onLinked((l) => {
+          void refresh(l.sessionManagerId);
+          void configure(l.sessionManagerId);
         }),
         on<{ connectionKey?: string; state?: string }>('connection:stateChanged', connectionState),
-        onSessionManagerGone(forget)
+        hostLinks.onGone((_hostKey, routeId) => forget(routeId))
       ];
     },
     stop(): void {

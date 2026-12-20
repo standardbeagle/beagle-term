@@ -73,7 +73,7 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
         _sender = sender;
         _defaultSessionManagerId = defaultSessionManagerId;
         _ = registry;
-        _pipeline = new BridgeRequestPipeline(routes, (bridge, _) => Wire(bridge), nameof(AgentChatHandler));
+        _pipeline = new BridgeRequestPipeline(routes, (bridge, _) => Wire(bridge), nameof(AgentChatHandler)) { NamesUnreachable = true };
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)

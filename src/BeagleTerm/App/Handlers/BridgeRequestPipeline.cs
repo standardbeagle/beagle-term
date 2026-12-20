@@ -22,6 +22,16 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class BridgeRequestPipeline
 {
+    /// <summary>The error code of a request its host never answered: it may or may not have arrived there.</summary>
+    public const string Unreachable = "unreachable";
+
+    /// <summary>
+    /// Whether such a request is refused with <see cref="Unreachable"/>. Set by the handlers of what the user answers and sets, whose page then
+    /// keeps it or says that it was not sent. Not by default: a fault of <c>process:attach</c> carries no code, which the page could take for
+    /// word of the process.
+    /// </summary>
+    public bool NamesUnreachable { get; set; }
+
     private readonly SessionManagerBridgeResolver _routes;
     private readonly Action<ISessionBridge, string?> _wire;
     private readonly string _logPrefix;
@@ -53,7 +63,7 @@ internal sealed class BridgeRequestPipeline
         try
         {
             var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config);
-            _wire(bridge, route.IsLocal ? null : sessionManagerId);
+            _wire(bridge, route.WireId(sessionManagerId));
             return bridge;
         }
         catch (Exception ex)
@@ -64,7 +74,7 @@ internal sealed class BridgeRequestPipeline
                 scope.WithoutErrorContext("sessionManagerId")
                     .Error($"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
             else
-                scope.Error($"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                scope.Error($"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
             return null;
         }
     }
@@ -89,7 +99,7 @@ internal sealed class BridgeRequestPipeline
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[{_logPrefix}] {rpcMethod} failed on the bridge: {ex}");
-            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}");
+            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
             return BridgeReply.AnsweredReply;
         }
     }

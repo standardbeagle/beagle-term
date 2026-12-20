@@ -1664,6 +1664,7 @@ internal sealed class SessionManagerInstance : IDisposable
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
         IPtyConnection? ptyConnection = null;
+        string? startingId = null;
         try
         {
             lock (_processAdmission)
@@ -1693,7 +1694,8 @@ internal sealed class SessionManagerInstance : IDisposable
             // (docs/features/provenance.md). Replaces an inherited TMAN_LABELS, which describes someone else.
             Provenance.OriginStamp.Apply((k, v) => env[k] = v, processId);
             // The secret that proves it (CallerIdentity): the id alone is public.
-            env[ProcessTokens.EnvVar] = ProcessTokens.Issue(processId);
+            env[ProcessTokens.EnvVar] = ProcessTokens.IssueForStart(processId);
+            startingId = processId;
             // The open Program Question / Edit protocol: endpoint, this terminal's own token, the helper.
             PtyEnvironment.ApplyProgramQuestion(env, processId);
             // OSC 7577 (program resume): a fresh per-terminal token, only where owners can be verified
@@ -1834,6 +1836,8 @@ internal sealed class SessionManagerInstance : IDisposable
         }
         catch (Exception spawnError)
         {
+            // Never listed, so never retired: its token ends here.
+            if (startingId is not null) ProcessTokens.Revoke(startingId);
             if (ptyConnection is not null)
             {
                 try

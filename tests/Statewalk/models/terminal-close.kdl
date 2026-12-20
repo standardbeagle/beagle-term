@@ -1,0 +1,135 @@
+// Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux). A shell only notes a hangup and
+// acts on it between its own steps, so the instant it arrives at decides what is left:
+// about to wait for its program, the shell waits for as long as that runs; about to start one, it starts it and then
+// ends, and the new program is in neither its job table nor the foreground, so nobody hangs it up; and a child that is
+// not its own program yet only notes the hangup, and forgets it as that program starts.
+// Most terminals start the shell under a job-control parent. That is what the terminal's process is then, and its
+// own hangup never reaches the shell while a program is in the foreground.
+//
+// One terminal: perhaps a job-control parent, the shell in its loop, the loop's next program, and a background job the
+// user may disown. The daemon stops the foreground (the shell and its program) while it records the session, hangs it up,
+// hangs up a program the shell still started and waits for, and once the shell has ended hangs up the parent, and what was
+// started late, again if it was still a copy.
+//
+// Safety: a terminal is closed only when nothing the loop started runs (`closed-ends-the-program`), and a job the user
+// disowned is never ended: no action leaves Disowned, because it was in the record. Progress: no state is stuck
+// short of Closed (`statewalk check` reports a deadlock otherwise).
+// The unprotected variant (unprotected/terminal-close.kdl) hangs up the terminal's process alone, as before.
+// Checked only: TerminalSessionLinuxTests makes the hangup arrive at each of these instants in a real bash, with and
+// without the parent, and TerminalSessionTests drives the rule on a made-up process table.
+model "terminal-close"
+fixture "bash-in-a-loop-and-a-background-job"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Terminal" {
+    state "Open" initial=#true observe="the terminal is listed"
+    state "Recorded" observe="the shell and its program are stopped (state T) while the session is read"
+    state "HungUp" observe="SIGHUP is pending for the shell and its program, or noted"
+    state "Closed" terminal=#true observe="the terminal's exit is reported"
+    instance "terminal"
+
+    action "record" description="SIGSTOP to the foreground, then the members of the session are read" {
+        move from="Open" to="Recorded"
+        roles "daemon"
+    }
+    action "hangUp" description="SIGHUP, then SIGCONT: the hangup is noted before the shell runs on" {
+        move from="Recorded" to="HungUp"
+        roles "daemon"
+    }
+    action "close" description="the shell has ended and a look at its session finds nothing it started late" {
+        move from="HungUp" to="Closed"
+        roles "daemon"
+        requires "shell is Ended and (program is Absent or program is Ended) and not (parent is Waiting)"
+    }
+}
+
+machine "Parent" {
+    state "None" initial=#true terminal=#true observe="the terminal's process is the shell"
+    state "Waiting" observe="the terminal's process is the job-control parent, and the shell is its job"
+    state "Ended" terminal=#true observe="no process has its pid and start time"
+    instance "parent"
+
+    action "startedUnderAParent" environment=#true description="the terminal was started under job control" {
+        move from="None" to="Waiting"
+        roles "daemon"
+        requires "terminal is Open and shell is Stepping and program is Absent"
+    }
+    action "hangUpParent" description="the shell has ended, so the foreground need not be known any more" {
+        move from="Waiting" to="Ended"
+        roles "daemon"
+        requires "terminal is HungUp and shell is Ended"
+    }
+}
+
+machine "Shell" {
+    state "Stepping" initial=#true observe="bash runs its own code: it is about to start the loop's next program, or to wait for it"
+    state "Waiting" observe="bash is in waitpid for the foreground program"
+    state "Ended" terminal=#true observe="no process has its pid and start time"
+    instance "shell"
+
+    action "waits" environment=#true description="past its last look at noted signals, it waits for the program" {
+        move from="Stepping" to="Waiting"
+        roles "daemon"
+        requires "(program is Copy or program is Running) and (terminal is Open or terminal is HungUp)"
+    }
+    action "waitReturns" environment=#true description="the program ended" {
+        move from="Waiting" to="Stepping"
+        roles "daemon"
+        requires "program is Ended and (terminal is Open or terminal is HungUp)"
+    }
+    action "actsOnTheHangup" environment=#true description="it looks at noted signals: hangs up the jobs it knows of, and ends" {
+        move from="Stepping" to="Ended"
+        roles "daemon"
+        requires "terminal is HungUp"
+    }
+}
+
+machine "Program" {
+    state "Absent" initial=#true terminal=#true observe="the loop has not started it"
+    state "Copy" observe="forked: its command line is still the shell's, and so is its hangup handler"
+    state "Running" observe="it is its own program, with the default hangup"
+    state "Ended" terminal=#true observe="no process has its pid and start time"
+    instance "program"
+
+    action "starts" environment=#true description="the shell forks it; not while the shell is stopped" {
+        move from="Absent" to="Copy"
+        roles "daemon"
+        requires "shell is Stepping and (terminal is Open or terminal is HungUp)"
+    }
+    action "becomesItself" environment=#true description="exec: a hangup it had only noted is forgotten" {
+        move from="Copy" to="Running"
+        roles "daemon"
+    }
+    action "hangUpForeground" description="SIGHUP with its shell, while both are stopped; or 250 ms later, if the shell still started it and waits" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        requires "terminal is HungUp and shell is Waiting"
+    }
+    action "hangUpLate" description="the shell has ended: SIGHUP to what is in its session, was not there before, and carries this terminal's marker" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        requires "terminal is HungUp and shell is Ended"
+    }
+}
+
+machine "Job" {
+    state "Background" initial=#true terminal=#true observe="in the session, in a group of its own, in the shell's job table"
+    state "Disowned" terminal=#true observe="in the session, in a group of its own, and not in the shell's job table"
+    state "Ended" terminal=#true observe="no process has its pid and start time"
+    instance "job"
+
+    action "disown" description="the user types disown" {
+        move from="Background" to="Disowned"
+        roles "user"
+        requires "terminal is Open and shell is Stepping"
+    }
+    action "hungUpByItsShell" environment=#true description="the shell hangs up the jobs it knows of as it ends" {
+        move from="Background" to="Ended"
+        roles "daemon"
+        requires "shell is Ended"
+    }
+}
+
+invariant "closed-ends-the-program" "terminal is Closed => (shell is Ended and (program is Absent or program is Ended))"
