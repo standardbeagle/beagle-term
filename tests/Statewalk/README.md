@@ -40,6 +40,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
 
+- `left-manager`: `SmHandlerNoResultTests`, `GuiBackendGrowthTests`, `CrashRecoveryTests`
+
 - `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
