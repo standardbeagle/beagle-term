@@ -279,7 +279,10 @@ public sealed partial class SessionServer
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
-        await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        // Only then is the rebuild waited for (taking over the rest queues behind it). Otherwise a manager still to be
+        // rebuilt is handed on as it was received (ManagersToHand): waiting held an upgrade, with no bound, behind work
+        // its successor does again.
+        if (!NothingLeft) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
         await RetryLeftAsync(ct).ConfigureAwait(false);
         if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");

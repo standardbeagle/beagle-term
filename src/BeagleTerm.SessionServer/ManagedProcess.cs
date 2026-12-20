@@ -119,7 +119,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         catch (Exception) { front = null; }
         OscSignals.CwdReport? reported;
         lock (_activityLock) reported = _reportedCwd;
-        return ProcessCwd.Resolve(CwdReader, reported, Model.Pid, front);
+        // The job-control parent in front means its program is stopped: the terminal is where that program is.
+        if (front == Model.Pid) front = null;
+        return ProcessCwd.Resolve(CwdReader, reported, ProgramPid, front);
+    }
+
+    private int _programUnderParent;
+
+    /// <summary>
+    /// The terminal's own program (its shell): <see cref="ProcessModel.Pid"/>, or the job under it when that process is
+    /// the <see cref="JobControlParent"/>, which a Linux terminal is started through. The parent never changes directory
+    /// and is never at a prompt, so a place read from it took the shell itself for a program in front of the shell.
+    /// </summary>
+    private int? ProgramPid
+    {
+        get
+        {
+            if (Model.Pid is not (> 0 and var root)) return null;
+            if (Volatile.Read(ref _programUnderParent) is > 0 and var known) return known;
+            if (JobControlParent.ProgramOf(root) is not { } program) return root;
+            Volatile.Write(ref _programUnderParent, program); // one job for the parent's whole life
+            return program;
+        }
     }
 
     /// <summary>
@@ -164,6 +185,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             try { front = _foreground is { } fg ? fg.Leader() : CwdReader.ForegroundChildOf(root); }
             catch (Exception) { front = null; }
+            shell = ProgramPid ?? root;
+            if (front == root) front = shell; // a job-control parent in front: its program is stopped
             if (front is { } f && f != root)
             {
                 try
@@ -172,12 +195,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     transparent = entry is not null && TransparentPrograms.Is(entry.Name, entry.Args);
                 }
                 catch (Exception) { transparent = false; }
-                if (!transparent)
+                if (transparent)
+                {
+                    if (f == shell) shell = null; // `exec ssh box`: no local shell is left
+                }
+                else if (f != shell)
                 {
                     try { frontCwd = CwdReader.CwdOf(f); }
                     catch (Exception) { frontCwd = null; }
                     // A group whose leader has gone (`a | b` after a ended) is still the youngest member's.
-                    if (frontCwd is null && _foreground?.Current() is { } youngest && youngest.Pid != root)
+                    if (frontCwd is null && _foreground?.Current() is { } youngest && youngest.Pid != root && youngest.Pid != shell)
                     {
                         try { frontCwd = CwdReader.CwdOf(youngest.Pid); }
                         catch (Exception) { frontCwd = null; }
