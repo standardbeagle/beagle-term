@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { startSendRefusals } from '$lib/stores/send-refusals';
   import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
@@ -827,6 +828,7 @@
     dockStore.initialize();
     taskOrderStore.initialize();
     connectionStore.initialize();
+    const stopSendRefusals = startSendRefusals();
     sessionStore.initialize();
     sessionManagerStore.initialize();
     capabilityRegistry.initialize();
@@ -1047,6 +1049,7 @@
       ptyStore.cleanup();
       desktopStore.cleanup();
       stopHostRecovery();
+      stopSendRefusals();
       hostNamesLoad.abort();
       stopHostNames();
       stopHostIdentity();

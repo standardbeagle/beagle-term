@@ -243,4 +243,27 @@ public static class WslCli
             timeoutMs: (int)WslHealth.ProbeTimeout.TotalMilliseconds, ct: ct).ConfigureAwait(false);
         return output is null ? [] : SplitNames(output);
     }
+
+    /// <summary>
+    /// The name of the default distribution, or null when it cannot be told. Starts nothing. The mark is the only
+    /// part of <c>--list --verbose</c> read: its state column is in the user's language.
+    /// </summary>
+    public static async Task<string?> GetDefaultDistroAsync(CancellationToken ct = default)
+    {
+        var health = await WslHealth.GetAsync(ct: ct).ConfigureAwait(false);
+        if (!health.IsUsable) return null;
+        var output = await RunAsync(["--list", "--verbose"],
+            timeoutMs: (int)WslHealth.ProbeTimeout.TotalMilliseconds, ct: ct).ConfigureAwait(false);
+        return output is null ? null : ParseDefaultDistro(output, health.Distros);
+    }
+
+    /// <summary>The installed name on the line <c>wsl --list --verbose</c> marks with <c>*</c>. Names may hold spaces.</summary>
+    internal static string? ParseDefaultDistro(string verboseList, IEnumerable<string> installed)
+    {
+        var marked = SplitNames(verboseList).FirstOrDefault(line => line.StartsWith('*'))?[1..].TrimStart();
+        return marked is null ? null : installed
+            .Where(name => marked.StartsWith(name, StringComparison.OrdinalIgnoreCase)
+                           && (marked.Length == name.Length || char.IsWhiteSpace(marked[name.Length])))
+            .MaxBy(name => name.Length);
+    }
 }

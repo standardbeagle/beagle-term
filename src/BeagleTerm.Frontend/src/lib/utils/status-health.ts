@@ -9,6 +9,8 @@ export interface HealthHost {
   label: string;
   state: 'connected' | 'connecting' | 'reconnecting' | 'disconnected' | 'failed';
   idle?: boolean;
+  /** Reconnecting, but long absent: said as such, and its act is to try now, not to stop. */
+  away?: boolean;
   acts: HostActButton[];
 }
 
@@ -26,12 +28,12 @@ export function healthItems(hosts: readonly HealthHost[]): { items: HealthItem[]
   const wrong = hosts.filter((h) => !h.idle && h.state !== 'connected');
   const items = wrong.map((h): HealthItem => {
     const coming = h.state === 'reconnecting' || h.state === 'connecting';
-    const preferred = coming ? ['cancel'] : ['reconnect', 'reconnect-now', 'connect'];
+    const preferred = coming && !h.away ? ['cancel'] : ['reconnect', 'reconnect-now', 'connect'];
     const act = h.acts.find((a) => preferred.includes(a.act)) ?? null;
     return {
       key: h.key,
       glyph: coming ? '◌' : '⊘',
-      text: `${h.label} ${coming ? `${h.state}…` : 'disconnected'}`,
+      text: `${h.label} ${h.away ? 'away' : coming ? `${h.state}…` : 'disconnected'}`,
       act: act ? { act: act.act, label: act.label, disabled: act.disabled } : null
     };
   });

@@ -1,0 +1,147 @@
+// A quiet probe finding its host at the moment the user presses Disconnect, Stop trying or Reconnect now
+// (RemoteConnectionManagerBase: ReconnectAsync, PublishEstablished, Disconnect, CancelReconnect, AskedFor). The probe
+// and the press are two threads of the window. Whichever comes first, the tab must end up saying what is true.
+//
+// One away host and its probe `p`, parked where each of its steps begins: the host has answered; the connection is in
+// the registry; the last look for a cancel has passed and Connected is on its way to the tab. Disconnect is three
+// steps: the host is marked as left and the loop cancelled; its connection is taken out; the tab is told. Stop trying
+// is one step (a cancel). Reconnect now is one step: a new loop `s` with full attempts takes over from the probe's.
+// The pause points are the manager's own calls out to the fake host, its clock and its event subscribers.
+//
+// Safety: after Disconnect the tab reads disconnected and no connection is left (`left-stays-left`). After Stop trying
+// the tab reads connected exactly when there is a connection: a probe that had already succeeded wins
+// (`stopped-is-true`). After Reconnect now the host ends connected, and the tab says so (`asked-ends-connected`).
+// The unprotected variant (unprotected/host-stop-race.kdl) does not look again once Connected has gone out:
+// statewalk check finds publish, announce, disconnect, evict, tell, heardLate, a tab that reads connected for a host
+// the user had left.
+model "host-stop-race"
+fixture "host-away-answering"
+
+actor "window" role="window"
+
+machine "Probe" {
+    state "Answering" initial=#true observe="(the host has answered; the connection is not registered)" description="The host has just answered the probe."
+    state "Published" observe="(the connection is registered; the probe has not looked for a cancel again)" description="The connection is in place, and the tab has not been told."
+    state "Announcing" observe="(the last look for a cancel has passed; Connected is on its way)" description="The tab is about to read connected."
+    state "Announced" terminal=#true observe="(the probe ended, and Connected was its last word)" description="The probe brought the host back."
+    state "Withdrawn" terminal=#true observe="(the probe ended, and Connected was not its last word)" description="The probe gave way to the user."
+    instance "p"
+
+    action "publish" environment=#true description="the connection goes into the registry" {
+        move from="Answering" to="Published"
+        roles "window"
+        requires "u is Idle" bound=#true
+        effect instance="r" from="Empty" to="Live"
+    }
+    action "withdrawStopped" environment=#true description="the probe sees Stop trying before it registers anything" {
+        move from="Answering" to="Withdrawn"
+        roles "window"
+        requires "u is Stopped" bound=#true
+        effect instance="w" from="Trying" to="GivenUp"
+    }
+    action "withdraw" environment=#true description="the probe sees Disconnect or Reconnect now before it registers anything" {
+        move from="Answering" to="Withdrawn"
+        roles "window"
+        requires "u in (Cancelled, Evicted, Left, Asked)" bound=#true
+    }
+    action "announce" environment=#true description="nobody left or took over: the probe goes on to say Connected" {
+        move from="Published" to="Announcing"
+        roles "window"
+        requires "u in (Idle, Stopped)" bound=#true
+    }
+    action "yield" environment=#true description="the probe sees Disconnect or Reconnect now, and says nothing" {
+        move from="Published" to="Withdrawn"
+        roles "window"
+        requires "u in (Cancelled, Evicted, Left, Asked)" bound=#true
+    }
+    action "heard" environment=#true description="the tab hears Connected" {
+        move from="Announcing" to="Announced"
+        roles "window"
+        requires "u in (Idle, Stopped, Asked)" bound=#true
+        effect instance="w" from="Trying" to="Connected"
+    }
+    action "heardLate" environment=#true description="the tab hears Connected after the user left; the probe looks once more and says Disconnected" {
+        move from="Announcing" to="Withdrawn"
+        roles "window"
+        requires "u in (Cancelled, Evicted, Left)" bound=#true
+        effect instance="w" from="Trying" to="Disconnected"
+    }
+}
+
+machine "Press" {
+    state "Idle" initial=#true terminal=#true observe="(the user has pressed nothing)" description="The user has pressed nothing yet."
+    state "Cancelled" observe="(Disconnect: the host is marked as left, the loop is cancelled)" description="Disconnect has begun."
+    state "Evicted" observe="(Disconnect: the connection is taken out; the tab has not been told)" description="Disconnect has ended the connection."
+    state "Left" terminal=#true observe="(Disconnect has returned)" description="The user left the host."
+    state "Stopped" terminal=#true observe="(Stop trying has returned)" description="The user stopped the probing."
+    state "Asked" terminal=#true observe="(Reconnect now has returned)" description="The user asked for a full reconnect."
+    instance "u"
+
+    action "disconnect" environment=#true description="Disconnect: mark the host as left, cancel the probe's loop" {
+        move from="Idle" to="Cancelled"
+        roles "window"
+        requires "p in (Answering, Published, Announcing)" bound=#true
+    }
+    action "evict" environment=#true description="Disconnect: take the connection out of the registry" {
+        move from="Cancelled" to="Evicted"
+        roles "window"
+        effect instance="r" from="Live" to="Empty"
+    }
+    action "tell" environment=#true description="Disconnect: tell the tab" {
+        move from="Evicted" to="Left"
+        roles "window"
+        effect instance="w" from="Trying" to="Disconnected"
+        effect instance="w" from="Connected" to="Disconnected"
+    }
+    action "disconnectLater" environment=#true description="Disconnect once the probe has ended" {
+        move from="Idle" to="Left"
+        roles "window"
+        requires "p is Announced" bound=#true
+        effect instance="r" from="Live" to="Empty"
+        effect instance="w" from="Connected" to="Disconnected"
+    }
+    action "stop" environment=#true description="Stop trying" {
+        move from="Idle" to="Stopped"
+        roles "window"
+        requires "p in (Answering, Published, Announcing)" bound=#true
+    }
+    action "reconnectNow" environment=#true description="Reconnect now: a new loop takes over from the probe's" {
+        move from="Idle" to="Asked"
+        roles "window"
+        requires "p in (Answering, Published, Announcing)" bound=#true
+        effect instance="s" from="None" to="Running"
+    }
+}
+
+machine "Successor" {
+    state "None" initial=#true terminal=#true observe="(no second loop)" description="Nobody asked for a full reconnect."
+    state "Running" observe="(the loop Reconnect now started is running)" description="The full reconnect is under way."
+    state "Done" terminal=#true observe="(that loop has ended)" description="The full reconnect has ended."
+    instance "s"
+
+    action "finish" environment=#true description="the new loop connects, or takes the connection the probe left" {
+        move from="Running" to="Done"
+        roles "window"
+        requires "p in (Announcing, Announced, Withdrawn)" bound=#true
+        effect instance="r" from="Empty" to="Live"
+        effect instance="w" from="Trying" to="Connected"
+    }
+}
+
+machine "Registry" {
+    state "Empty" initial=#true terminal=#true observe="the manager holds no connection to the host" description="There is no connection to the host."
+    state "Live" terminal=#true observe="the manager hands out a connection to the host" description="There is a working connection to the host."
+    instance "r"
+}
+
+machine "Tab" {
+    state "Trying" initial=#true terminal=#true observe="the last state the tab heard is reconnecting" description="The tab says BeagleTerm is trying."
+    state "Connected" terminal=#true observe="the last state the tab heard is connected" description="The tab says the host is connected."
+    state "Disconnected" terminal=#true observe="the last state the tab heard is disconnected" description="The tab says the host is disconnected."
+    state "GivenUp" terminal=#true observe="the last state the tab heard is failed" description="The tab says BeagleTerm stopped trying."
+    instance "w"
+}
+
+invariant "left-stays-left" "(u is Left and p in (Announced, Withdrawn)) => (w is Disconnected and r is Empty)"
+invariant "stopped-is-true" "(u is Stopped and p in (Announced, Withdrawn)) => ((w is Connected and r is Live) or (w is GivenUp and r is Empty))"
+invariant "asked-ends-connected" "s is Done => (w is Connected and r is Live)"

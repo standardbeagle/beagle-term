@@ -61,7 +61,9 @@ export type ConnectionFailureReason =
   | 'hostnotfound'
   | 'hostkeynottrusted'
   /** The host answers and lacks something the session server needs; `setup` says what. */
-  | 'hostsetupneeded';
+  | 'hostsetupneeded'
+  /** The host is there and no session server runs on it; a probe nobody asked for never starts one. */
+  | 'daemonnotrunning';
 
 /** What a host lacks and the way out (HostSetupProblem, composed by the backend; never host output). */
 export interface HostSetup {
@@ -91,6 +93,13 @@ export interface ConnectionState {
   setup?: HostSetup | null;
   /** Wall-clock ms when the state entered its current value; set for Connecting. */
   since?: number;
+  /**
+   * With `reconnecting`: the host has been absent past the backend's reconnect ramp. It is probed
+   * quietly, minutes apart, for as long as something here needs it (RemoteConnectionManagerBase.Away).
+   */
+  away?: boolean;
+  /** With `away`: when its link was last up, epoch ms. */
+  lastSeen?: number | null;
   /** Current bootstrap stage identifier (e.g. "bootstrap:upload"). */
   stage?: string;
   /** Human-readable progress message for the current stage. */
@@ -170,6 +179,8 @@ interface ConnectionStateChangedPayload {
   setup?: HostSetup | null;
   stage?: string;
   stageMessage?: string;
+  away?: boolean;
+  lastSeen?: number | null;
 }
 
 export { connectionKeyFromUri };
@@ -587,6 +598,7 @@ function createConnectionStore() {
             error: payload.error,
             failureReason: payload.failureReason,
             ...(payload.setup ? { setup: payload.setup } : {}),
+            ...(payload.away ? { away: true, lastSeen: payload.lastSeen ?? null } : {}),
             since,
             stage: payload.stage,
             stageMessage: payload.stageMessage,
@@ -807,6 +819,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'The host name could not be resolved — check the name, DNS or VPN';
     case 'hostkeynottrusted':
       return err || "The host's key is not trusted — verify it, then update known_hosts";
+    case 'daemonnotrunning':
+      return err || 'No session server is running on the host';
     case 'hostsetupneeded':
       return err || 'The host needs setup before the session server can run there';
     case 'unknown':

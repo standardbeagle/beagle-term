@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
@@ -497,6 +498,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
+    if (refusedWhileLinkDown()) return;
 
     // Closing a process is the user's end of everything it shows. Its blocks go with it, and an
     // inline terminal in one of them used to run on unseen — its attachment row still naming the
@@ -588,7 +590,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    * (endInSessionManager), since a dead tile's per-process runspace otherwise outlives it on the daemon.
    */
   function dismissProcess(desktopId: string, processId: string): boolean {
-    if (!canDismissProcess(desktopId, processId)) return false;
+    if (!canDismissProcess(desktopId, processId) || refusedWhileLinkDown()) return false;
     for (const sessionId of interruptions.restartCasualtiesFor(processId)) interruptions.dismissSession(sessionId);
     const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     if (!proc) return true;

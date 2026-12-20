@@ -631,11 +631,11 @@ export function buildInbox(src: InboxSources): InboxLists {
       item: { kind: 'host', key: `host:${h.key}`, hostKey: h.key },
       section: s === 'connecting' || s === 'reconnecting' ? 'working' : 'review',
       title: phrases[0] ?? label,
-      orb: s === 'connecting' || s === 'reconnecting' ? 'working' : 'off',
+      orb: !h.cell.away && (s === 'connecting' || s === 'reconnecting') ? 'working' : 'off',
       phrases: phrases.slice(1),
       where: [label],
-      act: s === 'disconnected' || s === 'failed' ? { act: 'reconnect', hostKey: h.key } : null,
-      open: s === 'disconnected' || s === 'failed' ? { act: 'reconnect', hostKey: h.key } : null,
+      act: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
+      open: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
       foldedNeeds: takeFolded(h.key)
     };
     if (entry.section === 'review') entry.since = src.returnedAt(entry.key, src.now);

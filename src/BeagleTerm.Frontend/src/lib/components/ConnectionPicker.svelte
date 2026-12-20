@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { awayPhrases } from '$lib/utils/connection-summary';
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { connectionKindFromString } from '$lib/utils/connection';
@@ -405,7 +406,7 @@
       <div class="picker-section-header">{group.label}</div>
       {#each group.profiles as profile}
         {@const cs = profileState(profile)}
-        {@const isConnecting = cs?.state === 'connecting' || cs?.state === 'reconnecting'}
+        {@const isConnecting = !cs?.away && (cs?.state === 'connecting' || cs?.state === 'reconnecting')}
         {@const isFailed = cs?.state === 'failed'}
         <!-- role=button (not <button>) so the Cancel control can be a real nested
              <button> — a button cannot contain another button (invalid HTML / SSR
@@ -456,6 +457,9 @@
               title="Cancel connection"
               onclick={(e) => cancelProfileConnect(profile, e)}
             >×</button>
+          {:else if cs?.away}
+            <!-- Long absent and probed quietly: a fact, not progress, so no spinner. Opening it tries now. -->
+            <span class="picker-state-badge" data-testid="picker-host-away">{awayPhrases(cs).join(' · ')}</span>
           {:else if isFailed}
             <span
               class="picker-state-badge state-failed"

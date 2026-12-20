@@ -18,6 +18,11 @@ describe('the status bar says what is wrong, and nothing when nothing is', () =>
       { key: 'stage3', glyph: '◌', text: 'stage3 reconnecting…', act: { act: 'cancel', label: 'Cancel', disabled: undefined } }
     ]);
   });
+  it('calls a long absent host away, and offers to try it now', () => {
+    const acts: HealthHost['acts'] = [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: 'Stop trying' }];
+    const { items } = healthItems([{ ...host('stage3', 'reconnecting', acts), away: true }]);
+    expect(items[0]).toMatchObject({ glyph: '◌', text: 'stage3 away', act: { act: 'reconnect-now' } });
+  });
   it('folds several down hosts into one count with a menu', () => {
     const r = healthItems([host('a', 'failed'), host('b', 'disconnected')]);
     expect(r.items.map((i) => i.text)).toEqual(['2 hosts down']);

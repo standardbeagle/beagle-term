@@ -1,3 +1,5 @@
+import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
+
 /**
  * What a `process:error` means to a terminal that is ATTACHING to an existing process (a restored
  * or remounted block), as opposed to one that spawned it.
@@ -45,16 +47,20 @@ export function classifyAttachError(
  *                   route): the process does not exist. The block ends.
  * - `restarted`   — `daemon-restarted`: its daemon was replaced. Tombstone with Restart.
  * - `ignore`      — `held-elsewhere`: the process store already reports it with a takeover.
+ * - `offline`     — `link-down`: this page's own link to the backend is down, so the key was refused
+ *                   unsent (late-delivery.ts) and the user told once for all of them. Says nothing
+ *                   about the process: no interruption.
  * - `undelivered` — anything else (an unknown or disconnected session manager, a busy daemon):
  *                   nothing is proven, so an `unverified` interruption — retried quietly, then
  *                   Retry / Dismiss on the pane.
  */
-export type InputErrorVerdict = 'gone' | 'restarted' | 'ignore' | 'undelivered';
+export type InputErrorVerdict = 'gone' | 'restarted' | 'ignore' | 'offline' | 'undelivered';
 
 export function classifyInputError(payload: { code?: string | null } | null | undefined): InputErrorVerdict {
   const code = payload?.code;
   if (code === 'held-elsewhere') return 'ignore';
   if (code === 'not-found') return 'gone';
   if (code === DAEMON_RESTARTED_CODE) return 'restarted';
+  if (code === LINK_DOWN_CODE) return 'offline';
   return 'undelivered';
 }
