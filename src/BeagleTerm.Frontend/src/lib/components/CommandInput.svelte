@@ -1840,6 +1840,15 @@
     transition: opacity 0.15s ease, color 0.15s ease;
   }
 
+  /* With a line of its own above the prompt (the failed line, the launch question), the bar's middle is that line and
+     its buttons: the hint stays on the prompt's line, or it takes their clicks. */
+  .command-input.command-failed .focus-hint,
+  .command-input.launch-asking .focus-hint {
+    top: auto;
+    bottom: var(--spacing-xs);
+    transform: none;
+  }
+
   .focus-hint:hover {
     opacity: 1;
     color: var(--fg-primary);
