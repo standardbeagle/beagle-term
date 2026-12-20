@@ -110,6 +110,12 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     internal volatile bool DaemonStopping;
 
+    /// <summary>
+    /// Told of every resume record written (or removed: null), with its key: the daemon's evidence of which conversation
+    /// each process runs (<see cref="ConversationFollow.Seen"/>). Must be quick: it is called on a terminal's read loop.
+    /// </summary>
+    internal Action<string, ResumeCommand?>? ResumeRecorded { get; set; }
+
     /// <summary>Per resume-record key, how many times it was written: a deferred forget of an older write is void.</summary>
     internal readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> ResumeGenerations = new(StringComparer.Ordinal);
 

@@ -66,8 +66,16 @@ internal sealed class PostStore
 
     /// <summary>Answers no terminal has acknowledged yet, beside the posts they answer (<see cref="SaveAnswer"/>).</summary>
     internal UnheardAnswers Answers { get; private set; } = new(null);
+    /// <summary>Opens <c>posts.db</c>, for the tables beside the posts; null when the store runs in memory.</summary>
+    internal Func<SqliteConnection>? OpenFile { get; }
     /// <summary>Where an HTML post's page is written for the viewer to open; null in memory mode.</summary>
     private readonly string? _pagesDir;
+
+    /// <summary>
+    /// Whether a process that has ended ran an agent that can be resumed: what it asked stays answerable
+    /// (<see cref="ConversationFollow.AwaitsResume"/>).
+    /// </summary>
+    internal Func<string, bool> AwaitsResume { get; set; } = _ => false;
 
     internal Action<Post>? Changed { get; set; }
     internal Action<IReadOnlyList<Post>, string>? Removed { get; set; }
@@ -124,7 +132,8 @@ internal sealed class PostStore
             else Load();
             _persistent = _dbPath is not null;
             // Always posts.db, also while the rows still go to the old notices.db.
-            Answers = new UnheardAnswers(() => Open(path));
+            OpenFile = () => Open(path);
+            Answers = new UnheardAnswers(OpenFile);
         }
         catch (Exception ex)
         {
@@ -161,7 +170,7 @@ internal sealed class PostStore
                 return;
             }
             foreach (var p in _posts)
-                if (!before.TryGetValue(p.Id, out var was) || was.State != p.State || was.UpdatedAt != p.UpdatedAt || was.ReadAt != p.ReadAt || was.DismissedAt != p.DismissedAt)
+                if (!before.TryGetValue(p.Id, out var was) || was.State != p.State || was.UpdatedAt != p.UpdatedAt || was.ReadAt != p.ReadAt || was.DismissedAt != p.DismissedAt || was.From != p.From)
                     changed.Add(p);
             var now = _posts.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
             _posts.AddRange(before.Values.Where(p => !now.Contains(p.Id) && !_fromDisk.Contains(p.Id)));
@@ -654,6 +663,65 @@ internal sealed class PostStore
         return UnheardAnswers.AddResult.Added;
     }
 
+    /// <summary>What an ended process left: the user's acts it has not heard, and what it posted that still asks something.</summary>
+    internal sealed record Waiting(IReadOnlyList<Surfaces.SurfaceEvent> Answers, IReadOnlyList<Post> Open)
+    {
+        internal bool Any => Answers.Count + Open.Count > 0;
+    }
+
+    /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>
+    internal Waiting? WaitingOf(string processId)
+    {
+        IReadOnlyList<Surfaces.SurfaceEvent>? answers = Answers.IsDurable ? Answers.Read(processId) : [];
+        return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(Follows)]);
+    }
+
+    /// <summary>A program's own round ends with the program; the rest is the agent's, and outlives its process.</summary>
+    private static bool Follows(Post p) => p.Round is null;
+
+    /// <summary>
+    /// What <paramref name="from"/> asked and has not heard the end of is posted by <paramref name="to"/>, the process
+    /// that resumed its agent, together with the acts it has not heard, in one transaction. A question whose thread
+    /// <paramref name="to"/> has since asked something else in is taken back. Called by
+    /// <see cref="Surfaces.SurfaceStore.Follow"/>, under the gate answers are saved in. Null when it could not be saved;
+    /// otherwise the posts that changed, for the caller to <see cref="Announce"/>.
+    /// </summary>
+    internal IReadOnlyList<Post>? Follow(string from, string to, string? paneId)
+    {
+        List<Post> changed = [];
+        lock (_lock)
+        {
+            IReadOnlyList<Surfaces.SurfaceEvent>? unheard = Answers.IsDurable ? Answers.Read(from) : [];
+            if (unheard is null) return null;
+            var threads = unheard.Select(e => e.SurfaceId).ToHashSet(StringComparer.Ordinal);
+            var asked = _posts.Where(p => p.From.ProcessId == to && p.State == Post.Open && p.Answer is null)
+                .Select(p => p.AnswerThread).ToHashSet(StringComparer.Ordinal);
+            var now = Now;
+            foreach (var p in _posts.Where(p => p.From.ProcessId == from && Follows(p)))
+            {
+                var open = InboxRule.IsOpen(p);
+                if (!open && !threads.Contains(p.AnswerThread)) continue;
+                var moved = p with { From = p.From with { ProcessId = to, PaneId = paneId } };
+                if (open && p.Asks && asked.Contains(p.AnswerThread))
+                    moved = moved with
+                    {
+                        State = Post.Withdrawn, ReadAt = p.ReadAt ?? now, Resolved = p.Resolved ?? new PostResolved("withdrawn", now), DismissedAt = now,
+                    };
+                changed.Add(moved);
+            }
+            string[] except = [.. threads.Where(asked.Contains)];
+            foreach (var thread in except)
+                ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");
+            if (!Answers.Follow(from, to, except, (db, tx) =>
+                {
+                    if (_persistent && _table == "posts") foreach (var p in changed) WriteRow(db, tx, p);
+                })) return null;
+            foreach (var p in changed) _posts[_posts.FindIndex(x => x.Id == p.Id)] = p;
+        }
+        if (_table == "notices") foreach (var p in changed) Persist(p);
+        return changed;
+    }
+
     /// <summary>Says a post <see cref="SaveAnswer"/> recorded has changed.</summary>
     internal void Announce(Post answered) => Changed?.Invoke(answered);
 
@@ -926,6 +994,8 @@ internal sealed class PostStore
         replyable = PostAsks.IsReplyable(n),
         // And whether it takes an answer at all now (a question still open, or a replyable post).
         answerable = PostAsks.TakesAnswer(n),
+        // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
+        awaitsResume = n.From.ProcessId is { } poster && PostAsks.TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,
         repo = n.Repo,
     };

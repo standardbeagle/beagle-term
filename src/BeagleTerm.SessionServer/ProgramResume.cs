@@ -559,8 +559,10 @@ internal static class ProgramResumeStore
         if (command is null || !command.IsValid)
         {
             store.Delete(Kind, key);
+            store.ResumeRecorded?.Invoke(key, null);
             return;
         }
+        store.ResumeRecorded?.Invoke(key, command);
         store.Begin(Kind, key, new TranscriptHeader
         {
             Command = command.Kind == ResumeKinds.Argv ? command.Argv[0] : command.Command,

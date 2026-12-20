@@ -211,6 +211,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
     {
+        Indexed?.Invoke(managed.Id);
         managed.SuspensionChanged = PublishSuspension;
         managed.ActivityNudge = NudgeActivity;
         managed.UserTyped = OnUserTyped;
@@ -222,6 +223,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             kind = managed.Model.Kind.ToString().ToLowerInvariant(),
         });
     }
+
+    /// <summary>A process of this daemon's is in the index, live: spawned, or taken over from another daemon.</summary>
+    internal Action<string>? Indexed { get; set; }
 
     /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }

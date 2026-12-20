@@ -150,6 +150,16 @@ internal sealed class SurfaceStore
     /// <summary>The acts on disk that no terminal has acknowledged (<see cref="Posts.AnswerDelivery"/> sets it).</summary>
     internal Posts.UnheardAnswers Unheard { get; set; } = new(null);
 
+    /// <summary>
+    /// Whether an ended process ran an agent that can be resumed (<see cref="ConversationFollow.AwaitsResume"/>): an act for
+    /// it is saved, and given to the process that resumes it. Must not call back here.
+    /// </summary>
+    internal Func<string, bool> Awaits { get; set; } = _ => false;
+
+    /// <summary>Acts given to another process (<see cref="Follow"/>), by id: an acknowledgement that comes late still counts.</summary>
+    private readonly Dictionary<string, string> _givenTo = new(StringComparer.Ordinal);
+    private const int MaxGivenRemembered = 1024;
+
     /// <summary>Raised after a record is stored or replaced. Outside the lock.</summary>
     internal Action<SurfaceRecord>? Changed { get; set; }
 
@@ -387,13 +397,24 @@ internal sealed class SurfaceStore
     /// <paramref name="save"/> writes it to disk first; when that fails nothing is queued, unless
     /// <paramref name="mustSave"/> is false. <paramref name="wake"/> false: the caller wakes the waiters
     /// (<see cref="Wake"/>) once the rest of what the act means is recorded.
+    /// <paramref name="ownerNow"/>, asked once no hand-over of acts can come in between (<see cref="Follow"/>): whose the
+    /// act is now, when its question may have moved to the process that resumed the one that asked.
+    /// An ended owner whose agent can be resumed (<see cref="Awaits"/>) has no queue: the act is only saved.
     /// </summary>
     internal RaiseResult Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner,
-        Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true)
+        Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true, Func<string>? ownerNow = null)
     {
         var e = new SurfaceEvent("e-" + Guid.NewGuid().ToString("N")[..16], surfaceId, type, actionId, values?.Clone(), _now());
         lock (_unheardGate)
         {
+            if (ownerNow?.Invoke() is { } now && now != ownerProcessId) (ownerProcessId, liveOwner) = (now, true);
+            if (save is not null && Unheard.IsDurable && Awaits(ownerProcessId))
+                return save(e) switch
+                {
+                    Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
+                    Posts.UnheardAnswers.AddResult.Full => RaiseResult.Full,
+                    _ => RaiseResult.NotSaved,
+                };
             SyncLocked(ownerProcessId, create: liveOwner);
             lock (_lock)
             {
@@ -512,6 +533,9 @@ internal sealed class SurfaceStore
         if (eventIds.Count == 0) return;
         lock (_unheardGate)
         {
+            foreach (var given in eventIds.Where(id => _givenTo.TryGetValue(id, out var to) && to != ownerProcessId)
+                         .GroupBy(id => _givenTo[id]).ToList())
+                Heard(given.Key, given.ToArray());
             // An id this daemon does not hold may still be on disk (acknowledged right after a restart).
             HashSet<string> saved;
             lock (_lock)
@@ -564,6 +588,59 @@ internal sealed class SurfaceStore
             Heard(ownerProcessId, ids);
             return ids.Length;
         }
+    }
+
+    /// <summary>
+    /// What <paramref name="from"/> asked the user and has not heard becomes <paramref name="to"/>'s, the process that
+    /// resumed its agent (<see cref="ConversationFollow"/>): its open questions and their answers, on disk first
+    /// (<see cref="Posts.PostStore.Follow"/>), under the gate every answer is saved in, so one that is being given goes to
+    /// whoever has the question. False when nothing was moved: it could not be saved, or a reply carrying an act to
+    /// <paramref name="from"/> is being written.
+    /// </summary>
+    internal bool Follow(string from, string to, Posts.PostStore posts, string? paneId)
+    {
+        IReadOnlyList<Posts.Post> changed;
+        List<string> surfaces = [];
+        lock (_unheardGate)
+        {
+            lock (_lock)
+                if (_owners.TryGetValue(from, out var busy) && busy.Claimed.Count > 0) return false;
+            if (_removals.TryGetValue(from, out var heard))
+            {
+                if (!Unheard.Remove(from, heard)) return false;
+                _removals.Remove(from);
+            }
+            SyncLocked(from, create: false);
+            SyncLocked(to);
+            if (posts.Follow(from, to, paneId) is not { } moved) return false;
+            changed = moved;
+            lock (_lock)
+            {
+                if (_owners.TryGetValue(from, out var source))
+                {
+                    var asksAgain = moved.Where(p => p.State == Posts.Post.Withdrawn).Select(p => p.AnswerThread).ToHashSet(StringComparer.Ordinal);
+                    var acts = source.Events.Where(e => e.Saved && !asksAgain.Contains(e.SurfaceId)).ToList();
+                    source.Events.RemoveAll(e => e.Saved);
+                    if (acts.Count > 0)
+                    {
+                        if (!_owners.TryGetValue(to, out var target)) _owners[to] = target = new Owner();
+                        var all = target.Events.Concat(acts).OrderBy(e => e.At).ToList();
+                        target.Events.Clear();
+                        target.Events.AddRange(all);
+                        if (_givenTo.Count + acts.Count > MaxGivenRemembered) _givenTo.Clear();
+                        foreach (var e in acts) _givenTo[e.EventId] = to;
+                    }
+                    if (!source.Gone) surfaces = [.. moved.Select(p => p.AnswerThread).Where(source.Surfaces.ContainsKey)];
+                }
+            }
+            SyncLocked(to);
+        }
+        // The question is in the Inbox, answerable; its old place beside a terminal whose agent has left is not.
+        foreach (var id in surfaces) Remove(from, id, "withdrawn");
+        foreach (var p in changed) posts.Announce(p);
+        Wake(from);
+        Wake(to);
+        return true;
     }
 
     /// <summary>

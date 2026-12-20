@@ -381,9 +381,41 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   `msg.status`, `replyTo` and the duplicate check.
 - **Live upgrade**: the old daemon stops taking and handing out mail before it gives up its socket. The new one gives
   each adopted terminal its mailbox back. If the hand-over fails, the old daemon carries on with the same mail.
-- **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown. Nothing
-  delivers it to a resumed agent's new process yet.
-- **Exit**: a process that the running daemon saw end loses its unread mail, as before (`dropped` in `msg.status`).
+- **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
+- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
+  an agent whose conversation is known: then the mail waits for the process that resumes it.
+
+## An agent that is closed and resumed
+
+A resumed agent is a new process with a new id. What waited for the old one is given to it: unread mail, answers it has
+not heard, and questions still open (`ConversationFollow`, table `agent_conversations` in `posts.db`).
+
+- **Proof.** The daemon links two processes only by its own record of the conversation each one runs: the session id in the
+  command it started the agent with (`--resume`, `--session-id`), the id the agent reported over its terminal's secret
+  (OSC 7577, the init line of a `/claude` chat), or an ACP agent's own session id. A process that says it continues another one
+  (`continueOf`) proves nothing and gets nothing.
+- **Once, in order.** Rows are given the new process id; they are never copied. Mail moves in one transaction, questions and
+  answers in another. A message that a reader is being handed stays until that reader acknowledges it or is gone.
+- **One holder.** Of the live processes that run one conversation, the first that took it up holds it. A second one gets
+  nothing. After 5 seconds the Inbox says that one conversation runs in two terminals. The second takes over when the first
+  ends or leaves the conversation.
+- **A fork is a new conversation** (`--fork-session`). It gets nothing.
+- **Leaving a conversation.** After `/clear`, the terminal runs another conversation, and what waits belongs to that one. When
+  an agent quits to a shell that still runs, its mail stays in the shell's mailbox until the conversation is resumed elsewhere.
+- **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
+  resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
+  kept. A message from another process to the ended one is refused (`exited`), as before.
+- **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
+  live upgrade, a crash recovery, or while a terminal's host does not answer.
+- **The resumed agent is told** by a message from BeagleTerm, which lists the answers and the questions that are still open.
+
+Limits:
+
+- An agent whose conversation the daemon cannot prove is not followed. That covers agents that report no id, and a Claude
+  typed into a shell whose hooks do not report.
+- A masked value is never saved, so a form with one cannot be answered while its agent is gone.
+- A program in a terminal holds that terminal's secret and could report a conversation that is not its own. It runs as the
+  same user, who can read the conversation's file anyway.
 
 ## Bounds (checked before anything is stored)
 

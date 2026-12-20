@@ -1437,6 +1437,15 @@ reader, the written reply) removes. "No such process" drops mail only for a proc
 from disk is held until its process arrives. Never bump `user_version` for a new table here: an older daemon would
 refuse the whole file.
 
+**What waits for an agent follows its conversation, not its process** (`ConversationFollow`, the additive
+`agent_conversations` table; `docs/features/process-messaging.md`, "An agent that is closed and resumed"). Mail, unheard
+answers and open questions of an ended agent go to the process that resumes its conversation. The only proof of a
+conversation is the daemon's own record (`ProgramResumeStore.Save` is the one funnel): never link two processes by
+anything a client says, `continueOf` included. One process holds a conversation; a second one gets nothing until it ends.
+Nothing moves before `Settled` (a terminal may still arrive from another daemon) or after `Freeze`. "Its process is gone"
+is no longer a reason to close a question or drop mail: ask `AwaitsResume` first. An answer being saved asks whose the
+question is under `SurfaceStore`'s unheard gate, the same gate the hand-over takes.
+
 **A post never renders among the terminals.** Mixing questions in with agent tiles confused which
 terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
 column), the Inbox and the rail. A terminal, chat or dock card shows only a marker ("Asks you

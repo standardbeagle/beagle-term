@@ -128,6 +128,55 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// The agent whose mail it is outlived the crash, so it keeps its mail, though another process resumed the same
+    /// conversation; that one is given it when the first ends. One that ended before the crash is followed by the next server.
+    /// </summary>
+    [SkippableFact]
+    public async Task AfterACrash_MailIsTheSurvivingAgents_ThenTheResumedOnes()
+    {
+        Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/bash"), "the agent is a bash script");
+        UseHost();
+        using var claude = new LiveUpgradeTests.FakeClaude();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (senderId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            string old;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                old = await claude.StartAsync(client, smId, "--session-id");
+                LiveUpgradeTests.Result(await client.RequestAsync("msg.send",
+                    new { to = old, text = "one", callerToken = ProcessTokens.TokenOf(senderId) }), "msg.send");
+            }
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var after = await DaemonWireClient.ConnectAsync(next);
+            var resumed = await claude.StartAsync(after, smId, "--resume");
+            await next.ConversationsSettledForTestsAsync();
+            async Task<string[]> PeekAsync(string id) => [.. LiveUpgradeTests.Result(await after.RequestAsync("msg.recv",
+                new { callerToken = ProcessTokens.TokenOf(id), peek = true }), "msg.recv").GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
+            Assert.Equal(["one"], await PeekAsync(old));
+            Assert.Empty(await PeekAsync(resumed));
+
+            await after.RequestAsync("process.kill", new { processId = old });
+            // Its end is told on its own thread; the hand-over follows it.
+            var sw = Stopwatch.StartNew();
+            while ((await PeekAsync(resumed)).Length == 0 && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
+            Assert.Equal(["one"], await PeekAsync(resumed));
+            await after.RequestAsync("process.kill", new { processId = resumed });
+            await after.RequestAsync("process.kill", new { processId = senderId });
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
     [SkippableFact]
     public async Task ATerminalThreeServersInARowWentDownWith_IsStillTakenOver_WithoutItsSavedScreen()
     {
