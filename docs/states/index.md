@@ -92,6 +92,8 @@ fails when a page and its model are out of step.
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
 
+- [tile-start-race](tile-start-race.md): One command, asked for by two windows (ProcessRpcHandler.HandleProcessSpawn, TileStarts).
+
 - [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive, and HostLinks for what the page shows).
 
 - [windows-terminal-stop](windows-terminal-stop.md): Stopping a terminal on Windows (PtyTermination.EndJobOnWindows).
