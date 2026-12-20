@@ -20,10 +20,7 @@ import (
 	"time"
 )
 
-var (
-	readWith = regexp.MustCompile("bctl notice wait ([A-Za-z0-9_-]+)")
-	roundID  = regexp.MustCompile(`\bq_[A-Za-z0-9]`)
-)
+var readWith = regexp.MustCompile("bctl notice wait ([A-Za-z0-9_-]+)")
 
 func main() {
 	exe, err := os.Executable()
@@ -67,10 +64,10 @@ func ask(dir string) {
 		fail(fmt.Errorf("%v: %s", err, out))
 	}
 	route := "notice"
-	if roundID.MatchString(out) {
+	if strings.HasPrefix(out, "q_") {
 		route = "round"
 	}
-	fmt.Printf("asked a %s (refused %d times first)\n", route, refused)
+	fmt.Printf("asked a %s (refused %d times first): %s\n", route, refused, strings.TrimSpace(out))
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "end")); err == nil {
 			return

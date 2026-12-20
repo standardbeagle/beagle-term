@@ -98,7 +98,7 @@ async function askAndEnd(page: Page, conversation: string, title: string, route:
 
   await startAgent(page, '--session-id', conversation);
   await expect.poll(() => screens(page), { timeout: 60_000, message: 'the agent never asked' }).toContain(`asked a ${route}`);
-  console.log(`the agent ${(await screens(page)).match(/asked a \w+ \(refused \d+ times first\)/)?.[0]}`);
+  console.log(`the agent ${(await screens(page)).match(/asked a \w+ \(refused \d+ times first\): \S+/)?.[0]}`);
   await showQuestion(page, title);
   await expect(card(page).getByTestId('post-awaits'), 'its agent still runs').toHaveCount(0);
 
