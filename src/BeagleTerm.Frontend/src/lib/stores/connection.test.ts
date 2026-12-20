@@ -179,6 +179,13 @@ describe('connectionStore', () => {
     });
   });
 
+  it('carries that a host is away and when it was last seen, until it is back', () => {
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'reconnecting', away: true, lastSeen: 1234 });
+    expect(connectionStore.getConnectionState('me@box:22')).toMatchObject({ state: 'reconnecting', away: true, lastSeen: 1234 });
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'connected', away: false, lastSeen: null });
+    expect(connectionStore.getConnectionState('me@box:22')?.away).toBeUndefined();
+  });
+
   describe('a connection kept on an older session server', () => {
     // An unanswered replace prompt used to be logged as the user's decline and left them on a
     // stale daemon with nothing on screen. The backend now says so after Connected.

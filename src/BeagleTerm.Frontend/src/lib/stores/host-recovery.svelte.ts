@@ -51,8 +51,9 @@ export const MAX_CONCURRENT_PER_HOST = 2;
 export const DISCONNECTED_GIVE_UP_MS = 20_000;
 
 /**
- * Upper bound on any wait for a host. The backend's reconnect loop gives up after ~13 minutes and
- * says so (`failed`); this only covers a loop whose end was never reported.
+ * How long a waiter puts up with SILENCE about its host. Every state the backend reports starts it
+ * again: a host a terminal needs is probed for as long as it stays away (an overnight sleep is hours)
+ * and reports at least every few minutes, so this only covers a loop whose end was never reported.
  */
 export const HOST_WAIT_CAP_MS = 15 * 60_000;
 
@@ -62,6 +63,8 @@ type Phase = 'up' | 'down' | 'disconnected' | 'failed';
 
 interface Waiter {
   resolve: (outcome: HostWait) => void;
+  /** The host was heard from: the silence starts over. */
+  heard: () => void;
 }
 
 interface HostEntry {
@@ -158,6 +161,7 @@ function createHostRecovery() {
       else clearGone(e);
       if (e.phase === 'up') settle(e, 'up');
       else if (e.phase === 'failed') settle(e, 'failed');
+      else for (const w of e.waiters) w.heard();
     },
 
     /** Whether a retry against this host can be answered now. An unknown host counts as up. */
@@ -181,7 +185,11 @@ function createHostRecovery() {
         let timer: ReturnType<typeof setTimeout> | null = null;
         let finished = false;
         const onAbort = () => done('aborted');
-        const waiter: Waiter = { resolve: (o) => done(o) };
+        const arm = () => {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => done('timeout'), opts.timeoutMs ?? HOST_WAIT_CAP_MS);
+        };
+        const waiter: Waiter = { resolve: (o) => done(o), heard: arm };
         function done(outcome: HostWait) {
           if (finished) return;
           finished = true;
@@ -191,7 +199,7 @@ function createHostRecovery() {
           resolve(outcome);
         }
         e.waiters.add(waiter);
-        timer = setTimeout(() => done('timeout'), opts.timeoutMs ?? HOST_WAIT_CAP_MS);
+        arm();
         opts.signal?.addEventListener('abort', onAbort, { once: true });
         if (e.phase === 'disconnected') armGone(e);
       });

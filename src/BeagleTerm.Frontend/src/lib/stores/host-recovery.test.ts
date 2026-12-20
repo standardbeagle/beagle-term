@@ -25,7 +25,7 @@ const managers: Record<string, { connectionKind: string; connectionKey?: string;
   'sm-local': { connectionKind: 'local' }
 };
 
-import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager, MAX_CONCURRENT_PER_HOST, DISCONNECTED_GIVE_UP_MS } from './host-recovery.svelte';
+import { hostRecovery, hostKeyOfSessionManager, hostLabelOfSessionManager, MAX_CONCURRENT_PER_HOST, DISCONNECTED_GIVE_UP_MS, HOST_WAIT_CAP_MS } from './host-recovery.svelte';
 
 const HOST = 'me@buildhost2:22';
 const state = (s: string, key = HOST) => handlers.get('connection:stateChanged')?.forEach((h) => h({ connectionKey: key, state: s }));
@@ -67,6 +67,19 @@ describe('whenUp', () => {
     state('connected');
     await vi.advanceTimersByTimeAsync(0);
     expect(outcome).toBe('up');
+  });
+
+  it('waits all night for a host that is still being probed, and not for one gone silent', async () => {
+    state('reconnecting');
+    let outcome: string | undefined;
+    void hostRecovery.whenUp(HOST).then((o) => { outcome = o; });
+    for (let minutes = 0; minutes < 10 * 60; minutes += 6) {
+      await vi.advanceTimersByTimeAsync(6 * 60_000);
+      state('reconnecting');
+    }
+    expect(outcome).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(HOST_WAIT_CAP_MS);
+    expect(outcome).toBe('timeout');
   });
 
   it('says failed when the backend gives the host up', async () => {
