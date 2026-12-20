@@ -46,7 +46,7 @@ internal sealed class WebHostControl
             var r = doc.RootElement;
             var pid = r.GetProperty("pid").GetInt32();
             var port = r.GetProperty("port").GetInt32();
-            if (!IsAlive(pid) || port is <= 0 or > 65535) return null;
+            if (!IsAlive(pid, StartedAt(r)) || port is <= 0 or > 65535) return null;
             return new WebHostInfo(pid, port, $"http://127.0.0.1:{port}/");
         }
         catch (Exception ex) when (ex is IOException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException or FormatException)
@@ -72,6 +72,30 @@ internal sealed class WebHostControl
     }
 
     /// <summary>
+    /// The arguments of a host that ended without being stopped; null when there is none. Every stop removes
+    /// web.json (the host's own, and <see cref="Stop"/> after a kill), so a web.json whose process is gone names a
+    /// host that crashed, was ended by the system or went down with the computer. A web.json with no <c>args</c>
+    /// (an older build) is not guessed at.
+    /// </summary>
+    public IReadOnlyList<string>? DiedArgs()
+    {
+        try
+        {
+            if (!File.Exists(_infoPath) || Running() is not null) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(_infoPath));
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object || !r.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var id)
+                || IsAlive(id, StartedAt(r))
+                || !r.TryGetProperty("args", out var a) || a.ValueKind != JsonValueKind.Array) return null;
+            return a.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Stops the running host: its own stop first (the exit event on Windows, SIGTERM elsewhere), so it releases
     /// its lock and removes web.json; a kill after <paramref name="grace"/>. Returns the pid it stopped, or null
     /// when none was running.
@@ -89,6 +113,12 @@ internal sealed class WebHostControl
             {
                 try { p.Kill(); p.WaitForExit(5000); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                // A killed host leaves web.json behind, which would read as one that died (DiedArgs).
+                if (Running() is null)
+                {
+                    try { File.Delete(_infoPath); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
         return host.Pid;
@@ -103,12 +133,25 @@ internal sealed class WebHostControl
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    private static bool IsAlive(int pid)
+    /// <summary>When the host published web.json, or null (an older build, or not a time).</summary>
+    private static DateTimeOffset? StartedAt(JsonElement info) =>
+        info.TryGetProperty("startedAt", out var s) && s.ValueKind == JsonValueKind.String
+        && DateTimeOffset.TryParse(s.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at : null;
+
+    /// <summary>
+    /// True when <paramref name="pid"/> is still the process that published web.json. One that started after
+    /// <paramref name="publishedAt"/> has only reused the pid (a minute's slack for a clock set in between).
+    /// </summary>
+    private static bool IsAlive(int pid, DateTimeOffset? publishedAt)
     {
         try
         {
             using var p = Process.GetProcessById(pid);
-            return !p.HasExited;
+            if (p.HasExited) return false;
+            if (publishedAt is not { } at) return true;
+            try { return p.StartTime.ToUniversalTime() <= at.UtcDateTime.AddMinutes(1); }
+            catch (System.ComponentModel.Win32Exception) { return true; }   // cannot be asked: do not call it dead
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {

@@ -299,6 +299,13 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   beside web.json, and it is stopped through its event (`WebHostResume`). The relaunched app starts it again
   once its local daemon is up, never at start-up, where it raced the window for the daemon. The record is
   deleted first, so a host that cannot start is reported once, not at every launch.
+- **A host that died comes back with the window.** The two records above cover only a host that was running when
+  the install or update stopped it. One that crashed, was ended by the system or went down with the computer was
+  skipped by every later deploy, and the phone got a 502 from `tailscale serve` until someone started it by hand.
+  Every stop removes web.json (`bctl web stop` and Settings also after a kill, and for a stale file), so a web.json
+  whose process is gone means nobody stopped it. The window starts that host again with its `args`
+  (`WebHostControl.DiedArgs`), once per window start, when neither record above did. A pid reused by a process
+  that started after web.json was published does not count as the host.
 - **The web host starts the local daemon only where the window could use it** (`LocalDaemonPlacement`): the
   user's own desktop session, not elevated. Anywhere else (session 0, elevated) it attaches only. It retries
   with backoff until the window's daemon appears, and its pages say "BeagleTerm is not running on this

@@ -25,6 +25,13 @@ namespace BeagleTerm.App.RemoteAccess;
 /// Only <c>--serve</c> command lines are honoured: the record lives in a user-writable directory and must not become
 /// a way to start anything else.
 /// </para>
+/// <para>
+/// <b>A host nobody stopped</b> comes back too. An install records only a host that is running, so one that had died
+/// was skipped by every later deploy, and the phone got a 502 until someone started it by hand. A stopped host
+/// removes its web.json; one left behind by a dead process (<see cref="WebHostControl.DiedArgs"/>) is started again
+/// with its arguments. web.json stays until the new host replaces it, so a start that fails is tried again by the
+/// next window: once per window, never in a loop.
+/// </para>
 /// </summary>
 internal static class WebHostRestart
 {
@@ -36,9 +43,11 @@ internal static class WebHostRestart
     public static void ResumePendingOnce(Action<string> log)
     {
         if (Interlocked.Exchange(ref _resumed, 1) == 1) return;
+        var host = WebHostControl.ForThisInstance();
+        var recorded = false;
         try
         {
-            WebHostResume.ResumeInBackground(WebHostControl.ForThisInstance(),
+            recorded = WebHostResume.ResumeInBackground(host,
                 WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current), log);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -49,7 +58,16 @@ internal static class WebHostRestart
         var exe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exe)) return;
         foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
+        {
+            recorded = true;
             Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
+        }
+
+        if (!recorded && host.DiedArgs() is { } died)
+        {
+            log("[WebHostRestart] the web host ended without being stopped; starting it again");
+            WebHostResume.StartInBackground(host, died, "after it ended without being stopped", log);
+        }
     }
 
     /// <summary>

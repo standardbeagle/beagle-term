@@ -58,21 +58,30 @@ internal static class WebHostResume
         }
     }
 
-    /// <summary>Starts the host an update stopped, if one was recorded. Fire-and-forget from app start.</summary>
-    public static void ResumeInBackground(WebHostControl host, string resumePath, Action<string> log)
+    /// <summary>
+    /// Starts the host an update stopped, if one was recorded. Fire-and-forget from app start. True when there was one.
+    /// </summary>
+    public static bool ResumeInBackground(WebHostControl host, string resumePath, Action<string> log)
     {
-        if (Take(resumePath) is not { } args) return;
+        if (Take(resumePath) is not { } args) return false;
+        StartInBackground(host, args, "after the update", log);
+        return true;
+    }
+
+    /// <summary>Starts a host again with <paramref name="args"/>; <paramref name="why"/> ends the log line.</summary>
+    internal static void StartInBackground(WebHostControl host, IReadOnlyList<string> args, string why, Action<string> log)
+    {
         _ = Task.Run(async () =>
         {
             try
             {
                 var (started, error) = await host.StartWithArgsAsync(args, CancellationToken.None).ConfigureAwait(false);
-                log(started is { } s ? $"web host started again after the update (pid {s.Pid}, {s.Url})"
-                    : $"the web host did not start again after the update: {error}");
+                log(started is { } s ? $"web host started again {why} (pid {s.Pid}, {s.Url})"
+                    : $"the web host did not start again {why}: {error}");
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
-                log($"the web host did not start again after the update: {ex.GetType().Name}");
+                log($"the web host did not start again {why}: {ex.GetType().Name}");
             }
         });
     }
