@@ -132,6 +132,59 @@ public sealed class FleetQueueRobustnessTests
         Assert.True(alloc.Snapshot().At > T0.ToUnixTimeMilliseconds());
     }
 
+    [Fact]
+    public async Task APush_IsWhatChanged_ToASubscriberThatTakesSteps_AndTheSnapshotToOneThatDoesNot()
+    {
+        static string At(int priority) => $$"""
+            {"schema":1,"queues":[{"name":"default","budget":{"cores":4,"memMb":8192},"booked":{"cores":4,"memMb":4096},"free":{"cores":0,"memMb":4096},
+              "waiting":[{"id":"w1","state":"queued","command":"make","cores":1,"memMb":512,"position":1,"priority":{{priority}}}]}]}
+            """;
+        var priority = 0;
+        var (alloc, poller, time) = Rig(() => Ok(At(priority)));
+        using var _a = alloc;
+        var stepped = new List<JsonElement>();
+        var whole = new List<JsonElement>();
+        static Func<string, Task> Into(List<JsonElement> to) => line => { to.Add(JsonDocument.Parse(line).RootElement.GetProperty("params").Clone()); return Task.CompletedTask; };
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.True(alloc.Subscribe("new", Into(stepped), steps: true));
+        Assert.True(alloc.Subscribe("old", Into(whole)));
+        alloc.PushIfChanged();
+        stepped.Clear();
+        whole.Clear();
+        var held = alloc.Snapshot();
+
+        // A read between two pushes takes a revision of its own: the push still starts where the last one ended.
+        priority = 3;
+        time.Advance(TimeSpan.FromSeconds(2));
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(held.Rev + 1, alloc.Snapshot().Rev);
+        priority = 5;   // in the same second: the push timer runs on this clock too
+        await poller.PollOnceAsync(CancellationToken.None);
+        alloc.PushIfChanged();
+
+        var push = Assert.Single(stepped);
+        Assert.Equal((held.Rev, held.Rev + 2), (push.GetProperty("base").GetInt64(), push.GetProperty("rev").GetInt64()));
+        Assert.Equal(held.InstanceId, push.GetProperty("instanceId").GetString());
+        var op = Assert.Single(push.GetProperty("steps")[1].GetProperty("ops").EnumerateArray());
+        Assert.Equal((5, "priority"), (op.GetProperty("v").GetInt32(), op.GetProperty("p")[2].GetString()));
+        Assert.Equal(time.GetUtcNow().ToUnixTimeMilliseconds(), push.GetProperty("clock").GetProperty("at").GetInt64());
+        Assert.Single(push.GetProperty("clock").GetProperty("polled").EnumerateObject());
+        Assert.Equal(held.Rev + 2, Assert.Single(whole).GetProperty("snapshot").GetProperty("rev").GetInt64());
+
+        // Nothing changed: nothing is pushed, and a reader that says what it holds is sent only the clock.
+        time.Advance(TimeSpan.FromSeconds(2));
+        await poller.PollOnceAsync(CancellationToken.None);
+        alloc.PushIfChanged();
+        Assert.Single(stepped);
+        Assert.Empty(Assert.IsType<FleetStepsWire>(alloc.SnapshotSince(held.Rev + 2, held.InstanceId)).Steps);
+        Assert.Equal(2, Assert.IsType<FleetStepsWire>(alloc.SnapshotSince(held.Rev, held.InstanceId)).Steps.Count);
+
+        // A revision the daemon cannot step from, another daemon's, or none: the snapshot.
+        Assert.IsType<FleetSnapshotWire>(alloc.SnapshotSince(held.Rev + 99, held.InstanceId));
+        Assert.IsType<FleetSnapshotWire>(alloc.SnapshotSince(held.Rev, "another-daemon"));
+        Assert.IsType<FleetSnapshotWire>(alloc.SnapshotSince(null, null));
+    }
+
     // ---- bad answers -----------------------------------------------------------------------------------
 
     public static TheoryData<string> BadAnswers() => new()
