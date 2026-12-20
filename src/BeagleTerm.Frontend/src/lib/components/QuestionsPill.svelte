@@ -6,10 +6,11 @@
    * characters · age`, so the question text the old top-of-window pill showed is one hover away; the rail banner and
    * that pill are gone.
    *
-   * A press goes to the oldest waiting TILE and brings it forward; the next press to the next oldest, round and round
-   * (`nextNeedsYou`). A question no tile on an open desktop asks (a credential question, a post from a terminal not
-   * shown here) opens in the queue instead. The queue stays one press away: the `≡` beside the count opens it on the
-   * oldest. Only this count announces, politely: the newest question's asker and words.
+   * A press goes to the oldest waiting; the next press to the next oldest, round and round (`nextNeedsYou`). A question
+   * CARD (a post or a surface: options, an interview) opens as its card, where it is answered: sending the user to the
+   * asker's terminal left them to find the card themselves. A terminal waiting at its own prompt is answered there, so
+   * the press brings its TILE forward. Anything with no tile opens in the queue. The oldest card's words stand beside
+   * the count, so a question is read without a press. The `≡` opens the queue on the oldest. Only this count announces, politely: the newest question's asker and words.
    *
    * Amber, bold, the only amber in the bar. Nothing is shown while nothing asks.
    */
@@ -32,17 +33,22 @@
   const overlays = getOverlayManager();
   const count = $derived(questions.count);
   const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
+  const card = $derived(questions.items.find(isCard));
   const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
   const announcement = $derived(newest ? `${newest.asker ?? newest.where ?? 'Something'}: ${newest.title} needs you` : '');
 
   /** The question the last press went to, and its age: where the round goes on from. */
   let last: { key: string; since: number } | null = null;
 
+  function isCard(q: { kind: string }): boolean {
+    return q.kind === 'post' || q.kind === 'surface';
+  }
+
   function cycle() {
     const next = nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
     if (!next) return;
     last = { key: next.key, since: next.since };
-    const ref = needsYouTarget(next, (id) => desktopStore.locateDaemonProcessPane(id));
+    const ref = isCard(next) ? null : needsYouTarget(next, (id) => desktopStore.locateDaemonProcessPane(id));
     if (!ref) {
       questions.show(next.key);
       return;
@@ -64,6 +70,7 @@
     >
       <StateOrb state="needs" size={12} />
       <span class="count">{needsYouCountText(count)}</span>
+      {#if card}<span class="words" data-testid="questions-pill-words">{card.title}</span>{/if}
     </button>
     <button
       type="button"
@@ -101,6 +108,13 @@
     padding: 1px 4px;
     font-weight: 400;
     color: var(--fg-muted);
+  }
+  .words {
+    max-width: 40ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 400;
+    color: var(--fg-primary);
   }
   .needs-count:hover,
   .queue-open:hover { background: var(--surface-hover-scrim); }

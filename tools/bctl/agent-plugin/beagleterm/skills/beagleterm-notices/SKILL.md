@@ -1,6 +1,6 @@
 ---
 name: beagleterm-notices
-description: Tell the user things that must not scroll away - "done", "blocked", "needs you", progress, a finished report or test summary, a direct answer - and ask one decision as a question with options they answer in place, all posted to the project's notice queue in the BeagleTerm window, which shows in the Inbox, on the phone and as attention, with the answer coming straight back to you - notice_post, notice_wait and notice_list MCP tools or bctl notice post|list|withdraw|wait and bctl ask. Use when you are about to report back, summarize results, say you finished or are waiting for the user, ask whether to proceed or which option to take, or need them to sign in, approve or look at a failure - instead of writing it only in your terminal. Several decisions go to interview_ask.
+description: Tell the user things that must not scroll away - "done", "blocked", "needs you", progress, a finished report or test summary, a direct answer - and ask one decision as a question with options they answer in place, all posted to the project's notice queue in the BeagleTerm window, which shows in the Inbox, on the phone and as attention, with the answer coming straight back to you - notice_post, notice_wait and notice_list MCP tools or bctl notice post|list|withdraw|wait and bctl ask. Use when you are about to report back, summarize results, say you finished or are waiting for the user, ask whether to proceed or which option to take (any reply that would end in "shall I?", "want me to...?" or "which do you prefer?"), or need them to sign in, approve or look at a failure - instead of writing it only in your terminal. Several decisions go to interview_ask.
 ---
 
 # Notices
@@ -49,6 +49,11 @@ consequence (`detail`), and a `preview` or `previewMarkdown` when the choice is 
 Never write a "Decide" list into a body: a kind-`action` notice with no options and no buttons can
 only be answered in free text, the daemon says so in the reply's `hint`, and the user has to type
 "yes, no, yes" against a numbered list.
+
+**Before you end a turn, look at your last paragraph.** If it asks the user anything ("Shall I merge it?", "Still
+waiting on you: ..."), post that as a card first; the reply then only says the question is waiting. BeagleTerm reads a
+closing question too and hands it back to you once to post. Prefer a card to `AskUserQuestion` as well: that one is
+shown only in this terminal, while a card is counted in the window, can be answered from the phone, and is kept.
 
 ## Formatting: what the card shows
 
