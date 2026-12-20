@@ -81,6 +81,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
   connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
+- `two-hosts-and-a-courier`, `an-old-host-and-two-couriers`, `two-couriers-one-message`, `two-conversations` and
+  `a-note-about-now` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
+  (`Durable/OutboxHosts`). Each courier step is one `delivery.*` call, so no pause point is needed. The window's own courier
+  (`DeliveryCourier`) is tested in `MessageRpcTests.Delivery`.
 - `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is
   the interleaving, so no pause point is needed.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
@@ -142,6 +146,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
+| `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend` over two connections without a transport, one host used by two names |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 

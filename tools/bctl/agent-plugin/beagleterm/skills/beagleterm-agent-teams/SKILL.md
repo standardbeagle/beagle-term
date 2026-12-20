@@ -73,8 +73,8 @@ authority, and the receiving agent is told so.
 
 Teammates on other machines work the same way. `bctl msg peers --agents` lists every agent on
 every host the BeagleTerm window is connected to, and `bctl msg send buildhost3/agnt-34 "…"` (or
-`message_send` with `to: "buildhost3/agnt-34"`) reaches one. Replies route back by themselves. With no
-BeagleTerm window open, a cross-host send is refused (`no-window`) and the error names the host.
+`message_send` with `to: "buildhost3/agnt-34"`) reaches one. Replies route back by themselves. When
+that host is away, the message is kept (`queued`, not delivered) and arrives when it is connected again.
 
 As in tmux, a command with no `-t` after `new-window` or `split-window` (without `-d`) means the
 new pane, so this opens six titled htops tiled on their own desktop:

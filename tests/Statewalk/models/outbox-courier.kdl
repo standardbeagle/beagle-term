@@ -1,0 +1,117 @@
+// Messages from a terminal on one host to a terminal on another (docs/features/process-messaging.md, "Across hosts";
+// DeliveryStore, MessageRpcHandler.Delivery, DeliveryCourier). The two daemons never talk to each other. The sender's daemon writes the
+// message to its outbox and answers "queued"; a BeagleTerm window connected to both hosts is the courier: it reads what
+// waits for a host, hands it over there, and brings the answer back. It keeps nothing, so it may stop at any step.
+//
+// What must hold:
+//   - a message its sender was told is queued arrives once (`arrives-once`): the other daemon writes the message and its
+//     answer to it, under the sending host and the message's id, in one step; handed the same message again, it gives
+//     that answer and does nothing else;
+//   - two messages of one terminal to another arrive in the order they were sent (`in-order`): each is handed over
+//     with the id of the one waiting before it, and the other daemon refuses one whose predecessor it never had.
+//
+// Neither daemon's end (`senderRestarts`, `receiverRestarts`) changes anything: both sides are in the file before anybody is
+// told. `handCut` is a courier that stops between the hand-over and the report; the next one hands the message over again.
+//
+// Without the other daemon's memory of ids, statewalk check finds: connects, send, hand, hand.
+//
+// Not modelled here: a receiver from before this (outbox-old-receiver.kdl), refusals by the receiver, the bounds.
+model "outbox-courier"
+fixture "two-hosts-and-a-courier"
+
+actor "lead" role="sender"
+actor "window" role="courier"
+actor "host" role="host"
+
+machine "Courier" {
+    state "Away" initial=#true observe="no window is connected to both hosts"
+    state "Connected" observe="a window is connected to both, and has told each daemon of the other"
+    instance "courier"
+
+    action "connects" environment=#true description="a window reaches both hosts" {
+        move from="Away" to="Connected"
+        roles "host"
+    }
+    action "goes" environment=#true description="it loses them" {
+        move from="Connected" to="Away"
+        roles "host"
+    }
+}
+
+machine "Daemons" {
+    state "Serving" initial=#true observe="both daemons answer"
+    instance "daemons"
+
+    action "senderRestarts" environment=#true description="the sender's daemon dies and starts again over its file" {
+        move from="Serving" to="Serving"
+        roles "host"
+        requires "courier is Away" bound=#true
+    }
+    action "receiverRestarts" environment=#true description="so does the other host's" {
+        move from="Serving" to="Serving"
+        roles "host"
+        requires "courier is Away" bound=#true
+    }
+}
+
+machine "First" {
+    state "Unsent" initial=#true unborn=#true observe="not sent"
+    state "Queued" observe="msg.status: waiting for the other host; the mate does not have it"
+    state "Arrived" observe="the mate has it once; msg.status still says it waits"
+    state "Delivered" observe="the mate has it once, and msg.status says so"
+    state "Twice" observe="the mate has it twice"
+    instance "m1"
+
+    action "send" creates=#true description="msg.send {to: other/mate}: queued once it is in the file, whether or not a window is there" {
+        move from="Unsent" to="Queued"
+        roles "sender"
+        no-route "courier" "host"
+    }
+    action "hand" description="a courier hands it over (delivery.accept) and reports the answer (delivery.settle); again when it still waits here, and from a second window that read the list earlier" {
+        move from="Queued" to="Delivered"
+        move from="Arrived" to="Delivered"
+        move from="Delivered" to="Delivered"
+        roles "courier"
+        requires "courier is Connected" bound=#true
+        no-route "sender" "host"
+    }
+    action "handCut" environment=#true description="the courier hands it over and stops before it reports" {
+        move from="Queued" to="Arrived"
+        roles "host"
+        requires "courier is Connected" bound=#true
+    }
+}
+
+machine "Second" {
+    state "Unsent" initial=#true unborn=#true observe="not sent"
+    state "Queued" observe="msg.status: waiting for the other host; the mate does not have it"
+    state "Arrived" observe="the mate has it once; msg.status still says it waits"
+    state "Delivered" observe="the mate has it once, and msg.status says so"
+    state "Twice" observe="the mate has it twice"
+    state "Early" observe="the mate has it, and not the one sent before it"
+    instance "m2"
+
+    action "sendNext" creates=#true description="another message of the same terminal to the same one" {
+        move from="Unsent" to="Queued"
+        roles "sender"
+        requires "m1 in (Queued, Arrived, Delivered)" bound=#true
+        no-route "courier" "host"
+    }
+    action "handNext" description="the same with the second, delivery.accept {after: the one waiting before it}" {
+        move from="Queued" to="Delivered"
+        move from="Arrived" to="Delivered"
+        move from="Delivered" to="Delivered"
+        roles "courier"
+        // Refused otherwise: out-of-order by the other daemon (MessageRpcTests.Delivery checks the word), not-window with no courier.
+        requires "courier is Connected and m1 in (Arrived, Delivered)"
+        no-route "sender" "host"
+    }
+    action "handNextCut" environment=#true description="the same, and the courier stops before it reports" {
+        move from="Queued" to="Arrived"
+        roles "host"
+        requires "courier is Connected and m1 in (Arrived, Delivered)" bound=#true
+    }
+}
+
+invariant "arrives-once" "count(First, Twice) == 0 and count(Second, Twice) == 0"
+invariant "in-order" "m2 in (Arrived, Delivered) => m1 in (Arrived, Delivered, Twice)"

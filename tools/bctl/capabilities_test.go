@@ -176,7 +176,7 @@ func TestCapabilitiesFeaturesNameWhatTheDaemonRegisters(t *testing.T) {
 	}
 	methods, features := map[string]bool{}, map[string]bool{}
 	reg := regexp.MustCompile(`Register\("([a-zA-Z.]+)"`)
-	feat := regexp.MustCompile(`Feature\("([a-zA-Z.]+)"\)`)
+	feat := regexp.MustCompile(`Feature\("([a-zA-Z0-9.]+)"\)`)
 	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || !strings.HasSuffix(p, ".cs") {
 			return nil

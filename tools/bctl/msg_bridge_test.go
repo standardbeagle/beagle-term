@@ -343,3 +343,21 @@ func TestPluginHooks_DeliverMailOnEveryRound_AndAtStop(t *testing.T) {
 		t.Error("the activity Stop hook was dropped")
 	}
 }
+
+// The line tools read stays "<id> queued <address>"; that it waits for a host is said beside it, and in msg status.
+func TestDeliver_ToAHostThatIsAway_IsQueued_AndSaysItWaits(t *testing.T) {
+	s := &bridgeCaller{replies: map[string]string{
+		"msg.send":   `{"messageId":"d-1","results":[{"address":"far/%2","delivered":false,"queued":true,"mode":"mailbox","reason":"host-away","status":"queued","note":"not delivered yet"}]}`,
+		"msg.status": `{"messages":[{"messageId":"d-1","state":"uncertain","note":"may or may not have arrived"}]}`,
+	}}
+	var out, errOut bytes.Buffer
+	code, _ := runMsgBridge(s, "deliver", []string{"--to", "far/%2", "--", "x"}, false, noStdin, &out, &errOut)
+	if code != 0 || out.String() != "d-1 queued far/%2\n" || !strings.Contains(errOut.String(), "not delivered yet") {
+		t.Fatalf("code %d out %q err %q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	runMsgBridge(s, "status", []string{"d-1"}, false, noStdin, &out, &errOut)
+	if out.String() != "d-1 uncertain: may or may not have arrived\n" {
+		t.Fatalf("out %q", out.String())
+	}
+}

@@ -34,7 +34,23 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
 
     private readonly Action<string, object>? _notify;
     private readonly object _liveGate = new();
-    private readonly Dictionary<string, (ISessionBridge Bridge, EventSubscriptionTracker Tracker)> _live = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Subscription> _live = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// This window's one subscription on a connection. A host may go by several names (with and without its port) that lead to one connection:
+    /// each is told what changes there, as the page keeps its lists by the name it used, and what the daemon asks of this window is done once.
+    /// It ends with the connection, or with the last name that uses it. Guarded by <see cref="_liveGate"/>.
+    /// </summary>
+    private sealed class Subscription(ISessionBridge bridge)
+    {
+        public readonly ISessionBridge Bridge = bridge;
+        public readonly EventSubscriptionTracker Tracker = new();
+        /// <summary>The keys of <see cref="_live"/> that lead here, oldest first.</summary>
+        public readonly List<string> Names = [];
+        /// <summary>The daemon and its revision as last heard; null until it has accepted the subscription.</summary>
+        public (string? Instance, long Rev)? At;
+    }
+
     // The last row seen of every desktop, by id, with its owner: what the directory is built from.
     private readonly ConcurrentDictionary<string, (string? Host, DesktopSnapshot Row)> _rows = new();
     private int _directoryScheduled;
@@ -56,62 +72,83 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     }
 
     /// <summary>
-    /// Subscribes a bridge the first time it is used. A host whose bridge was replaced (a reconnect,
-    /// a restarted daemon) is subscribed again on the new one; the old subscription is dropped.
+    /// Subscribes a bridge the first time it is used, whatever name led to it; a further name joins that subscription. A host whose bridge
+    /// was replaced (a reconnect, a restarted daemon) moves to the new one's.
     /// </summary>
     private void EnsureLive(string? host, ISessionBridge bridge)
     {
         if (_notify is null) return;
         var key = host ?? LocalKey;
-        EventSubscriptionTracker tracker;
+        Subscription sub;
+        bool isNew;
+        (string? Instance, long Rev)? at;
         lock (_liveGate)
         {
             if (_disposed) return;
             if (_live.TryGetValue(key, out var current))
             {
                 if (ReferenceEquals(current.Bridge, bridge)) return;
-                current.Tracker.Dispose();
+                current.Names.Remove(key);
+                if (current.Names.Count == 0) current.Tracker.Dispose();
             }
-            tracker = new EventSubscriptionTracker();
-            _live[key] = (bridge, tracker);
+            var found = _live.Values.FirstOrDefault(x => ReferenceEquals(x.Bridge, bridge));
+            isNew = found is null;
+            sub = found ?? new Subscription(bridge);
+            sub.Names.Add(key);
+            _live[key] = sub;
+            at = sub.At;
+        }
+        if (!isNew)
+        {
+            // Until the daemon has answered, SubscribeAsync tells every name that is here by then.
+            if (at is { } now) Subscribed(key, bridge, now);
+            return;
         }
 
-        EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) => OnNotification(host, bridge, e);
-        EventHandler onClosed = (_, _) => DropLive(key, bridge);
-        tracker.Track(() => bridge.NotificationReceived += onNotification, () => bridge.NotificationReceived -= onNotification);
-        tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed);
+        EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) => OnBridgeNotification(sub, e);
+        EventHandler onClosed = (_, _) => DropLive(sub);
+        sub.Tracker.Track(() => bridge.NotificationReceived += onNotification, () => bridge.NotificationReceived -= onNotification);
+        sub.Tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed);
         // A bridge whose transport dropped is not live either (Closed comes only with its Dispose): a restore
         // must not list — and so reconnect — a host that went down (ConnectedHosts).
-        EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => DropLive(key, bridge);
-        tracker.Track(() => bridge.Disconnected += onDisconnected, () => bridge.Disconnected -= onDisconnected);
-        _ = SubscribeAsync(host, bridge);
+        EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => DropLive(sub);
+        sub.Tracker.Track(() => bridge.Disconnected += onDisconnected, () => bridge.Disconnected -= onDisconnected);
+        _ = SubscribeAsync(host, sub);
     }
 
-    private void DropLive(string key, ISessionBridge bridge)
+    private void DropLive(Subscription sub)
     {
+        string[] names;
         lock (_liveGate)
         {
-            if (!_live.TryGetValue(key, out var current) || !ReferenceEquals(current.Bridge, bridge)) return;
-            current.Tracker.Dispose();
-            _live.Remove(key);
+            names = [.. sub.Names];
+            sub.Names.Clear();
+            sub.Tracker.Dispose();
+            foreach (var key in names) _live.Remove(key);
         }
+        foreach (var key in names) _courier?.Detach(HostOf(key), sub.Bridge);
     }
 
-    private async Task SubscribeAsync(string? host, ISessionBridge bridge)
+    private static string? HostOf(string key) => key == LocalKey ? null : key;
+
+    private async Task SubscribeAsync(string? host, Subscription sub)
     {
+        var bridge = sub.Bridge;
         try
         {
             var r = await bridge.SendRequestAsync("desktop.subscribe", Window.Params()).ConfigureAwait(false);
             // An older daemon has no live updates: it keeps working exactly as before, unannounced.
             if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe refused by {host ?? LocalKey}: {r.Error?.Code}"); return; }
-            // A fresh subscription may have missed changes: the frontend re-lists that host on the
-            // revision it gets back, the same way it does for a gap.
-            _notify?.Invoke("desktop:subscribed", new
+            var at = (Instance: r.Result is { ValueKind: JsonValueKind.Object } o ? Str(o, "daemonInstanceId") : null,
+                Rev: r.Result is { ValueKind: JsonValueKind.Object } o2 && o2.TryGetProperty("rev", out var v) && v.TryGetInt64(out var n) ? n : 0);
+            string[] names;
+            lock (_liveGate)
             {
-                host,
-                daemonInstanceId = r.Result is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("daemonInstanceId", out var i) ? i.GetString() : null,
-                rev = r.Result is { ValueKind: JsonValueKind.Object } o2 && o2.TryGetProperty("rev", out var v) && v.TryGetInt64(out var n) ? n : 0,
-            });
+                // A change may have been announced since.
+                if (sub.At is null || sub.At.Value.Rev < at.Rev) sub.At = at;
+                names = [.. sub.Names];
+            }
+            foreach (var key in names) Subscribed(key, bridge, at);
             ScheduleDirectory();
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
@@ -120,6 +157,17 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] desktop.subscribe on {host ?? LocalKey} failed: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>
+    /// The host is subscribed under this name. It may have missed changes before: the frontend re-lists it when the revision is not the one it
+    /// knows, the same way it does for a gap.
+    /// </summary>
+    private void Subscribed(string key, ISessionBridge bridge, (string? Instance, long Rev) at)
+    {
+        _notify?.Invoke("desktop:subscribed", new { host = HostOf(key), daemonInstanceId = at.Instance, rev = at.Rev });
+        lock (_liveGate)
+            if (!_disposed && _live.TryGetValue(key, out var live) && ReferenceEquals(live.Bridge, bridge)) Courier?.Attach(HostOf(key), bridge);
     }
 
     // ---- the Unplaced list, on events rather than only its poll ----------------------------------
@@ -160,6 +208,21 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
         }, TaskScheduler.Default);
     }
 
+    /// <summary>What changed is told under every name the host goes by here; what the daemon asks of this window is done once.</summary>
+    private void OnBridgeNotification(Subscription sub, WorkspaceNotificationEventArgs e)
+    {
+        string[] names;
+        lock (_liveGate)
+        {
+            names = [.. sub.Names];
+            if (e.Method == "desktop.changed" && e.Params is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("rev", out var v)
+                && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var rev))
+                sub.At = (Str(p, "daemonInstanceId"), rev);
+        }
+        var asks = e.Method.EndsWith("Requested", StringComparison.Ordinal);
+        foreach (var key in asks ? names.Take(1) : names) OnNotification(HostOf(key), sub.Bridge, e);
+    }
+
     private void OnNotification(string? host, ISessionBridge bridge, WorkspaceNotificationEventArgs e)
     {
         try
@@ -188,6 +251,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformWindowCallAsync(host, bridge, p.Clone());
+                    break;
+                case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _courier?.Changed(host == LocalKey ? null : host, p);
                     break;
                 case "msg.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformMessageForwardAsync(host, bridge, p.Clone());
@@ -320,9 +386,11 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     internal static string OwnerLabel(string? host) =>
         host ?? $"{Environment.MachineName} (the computer running the BeagleTerm window)";
 
-    internal IReadOnlyList<object> DirectoryFor(string? exceptHost) =>
-        _rows.Values
-            .Where(r => r.Host != exceptHost)
+    internal IReadOnlyList<object> DirectoryFor(string? exceptHost)
+    {
+        var except = SameHostKey(exceptHost);
+        return _rows.Values
+            .Where(r => SameHostKey(r.Host) != except)
             .Take(1024)
             .Select(r => (object)new
             {
@@ -333,11 +401,12 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 processes = r.Row.Processes.Take(512).Select(x => new { id = x.Id, daemonProcessId = x.DaemonProcessId, name = x.Name }),
             })
             .ToList();
+    }
 
     private async Task PublishDirectoryAsync()
     {
         (string Key, ISessionBridge Bridge)[] targets;
-        lock (_liveGate) targets = _live.Select(kv => (kv.Key, kv.Value.Bridge)).ToArray();
+        lock (_liveGate) targets = _live.Values.Distinct().Select(x => (x.Names[0], x.Bridge)).ToArray();
         foreach (var (key, bridge) in targets)
         {
             var host = key == LocalKey ? null : key;
@@ -491,14 +560,26 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     private static string? Str(JsonElement p, string name) =>
         p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    /// <summary>
+    /// Every host this window can reach now: this computer, each subscribed bridge, each desktop's owner. A host that goes by two spellings
+    /// is there once (<see cref="SameHostKey"/>), by one that is connected when there is one.
+    /// </summary>
+    private List<string?> ReachableHosts()
+    {
+        List<string> live;
+        lock (_liveGate) live = [.. _live.Keys.Order(StringComparer.Ordinal)];
+        return [.. live.Concat(_desktopHost.Values.Order(StringComparer.Ordinal)).Prepend(null)
+            .Select(h => h == LocalKey ? null : h).DistinctBy(SameHostKey, StringComparer.Ordinal)];
+    }
+
+    /// <summary>What two spellings of one host have in common: the key its connection goes by.</summary>
+    private static string SameHostKey(string? host) => WindowHostKey(string.IsNullOrEmpty(host) ? LocalKey : host)!;
+
     /// <summary>Every desktop this window can reach, freshly listed; a host that cannot be asked is skipped.</summary>
     private async Task<List<(string? Host, DesktopSnapshot Row)>> ReachableDesktopsAsync()
     {
-        var hosts = new HashSet<string?> { null };
-        foreach (var h in _desktopHost.Values) hosts.Add(h);
-        lock (_liveGate) foreach (var k in _live.Keys) hosts.Add(k == LocalKey ? null : k);
         var all = new List<(string? Host, DesktopSnapshot Row)>();
-        foreach (var host in hosts)
+        foreach (var host in ReachableHosts())
         {
             try { all.AddRange((await ListAsync(host).ConfigureAwait(false)).Select(d => (host, d))); }
             catch (DesktopHostException) { /* unreachable: its desktops are simply not candidates */ }
@@ -587,5 +668,6 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             foreach (var (_, live) in _live) live.Tracker.Dispose();
             _live.Clear();
         }
+        _courier?.Dispose();
     }
 }

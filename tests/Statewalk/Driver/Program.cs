@@ -83,12 +83,18 @@ static class Program
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
                                 HostDropDriver.Fixture => new HostDropDriver(),
+                                WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
                                 AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
                                 MailHandoverRaceDriver.Fixture => new MailHandoverRaceDriver(Path.Combine(scratch, "mh" + Guid.NewGuid().ToString("N")[..8])),
                                 MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxCourierDriver.Fixture => new OutboxCourierDriver(Path.Combine(scratch, "oc" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxOldReceiverDriver.Fixture => new OutboxOldReceiverDriver(Path.Combine(scratch, "oo" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxTwoCouriersDriver.Fixture => new OutboxTwoCouriersDriver(Path.Combine(scratch, "ot" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxDrainDriver.Fixture => new OutboxDrainDriver(Path.Combine(scratch, "od" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxNowDriver.Fixture => new OutboxNowDriver(Path.Combine(scratch, "on" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
