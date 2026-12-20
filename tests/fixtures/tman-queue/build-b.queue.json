@@ -1,0 +1,1050 @@
+{
+ "schema": 1,
+ "host": {
+  "cores": 12,
+  "memMb": 48174,
+  "userReserve": {
+   "cores": 2,
+   "memMb": 8192
+  },
+  "physical": {
+   "name": "build-b",
+   "cores": 12,
+   "memMb": 65536,
+   "share": 0.5,
+   "peerStore": "/mnt/c/Users/dev/.tman",
+   "peer": {
+    "reachable": true,
+    "booked": {
+     "cores": 0,
+     "memMb": 0
+    },
+    "vmMemMb": null,
+    "outside": {
+     "cores": 0,
+     "memMb": 1540
+    },
+    "here": {
+     "cores": 0,
+     "memMb": 0
+    },
+    "loadAt": "2026-12-20T01:32:58.6416886Z",
+    "reading": "fresh",
+    "measured": {
+     "os": "windows",
+     "hostCores": 4.64,
+     "hostMemMb": 27181,
+     "bookedCores": 0,
+     "bookedMemMb": 0,
+     "forPeerCores": 0,
+     "forPeerMemMb": 0,
+     "seesPeer": true,
+     "at": "2026-12-20T01:32:58.6416886Z",
+     "ageSeconds": 9
+    },
+    "error": null
+   },
+   "measured": {
+    "cores": 1.7,
+    "memMb": 14632
+   },
+   "surface": {
+    "cores": 10,
+    "memMb": 48174
+   }
+  },
+  "pressure": {
+   "at": "2026-12-20T01:33:05.5906559Z",
+   "memory": false,
+   "cpu": false,
+   "memExpectedMb": 4651,
+   "memLimitMb": 39982,
+   "memBookedMb": 19312,
+   "pressureGate": {
+    "state": "open",
+    "enforced": false,
+    "why": null,
+    "since": null
+   },
+   "floorGate": {
+    "state": "open",
+    "enforced": false,
+    "why": null,
+    "since": null
+   }
+  }
+ },
+ "queues": [
+  {
+   "name": "rust-test",
+   "budget": {
+    "cores": 9.6,
+    "memMb": 38540,
+    "slots": null
+   },
+   "declaredBudget": {
+    "cores": 9.6,
+    "memMb": 38540,
+    "slots": null
+   },
+   "defaultCost": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0
+   },
+   "timeoutSeconds": 28800,
+   "starvationBoundSeconds": 300,
+   "backfillUntilSeconds": 900,
+   "maxReservationWaitSeconds": 1800,
+   "booked": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 0
+   },
+   "unattributed": {
+    "cores": 1.7032295294321538,
+    "memMb": 4651
+   },
+   "free": {
+    "cores": 8.896770470567846,
+    "memMb": 37985,
+    "slots": null
+   },
+   "exclusiveHeld": false,
+   "draining": false,
+   "reservation": null,
+   "admittedCount": 0,
+   "waitingCount": 0,
+   "probe": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0,
+    "admitsNow": true,
+    "bookedAdmitsNow": true,
+    "measuredAdmitsNow": true
+   },
+   "measured": {
+    "mode": "on",
+    "freeCores": 7.9,
+    "freeMemMb": 30035,
+    "inUseMb": 4651,
+    "busyCores": 1.7,
+    "toComeMb": 0,
+    "toComeCores": 0,
+    "marginMb": 3854,
+    "margin": 0.1,
+    "closed": null
+   },
+   "admitted": [],
+   "waiting": []
+  },
+  {
+   "name": "rust-build",
+   "budget": {
+    "cores": 9.6,
+    "memMb": 38540,
+    "slots": null
+   },
+   "declaredBudget": {
+    "cores": 9.6,
+    "memMb": 38540,
+    "slots": null
+   },
+   "defaultCost": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0
+   },
+   "timeoutSeconds": 28800,
+   "starvationBoundSeconds": 300,
+   "backfillUntilSeconds": 900,
+   "maxReservationWaitSeconds": 1800,
+   "booked": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 0
+   },
+   "unattributed": {
+    "cores": 1.7032295294321538,
+    "memMb": 4651
+   },
+   "free": {
+    "cores": 8.896770470567846,
+    "memMb": 37985,
+    "slots": null
+   },
+   "exclusiveHeld": false,
+   "draining": false,
+   "reservation": null,
+   "admittedCount": 0,
+   "waitingCount": 0,
+   "probe": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0,
+    "admitsNow": true,
+    "bookedAdmitsNow": true,
+    "measuredAdmitsNow": true
+   },
+   "measured": {
+    "mode": "on",
+    "freeCores": 7.9,
+    "freeMemMb": 30035,
+    "inUseMb": 4651,
+    "busyCores": 1.7,
+    "toComeMb": 0,
+    "toComeCores": 0,
+    "marginMb": 3854,
+    "margin": 0.1,
+    "closed": null
+   },
+   "admitted": [],
+   "waiting": []
+  },
+  {
+   "name": "default",
+   "budget": {
+    "cores": 10,
+    "memMb": 43357,
+    "slots": null
+   },
+   "declaredBudget": {
+    "cores": 12,
+    "memMb": 43357,
+    "slots": null
+   },
+   "defaultCost": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0
+   },
+   "timeoutSeconds": 28800,
+   "starvationBoundSeconds": 300,
+   "backfillUntilSeconds": 900,
+   "maxReservationWaitSeconds": 1800,
+   "booked": {
+    "cores": 11.250000000000002,
+    "memMb": 26224,
+    "slots": 0
+   },
+   "unattributed": {
+    "cores": 0,
+    "memMb": 0
+   },
+   "free": {
+    "cores": -1.2500000000000018,
+    "memMb": 17133,
+    "slots": null
+   },
+   "exclusiveHeld": false,
+   "draining": true,
+   "reservation": null,
+   "admittedCount": 8,
+   "waitingCount": 7,
+   "probe": {
+    "cores": 1,
+    "memMb": 1024,
+    "slots": 0,
+    "admitsNow": false,
+    "bookedAdmitsNow": false,
+    "measuredAdmitsNow": false
+   },
+   "measured": {
+    "mode": "on",
+    "freeCores": 3.89,
+    "freeMemMb": 18930,
+    "inUseMb": 4651,
+    "busyCores": 1.7,
+    "toComeMb": 15441,
+    "toComeCores": 4.41,
+    "marginMb": 4335,
+    "margin": 0.1,
+    "closed": null
+   },
+   "admitted": [
+    {
+     "id": "6cb2c8d02fef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 3860560,
+     "cores": 2,
+     "memMb": 5120,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 2,
+      "memMb": 5120
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:01:30.0431545Z",
+     "admittedAt": "2026-12-20T00:02:51.0051183Z",
+     "position": null,
+     "queuedSeconds": 80.9619638,
+     "predictedEndAt": null,
+     "toComeMb": 629,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 3860560,
+      "startTicks": 13003954,
+      "startedAt": "2026-12-20T00:01:29.6980857Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-1",
+      "kind": "test"
+     }
+    },
+    {
+     "id": "b8bc517790ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 3927976,
+     "cores": 0.05,
+     "memMb": 160,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 0,
+      "memMb": 160
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:33:40.7137169Z",
+     "admittedAt": "2026-12-20T00:33:40.8481919Z",
+     "position": null,
+     "queuedSeconds": 0.134475,
+     "predictedEndAt": null,
+     "toComeMb": 1,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 3927976,
+      "startTicks": 13123993,
+      "startedAt": "2026-12-20T00:21:30.0893024Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-2",
+      "compose": "label-3",
+      "container": "label-4",
+      "holder": "container-holds",
+      "kind": "container"
+     }
+    },
+    {
+     "id": "01b3f6ff4def305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 3914586,
+     "cores": 2,
+     "memMb": 5120,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 2,
+      "memMb": 5120
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:16:36.3594377Z",
+     "admittedAt": "2026-12-20T00:40:57.3498994Z",
+     "position": null,
+     "queuedSeconds": 1460.9904617,
+     "predictedEndAt": null,
+     "toComeMb": 2539,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 3914586,
+      "startTicks": 13094568,
+      "startedAt": "2026-12-20T00:16:35.8363452Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-5",
+      "kind": "test"
+     }
+    },
+    {
+     "id": "7849806494ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 4003136,
+     "cores": 2,
+     "memMb": 1280,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 2,
+      "memMb": 1280
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:41:10.7527684Z",
+     "admittedAt": "2026-12-20T00:42:43.2994364Z",
+     "position": null,
+     "queuedSeconds": 92.546668,
+     "predictedEndAt": null,
+     "toComeMb": 312,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 4003136,
+      "startTicks": 13241133,
+      "startedAt": "2026-12-20T00:41:01.4829074Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-6",
+      "job": "label-7",
+      "kind": "ci",
+      "repo": "proj-1",
+      "run": "label-8",
+      "runner": "label-9"
+     }
+    },
+    {
+     "id": "eb7bb5cea9ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 4009487,
+     "cores": 2,
+     "memMb": 5120,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 2,
+      "memMb": 5120
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:42:43.3208608Z",
+     "admittedAt": "2026-12-20T00:51:51.7105512Z",
+     "position": null,
+     "queuedSeconds": 548.3896904,
+     "predictedEndAt": null,
+     "toComeMb": 4846,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 4009487,
+      "startTicks": 13251304,
+      "startedAt": "2026-12-20T00:42:43.1971175Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-10",
+      "kind": "test"
+     }
+    },
+    {
+     "id": "04d2f47cd6ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 4011070,
+     "cores": 0.15,
+     "memMb": 1984,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 0.2,
+      "memMb": 1984
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T00:53:09.8133608Z",
+     "admittedAt": "2026-12-20T00:53:09.8404852Z",
+     "position": null,
+     "queuedSeconds": 0.0271244,
+     "predictedEndAt": null,
+     "toComeMb": 174,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 4011070,
+      "startTicks": 13252601,
+      "startedAt": "2026-12-20T00:42:56.169508Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-11",
+      "compose": "label-3",
+      "container": "label-12",
+      "holder": "container-holds",
+      "kind": "container"
+     }
+    },
+    {
+     "id": "3b9389b0e2ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 4082387,
+     "cores": 0.05,
+     "memMb": 528,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 0,
+      "memMb": 528
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T01:09:07.1329577Z",
+     "admittedAt": "2026-12-20T01:09:07.2366134Z",
+     "position": null,
+     "queuedSeconds": 0.1036557,
+     "predictedEndAt": null,
+     "toComeMb": 28,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 4082387,
+      "startTicks": 13348946,
+      "startedAt": "2026-12-20T00:58:59.6159129Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-13",
+      "compose": "label-3",
+      "container": "label-14",
+      "holder": "container-holds",
+      "kind": "container"
+     }
+    },
+    {
+     "id": "3402da6784ef305b",
+     "name": "run-1",
+     "alias": null,
+     "command": "hold",
+     "pid": 0,
+     "runnerPid": 1850151,
+     "cores": 3,
+     "memMb": 6912,
+     "slots": 0,
+     "currentCores": null,
+     "currentMemMb": null,
+     "peakMemMb": 0,
+     "charged": {
+      "cores": 3,
+      "memMb": 6912
+     },
+     "overBooking": null,
+     "throttled": false,
+     "memThrottled": false,
+     "queuedAt": "2026-12-20T01:19:30.7356514Z",
+     "admittedAt": "2026-12-20T01:19:38.3080092Z",
+     "position": null,
+     "queuedSeconds": 7.5723578,
+     "predictedEndAt": null,
+     "toComeMb": 6882,
+     "exclusive": false,
+     "hold": true,
+     "service": false,
+     "detached": true,
+     "owner": {
+      "pid": 1850151,
+      "startTicks": 2524089,
+      "startedAt": "2026-12-18T18:54:51.0487912Z",
+      "transferredFrom": null,
+      "transferredAt": null
+     },
+     "agentSession": null,
+     "predicted": null,
+     "labels": {
+      "agent": "label-15",
+      "job": "label-16",
+      "kind": "ci",
+      "on": "label-17",
+      "repo": "proj-2",
+      "run": "label-18",
+      "runner": "label-19"
+     }
+    }
+   ],
+   "waiting": [
+    {
+     "id": "2bb879f760ef305b",
+     "name": null,
+     "alias": null,
+     "command": "env",
+     "pid": 0,
+     "runnerPid": 3953335,
+     "position": 1,
+     "queuedAt": "2026-12-20T00:28:34.3901786Z",
+     "admittedAt": null,
+     "waitedSeconds": 3872.7487492,
+     "cores": 4,
+     "memMb": 6144,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": null,
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": "2026-12-20T00:45:22.3742669Z",
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {
+      "agent": "label-20",
+      "chg.docs": "label-21",
+      "chg.files": "label-22",
+      "chg.lines": "label-23",
+      "chg.newtests": "label-24",
+      "chg.testfiles": "label-25",
+      "chg.tests": "label-24",
+      "frun": "label-26",
+      "kind": "e2e",
+      "repo": "proj-3",
+      "size.family": "label-27",
+      "size.shape": "label-28"
+     }
+    },
+    {
+     "id": "438ff6b87bef305b",
+     "name": null,
+     "alias": null,
+     "command": "dotnet",
+     "pid": 0,
+     "runnerPid": 4089189,
+     "position": 2,
+     "queuedAt": "2026-12-20T01:00:42.8380993Z",
+     "admittedAt": null,
+     "waitedSeconds": 1944.3008285,
+     "cores": 1,
+     "memMb": 1024,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": "session-1",
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {}
+    },
+    {
+     "id": "bd61a4c707ef305b",
+     "name": null,
+     "alias": null,
+     "command": "dotnet",
+     "pid": 0,
+     "runnerPid": 4100334,
+     "position": 3,
+     "queuedAt": "2026-12-20T01:03:07.7515058Z",
+     "admittedAt": null,
+     "waitedSeconds": 1799.387422,
+     "cores": 0.41210513064760435,
+     "memMb": 486,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": null,
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {}
+    },
+    {
+     "id": "53fdf428ceef305b",
+     "name": null,
+     "alias": null,
+     "command": "dotnet",
+     "pid": 0,
+     "runnerPid": 4106500,
+     "position": 4,
+     "queuedAt": "2026-12-20T01:04:24.3503696Z",
+     "admittedAt": null,
+     "waitedSeconds": 1722.7885582,
+     "cores": 1,
+     "memMb": 1024,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": "session-2",
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {}
+    },
+    {
+     "id": "b560c2b55fef305b",
+     "name": "run-2",
+     "alias": null,
+     "command": "build-and-test.sh",
+     "pid": 0,
+     "runnerPid": 4113251,
+     "position": 5,
+     "queuedAt": "2026-12-20T01:05:51.0542136Z",
+     "admittedAt": null,
+     "waitedSeconds": 1636.0847142,
+     "cores": 3.7082862944582216,
+     "memMb": 1828,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": null,
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {}
+    },
+    {
+     "id": "34278ae8c2ef305b",
+     "name": "run-3",
+     "alias": null,
+     "command": "build-and-test.sh",
+     "pid": 0,
+     "runnerPid": 3143,
+     "position": 6,
+     "queuedAt": "2026-12-20T01:25:15.1497214Z",
+     "admittedAt": null,
+     "waitedSeconds": 471.9892064,
+     "cores": 1,
+     "memMb": 1024,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": "session-3",
+     "predicted": null,
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": null,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {}
+    },
+    {
+     "id": "6c92f9d1ceef305b",
+     "name": null,
+     "alias": null,
+     "command": "env",
+     "pid": 0,
+     "runnerPid": 15371,
+     "position": 7,
+     "queuedAt": "2026-12-20T01:27:35.2644056Z",
+     "admittedAt": null,
+     "waitedSeconds": 331.8745222,
+     "cores": 4,
+     "memMb": 2688,
+     "slots": 0,
+     "exclusive": false,
+     "hold": false,
+     "service": false,
+     "detached": false,
+     "owner": null,
+     "agentSession": null,
+     "predicted": {
+      "cores": 3.9,
+      "memMb": 2560,
+      "wallSeconds": 159,
+      "cpuSeconds": 301,
+      "runs": 121,
+      "factor": 1,
+      "source": "shape",
+      "key": "key-1",
+      "why": "2.5G: p90 peak 2.1G of 121 runs of this command under any run name \u00d7 1.0 \u00d7 1.1; 3.9 cores (p90 mean); ~2m39s; docs-only change, time \u00d7 0.3"
+     },
+     "starving": true,
+     "reserve": false,
+     "holdsReservation": false,
+     "reservationLapsed": false,
+     "waitingForOutside": null,
+     "measuredSince": null,
+     "predictedStartAt": null,
+     "predictedWallSeconds": 56,
+     "priority": 0,
+     "startNowAt": null,
+     "startNowBy": null,
+     "waitingOn": null,
+     "labels": {
+      "agent": "label-29",
+      "btproc": "label-30",
+      "chg.docs": "label-24",
+      "chg.files": "label-24",
+      "chg.lines": "label-24",
+      "chg.newtests": "label-21",
+      "chg.testfiles": "label-21",
+      "chg.tests": "label-21",
+      "frun": "label-31",
+      "kind": "test",
+      "origin": "label-32",
+      "repo": "proj-3",
+      "session": "label-33",
+      "size.family": "label-29",
+      "size.shape": "label-34"
+     }
+    }
+   ]
+  },
+  {
+   "name": "agents",
+   "budget": {
+    "cores": 10,
+    "memMb": 48174,
+    "slots": 2
+   },
+   "declaredBudget": {
+    "cores": 12,
+    "memMb": 48174,
+    "slots": 2
+   },
+   "defaultCost": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 1
+   },
+   "timeoutSeconds": 28800,
+   "starvationBoundSeconds": 300,
+   "backfillUntilSeconds": 900,
+   "maxReservationWaitSeconds": 1800,
+   "booked": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 0
+   },
+   "unattributed": {
+    "cores": 1.7032295294321538,
+    "memMb": 4651
+   },
+   "free": {
+    "cores": 9.296770470567846,
+    "memMb": 47619,
+    "slots": 2
+   },
+   "exclusiveHeld": false,
+   "draining": false,
+   "reservation": null,
+   "admittedCount": 0,
+   "waitingCount": 0,
+   "probe": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 1,
+    "admitsNow": true,
+    "bookedAdmitsNow": true,
+    "measuredAdmitsNow": true
+   },
+   "measured": {
+    "mode": "on",
+    "freeCores": 8.3,
+    "freeMemMb": 38706,
+    "inUseMb": 4651,
+    "busyCores": 1.7,
+    "toComeMb": 0,
+    "toComeCores": 0,
+    "marginMb": 4817,
+    "margin": 0.1,
+    "closed": null
+   },
+   "admitted": [],
+   "waiting": []
+  },
+  {
+   "name": "app-pg",
+   "budget": {
+    "cores": 10,
+    "memMb": 48174,
+    "slots": 2
+   },
+   "declaredBudget": {
+    "cores": 12,
+    "memMb": 48174,
+    "slots": 2
+   },
+   "defaultCost": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 1
+   },
+   "timeoutSeconds": 28800,
+   "starvationBoundSeconds": 300,
+   "backfillUntilSeconds": 900,
+   "maxReservationWaitSeconds": 1800,
+   "booked": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 0
+   },
+   "unattributed": {
+    "cores": 1.7032295294321538,
+    "memMb": 4651
+   },
+   "free": {
+    "cores": 9.296770470567846,
+    "memMb": 47619,
+    "slots": 2
+   },
+   "exclusiveHeld": false,
+   "draining": false,
+   "reservation": null,
+   "admittedCount": 0,
+   "waitingCount": 0,
+   "probe": {
+    "cores": 0,
+    "memMb": 0,
+    "slots": 1,
+    "admitsNow": true,
+    "bookedAdmitsNow": true,
+    "measuredAdmitsNow": true
+   },
+   "measured": {
+    "mode": "on",
+    "freeCores": 8.3,
+    "freeMemMb": 38706,
+    "inUseMb": 4651,
+    "busyCores": 1.7,
+    "toComeMb": 0,
+    "toComeCores": 0,
+    "marginMb": 4817,
+    "margin": 0.1,
+    "closed": null
+   },
+   "admitted": [],
+   "waiting": []
+  }
+ ]
+}

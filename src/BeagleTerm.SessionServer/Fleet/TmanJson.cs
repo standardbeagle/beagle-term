@@ -139,6 +139,9 @@ internal static class TmanJson
         using var doc = TryParse(json);
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return null;
         var root = doc.RootElement;
+        // Every tman's report lists its queues. An object without them is something else (an error, a half answer),
+        // and reading it as "no queues" would blank a machine that is busy.
+        if (Prop(root, "queues") is not { ValueKind: JsonValueKind.Array }) return null;
         var schema = Int(root, "schema") ?? 1;
         double? hostCores = null;
         long? hostMem = null;
@@ -187,7 +190,7 @@ internal static class TmanJson
                 AddAll(Prop(q, "holds"), "admitted");
                 if (topHolds is { } holds)
                     foreach (var e in holds.EnumerateArray())
-                        if (Str(e, "queue") == name && entries.Count < MaxEntries && Entry(e, "admitted", name) is { } he)
+                        if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && entries.Count < MaxEntries && Entry(e, "admitted", name) is { } he)
                             entries.TryAdd(he.Id, he);
                 queues.Add(new TmanQueue(name,
                     Cost(q, "budget") ?? new TmanCost(0, 0),

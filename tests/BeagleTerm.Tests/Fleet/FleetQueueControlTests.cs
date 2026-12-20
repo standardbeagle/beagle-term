@@ -26,7 +26,7 @@ public sealed class FleetQueueControlTests : IDisposable
     }
 
     /// <summary>One queue with a running job and two waiters: one a false bottleneck (measuredSince), one a real shortage.</summary>
-    private static string Queue(string mineLabel = "p-nobody") => $$"""
+    private static string Queue(string mineLabel = "p-nobody") => $$$"""
         {"schema":1,"host":{"cores":8,"memMb":16384},
          "queues":[{"name":"default","budget":{"cores":4,"memMb":8192},"booked":{"cores":4,"memMb":4096},"free":{"cores":0,"memMb":4096},
            "probe":{"cores":1,"memMb":1024,"admitsNow":false,"bookedAdmitsNow":false,"measuredAdmitsNow":true},
@@ -36,7 +36,7 @@ public sealed class FleetQueueControlTests : IDisposable
            "waiting":[{"id":"w-false","state":"queued","command":"cargo build","cores":2,"memMb":2048,"position":1,"queuedAt":"2026-12-19T10:05:00Z",
                        "waitedSeconds":600,"priority":0,"measuredSince":"2026-12-19T10:06:00Z","startNowAt":null,"startNowBy":null,"waitingOn":null,
                        "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
-                       "labels":{"kind":"build","repo":"proj-a","btproc":"{{mineLabel}}"}},
+                       "labels":{"kind":"build","repo":"proj-a","btproc":"{{{mineLabel}}}"}},
                       {"id":"w-short","state":"queued","command":"make","cores":2,"memMb":8192,"position":2,"queuedAt":"2026-12-19T10:07:00Z",
                        "waitedSeconds":480,"priority":-2,"measuredSince":null,"startNowAt":"2026-12-19T10:09:00Z","startNowBy":"user","waitingOn":"memory pressure",
                        "labels":{"kind":"build","repo":"proj-b"}}]}]}
@@ -315,7 +315,7 @@ public sealed class FleetQueueControlTests : IDisposable
         return (handler, alloc);
     }
 
-    private sealed record Peer(ServerClient Client, MemoryStream Sink)
+    internal sealed record Peer(ServerClient Client, MemoryStream Sink)
     {
         public JsonElement[] Frames()
         {
@@ -326,14 +326,14 @@ public sealed class FleetQueueControlTests : IDisposable
         }
     }
 
-    private static Peer NewPeer()
+    internal static Peer NewPeer()
     {
         var sink = new MemoryStream();
         return new Peer(new ServerClient(new StreamReader(Stream.Null),
-            new StreamWriter(new LockedStream(sink), new UTF8Encoding(false)) { AutoFlush = true }), sink);
+            new StreamWriter(new FleetRpcHandlerTests.LockedStream(sink), new UTF8Encoding(false)) { AutoFlush = true }), sink);
     }
 
-    private static Peer NewWindow()
+    internal static Peer NewWindow()
     {
         var w = NewPeer();
         Assert.True(w.Client.TryDeclareWindow());
@@ -350,7 +350,7 @@ public sealed class FleetQueueControlTests : IDisposable
 
     private static int s_id;
 
-    private static async Task<JsonElement> Call(FleetRpcHandler h, Peer peer, string method, object args)
+    internal static async Task<JsonElement> Call(FleetRpcHandler h, Peer peer, string method, object args)
     {
         var id = Interlocked.Increment(ref s_id) + 300_000;
         var node = JsonSerializer.SerializeToNode(args)!.AsObject();
@@ -367,6 +367,6 @@ public sealed class FleetQueueControlTests : IDisposable
         }
     }
 
-    private static string Reason(JsonElement reply) =>
+    internal static string Reason(JsonElement reply) =>
         reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString()! : throw new Xunit.Sdk.XunitException("not an error: " + reply);
 }

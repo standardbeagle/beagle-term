@@ -19,8 +19,10 @@ import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import {
-  FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetQueueChange, type FleetReserveParams, type FleetSnapshot
+  FLEET_OVERUSE_OWNER, type FleetAgent, type FleetAllocation, type FleetAllocationChanged, type FleetHost, type FleetMachine,
+  type FleetQueueChange, type FleetReserveParams, type FleetSnapshot
 } from '$lib/types/fleet';
+import { toMs } from '$lib/utils/fleet-view';
 import { registerReviewHome } from '$lib/utils/review-homes';
 import { pinnedHosts, type PinnedHostSpec } from './pinned-hosts.svelte';
 
@@ -33,15 +35,36 @@ function isSnapshot(v: unknown): v is FleetSnapshot {
     && Array.isArray(s.machines);
 }
 
-/** Missing arrays become empty ones, so the views never guard each field. */
+/** The entries that are objects, one per key: a keyed list throws on a duplicate, and one bad entry must not blank the panel. */
+function entries<T>(list: unknown, key: (e: T) => string | undefined): T[] {
+  const seen = new Set<string>();
+  return (Array.isArray(list) ? (list as T[]) : []).filter((e) => {
+    const k = e && typeof e === 'object' ? key(e) : undefined;
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Missing arrays become empty ones, entries without an identity are left out, so the views never guard each field. */
 function normalize(s: FleetSnapshot): FleetSnapshot {
   return {
     ...s,
-    machines: s.machines ?? [],
-    allocations: Array.isArray(s.allocations) ? s.allocations : [],
-    agents: Array.isArray(s.agents) ? s.agents : [],
-    hosts: Array.isArray(s.hosts) ? s.hosts : []
+    machines: entries<FleetMachine>(s.machines, (m) => m.name),
+    allocations: entries<FleetAllocation>(s.allocations, (a) => (a.id && a.machine ? `${a.machine}/${a.id}` : undefined)),
+    agents: entries<FleetAgent>(s.agents, (a) => a.id),
+    hosts: entries<FleetHost>(s.hosts, (h) => h.name)
   };
+}
+
+/**
+ * The held snapshot with a same-`rev` answer's clock: the daemon's `rev` leaves the poll and reading times out, so on a quiet fleet
+ * only these say it was read again ("as of 10s ago", not "as of 3h ago"). Every other part keeps its identity, so
+ * nothing drawn from it is worked out again.
+ */
+function reread(held: FleetSnapshot, next: FleetSnapshot): FleetSnapshot {
+  const polled = new Map(next.machines.filter((m) => !!m).map((m) => [m.name, m.polledAt]));
+  return { ...held, at: next.at, usage: next.usage ?? held.usage, machines: held.machines.map((m) => ({ ...m, polledAt: polled.get(m.name) ?? m.polledAt })) };
 }
 
 function createFleetAllocationStore() {
@@ -64,7 +87,10 @@ function createFleetAllocationStore() {
   function apply(next: FleetSnapshot): boolean {
     if (!isSnapshot(next)) return false;
     const held = snapshot;
-    if (held && held.instanceId === next.instanceId && next.rev <= held.rev) return false;
+    if (held && held.instanceId === next.instanceId && next.rev <= held.rev) {
+      if (next.rev === held.rev && toMs(next.at) !== undefined && toMs(next.at)! > (toMs(held.at) ?? 0)) snapshot = reread(held, next);
+      return false;
+    }
     snapshot = normalize(next);
     error = null;
     flushSync();

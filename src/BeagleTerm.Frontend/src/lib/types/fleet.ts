@@ -38,7 +38,7 @@ export interface FleetQueue {
   exclusiveHeld?: boolean;
   admittedCount?: number;
   waitingCount?: number;
-  /** What the machine really has (tman 0.24's `measured` + `probe`); absent from an older tman. */
+  /** Its tman's trust switch and the guard's reason it is closed (tman 0.24's `measured`); absent from an older tman. */
   measured?: FleetQueueMeasured;
 }
 
@@ -48,18 +48,7 @@ export interface FleetQueue {
  */
 export interface FleetQueueMeasured {
   mode?: string | null;
-  freeCores?: number | null;
-  freeMemMb?: number | null;
-  inUseMb?: number | null;
-  busyCores?: number | null;
-  toComeMb?: number | null;
-  toComeCores?: number | null;
-  marginMb?: number | null;
-  margin?: number | null;
   closed?: string | null;
-  bookedAdmitsNow?: boolean | null;
-  measuredAdmitsNow?: boolean | null;
-  admitsNow?: boolean | null;
 }
 
 export interface FleetMachineLease {

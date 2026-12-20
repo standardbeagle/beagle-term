@@ -152,6 +152,59 @@ describe('FleetQueueView', () => {
   });
 });
 
+describe('FleetQueueView under real conditions', () => {
+  const many = (n: number, over: (i: number) => Partial<FleetAllocation> = () => ({})): FleetSnapshot => ({
+    ...snapshot, allocations: Array.from({ length: n }, (_, i) => run(`w${i}`, { repo: 'proj-a', name: `job ${i}`, queuedAt: NOW - (n - i) * min, ...over(i) }))
+  });
+  const rows = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('[data-testid="fleet-queue-run"]')];
+
+  it('draws the first of a long queue, every false bottleneck with them, and the rest on "Show all"', async () => {
+    const host = render(FleetQueueView, { snapshot: many(300, (i) => (i === 299 ? { bottleneck: 'false' } : {})), now: NOW, confirmAction: () => true, onNotice: () => {} });
+    await tick();
+    expect(rows(host)).toHaveLength(20);
+    expect(rows(host).at(-1)!.dataset.allocationId).toBe('w299');
+    expect(host.textContent).toContain('300 waiting');
+    const all = host.querySelector<HTMLButtonElement>('[data-testid="fleet-queue-show-all"]')!;
+    expect(all.textContent?.trim()).toBe('Show all 300');
+    all.click();
+    await tick();
+    expect(rows(host)).toHaveLength(300);
+    all.click();
+    await tick();
+    expect(rows(host)).toHaveLength(20);
+  });
+
+  it('says whose queue is old and whose is unknown, and never that nothing waits anywhere', async () => {
+    const machines = [
+      ...snapshot.machines,
+      { name: 'tablet-a', role: 'runner', state: 'stale', polledAt: NOW - 3 * min, error: 'did not answer in time' },
+      { name: 'tablet-b', role: 'runner', state: 'unreachable', error: 'timed out' }
+    ];
+    const props = { now: NOW, confirmAction: () => true, onNotice: () => {} };
+    const host = render(FleetQueueView, { ...props, snapshot: { ...snapshot, machines, allocations: [run('w-tab', { machine: 'tablet-a', repo: 'proj-a', actions: ['cancel'], waitReason: 'memory full' })] } });
+    await tick();
+    expect(host.querySelector('[data-testid="fleet-queue-stale"]')!.textContent).toBe('tablet-a is not answering: its queue as of 3m ago');
+    expect(host.querySelector('[data-testid="fleet-queue-unknown"]')!.textContent).toContain('tablet-b');
+    expect(rows(host)[0].classList.contains('quiet-run')).toBe(true);
+    expect(rows(host)[0].querySelector('button')).toBeNull();
+    expect(rows(host)[0].querySelector('[data-testid="fleet-queue-wait-reason"]')!.textContent).toBe('memory full');
+    unmount(mounted!);
+    mounted = null;
+    const empty = render(FleetQueueView, { ...props, snapshot: { ...snapshot, machines, allocations: [] } });
+    await tick();
+    expect(empty.querySelector('[data-testid="fleet-queue-empty"]')!.textContent).toBe('Nothing is waiting on the machines that answer.');
+  });
+
+  it('draws a row from the least a daemon can send', async () => {
+    const bare = { id: 'w', machine: 'build-a', kind: 'other', state: 'waiting', source: 'tman' } as FleetAllocation;
+    const host = render(FleetQueueView, { snapshot: { rev: 1, instanceId: 'i', agents: [], machines: [], allocations: [bare] }, now: NOW, confirmAction: () => true, onNotice: () => {} });
+    await tick();
+    expect(rows(host)).toHaveLength(1);
+    expect(host.querySelector('[data-testid="fleet-queue-badge"]')).toBeNull();
+    expect(host.textContent).not.toMatch(/NaN|undefined|null/);
+  });
+});
+
 describe('FleetQueueAlert', () => {
   it('a false-bottleneck notice starts the listed runs now, after explaining', async () => {
     const opened: Array<[string, string | null]> = [];

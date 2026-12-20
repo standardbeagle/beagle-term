@@ -526,17 +526,26 @@ token, as for leases; `force: "user"` counts only from the window. New reasons: 
 tman 0.24 measures the room a machine really has. The snapshot carries what it says, read as reported
 (`TmanJson.QueueingOf` / `MeasuredOf`):
 
-- per queue, `measured` (`mode`, `freeCores`, `freeMemMb`, `inUseMb`, `busyCores`, `toComeMb`, `toComeCores`,
-  `marginMb`, `margin`, `closed` — the pressure guard's reason, or null) with its `probe`'s
-  `bookedAdmitsNow` / `measuredAdmitsNow` / `admitsNow`; per machine, `trustMode` (the queues' `mode`);
+- per queue, `measured` (`mode`, and `closed` — the pressure guard's reason, or null); per machine, `trustMode`
+  (the queues' `mode`). tman's free, in-use and to-come figures are read but not sent: they move on every poll,
+  and each change of the content is a new `rev` pushed to every window;
 - per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
   `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
   `predictedEndAt` as `estimatedEndAt`, `toComeMb`, `restPeakMb`. (`waitedSeconds` is not sent: it moves on
   every poll; the wait is `queuedAt`'s age.)
 - `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it
-  fits by measure (`measuredSince`), `shortage` when its queue lacks the memory, cores or slots, or the
-  guard has it closed; absent for a run that only waits its turn.
-- `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority.
+  fits by measure (`measuredSince`), `shortage` when tman measures the machine and its memory or cores do not fit,
+  or the guard has the queue closed; absent where nobody measured (an older tman, trust `off`: full bookings prove
+  neither), for a wait on a slot, and for a run that only waits its turn. `waitReason` still says what is full.
+- `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority, while its machine answers.
+
+**When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
+queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` for three poll intervals,
+then it is `unreachable` with no queue. A stale machine's waiters are drawn dimmed under a line saying since when it
+has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
+priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters
+simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on
+"Show all". tman's predicted times are sent in whole minutes, so a quiet fleet's `rev` holds still.
 
 `fleet.startNow {machine?, allocationId, reason?, force?}` → `{changed, waitingOn}` runs `tman start-now <id>
 --reason R --json` on the run's machine. `fleet.prio {machine?, allocationId, priority, force?}` → `{changed}`

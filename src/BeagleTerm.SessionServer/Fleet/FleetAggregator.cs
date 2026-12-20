@@ -12,8 +12,15 @@ internal sealed record FleetCostWire(double Cores, long MemMb, int? Slots = null
 internal sealed record FleetQueueWire(
     string Name, FleetCostWire Budget, FleetCostWire Booked, FleetCostWire Free, FleetCostWire? Unattributed,
     bool ExclusiveHeld, int AdmittedCount, int WaitingCount,
-    // What the machine really has (tman 0.24's measured + probe): free room, the trust mode, the guard's reason it is closed.
-    TmanQueueMeasured? Measured = null);
+    // What the machine really has, the part that holds still (tman 0.24's measured): the trust mode and the guard's reason
+    // it is closed. Its free / in-use / to-come figures move on every poll, and what bumps the snapshot's rev must not.
+    FleetQueueMeasuredWire? Measured = null);
+
+internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed)
+{
+    internal static FleetQueueMeasuredWire? Of(TmanQueueMeasured? m) =>
+        m is null || (m.Mode is null && m.Closed is null) ? null : new(m.Mode, m.Closed);
+}
 
 internal sealed record FleetLeaseResourceWire(string Resource, string Kind, int Capacity, List<string> Held, List<string> Queued);
 
@@ -153,7 +160,7 @@ internal static class FleetAggregator
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
                 x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
-                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, x.Measured)).ToList() ?? [];
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured))).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
                     f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
@@ -187,14 +194,15 @@ internal static class FleetAggregator
                     e.AgentSession, e.Labels.GetValueOrDefault("agent"), e.Labels.GetValueOrDefault("parent"), owner,
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
-                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e),
+                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e, poll.State),
                     CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
                     TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
                     WaitReason: waitReason,
                     PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns,
                     // tman's own predictions, when it makes them, are the estimate (FleetEstimates fills in only what is absent).
-                    EstimatedEndAt: e.State != "waiting" && qi?.PredictedEndAt is { } pe && pe > f.At ? pe.ToUnixTimeMilliseconds() : null,
-                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps ? Math.Max(ps.ToUnixTimeMilliseconds(), f.At.ToUnixTimeMilliseconds()) : null,
+                    // Whole minutes, and only while ahead: tman recomputes them every poll, and a moving estimate would move rev.
+                    EstimatedEndAt: e.State != "waiting" && qi?.PredictedEndAt is { } pe && pe > f.At ? ToMinute(pe) : null,
+                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps && ps > f.At ? ToMinute(ps) : null,
                     Priority: qi?.Priority,
                     MeasuredSince: e.State == "waiting" ? qi?.MeasuredSince?.ToUnixTimeMilliseconds() : null,
                     StartNowAt: qi?.StartNowAt?.ToUnixTimeMilliseconds(), StartNowBy: qi?.StartNowBy, WaitingOn: qi?.WaitingOn,
@@ -314,27 +322,34 @@ internal static class FleetAggregator
     /// <summary>
     /// What the window may do to a tman run: cancel anything live; on a waiter also start it now (<c>tman start-now</c>)
     /// and change its place (<c>tman prio</c>) — the queue controls of tman 0.24, offered only where tman reports a
-    /// priority (an older tman has neither command).
+    /// priority (an older tman has neither command). A machine whose last poll did not answer (<c>stale</c>,
+    /// <c>unreachable</c>) is shown as it last was, but offers no queue controls: its waiters may have started or gone,
+    /// and the command would only time out.
     /// </summary>
-    internal static List<string>? ActionsOf(TmanEntry e) => e.State switch
+    internal static List<string>? ActionsOf(TmanEntry e, string pollState = "ok") => e.State switch
     {
         "exited" => null,
-        "waiting" when e.Queueing?.Priority is not null => ["cancel", "start-now", "prio"],
+        "waiting" when e.Queueing?.Priority is not null && pollState == "ok" => ["cancel", "start-now", "prio"],
         _ => ["cancel"],
     };
 
+    private static long ToMinute(DateTimeOffset t) => t.ToUnixTimeMilliseconds() / 60_000 * 60_000;
+
     /// <summary>
     /// Why a waiter waits, as one word: <c>false</c> (a false bottleneck — tman says it fits the room the machine really
-    /// has since <c>measuredSince</c>, so only the bookings hold it), <c>shortage</c> (the room is really not there: the
-    /// queue lacks memory, cores or slots for it, or the pressure guard has it closed). Null for a run that waits only
-    /// behind others, and for anything not waiting.
+    /// has since <c>measuredSince</c>, so only the bookings hold it), <c>shortage</c> (the room is really not there: tman
+    /// measures it and the memory or cores do not fit, or the pressure guard has the queue closed). Null where nobody
+    /// measured — an older tman, or one with trust <c>off</c>, knows only that the bookings are full
+    /// (<c>waitReason</c> says that) — for a wait on a slot or an exclusive run, for a run that waits only behind others,
+    /// and for anything not waiting.
     /// </summary>
     internal static string? BottleneckOf(TmanEntry e, TmanQueue? queue, string? waitReason)
     {
         if (e.State != "waiting") return null;
         if (e.Queueing?.MeasuredSince is not null) return "false";
         if (queue?.Measured?.Closed is not null) return "shortage";
-        return waitReason is "memory full" or "cores full" or "no free slots" or "a run holds the machine alone" ? "shortage" : null;
+        if (queue?.Measured?.Mode is null or "off") return null;
+        return waitReason is "memory full" or "cores full" ? "shortage" : null;
     }
 
     /// <summary>One of this daemon's holds as an allocation; <paramref name="localMachine"/> names this host.</summary>

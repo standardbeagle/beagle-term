@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { textarea, runCommand, isWindows } from '../fixtures';
+import { textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -80,7 +80,7 @@ test.describe('fleet queue controls (fake tman)', () => {
     await expect(shortRun.getByTestId('fleet-queue-badge')).toHaveText('Short of room');
     await expect(shortRun.getByTestId('fleet-run-prio')).toHaveText('0');
     await expect(panel.locator('[data-testid="fleet-trust-mode"][data-machine="e2e-box"]')).toHaveAttribute('data-mode', 'observe');
-    await panel.getByTestId('fleet-queue').screenshot({ path: test.info().outputPath('fleet-queue.png') });
+    await panel.getByTestId('fleet-queue-view').screenshot({ path: test.info().outputPath('fleet-queue.png') });
 
     // ▲ on one run: tman prio <id> 1, and the row follows the next poll.
     await shortRun.getByTestId('fleet-prio-up').click();
@@ -93,13 +93,15 @@ test.describe('fleet queue controls (fake tman)', () => {
     const onDialog = (d: import('@playwright/test').Dialog) => { dialogs.push(d.message()); void (accept ? d.accept() : d.dismiss()); };
     page.on('dialog', onDialog);
     try {
+      // One waiter is at 0 and one at +1 now: the project shows the higher, and one step down from it is 0.
+      await expect(project.getByTestId('fleet-project-prio')).toHaveText('+1');
       await project.getByTestId('fleet-project-prio-down').click();
       await expect.poll(() => dialogs.length).toBe(1);
       expect(sent().filter((c) => c.cmd === 'prio')).toHaveLength(1);
       accept = true;
       await project.getByTestId('fleet-project-prio-down').click();
       await expect.poll(() => sent().filter((c) => c.cmd === 'prio').at(-1)?.args, { timeout: 15_000 })
-        .toEqual(['--label', 'repo=proj-a', '-1', '--json']);
+        .toEqual(['--label', 'repo=proj-a', '0', '--json']);
 
       // Start now explains what it does and does not override, then sends tman start-now with the reason.
       await falseRun.getByTestId('fleet-start-now').click();
@@ -121,8 +123,20 @@ test.describe('fleet queue controls (fake tman)', () => {
 
     // As the hub's state review posts it: a host notice keyed for this host.
     const title = `e2e-box: 1 run could start now ${token}`;
-    await runCommand(page, `/x ${bc.replace(/\\/g, '/')} notice post --scope host --kind update --category state-review.alert `
-      + `--key state-review-false-bottleneck-e2e-box --severity warning --title "${title}"`);
+    // From a pwsh tile: only a terminal BeagleTerm started may post, and the tile carries its identity.
+    const args = ['notice', 'post', '--scope', 'host', '--kind', 'update', '--category', 'state-review.alert',
+      '--key', 'state-review-false-bottleneck-e2e-box', '--severity', 'warning', '--title', title];
+    const script = `& ${[bc, ...args].map((a) => `'${a}'`).join(' ')}`;
+    await page.keyboard.press('Escape'); // the panel the test before left open
+    await expect(page.getByTestId('fleet-panel')).toBeHidden();
+    const tiles = page.locator('.children[data-active] [data-testid="process-row"]');
+    const tilesBefore = await tiles.count();
+    await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => tiles.count(), { timeout: 30_000 }).toBeGreaterThan(tilesBefore);
+    // Back to the PowerShell tab: in the tile the go-to chord is the terminal's until its focus settles.
+    await tiles.filter({ hasText: 'PowerShell' }).first().click();
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
 
     await openFleetPanel(page);
     const alert = page.getByTestId('fleet-panel').locator('[data-testid="fleet-queue-alert"][data-kind="false-bottleneck"][data-host="e2e-box"]');

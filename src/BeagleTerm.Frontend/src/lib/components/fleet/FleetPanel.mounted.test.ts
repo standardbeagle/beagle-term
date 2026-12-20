@@ -43,6 +43,7 @@ import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
 import { groupHosts, machineRunCounts } from '$lib/utils/fleet-view';
 import { createFleetCommandSource } from '$lib/utils/fleet-search-source';
+import { humanClock } from '$lib/stores/human-clock.svelte';
 import type { SearchHit } from '$lib/utils/search-sources';
 
 let host: HTMLElement | null = null;
@@ -245,6 +246,68 @@ describe('FleetPanel', () => {
     render(FleetPanel, { onClose: vi.fn() });
     await settle();
     expect(q('[data-testid="fleet-empty"]').textContent).toContain('Unknown method fleet.allocation');
+  });
+
+  it('opened and closed again and again, it leaves no listener, clock or fed store behind', async () => {
+    const listeners = () => [...handlers.values()].reduce((n, s) => n + s.size, 0);
+    const open = vi.spyOn(globalThis, 'setInterval');
+    const closed = vi.spyOn(globalThis, 'clearInterval');
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    unmount(mounted!);
+    mounted = null;
+    const after = listeners();
+    const holders = humanClock.holders;
+    for (let i = 0; i < 10; i++) {
+      host!.remove();
+      render(FleetPanel, { onClose: vi.fn() });
+      await settle();
+      expect(humanClock.holders).toBeGreaterThan(holders);
+      unmount(mounted!);
+      mounted = null;
+    }
+    expect(listeners()).toBe(after);
+    expect(humanClock.holders).toBe(holders);
+    expect(fleetAllocationStore.live).toBe(false);
+    const cleared = new Set(closed.mock.calls.map((c) => c[0]));
+    expect(open.mock.results.filter((r) => !cleared.has(r.value as never))).toEqual([]);
+    open.mockRestore();
+    closed.mockRestore();
+  });
+
+  it('a quiet fleet’s answers touch nothing but the ages', async () => {
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    const changed: string[] = [];
+    const watch = new MutationObserver((list) => {
+      for (const m of list) {
+        const el = (m.target.nodeType === 1 ? m.target : m.target.parentElement) as HTMLElement;
+        changed.push(`${m.type} ${el.className}`);
+      }
+    });
+    watch.observe(host!, { subtree: true, childList: true, characterData: true, attributes: true });
+    for (let i = 0; i < 5; i++) {
+      // The same snapshot read again, as the store's safety poll does all day.
+      await fleetAllocationStore.refresh();
+      await settle();
+    }
+    watch.disconnect();
+    // The Refresh button is off while asking; nothing else may move.
+    expect(changed.filter((c) => !c.includes('icon-btn'))).toEqual([]);
+  });
+
+  it('keeps drawing from the last snapshot while the daemon cannot be asked, and its rows keep their place on a push', async () => {
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    const row = q('[data-allocation-id="r1"]');
+    answers['fleet:allocation'] = async () => ({ ok: false, error: { message: 'timed out' } });
+    await fleetAllocationStore.refresh();
+    await settle();
+    expect(rowIds().length).toBeGreaterThan(0);
+    const next = fixtureSnapshot();
+    for (const h of handlers.get('fleet:allocationChanged') ?? []) h({ rev: next.rev + 1, snapshot: { ...next, rev: next.rev + 1 } });
+    await settle();
+    expect(q('[data-allocation-id="r1"]')).toBe(row);
   });
 
   it('follows a pushed snapshot', async () => {

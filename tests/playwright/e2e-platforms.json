@@ -78,6 +78,7 @@
     "filetree-remote.spec.ts": "windows: drives WSL",
     "filetree.spec.ts": "windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving",
     "fleet-allocation.spec.ts": "windows: local shell or ConPTY terminal",
+    "fleet-queue.spec.ts": "linux",
     "focus.spec.ts": "windows: branches on win32",
     "folders.spec.ts": "windows: drives WSL",
     "git-capability.spec.ts": "windows: drives WSL",

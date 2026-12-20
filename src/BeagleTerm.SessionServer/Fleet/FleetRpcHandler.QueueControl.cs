@@ -84,7 +84,8 @@ internal sealed partial class FleetRpcHandler
 
         // Today's waiters, on every machine that answers (a machine with nothing of the project waiting says exit 3: fine).
         var args = FleetQueueControl.ProjectPrioArgs(repo, priority);
-        var pollers = alloc.Pollers.Where(p => p.Last.State is "ok" or "stale").ToList();
+        // Only machines that answered their last poll: an unreachable or stale one (a tablet asleep) would only time out.
+        var pollers = alloc.Pollers.Where(p => p.Last.State == "ok").ToList();
         var results = await Task.WhenAll(pollers.Select(async p =>
             (Poller: p, Result: await p.Run(p.Transport, args, FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false)))).ConfigureAwait(false);
         var changed = new List<FleetQueueChange>();
@@ -136,6 +137,8 @@ internal sealed partial class FleetRpcHandler
         var target = candidates[0];
         var poller = alloc.Poller(target.Machine);
         if (poller is null) { await FailAsync(client, request, "unknown", ct); return default; }
+        // Shown from its last answer (stale) is not reachable now: its waiters may have moved, and the command would time out.
+        if (poller.Last.State != "ok") { await FailAsync(client, request, "unreachable", ct); return default; }
         return (target, poller, IsCallersRun(alloc, target, holder), byWindow, force);
     }
 

@@ -29,6 +29,7 @@
   import FleetQueueView from './FleetQueueView.svelte';
   import FleetQueueAlert from './FleetQueueAlert.svelte';
   import { queueNoticeOf } from './fleet-queue-view';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
   import { notices as posts } from '$lib/stores/posts.svelte';
   import SurfaceStrip from '../surfaces/SurfaceStrip.svelte';
   import { FLEET_OVERUSE_OWNER } from '$lib/types/fleet';
@@ -68,7 +69,8 @@
   let panelEl: HTMLDivElement | undefined = $state();
 
   let closeBtn: HTMLButtonElement | undefined = $state();
-  let now = $state(Date.now());
+  /** The window's shared clock: one aligned tick for every age here, none while the page is hidden. */
+  const now = $derived(humanClock.now);
   let busy = $state<Set<string>>(new Set());
   /** The daemon's last refusal, shown until the next act. */
   let notice = $state<string | null>(null);
@@ -81,7 +83,7 @@
     const stopAlloc = fleetAllocationStore.start();
     const stopLeases = fleetLeaseStore.start();
     const stopHosts = hostResourcesStore.start();
-    const tick = setInterval(() => { now = Date.now(); }, 5_000);
+    const stopClock = humanClock.acquire();
     // Opened at the queue (a queue notice): the queue view, scrolled into view.
     if (focusQueue) queueEl?.scrollIntoView?.({ block: 'start' });
     // Opened at a host: its card, scrolled into view, takes the focus; else the close button does.
@@ -104,7 +106,7 @@
       stopAlloc();
       stopLeases();
       stopHosts();
-      clearInterval(tick);
+      stopClock();
       if (copiedTimer !== null) clearTimeout(copiedTimer);
       window.removeEventListener('keydown', onKey, { capture: true });
     };

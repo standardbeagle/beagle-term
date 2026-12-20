@@ -10,7 +10,7 @@
  */
 import type { FleetAllocation, FleetMachine, FleetSnapshot } from '$lib/types/fleet';
 import { allocationActions, allocationTitle, machineHostName, toMs } from '$lib/utils/fleet-view';
-import { formatAge } from '$lib/utils/activity-why';
+import { AGE_NOW, formatAge } from '$lib/utils/activity-why';
 
 /** The group of runs that name no project. */
 export const NO_PROJECT = '';
@@ -76,6 +76,44 @@ export function projectQueues(snapshot: Pick<FleetSnapshot, 'allocations'> | nul
     || x.label.localeCompare(y.label));
 }
 
+/** How many of a project's waiters are drawn before "show all": a queue can hold hundreds. */
+export const RUNS_SHOWN = 20;
+
+/**
+ * The waiters drawn while a project is not expanded: the first of the line, but every false bottleneck before any
+ * other — those are the ones there is something to do about. In the line's order.
+ */
+export function shownRuns(runs: readonly FleetAllocation[], cap = RUNS_SHOWN): FleetAllocation[] {
+  if (runs.length <= cap) return [...runs];
+  const first = [...runs.filter((r) => r.bottleneck === 'false'), ...runs.filter((r) => r.bottleneck !== 'false')].slice(0, cap);
+  const keep = new Set(first);
+  return runs.filter((r) => keep.has(r));
+}
+
+export interface QuietMachines {
+  /** Not answering, its waiters drawn from its last report: one line each, saying since when. */
+  stale: Array<{ name: string; text: string; error: string | null }>;
+  /** With no report to draw: named together. */
+  unknown: string[];
+}
+
+/**
+ * The machines whose queues the view cannot vouch for, so an empty or short queue is never read as the whole fleet's.
+ * One with no tman has no queue, and one not polled yet says nothing.
+ */
+export function quietMachines(machines: readonly FleetMachine[], now: number): QuietMachines {
+  return {
+    stale: machines.filter((m) => m.state === 'stale').map((m) => {
+      const at = toMs(m.polledAt);
+      return {
+        name: m.name, error: m.error ?? null,
+        text: `${m.name} is not answering: its queue as of ${at === undefined ? 'its last report' : `${formatAge(now - at)} ago`}`
+      };
+    }),
+    unknown: machines.filter((m) => m.state === 'unreachable').map((m) => m.name)
+  };
+}
+
 export interface BottleneckBadge {
   kind: 'false' | 'shortage';
   label: string;
@@ -112,7 +150,10 @@ export function waitedText(a: FleetAllocation, now: number): string {
 export function predictedText(a: FleetAllocation, now: number): string {
   const parts: string[] = [];
   const start = toMs(a.estimatedStartAt);
-  if (start !== undefined && start > now) parts.push(`starts in ~${formatAge(start - now)}`);
+  if (start !== undefined && start > now) {
+    const left = formatAge(start - now);
+    parts.push(left === AGE_NOW ? 'starts in a moment' : `starts in ~${left}`);
+  }
   if (typeof a.predictedWallSeconds === 'number' && a.predictedWallSeconds > 0) parts.push(`runs ~${formatAge(a.predictedWallSeconds * 1000)}`);
   return parts.join(' · ');
 }
