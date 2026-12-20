@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { clearQuestions } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -69,6 +70,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await closeAllSessions();
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    // The panel goes on to the oldest question left, so the two below must be the only ones.
+    await clearQuestions(page);
 
     const body = ['The importer needs a store before it can go on.', '', '| store | setup | speed |', '|---|---|---|',
       '| Alpha | none | good |', '| Bravo | a server | better |', '', 'Both keep the current file format, so this can be changed later.'].join('`n');
