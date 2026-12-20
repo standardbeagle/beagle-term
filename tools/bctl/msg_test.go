@@ -316,6 +316,28 @@ func TestMsgRecvThatWaitsAndGetsNothingExits124(t *testing.T) {
 	}
 }
 
+// recv says it will ack and does, once the messages are printed; a lost ack is said, not hidden.
+func TestMsgRecvAcksWhatItPrinted(t *testing.T) {
+	f := newMsgFake()
+	f.recv = msgRecvReply{Messages: []msgMessage{{MessageID: "m1", Text: "a"}, {MessageID: "m2", Text: "b"}}}
+	code, _, errOut := runMsgT(t, f, "recv", "--as", "%7")
+	ack := f.last("msg.ack")
+	if ids, _ := json.Marshal(ack["ids"]); code != 0 || errOut != "" || f.last("msg.recv")["willAck"] != true ||
+		string(ids) != `["m1","m2"]` || ack["via"] != "recv" || ack["as"] != "%7" {
+		t.Fatalf("code %d recv %v ack %v err %q", code, f.last("msg.recv"), ack, errOut)
+	}
+	f.fail["msg.ack"] = &RPCError{Code: -32000, Message: "gone"}
+	if code, out, errOut := runMsgT(t, f, "recv"); code != 0 || !strings.Contains(out, "a") || !strings.Contains(errOut, "may be shown again") {
+		t.Fatalf("code %d out %q err %q", code, out, errOut)
+	}
+	p := newMsgFake()
+	p.recv = f.recv
+	runMsgT(t, p, "peek")
+	if p.last("msg.ack") != nil || p.last("msg.recv")["willAck"] != nil {
+		t.Fatal("a peek acks nothing")
+	}
+}
+
 func TestMsgPeekAndWaitDoNotConsume(t *testing.T) {
 	f := newMsgFake()
 	runMsgT(t, f, "peek")

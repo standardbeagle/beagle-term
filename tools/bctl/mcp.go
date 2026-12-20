@@ -35,6 +35,9 @@ type mcpServer struct {
 	tools  []mcpTool
 	index  map[string]*mcpTool
 
+	// mail: what message_read already showed this agent (msg_mcp_read.go).
+	mail seenMail
+
 	outMu sync.Mutex
 	out   io.Writer
 	wg    sync.WaitGroup
@@ -49,6 +52,9 @@ type mcpTool struct {
 	// content, when set, answers instead of handler with whole MCP content blocks — for a tool that
 	// can return more than text (ui's window screenshot is an image block the agent can see).
 	content func(s *mcpServer, args map[string]any) ([]map[string]any, error)
+	// handed, when set, answers instead of handler and also returns what to do once the answer was written
+	// to the agent (message_read's ack); nil for nothing.
+	handed func(s *mcpServer, args map[string]any) (string, func(), error)
 }
 
 func cmdMCP(args []string) {
@@ -145,7 +151,9 @@ func (s *mcpServer) handleLine(line []byte) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			s.writeResult(req.ID, s.callTool(req.Params))
+			result, written := s.callToolThen(req.Params)
+			s.writeResult(req.ID, result)
+			written()
 		}()
 	default:
 		if !isNotification {
@@ -159,6 +167,19 @@ func version0() string { return version }
 // callTool runs one tool and shapes the MCP result. A failing tool is a result with isError, not a
 // JSON-RPC error: the protocol reserves those for malformed requests, and the model needs the message.
 func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
+	result, written := s.callToolThen(params)
+	written()
+	return result
+}
+
+// callToolThen is callTool with what is to happen once the result was written (mcpTool.handed); never nil.
+func (s *mcpServer) callToolThen(params json.RawMessage) (map[string]any, func()) {
+	then := func() {}
+	result := s.runTool(params, &then)
+	return result, then
+}
+
+func (s *mcpServer) runTool(params json.RawMessage, then *func()) map[string]any {
 	var p struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -183,7 +204,16 @@ func (s *mcpServer) callTool(params json.RawMessage) map[string]any {
 		}
 		return map[string]any{"content": blocks}
 	}
-	text, err := t.handler(s, p.Arguments)
+	var text string
+	var err error
+	if t.handed != nil {
+		var written func()
+		if text, written, err = t.handed(s, p.Arguments); written != nil {
+			*then = written
+		}
+	} else {
+		text, err = t.handler(s, p.Arguments)
+	}
 	if err != nil {
 		return toolError(describeErr(err))
 	}

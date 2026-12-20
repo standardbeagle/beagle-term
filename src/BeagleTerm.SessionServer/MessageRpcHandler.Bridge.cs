@@ -37,7 +37,7 @@ internal sealed partial class MessageRpcHandler
     internal static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>How a reader may say it took a message (<c>msg.ack {via}</c>): what <c>msg.status</c> reports.</summary>
-    internal static readonly IReadOnlySet<string> AckVias = new HashSet<string>(StringComparer.Ordinal) { "ack", "hook", "socket" };
+    internal static readonly IReadOnlySet<string> AckVias = new HashSet<string>(StringComparer.Ordinal) { "ack", "recv", "hook", "socket" };
 
     /// <summary>A recipient acked messages: the subject is the recipient; the payload names ids, never text.</summary>
     [Events.DaemonEventType]
@@ -99,8 +99,15 @@ internal sealed partial class MessageRpcHandler
         Inbox = new AgentInboxPush(this);
     }
 
-    /// <summary>A window that disconnects fails the forwards it was handed (<c>window-gone</c>).</summary>
-    public void CleanupClient(string clientId) => _forwards?.ForgetWindow(clientId);
+    /// <summary>
+    /// A window that disconnects fails the forwards it was handed (<c>window-gone</c>); mail a reader was handed and
+    /// never acked is unread again.
+    /// </summary>
+    public void CleanupClient(string clientId)
+    {
+        _forwards?.ForgetWindow(clientId);
+        Mailboxes.Release(clientId);
+    }
 
     internal static bool IsRemoteAddress(string t) => t.Contains('/');
 
@@ -342,7 +349,7 @@ internal sealed partial class MessageRpcHandler
                 new { messageId = id, thread, from = sender.Address, mode = "mailbox" });
             Arrived(peer, ping: true);
         }
-        ServerLog.Log($"msg.relay: {id} from={sender.Address} to={peer.Address} delivered={delivery.Delivered}");
+        ServerLog.Log($"msg.relay: {id} from={sender.Address} to={peer.Address} delivered={delivery.Delivered}{ReasonSuffix(delivery)}");
         await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { delivery } }, ct);
     }
 
