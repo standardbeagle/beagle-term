@@ -230,6 +230,68 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow());
     }
 
+    // ---- ssh starts per poll: what a poll costs over ssh, pinned so it cannot grow quietly --------------------------
+
+    [Fact]
+    public async Task APollStartsTwoSsh_AndThreeWhenTheCapabilitiesAreDue()
+    {
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(3, _ssh);   // the queue, one `help hold` for every capability, the runs
+
+        _ssh = 0;
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, _ssh);   // the queue and the runs
+
+        _ssh = 0;
+        _time.Advance(FleetMachinePoller.CapsEvery);
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(3, _ssh);
+    }
+
+    [Fact]
+    public async Task AMachineThatDoesNotAnswer_StartsOneSshAPoll()
+    {
+        _sshAnswers = false;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(1, _ssh);   // the queue read failed: nothing more is asked
+    }
+
+    [Fact]
+    public async Task AStandingHold_IsNotWork_SoTheMachineGoesOnTheLongWait()
+    {
+        _runs = """{"runs":[],"holds":[{"id":"h1","state":"running","hold":true,"queue":"default","admittedCores":1,"admittedMemMb":512}]}""";
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.False(_poller.Last.HasWork);
+        Assert.Equal(FleetMachinePoller.IdleInterval, _poller.WaitNow!());
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 30)]
+    [InlineData(2, 60)]
+    [InlineData(3, 120)]
+    [InlineData(4, 240)]
+    [InlineData(5, 300)]
+    [InlineData(40, 300)]
+    public void AMachineWhoseReadsKeepFailing_BacksOff_ToFiveMinutes(int failures, int seconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(seconds), FleetMachinePoller.FailingWait(failures));
+
+    [Fact]
+    public async Task AFailingMachine_IsNotAskedAtTheWatchingPace_AndAnsweringAgainEndsTheBackOff()
+    {
+        _alloc.SnapshotSince(null, null);   // the fleet is open: 15 s
+        _sshAnswers = false;
+        _poller.Start();
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(1));
+        _time.Advance(FleetMachinePoller.FailingWait(1));
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(2));
+        _sshAnswers = true;
+        _alloc.SnapshotSince(null, null);
+        _time.Advance(FleetMachinePoller.FailingWait(2));
+        await WaitFor(() => _poller.WaitChosen == FleetAllocations.RemoteInterval);
+    }
+
     [Fact]
     public void TheLongWait_IsShorterThanEveryGraceACheckGivesASilentMachine()
     {

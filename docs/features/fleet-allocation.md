@@ -72,8 +72,16 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 |---|---|---|
 | the Fleet panel or lens is open | 15 s | 15 s |
 | a visible window shows the fleet's lines | 15 s | 60 s |
-| nobody, and the machine has work (its last poll listed a run, a waiter or a hold, or this daemon has a hold there) | 60 s | 60 s |
+| nobody, and the machine has work (its last poll listed a run, running or waiting, or this daemon has a hold there) | 60 s | 60 s |
 | nobody, and it has none | 60 s | 2 min |
+| its last poll got no report (unreachable, timed out, no tman), whoever looks | — | 30 s, doubling to 5 min |
+
+A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
+A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
+
+What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
+(every 5 minutes), and 1 when the queue read gets no answer. Pinned by `FleetHostReadTests`.
 
 A look is a `fleet:allocation` read in the last two minutes, and `watching: false` in it says that the fleet is shown only
 in passing. A subscription is not a look: a window holds one for as long as it runs. A look that asks for more than the last

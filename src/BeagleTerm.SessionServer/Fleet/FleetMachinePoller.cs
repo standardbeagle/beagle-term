@@ -14,8 +14,13 @@ internal sealed record MachinePoll(
     // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
     FleetDiskReading? Disk = null)
 {
-    /// <summary>Whether tman lists anything there that has not ended: a run, a waiter, a hold.</summary>
-    public bool HasWork => Queue?.Queues.Any(q => q.Entries.Any(e => e.State != "exited")) == true || Runs?.Any(r => r.State != "exited") == true;
+    /// <summary>
+    /// Whether tman lists a run there that has not ended, running or waiting. A hold is not one: a standing hold (a container's)
+    /// would keep the machine on the short wait for as long as it stands.
+    /// </summary>
+    public bool HasWork => Queue?.Queues.Any(q => q.Entries.Any(IsRun)) == true || Runs?.Any(IsRun) == true;
+
+    private static bool IsRun(TmanEntry e) => e.State != "exited" && !e.Hold;
 
     public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
 }
@@ -60,6 +65,19 @@ internal sealed class FleetMachinePoller : IDisposable
     private Task? _loop;
 
     internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(2);
+
+    /// <summary>The longest a machine whose reads keep failing is left (the idle wait before the attention-led pace).</summary>
+    internal static readonly TimeSpan FailingMaxWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The least a machine over ssh is left after <paramref name="failures"/> polls in a row that got no report (unreachable,
+    /// timed out, no tman): 30 s, doubling to <see cref="FailingMaxWait"/>. Each failing read is an ssh start, often one that
+    /// waits out its connect timeout, so it is not repeated at the pace of a machine that answers. A Wake still asks at once.
+    /// </summary>
+    internal static TimeSpan FailingWait(int failures) => failures <= 0 ? TimeSpan.Zero
+        : TimeSpan.FromTicks(Math.Min(FailingMaxWait.Ticks, TimeSpan.FromSeconds(30).Ticks << Math.Min(failures - 1, 8)));
+
+    private int _failures;
 
     /// <summary>How long to leave the machine alone after this poll (<see cref="FleetAllocations.RemoteWait"/>); null for its own interval.</summary>
     public Func<TimeSpan>? WaitNow { get; set; }
@@ -111,13 +129,17 @@ internal sealed class FleetMachinePoller : IDisposable
         var ct = _cts.Token;
         while (!ct.IsCancellationRequested)
         {
-            try { await PollOnceAsync(ct).ConfigureAwait(false); }
+            var reported = false;
+            try { reported = (await PollOnceAsync(ct).ConfigureAwait(false)).State == "ok"; }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) { ServerLog.Log($"fleet: poll of {Machine} failed: {ex.GetType().Name}"); }
+            _failures = reported ? 0 : _failures + 1;
             if (!_transport.ViaSsh && _watch) EnsureWatcher();
             var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
             // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
             if (WaitNow is { } now) wait = now();
+            // Reads that keep failing over ssh back off, whoever looks.
+            if (_transport.ViaSsh && FailingWait(_failures) is var failing && failing > wait) wait = failing;
             Interlocked.Exchange(ref _waitTicks, wait.Ticks);
             try
             {
