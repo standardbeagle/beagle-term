@@ -2,16 +2,17 @@
  * Surfaces (docs/features/surfaces.md): what programs in this window's terminals asked BeagleTerm
  * to show beside them — a pinned note, a plan to approve, a table, a chart, a form, a frame.
  *
- * The daemon owns them (`surface.*`); this store mirrors each connected host's set. On every
- * `sm:connected` it asks `surface:list`, which also subscribes this window to `surface:changed` /
+ * The daemon owns them (`surface.*`); this store mirrors each connected host's set. For every
+ * host link (host-links.svelte.ts) it asks `surface:list`, which also subscribes this window to `surface:changed` /
  * `surface:removed` for that host, so a reconnect re-reads rather than trusting what it held.
- * Keyed by session manager, owner process and the emitter's id: two hosts' process ids never
+ * Keyed by the id the host is reached by, owner process and the emitter's id: two hosts' process ids never
  * collide here even if their spellings do.
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -161,9 +162,7 @@ function hostOf(p: { sessionId?: string; sessionManagerId?: string }): string | 
 }
 
 /**
- * One surface once. A host's frames reach the page once for EACH of its session managers (the backend
- * fans a host-wide notification out), so two tabs on a host hold two copies of every surface it posted.
- * Owner ids are daemon-minted GUIDs, so the owner and id name the surface; the newest copy wins.
+ * One surface once, should two routes to a host each have brought it. Owner ids are daemon-minted GUIDs, so the owner and id name the surface; the newest copy wins.
  */
 function distinct(list: Surface[]): Surface[] {
   const seen = new Map<string, Surface>();
@@ -175,9 +174,13 @@ function distinct(list: Surface[]): Surface[] {
   return [...seen.values()];
 }
 
+/** Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. */
+export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) => Promise<{ refused: string | null; settled?: boolean }> | null;
+
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
   let focusRequest = $state<{ key: string; at: number } | null>(null);
+  let answerer: SurfaceAnswerer | null = null;
   let unsubs: Array<() => void> = [];
 
   function put(s: Surface) {
@@ -228,6 +231,20 @@ function createSurfacesStore() {
     }
     if (!dropped) return;
     byKey = kept;
+    flushSync();
+  }
+
+  /**
+   * The question `s` showed was settled before this window's answer got there (first answer wins): no error. One the user
+   * reviews stays, as answered: its post shows what was said, and where. Any other goes, as the daemon's surface.removed
+   * says. A frame that came since is the daemon's own word and stands: the question may have been asked again.
+   */
+  function settleCopy(s: Surface) {
+    const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
+    const held = byKey[key];
+    if (!held || held.seq !== s.seq) return;
+    if (!held.review) return removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+    byKey = { ...byKey, [key]: { ...held, review: { ...held.review, state: 'submitted' } } };
     flushSync();
   }
 
@@ -282,6 +299,12 @@ function createSurfacesStore() {
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
       opts?: { partial?: boolean }): Promise<string | null> {
+      const given = opts?.partial ? null : answerer?.(s, actionId, values);
+      if (given) {
+        const { refused, settled } = await given;
+        if (settled) settleCopy(s);
+        return refused;
+      }
       const outcome = await tryRequest('surface:action', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
@@ -289,13 +312,11 @@ function createSurfacesStore() {
         ...(opts?.partial ? { partial: true } : {})
       });
       if (outcome.ok) return null;
-      // A question settled before this answer reached the daemon — answered in another window or on the phone (first
-      // answer wins), or it ended: the card goes, as the daemon's surface.removed already says, and nothing is an error.
       if (settledElsewhere(outcome.error.payload)) {
-        removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+        settleCopy(s);
         return null;
       }
-      return outcome.error.message;
+      return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
@@ -322,6 +343,10 @@ function createSurfacesStore() {
       return results.find((r) => r !== null) ?? null;
     },
 
+    /** How a surface that is a question is answered: `posts` sets it. Null for one that is no open question there. */
+    useAnswerer(answer: SurfaceAnswerer): void {
+      answerer = answer;
+    },
     refresh,
     changed,
     removed,
@@ -330,10 +355,8 @@ function createSurfacesStore() {
       unsubs = [
         on<ChangedPayload>('surface:changed', changed),
         on<RemovedPayload>('surface:removed', removed),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId);
-        }),
-        onSessionManagerGone(forgetHost)
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId)),
+        hostLinks.onGone((_hostKey, routeId) => forgetHost(routeId))
       ];
     },
     stop() {

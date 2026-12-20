@@ -13,6 +13,7 @@
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
+  import { hostLinks, hostKeyOfRoute } from '$lib/stores/host-links.svelte';
   import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
   import { openSurfaceTarget, pickViewerOwner } from './surface-open';
@@ -98,6 +99,9 @@
   });
 
   const closed = $derived(surface.state === 'closed');
+  /** The user answered it, and its emitter has not posted it again: it takes no second answer. */
+  const answered = $derived(surface.review?.state === 'submitted');
+  const actions = $derived(closed || readOnly ? [] : surface.actions.filter((a) => !answered || a.effect.type !== 'event'));
   const md = $derived(typeof surface.data.markdown === 'string' ? surface.data.markdown : '');
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
@@ -149,6 +153,8 @@
     return typeof v === 'object' ? JSON.stringify(v) : String(v);
   }
 
+  const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
+
   async function press(action: SurfaceAction) {
     if (closed || busy) return;
     error = null;
@@ -156,18 +162,15 @@
       busy = true;
       try {
         // Imported where it is used, as openCommandForm does: the card does not pull the desktop store in.
-        const [{ desktopStore }, { processConnectionKey }, { sessionManagerStore }] = await Promise.all([
-          import('$lib/stores/desktop.svelte'),
-          import('$lib/stores/connection.svelte'),
-          import('$lib/stores/session-manager.svelte')
-        ]);
-        const host = processConnectionKey({ sessionManagerId: surface.sessionManagerId });
+        const { desktopStore } = await import('$lib/stores/desktop.svelte');
+        const host = hostKeyOfRoute(surface.sessionManagerId);
         error = await openSurfaceTarget(surface, action.effect.target, {
-          openPage,
+          // A port is forwarded by a session on the host.
+          openPage: (r) => openPage({ ...r, sessionManagerId: sessionOnHost() ?? r.sessionManagerId }),
           viewerOwner: () => pickViewerOwner(
-            desktopStore.desktops, surface.sessionManagerId,
+            desktopStore.desktops,
             [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
-            (sm) => !!sessionManagerStore.getSessionManager(sm) && processConnectionKey({ sessionManagerId: sm }) === host),
+            (sm) => host !== undefined && hostKeyOfRoute(sm) === host),
           activeDesktopId: () => desktopStore.activeDesktopId,
           setActiveDesktop: (id) => desktopStore.setActiveDesktop(id),
           openViewer: overlays
@@ -205,7 +208,7 @@
   /** A `command` surface: the agent offers a command; the form runs in the PowerShell session the user is in. */
   async function openCommandForm(command: string | undefined, line: string | undefined) {
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
-    commandForm.open({ command, line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId ?? surface.sessionManagerId });
+    commandForm.open({ command, line, sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId ?? sessionOnHost() ?? surface.sessionManagerId });
   }
 </script>
 
@@ -284,17 +287,17 @@
             <label>
               <span>{f.label ?? f.name}</span>
               {#if f.type === 'textarea'}
-                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed}></textarea>
+                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered}></textarea>
               {:else if f.type === 'select'}
-                <select bind:value={formValues[f.name]} disabled={closed}>
+                <select bind:value={formValues[f.name]} disabled={closed || answered}>
                   {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
                 </select>
               {:else if f.type === 'checkbox'}
-                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed} />
+                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered} />
               {:else if f.type === 'number'}
-                <input type="number" bind:value={formValues[f.name]} disabled={closed} />
+                <input type="number" bind:value={formValues[f.name]} disabled={closed || answered} />
               {:else}
-                <input type="text" bind:value={formValues[f.name]} disabled={closed} />
+                <input type="text" bind:value={formValues[f.name]} disabled={closed || answered} />
               {/if}
             </label>
           {/each}
@@ -343,9 +346,9 @@
       </div>
     {/if}
 
-    {#if surface.actions.length && !closed && !readOnly}
+    {#if actions.length}
       <div class="actions">
-        {#each surface.actions as a (a.id)}
+        {#each actions as a (a.id)}
           <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
             onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
             {a.label}{#if a.effect.type === 'command'}&hellip;{/if}

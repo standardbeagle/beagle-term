@@ -636,13 +636,13 @@ internal sealed class PostStore
     /// <summary>
     /// Records the user's answer before anyone is told of it: the act for <paramref name="owner"/>
     /// (<see cref="UnheardAnswers"/>) and the answer on post <paramref name="postId"/> (when it is still open) commit
-    /// together, synced to disk, or neither does and the caller refuses the answer. The caller announces
+    /// together, synced to disk, with the id the answer came under (<paramref name="taken"/>), or none does and the caller refuses the answer. The caller announces
     /// <paramref name="answered"/> (<see cref="Announce"/>) once the act is queued. Below the disk's free-space floor it
     /// is still tried: an answer is small, and refusing one to save space would cost more. Over a store that runs in
     /// memory it is recorded there, as every post is.
     /// </summary>
     internal UnheardAnswers.AddResult SaveAnswer(string owner, Surfaces.SurfaceEvent e, string? postId, PostAnswer answer,
-        Func<string, bool> isLive, out Post? answered)
+        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null)
     {
         answered = null;
         lock (_lock)
@@ -653,6 +653,7 @@ internal sealed class PostStore
                 var result = Answers.Add(owner, e, isLive, (db, tx) =>
                 {
                     if (next is not null && _persistent && _table == "posts") WriteRow(db, tx, next);
+                    if (taken is not null) MailboxStore.SaveTaken(db, tx, taken, Now);
                 });
                 if (result != UnheardAnswers.AddResult.Added) return result;
             }
@@ -749,11 +750,15 @@ internal sealed class PostStore
     }
 
     /// <summary>The open post in a terminal's thread (an asking surface's id, or <c>notice:&lt;id&gt;</c>), if any.</summary>
-    public Post? OpenIn(string processId, string thread)
+    public Post? OpenIn(string processId, string thread) =>
+        LastIn(processId, thread, n => n.State == Post.Open && n.Answer is null);
+
+    /// <summary>The latest post of <paramref name="processId"/>'s in <paramref name="thread"/>, whatever became of it.</summary>
+    internal Post? LastIn(string processId, string thread, Func<Post, bool>? where = null)
     {
         lock (_lock)
             return _posts.LastOrDefault(n => n.From.ProcessId == processId && n.AnswerThread == thread
-                && n.State == Post.Open && n.Answer is null);
+                && where?.Invoke(n) != false);
     }
 
     /// <summary>

@@ -114,6 +114,7 @@ internal sealed class ProgramQuestionService : IDisposable
             try
             {
                 var owner = OwnerOf(QuestionRound.Str(p, "token"));
+                await ProcessTokens.WhenStartedAsync(owner, ct);
                 if (owner is null || _posts.DescribeProcess(owner) is null)
                     throw new PqException(new PqError(PqError.BadToken, "Unknown token"));
                 result = method switch
@@ -517,7 +518,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 return delivered switch
                 {
                     AnswerDelivery.Result.Delivered when saved is not null => (saved, null, null),
-                    AnswerDelivery.Result.Delivered => (null, "This has already been answered", "answered"),
+                    AnswerDelivery.Result.Delivered or AnswerDelivery.Result.Answered => (null, "This has already been answered", "answered"),
                     AnswerDelivery.Result.OwnerGone => (null, "The terminal that asked has ended, so nobody can hear the answer", "poster-gone"),
                     AnswerDelivery.Result.QueueFull => (null, "The terminal that asked is not taking answers right now", "queue-full"),
                     _ => (null, Surfaces.SurfaceRpcHandler.NotSavedMessage, "not-saved"),

@@ -43,6 +43,19 @@ internal static partial class ScreenRedactor
     [GeneratedRegex(@"\b(?=[A-Za-z0-9+/_\-]*[0-9])(?=[A-Za-z0-9+/_\-]*[A-Za-z])[A-Za-z0-9+/_\-]{40,}={0,2}")]
     private static partial Regex OpaqueToken();
 
+    // As SecretAssignment, for what a person writes: names that are always a secret's, and a value long enough to be one.
+    [GeneratedRegex(@"(?i)\b[A-Za-z0-9_\-]*(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|credential)[A-Za-z0-9_\-]*\s*[=:]\s*[""']?[^\s""']{8,}")]
+    private static partial Regex WrittenSecret();
+
+    /// <summary>
+    /// Whether what a person wrote holds a credential: one this daemon holds, or one by its shape. Less eager than <see cref="Redact"/>: it decides whether
+    /// the text may be kept at all, so a commit's hash, a path and "basic understanding" are not credentials.
+    /// </summary>
+    internal static bool HoldsCredential(string text) =>
+        SecretText.Redact(text) != text || PrivateKeyBlock().IsMatch(text) || ProviderKey().IsMatch(text) || Jwt().IsMatch(text) || UrlCredentials().IsMatch(text)
+        || WrittenSecret().IsMatch(text) || AuthScheme().Matches(text).Any(m => m.ValueSpan.IndexOfAnyInRange('0', '9') >= 0)
+        || OpaqueToken().Matches(text).Any(m => !m.Value.Contains('/') && !m.Value.All(char.IsAsciiHexDigit));
+
     /// <summary>The screen as it may be sent; never longer than <see cref="MaxChars"/> (the bottom is kept: it is where the program is).</summary>
     public static string Redact(string screen)
     {

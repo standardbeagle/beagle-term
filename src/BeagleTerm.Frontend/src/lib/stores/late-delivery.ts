@@ -37,7 +37,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'session:reconcile',
 
   // Words for a reader, sent by a caller that shows them as unsent if it gives up.
-  'msg:send', 'post:answer', 'chat:prompt',
+  'msg:send', 'post:answer', 'chat:prompt', 'delivery:give',
 
   // Starting or stopping to watch.
   'process:watch', 'process:unwatch', 'filetree:watch', 'filetree:unwatch', 'forward:watch', 'forward:unwatch',
@@ -56,7 +56,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'connection:getLocalHolder', 'connection:getLocalServer', 'connection:listSessions',
   'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',
   'connections:list', 'connections:resolve', 'copilot:transcript',
-  'desktop:consoleRead', 'desktop:list', 'desktop:shutdownPreview', 'env:list', 'feedback:preview',
+  'delivery:given', 'desktop:consoleRead', 'desktop:list', 'desktop:shutdownPreview', 'env:list', 'feedback:preview',
   'file:read', 'files:download', 'filetree:list', 'filetree:stat',
   'forward:list',
   'getBackgroundOutput', 'getEnvironment', 'getHistory', 'git:worktree:list',

@@ -38,6 +38,7 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
     {
         _sender = sender;
         _pipeline = pipeline;
+        _pipeline.NamesUnreachable = true;
         _defaultSessionManagerId = defaultSessionManagerId;
     }
 

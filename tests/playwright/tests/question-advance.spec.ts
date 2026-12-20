@@ -351,8 +351,9 @@ test.describe('question panels on the phone', () => {
       // Swipe up on the update: dismissed (on its host, after the Undo window).
       const update = rowFor(phone, `update ${t}`);
       await update.scrollIntoViewIfNeeded();
+      // Slowly, as a thumb does: the title is the grip, where nothing scrolls, so the speed does not matter.
       g = await grip(update);
-      await drag(phone, g, { x: g.x, y: g.y - 140 }, 80, 4);
+      await drag(phone, g, { x: g.x, y: g.y - 140 }, 600, 10);
       await expect(update, 'a swipe up did not dismiss the update').toHaveCount(0, { timeout: 15_000 });
     } finally {
       await phone.context().close();

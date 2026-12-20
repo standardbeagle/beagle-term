@@ -125,6 +125,7 @@ describe('project agents (Start agent on the phone)', () => {
     t.emit('backlog:changed', { sessionId: 'host:me@box:22', item: raw({ id: 'bl_4', project: 'repo:/w/api' }) });
     expect(agents.items.map((i) => i.id)).toEqual(['bl_1']);
 
+    t.emit('backlog:removed', { sessionId: 'host:local', id: 'bl_1' });
     t.emit('backlog:removed', { sessionId: 'host:me@box:22', id: 'bl_1' });
     expect(agents.items).toEqual([]);
 

@@ -21,6 +21,13 @@ internal sealed class HostNotices
     internal const string LeftoversReapedKey = "beagleterm.server.leftovers.reaped";
     internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
 
+    internal const string MailGivenUpKey = "beagleterm.server.mail.given-up";
+    internal const string GivenKeyPrefix = "beagleterm.server.given.";
+    internal const string SameIdKey = "beagleterm.server.mail.same-id";
+
+    internal const string ActNewId = "new-id";
+    internal const string ActKeepId = "keep-id";
+
     internal const string ActReapLeftovers = "reap";
     internal const string ActKeepLeftovers = "keep";
 
@@ -237,9 +244,68 @@ internal sealed class HostNotices
             [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
     }
 
+    private readonly List<string> _givenUp = [];
+
+    /// <summary>
+    /// Messages to other hosts waited for 90 days and will not be sent any more. Their senders get a message, and most of those have ended by
+    /// now, so the user is told as well: one notice, updated in place, with the latest.
+    /// </summary>
+    public void MailGivenUp(IReadOnlyList<MessageRpcHandler.GivenUp> messages)
+    {
+        if (messages.Count == 0) return;
+        string body;
+        int total;
+        lock (_lock)
+        {
+            foreach (var m in messages)
+            {
+                var line = $"- {m.SentAt:yyyy-MM-dd}, {m.From} to {m.To}: {m.Begins}";
+                if (!_givenUp.Contains(line)) _givenUp.Add(line);
+            }
+            total = _givenUp.Count;
+            body = $"Messages sent from {_hostName} to terminals on other hosts waited 90 days, and nobody confirmed that they arrived. They will not be sent any more. Latest:\n"
+                + string.Join("\n", _givenUp.TakeLast(8));
+            if (_givenUp.Count > MaxGivenUp) _givenUp.RemoveRange(0, _givenUp.Count - MaxGivenUp);
+        }
+        Write(MailGivenUpKey, "warning", "outcome", total == 1 ? "A message was never delivered" : $"{total} messages were never delivered", body, []);
+    }
+
+    private const int MaxGivenUp = 500;
+
+    /// <summary>Gives this host an id of its own; false when that could not be saved.</summary>
+    public Func<bool>? NewId { get; set; }
+    private bool _sameIdAsked;
+
+    /// <summary>
+    /// A window is connected to this host and to another machine with the same BeagleTerm id: its disk was copied. Nobody can say which
+    /// of the two a message is for, so none goes to or from either, until the user gives one of them its own id. Asked on both, once per
+    /// daemon; taken back when the two differ. <paramref name="label"/>: what the window calls it, null when no other has the id.
+    /// </summary>
+    public void SameId(string? label)
+    {
+        lock (_lock)
+        {
+            if (label is not null == _sameIdAsked) return;
+            _sameIdAsked = label is not null;
+        }
+        if (label is null) { Withdraw(SameIdKey); return; }
+        Write(SameIdKey, "warning", "decide", "Two machines have the same BeagleTerm id",
+            $"{_hostName} and another machine you are connected to share one BeagleTerm id, because a disk was copied (a cloned machine or an exported WSL distro). "
+            + $"Messages between hosts wait, to and from both. Press the button on one of the two, best the copy: {_hostName} then gets an id of its own, and what waits is sent.",
+            [new PostAction(ActNewId, $"Give {Trim(_hostName, 40)} its own id", "event"), new PostAction(ActKeepId, "Not here", "event")]);
+    }
+
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {
+        if (IsOurs(post) && post.Key == SameIdKey && post.Pressed is { } idPress)
+        {
+            if (idPress.ActionId == ActNewId && NewId?.Invoke() == false)
+                Write(SameIdKey, "error", "decide", "The new BeagleTerm id could not be saved",
+                    $"{_hostName} still has the same id as another machine, and messages between hosts wait. The session server's log says why it could not be saved.",
+                    [new PostAction(ActNewId, "Try again", "event"), new PostAction(ActKeepId, "Not here", "event")]);
+            return true;
+        }
         if (IsOurs(post) && post.Key == LeftoversFoundKey && post.Pressed is { } leftoverPress)
         {
             if (LeftoverChoice is { } decide)
@@ -265,15 +331,27 @@ internal sealed class HostNotices
     /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
     internal static bool IsOurs(Post post) => post.From.ProcessId is null && post.Category == Category;
 
-    private void Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    /// <summary>
+    /// What the user gave for another host did not arrive, or may not have: said once per item, and taken back when it arrived after all
+    /// (<paramref name="title"/> is null). False when it could not be written: it is said again.
+    /// </summary>
+    public bool GivenEnded(string id, string? title, string body)
+    {
+        if (title is not null) return Write(GivenKeyPrefix + id, "warning", "outcome", title, body, []);
+        Withdraw(GivenKeyPrefix + id);
+        return true;
+    }
+
+    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
     {
         try
         {
             _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
                 title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
                 Scope: Post.HostScope, Demand: demand));
+            return true;
         }
-        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
     }
 
     private void Withdraw(string key)

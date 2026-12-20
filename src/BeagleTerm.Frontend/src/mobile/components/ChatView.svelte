@@ -211,7 +211,7 @@
     <div class="question" data-testid="chat-question" data-request-id={chat.question.requestId}>
       {#if chat.question.elicitation}
         {#key chat.question.requestId}
-          <AcpQuestionCard elicitation={chat.question.elicitation} failure={chat.question.failure}
+          <AcpQuestionCard elicitation={chat.question.elicitation} failure={chat.question.failure} draft={chat.question.draft}
             onAnswer={(action, content) => void view.answer(null, { action, ...(content ? { content } : {}) })}
             onCancel={() => void view.answer(null)} />
         {/key}

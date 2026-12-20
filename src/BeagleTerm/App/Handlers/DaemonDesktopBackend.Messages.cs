@@ -34,10 +34,13 @@ internal sealed partial class DaemonDesktopBackend
     private DeliveryCourier? _courier;
 
     /// <summary>
-    /// Carries messages between the connected hosts; null in a remote window, whose daemons do not let it vouch for another host.
+    /// Carries messages between the connected hosts; null in a remote window: the web host's is <see cref="RemoteAccess.PhoneCourier"/>.
     /// Read under <see cref="_liveGate"/>.
     /// </summary>
-    private DeliveryCourier? Courier => Window.IsRemote ? null : _courier ??= new DeliveryCourier(Window, MachineName, CourierTime);
+    private DeliveryCourier? Courier => Window.IsRemote ? null : _courier ??= new DeliveryCourier(Window, MachineName, CourierTime, CourierKey);
+
+    /// <summary>The key this computer's phone service is known by (<see cref="Messaging.CourierProof"/>); null tells no host of one.</summary>
+    internal Func<string?>? CourierKey { get; init; }
 
     /// <summary>The clock of the courier's retries. Test seam.</summary>
     internal TimeProvider CourierTime { get; init; } = TimeProvider.System;

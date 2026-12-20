@@ -99,6 +99,7 @@ internal static partial class ProcessTokens
             revoked = true;
         }
         if (revoked) UntrackLive();
+        Started(processId); // a start that failed: a call held for it is answered as anyone's without a terminal
     }
 
     // ---- the Program Question token (docs/protocols/program-question.md, Token) ---------------------------

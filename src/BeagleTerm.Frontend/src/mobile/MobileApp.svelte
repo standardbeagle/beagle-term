@@ -10,6 +10,7 @@
   import { flushSync, onMount } from 'svelte';
   import { chooseTransport, type MobileTransport, type SessionState } from './transport';
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
+  import GivenSection from '$lib/components/posts/GivenSection.svelte';
   import InboxSection from './components/InboxSection.svelte';
   import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -345,6 +346,7 @@
         <p class="banner" role="alert" data-testid="mobile-list-error">Waiting for your computer: {store.listError}</p>
       {/if}
 
+      <GivenSection list={store.given} />
       <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs}
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
       <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />

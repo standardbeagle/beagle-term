@@ -211,6 +211,15 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // A host link is no session, and a forward belongs to one. Saying "the same port, here" would open this
+        // computer's page in place of the host's.
+        if (sessionManagerId?.StartsWith(SessionTransportRegistry.HostLinkPrefix, StringComparison.Ordinal) == true
+            && (!_registry.TryGetHostLink(sessionManagerId, out var link) || link.Config is WorkspaceTransportConfig))
+        {
+            _sender.ReplyError("forward:ensure", ids, "this window has no terminal on that host");
+            return;
+        }
+
         if (string.IsNullOrEmpty(sessionManagerId) || !NeedsTunnel(sessionManagerId))
         {
             _sender.Reply("forward:ensure", ids, new Dictionary<string, object?>

@@ -465,3 +465,163 @@ sealed class OutboxNowDriver(string directory) : IScenarioDriver
         },
     });
 }
+
+/// <summary>
+/// models/outbox-phone.kdl. Bindings: opens / opensApart / losesHost / closes = a window's connections to both daemons or the sending one, with delivery.courier; the phone service = one connection to
+/// each, with its proof; byWindow = the window's list, hand-over and report. Observed: the connections, msg.status, the mate's mailbox.
+/// </summary>
+sealed class OutboxPhoneDriver(string directory) : IScenarioDriver
+{
+    public const string Fixture = "a-window-and-the-phone-service";
+    private const string Text = "by either";
+
+    private readonly OutboxHosts _hosts = new(directory);
+    private Peer? _windowNear, _windowFar;
+    private Peer _phoneNear = null!, _phoneFar = null!;
+    private string _id = "", _window = "Away", _phone = "Idle";
+    private JsonElement _item, _outcome;
+
+    public void Dispose() => _hosts.Dispose();
+
+    public async Task<Reply?> StartAsync()
+    {
+        // A window was there once: it named the other host, and said what the phone service will show.
+        var once = _hosts.Near.NewPeer();
+        if (await _hosts.IntroduceAsync(once) is { } no) return no;
+        _hosts.Near.Messages.CleanupClient(once.Client.Id);
+        _hosts.ExpectPhone();
+        if (await ConnectPhoneAsync() is { } unproven) return unproven;
+        (var id, var refused) = await _hosts.SendAsync(Text);
+        _id = id ?? "";
+        return refused;
+    }
+
+    private async Task<Reply?> ConnectPhoneAsync()
+    {
+        (_phoneNear, _phoneFar) = (_hosts.Near.NewPeer(), _hosts.Far.NewPeer());
+        return await _hosts.IntroduceAsync(_phoneNear, phone: true);
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        switch (r.Action)
+        {
+            case "opens":
+                (_windowNear, _windowFar, _window) = (_hosts.Near.NewPeer(), _hosts.Far.NewPeer(), "Open");
+                return await _hosts.IntroduceAsync(_windowNear) ?? await _hosts.IntroduceFarAsync(_windowFar) ?? Reply.Done();
+            case "opensApart":
+                (_windowNear, _window) = (_hosts.Near.NewPeer(), "Apart");
+                return await _hosts.IntroduceAloneAsync(_windowNear) ?? Reply.Done();
+            case "losesHost":
+                _hosts.Far.Messages.CleanupClient(_windowFar!.Client.Id);
+                _window = "Apart";
+                return await _hosts.IntroduceAloneAsync(_windowNear!) ?? Reply.Done();
+            case "closes":
+                _hosts.Near.Messages.CleanupClient(_windowNear!.Client.Id);
+                _hosts.Far.Messages.CleanupClient(_windowFar!.Client.Id);
+                _window = "Closed";
+                return Reply.Done();
+            case "list":
+            {
+                var (item, refused) = await _hosts.PhoneListAsync(_phoneNear, _id);
+                if (refused is not null) return refused;
+                if (item is null) return Reply.Fault("the message is not on offer");
+                (_item, _phone) = (item.Value, "Listed");
+                return Reply.Done();
+            }
+            case "listRefused":
+                return (await _hosts.PhoneListAsync(_phoneNear, _id)).Refused?.Code == "window-open" ? Reply.Done() : Reply.Fault("the phone service was given the list");
+            case "handFirst" or "handRepeat":
+            {
+                (_outcome, var refused) = await _hosts.HandAsync(_item, _phoneFar);
+                if (refused is null) _phone = "Handed";
+                return refused ?? Reply.Done();
+            }
+            case "handRefused":
+                if ((await _hosts.HandAsync(_item, _phoneFar)).Refused?.Code != "window-open") return Reply.Fault("the phone service handed it over");
+                _phone = "Idle";
+                return Reply.Done();
+            case "report":
+                _phone = "Idle";
+                return await _hosts.ReportAsync(_phoneNear, _id, _outcome, phone: true) ?? Reply.Done();
+            case "goes":
+                _hosts.Near.Messages.CleanupClient(_phoneNear.Client.Id);
+                _hosts.Far.Messages.CleanupClient(_phoneFar.Client.Id);
+                _phone = "Idle";
+                return await ConnectPhoneAsync() ?? Reply.Done();
+            case "byWindow" or "byWindowAgain":
+            {
+                if (await _hosts.ListAsync(_windowNear!, _id) is not { } item) return Reply.Fault("the message is not on offer");
+                var (outcome, refused) = await _hosts.HandAsync(item);
+                return refused ?? await _hosts.ReportAsync(_windowNear!, _id, outcome) ?? Reply.Done();
+            }
+        }
+        return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    public async Task<Reply> ObserveAsync(string machine, string instance) => Reply.Ok(machine switch
+    {
+        "Window" => _window,
+        "Phone" => _phone,
+        "Message" => await _hosts.StatusAsync(_id) switch { "queued" => "Waiting", "delivered" => "Delivered", var s => $"Other({s})" },
+        _ => await _hosts.CountAsync(Text) switch { 0 => "None", 1 => "One", 2 => "Two", var n => $"Other({n})" },
+    });
+}
+
+/// <summary>
+/// models/outbox-same-id.kdl. Bindings: newId = TakeNewHostId on the copy; handFirst / handRepeat = list, delivery.accept under that machine's id, report;
+/// read = msg.recv. Observed: both host ids, each machine's outbox row, the mate's mailbox.
+/// </summary>
+sealed class OutboxSameIdDriver(string directory) : IScenarioDriver
+{
+    public const string Fixture = "a-copied-disk";
+    private const string Text = "on both disks";
+
+    private readonly OutboxHosts _hosts = new(directory);
+    private string _id = "";
+    private bool _read;
+
+    public void Dispose() => _hosts.Dispose();
+
+    public async Task<Reply?> StartAsync()
+    {
+        var window = _hosts.Near.NewPeer();
+        if (await _hosts.IntroduceAsync(window) is { } no) return no;
+        _hosts.Near.Messages.CleanupClient(window.Client.Id);
+        (var id, var refused) = await _hosts.SendAsync(Text);
+        _id = id ?? "";
+        if (refused is null) _hosts.CopyNear();
+        return refused;
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        switch (r.Action)
+        {
+            case "newId":
+                return _hosts.Copy.Messages.TakeNewHostId() ? Reply.Done() : Reply.Fault("no new id");
+            case "read":
+                _read = true;
+                return await _hosts.ReadAsync();
+            case "handFirst" or "handRepeat":
+            {
+                var daemon = r.Instance == "copied" ? _hosts.Copy : _hosts.Near;
+                var window = daemon.NewPeer();
+                if (await _hosts.ListAsync(window, _id, daemon) is not { } item) return Reply.Fault("the message is not on offer");
+                var (outcome, refused) = await _hosts.HandAsync(item, originId: daemon.Messages.Deliveries!.HostId());
+                return refused ?? await _hosts.ReportAsync(window, _id, outcome, daemon: daemon) ?? Reply.Done();
+            }
+        }
+        return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    public async Task<Reply> ObserveAsync(string machine, string instance) => Reply.Ok(machine switch
+    {
+        "Copy" => _hosts.Copy.Messages.Deliveries!.HostId() == _hosts.NearId ? "Same" : "Own",
+        "Item" => (instance == "copied" ? _hosts.CopyFile : _hosts.NearFile).Read("SELECT state FROM outbox WHERE id = $v", _id).Single() switch
+        {
+            "queued" => "Waiting", "delivered" => "Delivered", var s => $"Other({s})",
+        },
+        _ => (await _hosts.CountAsync(Text), _read) switch { (0, false) => "None", (1, false) => "One", (0, true) => "Read", _ => "Two" },
+    });
+}

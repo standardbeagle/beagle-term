@@ -358,6 +358,8 @@ internal static class DispatchOrdering
         // Messages between hosts (MessageRpcHandler.Delivery): the store and the accept lock order them; the receiver checks the
         // order of a conversation itself. A courier's settle must never queue behind its other requests.
         Add(Unordered, "delivery.courier", "delivery.pending", "delivery.accept", "delivery.claim", "delivery.settle");
+        // What the user gave for another host (MessageRpcHandler.Given): the same store, its own lock.
+        Add(Unordered, "delivery.give", "delivery.takeBack", "delivery.given", "delivery.cancelDevice");
         // Provenance (Provenance/ProvenanceRpcHandler): reads of /proc and lookups relayed through the window; a forward
         // result settles a pending lookup and must never queue behind the window's other requests. No stream.
         Add(Unordered, "provenance.of", "provenance.describe", "provenance.bySocket", "provenance.forwardResult");

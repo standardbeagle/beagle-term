@@ -1,0 +1,68 @@
+// UNPROTECTED VARIANT of ../answer-twice-race.kdl, for evidence only: each way trusts its own check, so both answers are delivered.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer). A program
+// shows a question with buttons on a surface and waits. The user has it open twice: one window presses the surface's own
+// button (surface.action), the other answers its post (post.answer, which an answer from another computer also becomes).
+// Each is checked before it is delivered, and the two ways share no lock while they check: both may have seen it open.
+//
+// The protection: whether the question still takes an answer is asked once more, and that it has one is recorded, under the
+// lock that queues the answer for the program. The first is given; any later one is refused as `answered` and the program
+// hears nothing of it, until it posts the question again and waits.
+//
+// Safety: a program hears at most one answer to what it asked (`one-answer`). Without it, statewalk check finds:
+// checked, first, late.
+//
+// Driven with two pause points: `surface.action.checked` and `post.answer.addressed`, each after that way's own checks.
+// Not modelled: buttons that open a file or a page, and surfaces nobody waits on. They are no answer, and stay usable.
+model "unprotected-answer-twice-race"
+fixture "one-question-in-two-windows"
+
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true terminal=#true observe="its post is open; the program has heard nothing"
+    state "Answered" terminal=#true observe="its post is answered; the program is offered one answer, the one on the post"
+    state "AnsweredTwice" terminal=#true observe="the program is offered two answers"
+    instance "question"
+
+    action "askedAgain" environment=#true description="the program acknowledges the answer, posts the surface again and waits: a new question" {
+        move from="Answered" to="Open"
+        roles "daemon"
+        requires "count(Answer, Checked) == 0 and count(Answer, Unsent) >= 1" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "Unsent" initial=#true terminal=#true observe="this window has not answered"
+    state "Checked" observe="its answer passed the checks and stands before the delivery"
+    state "Given" terminal=#true observe="the window was told that it is delivered"
+    state "Refused" terminal=#true observe="refused: answered"
+    instance "button"
+    instance "reply"
+
+    action "checked" environment=#true description="the window answers while the question is open" {
+        move from="Unsent" to="Checked"
+        roles "daemon"
+        requires "question is Open" bound=#true
+    }
+    action "first" environment=#true description="it is delivered" {
+        move from="Checked" to="Given"
+        roles "daemon"
+        requires "question is Open" bound=#true
+        effect instance="question" from="Open" to="Answered"
+    }
+    action "second" environment=#true description="the other window's answer was delivered since it was checked, and this one is delivered too" {
+        move from="Checked" to="Given"
+        roles "daemon"
+        requires "question is Answered" bound=#true
+        effect instance="question" from="Answered" to="AnsweredTwice"
+    }
+    action "late" environment=#true description="a window that still shows the question answers it after the other did, and it is delivered too" {
+        move from="Unsent" to="Given"
+        roles "daemon"
+        requires "question is Answered" bound=#true
+        effect instance="question" from="Answered" to="AnsweredTwice"
+    }
+}
+
+invariant "one-answer" "count(Question, AnsweredTwice) == 0"
