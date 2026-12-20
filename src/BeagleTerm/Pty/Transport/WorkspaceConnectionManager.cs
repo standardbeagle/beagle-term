@@ -79,9 +79,9 @@ public enum ConnectionFailureReason
     /// </summary>
     ServerDataNewer,
     /// <summary>
-    /// The user disconnected this host and has not reconnected it. A connect nobody asked for —
+    /// The user disconnected this host and has not come back to it. A connect nobody asked for —
     /// a tab's rebind after its daemon went away, a retry — is refused rather than quietly
-    /// bringing the connection back; Reconnect lifts it.
+    /// bringing the connection back; Reconnect, or the user opening something there, lifts it.
     /// </summary>
     DetachedByUser,
     /// <summary>WSL is not installed or not enabled on this computer.</summary>
@@ -557,6 +557,9 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
     /// <summary>When the connection dropped, for an <see cref="Away"/> host; null when not known.</summary>
     public DateTimeOffset? LastSeen { get; }
 
+    /// <summary>The user's own disconnect this reports (<see cref="ISessionBridgeManager.Disconnect"/>); null for any other state.</summary>
+    public string? DisconnectId { get; }
+
     public ConnectionStateChangedEventArgs(
         string connectionKey,
         ConnectionStateKind state,
@@ -568,8 +571,10 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
         string? stageMessage = null,
         HostSetupProblem? setup = null,
         bool away = false,
-        DateTimeOffset? lastSeen = null)
+        DateTimeOffset? lastSeen = null,
+        string? disconnectId = null)
     {
+        DisconnectId = disconnectId;
         Away = away;
         LastSeen = lastSeen;
         Setup = setup;

@@ -327,6 +327,63 @@ public class AwayHostTests
         Assert.Equal(2, dials);
     }
 
+    // ---- what the user opens next is the user asking for the host ----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTheUserOpens_LiftsOnlyADisconnectTheirWindowHadHeardOf(bool ssh)
+    {
+        var config = new WorkspaceTransportConfig { Hostname = "host.invalid", Port = 22, Username = "nobody" };
+        using var other = new FakeHostManager();
+        using var overSsh = new WorkspaceConnectionManager { HostForTest = (_, _) => Task.CompletedTask };
+        ISessionBridgeManager manager = ssh ? overSsh : other;
+        var key = ssh ? config.ConnectionKey! : "box";
+        async Task ConnectAsync() { if (ssh) await overSsh.GetOrCreateAsync(config); else await other.GetOrCreateAsync(new FakeHostConfig("box")); }
+        var heard = new List<string>();
+        manager.ConnectionStateChanged += (_, e) => { if (e.DisconnectId is { } id) heard.Add(id); };
+        await ConnectAsync();
+
+        manager.Disconnect(key);
+        string[] before = [.. heard]; // an open pressed here is on its way as the user disconnects again
+        manager.Disconnect(key, "named-by-the-window");
+
+        Assert.Equal("named-by-the-window", heard[^1]);
+        Assert.False(manager.OpenedByUser(key, before));
+        await Assert.ThrowsAsync<ConnectionFailedException>(ConnectAsync);
+
+        Assert.True(manager.OpenedByUser(key, heard));
+        await ConnectAsync();
+        Assert.Empty(manager.DisconnectedByUser);
+    }
+
+    /// <summary>
+    /// Reconnect on a host with nothing open names only the key. Disconnect leaves nothing to restart, so lifting the
+    /// hold was all it did: the page said there was nothing to reconnect and the host stayed down.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconnectingADisconnectedHostWithNothingOpen_ConnectsIt(bool ssh)
+    {
+        var config = new WorkspaceTransportConfig { Hostname = "host.invalid", Port = 22, Username = "nobody" };
+        using var other = new FakeHostManager();
+        using var overSsh = new WorkspaceConnectionManager { HostForTest = (_, _) => Task.CompletedTask };
+        ISessionBridgeManager manager = ssh ? overSsh : other;
+        var key = ssh ? config.ConnectionKey! : "box";
+        if (ssh) await overSsh.GetOrCreateAsync(config); else await other.GetOrCreateAsync(new FakeHostConfig("box"));
+        manager.Disconnect(key);
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.ConnectionStateChanged += (_, e) => { if (e.State == ConnectionStateKind.Connected) connected.TrySetResult(); };
+
+        Assert.False(manager.ConnectAgain(key)); // still held: only the user lifts it
+        Assert.False(manager.TriggerReconnect(key));
+        Assert.True(manager.ConnectAgain(key));
+
+        await connected.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.False(manager.ConnectAgain("never-served"));
+    }
+
     [Fact]
     public void TheProbeInterval_GrowsToFiveMinutes_AndIsSpread()
     {

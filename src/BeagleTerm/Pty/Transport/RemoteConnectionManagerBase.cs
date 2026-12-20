@@ -728,9 +728,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <summary>
-    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not reconnected. A connect to
-    /// one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>) until
-    /// <see cref="TriggerReconnect"/> lifts it.
+    /// Keys the user disconnected (<see cref="Disconnect"/>) and has not come back to, each with the id of the
+    /// disconnect that holds it. A connect to one is refused (<see cref="ConnectionFailureReason.DetachedByUser"/>)
+    /// until the user asks for the host: <see cref="TriggerReconnect"/>, or <see cref="OpenedByUser"/>.
     ///
     /// <para>
     /// Disconnect used to cancel the connect and the reconnect loop and stop there, so the very next
@@ -741,7 +741,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// milliseconds of the click, and kept at it until the app was quit.
     /// </para>
     /// </summary>
-    private readonly ConcurrentDictionary<string, byte> _userDetached = new();
+    private readonly ConcurrentDictionary<string, string> _userDetached = new(StringComparer.Ordinal);
 
     /// <summary>Whether the user disconnected <paramref name="connectionKey"/> and has not reconnected it.</summary>
     public bool IsDetachedByUser(string connectionKey) => _userDetached.ContainsKey(connectionKey);
@@ -749,12 +749,33 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Lifts a user's disconnect: the key may be connected again. For the reconnect controls.</summary>
     protected void ReleaseUserDetach(string connectionKey) => _userDetached.TryRemove(connectionKey, out _);
 
+    /// <inheritdoc cref="ISessionBridgeManager.DisconnectedByUser"/>
+    public IReadOnlyDictionary<string, string> DisconnectedByUser => _userDetached;
+
+    /// <inheritdoc cref="ISessionBridgeManager.OpenedByUser"/>
+    public bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects)
+        => _userDetached.TryGetValue(connectionKey, out var held) && seenDisconnects.Contains(held)
+           // By value: a disconnect pressed since the read holds under another id, and stays.
+           && _userDetached.TryRemove(new KeyValuePair<string, string>(connectionKey, held));
+
+    /// <inheritdoc cref="ISessionBridgeManager.ConnectAgain"/>
+    public bool ConnectAgain(string connectionKey)
+    {
+        if (IsDisposed || IsDetachedByUser(connectionKey) || !_configs.TryGetValue(connectionKey, out var config)) return false;
+        _ = Task.Run(async () =>
+        {
+            try { await GetOrCreateAsync(config).ConfigureAwait(false); }
+            catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] Reconnect of {connectionKey} failed: {ex.Message}"); }
+        });
+        return true;
+    }
+
     private void ThrowIfDetachedByUser(string key)
     {
         if (_userDetached.ContainsKey(key))
             throw new ConnectionFailedException(
                 ConnectionFailureReason.DetachedByUser,
-                detail: $"Refused a connect to {key}: the user disconnected it and has not reconnected",
+                detail: $"Refused a connect to {key}: the user disconnected it and has not asked for it again",
                 host: key);
     }
 
@@ -790,14 +811,17 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// brought back the host the user had left.
     /// </para>
     /// </summary>
-    public void Disconnect(string connectionKey)
+    public void Disconnect(string connectionKey, string? disconnectId = null)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
 
         // Held BEFORE anything is cancelled: a connect queued behind the lock, one that wins its race with the
         // cancel, or a drop about to start its loop must already find the key held (ConnectUnderLockAsync and
         // StartReconnect look again).
-        var heldHere = _userDetached.TryAdd(connectionKey, 0);
+        // A second press takes the hold over: an open sent between the two has not seen it.
+        var heldBefore = _userDetached.ContainsKey(connectionKey);
+        var id = string.IsNullOrEmpty(disconnectId) ? Guid.NewGuid().ToString("N") : disconnectId;
+        _userDetached[connectionKey] = id;
         var served = _configs.ContainsKey(connectionKey);
         served |= CancelConnect(connectionKey);
         served |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
@@ -806,7 +830,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         OnDisconnectedByUser(connectionKey);
         if (!served)
         {
-            if (heldHere) ReleaseUserDetach(connectionKey);
+            if (!heldBefore) _userDetached.TryRemove(new KeyValuePair<string, string>(connectionKey, id));
             if (!ReportsDisconnectOfAnyKey) return;
         }
 
@@ -815,7 +839,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         TraceDisconnect("connection_state",
             new { connectionKey, state = nameof(ConnectionStateKind.Disconnected), source = "disconnect" });
         RaiseConnectionStateChanged(
-            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
+            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
         Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
 

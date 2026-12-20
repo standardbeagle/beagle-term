@@ -21,7 +21,7 @@ machine "Host" {
     state "NeedsSetup" observe="the tab reads failed, and says what has to be installed on the host" description="The host cannot run the session server yet. BeagleTerm asks now and then whether it can, attach-only, and connects once it can."
     state "Failed" observe="the tab reads failed, with the reason and Reconnect" description="The connect the user asked for did not work. Nothing is running; the next step is the user's."
     state "Stopped" observe-as="Failed" observe="the tab reads failed, with Reconnect" description="The user pressed Stop trying. Nothing contacts the host until the user asks for it again."
-    state "Disconnected" observe="the tab reads disconnected, and a connect to the host is refused" description="The user disconnected the host. Every connect to it is refused until the user presses Reconnect."
+    state "Disconnected" observe="the tab reads disconnected, and a connect nobody pressed is refused" description="The user disconnected the host. Nothing connects to it until the user asks for it: Reconnect, or opening something on it."
     state "LeftAlone" observe="the tab reads disconnected" description="The host is away and nothing needs it any more, so BeagleTerm stopped looking for it. This is not a failure."
 
     field "may" type="string" initial="nothing" observe="what the connect now in progress may do to the host: full, attach-only, or nothing when none is running"
@@ -167,7 +167,7 @@ machine "Host" {
         no-route "world"
         effect instance="memory" from="Remembered" to="Forgotten"
     }
-    action "openTerminal" description="the user opens a terminal on the host" {
+    action "openTerminal" description="the user opens a terminal, desktop or chat on the host" {
         move from="Connecting" to="Connecting"
         move from="Connected" to="Connected"
         move from="Reconnecting" to="Reconnecting"
@@ -178,10 +178,42 @@ machine "Host" {
         move from="Failed" to="Connecting" { set "may" "'full'"; }
         move from="Stopped" to="Connecting" { set "may" "'full'"; }
         move from="LeftAlone" to="Connecting" { set "may" "'full'"; }
+        move from="Disconnected" to="Connecting" { set "may" "'full'"; }
         roles "user"
         no-route "world"
         requires "not (host is Connecting)" bound=#true
         effect instance="pane" from="Unneeded" to="Needed"
+    }
+    // An open knows the disconnects its window had heard of when the user pressed it. This one was pressed before the last.
+    action "lateOpen" environment=#true description="an open the user pressed before the last disconnect reaches the window's backend only now" {
+        move from="Connecting" to="Connecting"
+        move from="Connected" to="Connected"
+        move from="Reconnecting" to="Reconnecting"
+        move from="Away" to="Reconnecting" { set "may" "'full'"; }
+        move from="AwayNoServer" to="Reconnecting" { set "may" "'full'"; }
+        move from="NeedsUser" to="Connecting" { set "may" "'full'"; }
+        move from="NeedsSetup" to="Connecting" { set "may" "'full'"; }
+        move from="Failed" to="Connecting" { set "may" "'full'"; }
+        move from="Stopped" to="Connecting" { set "may" "'full'"; }
+        move from="LeftAlone" to="Connecting" { set "may" "'full'"; }
+        roles "world"
+        requires "not (host is Connecting)" bound=#true
+        effect instance="pane" from="Unneeded" to="Needed"
+        refusal "detached-by-user" from="Disconnected" reason="state" text="You disconnected this host"
+    }
+    action "backgroundConnect" environment=#true description="something nobody pressed wants the host: a tab's rebind, a restore, a listing, a retry" {
+        move from="Connecting" to="Connecting"
+        move from="Connected" to="Connected"
+        move from="Reconnecting" to="Reconnecting"
+        move from="Away" to="Away"
+        move from="AwayNoServer" to="AwayNoServer"
+        move from="NeedsUser" to="Connecting" { set "may" "'full'"; }
+        move from="NeedsSetup" to="Connecting" { set "may" "'full'"; }
+        move from="Failed" to="Connecting" { set "may" "'full'"; }
+        move from="Stopped" to="Connecting" { set "may" "'full'"; }
+        move from="LeftAlone" to="Connecting" { set "may" "'full'"; }
+        roles "world"
+        requires "not (host is Connecting)" bound=#true
         refusal "detached-by-user" from="Disconnected" reason="state" text="You disconnected this host"
     }
 }

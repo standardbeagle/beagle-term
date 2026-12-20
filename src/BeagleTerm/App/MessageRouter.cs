@@ -299,6 +299,12 @@ public sealed class MessageRouter : IDisposable
                 ? new LocalTransportConfig()
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
+            // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
+            HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
+            {
+                if (transportResolver.TryParse(host, out var at) && at?.ConnectionKey is { } key)
+                    runtimeResolver.ManagerFor(at)?.OpenedByUser(key, seen);
+            },
         };
         _desktopBackend = desktopBackend;
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web

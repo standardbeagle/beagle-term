@@ -13,7 +13,8 @@ namespace BeagleTerm.Statewalk;
 ///
 /// The user's acts are the calls the window makes: Reconnect now is TriggerReconnect, then a connect when that started
 /// nothing (connection:reconnect); Stop trying is CancelReconnect; Disconnect is Disconnect; opening a terminal is
-/// AskedFor and a connect (sm:connect). The window's connect once a host's setup is done (HostSetupResolved) is the
+/// OpenedByUser with the disconnects the window has heard of, AskedFor and a connect (sm:connect). A late open is the
+/// same with what the window knew before the last disconnect; a background connect is the connect alone. The window's connect once a host's setup is done (HostSetupResolved) is the
 /// driver's. Observed: the last ConnectionStateChanged, and what the connect being asked for may do.
 /// </summary>
 sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
@@ -37,12 +38,18 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
     private int _asks;
     private bool _needed = true;
     private int _setupResolved;
+    private readonly List<string> _heardOf = []; // the disconnects, as ConnectionStateChanged names them
+    private string[] _heardOfBeforeTheLast = [];
 
     public async Task<Reply?> StartAsync()
     {
         _manager.HostNeeded = _ => Volatile.Read(ref _needed);
         _manager.HostSetupResolved += (_, _) => { Connect(); Interlocked.Increment(ref _setupResolved); };
-        _manager.ConnectionStateChanged += (_, e) => Volatile.Write(ref _last, e);
+        _manager.ConnectionStateChanged += (_, e) =>
+        {
+            if (e.DisconnectId is { } id) lock (_gate) _heardOf.Add(id);
+            Volatile.Write(ref _last, e);
+        };
         await _manager.GetOrCreateBridgeAsync(host.Config).WaitAsync(Bound);
         host.Answer = connect =>
         {
@@ -158,14 +165,20 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
                 await SettleAfterAsync(setup);
                 return Reply.Done();
             }
-            case "openTerminal":
+            case "openTerminal" or "lateOpen" or "backgroundConnect":
             {
                 var (before, setup) = (host.Loop, SetupQuestion);
-                if (_manager.AskedFor(_key)) await before.WaitAsync(Bound);
+                if (r.Action != "backgroundConnect")
+                {
+                    string[] seen;
+                    lock (_gate) seen = r.Action == "lateOpen" ? _heardOfBeforeTheLast : [.. _heardOf];
+                    _manager.OpenedByUser(_key, seen);
+                    if (_manager.AskedFor(_key)) await before.WaitAsync(Bound);
+                }
                 var connect = Connect();
                 if (connect.IsFaulted && connect.Exception.InnerException is ConnectionFailedException { Reason: ConnectionFailureReason.DetachedByUser } held)
                     return Reply.Refused("detached-by-user", held.Message);
-                Volatile.Write(ref _needed, true);
+                if (r.Action != "backgroundConnect") Volatile.Write(ref _needed, true);
                 await SettleAfterAsync(setup);
                 return Reply.Done();
             }
@@ -181,7 +194,7 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
             {
                 var (before, setup) = (host.Loop, SetupQuestion);
                 Task[] connects;
-                lock (_gate) connects = [.. _connects];
+                lock (_gate) (connects, _heardOfBeforeTheLast) = ([.. _connects], [.. _heardOf]);
                 _manager.Disconnect(_key);
                 await before.WaitAsync(Bound);
                 await Task.WhenAll(connects).ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(Bound);

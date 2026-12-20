@@ -53,7 +53,13 @@ internal interface ITransportResolver
     void CancelReconnect(string connectionKey) { }
 
     /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
-    void Disconnect(string connectionKey) { }
+    void Disconnect(string connectionKey, string? disconnectId = null) { }
+
+    /// <summary>Every host the user disconnected (<see cref="ISessionBridgeManager.DisconnectedByUser"/>), over all managers.</summary>
+    IReadOnlyDictionary<string, string> DisconnectedByUser => new Dictionary<string, string>();
+
+    /// <summary><see cref="ISessionBridgeManager.ConnectAgain"/>, on whichever manager served the key.</summary>
+    bool ConnectAgain(string connectionKey) => false;
 
     /// <summary>
     /// The user's "replace it now" for a key attached to an older session server

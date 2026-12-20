@@ -702,7 +702,13 @@ needed them, and each set of copies had drifted:
   `host-connection-ssh.kdl`, `host-stop-race.kdl` and `host-drop-race.kdl`. Change the rule and the model
   together.
 - *Leaving a host* — `RemoteConnectionManagerBase.Disconnect`, for both transports. It holds the key, and every
-  later connect and every reconnect loop (`StartReconnect`) is refused until Reconnect (`TriggerReconnect`).
+  later connect and every reconnect loop (`StartReconnect`) is refused until the user asks for the host again:
+  Reconnect (`TriggerReconnect`), or opening something new there. Each disconnect has an id, which is the hold. A
+  request somebody pressed carries `userOpened.seenDisconnects`, the ids its window had heard of (`user-open.ts`,
+  `UserOpen`), and `OpenedByUser` lifts the hold only if the current one is among them, so an open sent before the
+  press cannot undo it. Never add the fact to a connect the window makes itself (rebind, restore, its own listing).
+  A new request that opens something for the user calls `OpenedByUser` in its handler and is added to `UserOpenTests`.
+  `ConnectAgain` is Reconnect for a host with nothing open, which leaves no loop to restart.
 - *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
   (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
   `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's
