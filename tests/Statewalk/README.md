@@ -1,6 +1,6 @@
 # Model-based state tests for the daemon (statewalk, run by testwalk)
 
-Small models of the daemon's lifecycles, checked and driven by statewalk (a private .NET tool for now) and run
+Small models of the daemon's lifecycles, checked and driven by statewalk (a .NET tool on nuget.org) and run
 by testwalk as the `models` tier of `testwalk.kdl` at the repository root. Each model names the states a client
 can tell apart, the actions between them, the refusals and their codes. statewalk proves the model sound (its
 own search, and TLC as a second opinion), generates a scenario per transition, per pair of transitions and per
