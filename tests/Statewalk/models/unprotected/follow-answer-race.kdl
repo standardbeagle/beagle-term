@@ -1,0 +1,57 @@
+// UNPROTECTED VARIANT of ../follow-answer-race.kdl, for evidence only: the answer is saved for whoever it read first.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// The user answers a question whose agent has ended, while the daemon gives what waited for that agent to the one that
+// resumed it (PostRpcHandler.AnswerAsync, AnswerDelivery.Deliver; ConversationFollow, SurfaceStore.Follow). The answer reads
+// who asked (the ended process), then saves the answer for that process. In between, the questions and answers of that
+// process may have become the resumed one's: an answer saved under the old id then belongs to nobody, and its question is still open.
+//
+// The protection: under the lock that a hand-over of questions also takes, the answer looks at the question again. When
+// it belongs to another process now, nothing is saved and the answer starts over with that process.
+//
+// Safety: an answer the user was told is saved reaches the resumed agent (`no-answer-is-stranded`). Without the second look,
+// statewalk check finds: addressed, follow, saveStranded.
+//
+// Driven with one pause point: `post.answer.addressed`, after the answer has read who asked.
+model "unprotected-follow-answer-race"
+fixture "a-question-of-an-ended-agent"
+
+actor "daemon" role="daemon"
+
+machine "Follow" {
+    state "Waiting" initial=#true terminal=#true observe="the question is the ended agent's"
+    state "Followed" terminal=#true observe="the question is the resumed agent's"
+    instance "follow"
+
+    action "follow" environment=#true description="the agent is resumed: the question, and an answer already saved, become its" {
+        move from="Waiting" to="Followed"
+        roles "daemon"
+        effect machine="Answer" from="Saved" to="Offered"
+    }
+}
+
+machine "Answer" {
+    state "Unsent" initial=#true terminal=#true observe="the question is open"
+    state "Addressed" observe="the answer has read who asked and stands before saving"
+    state "Saved" terminal=#true observe="the user was told it is delivered; it waits for the ended agent"
+    state "Offered" terminal=#true observe="the user was told it is delivered; the resumed agent is offered it once"
+    state "Stranded" terminal=#true observe="the user was told it is delivered, and the resumed agent is not offered it"
+    instance "answer"
+
+    action "addressed" environment=#true description="post.answer reads the question and its poster" {
+        move from="Unsent" to="Addressed"
+        roles "daemon"
+        requires "follow is Waiting" bound=#true
+    }
+    action "save" environment=#true description="it saves the answer for the ended agent" {
+        move from="Addressed" to="Saved"
+        roles "daemon"
+        requires "follow is Waiting" bound=#true
+    }
+    action "saveStranded" environment=#true description="it saves the answer for the ended agent, whose questions are the resumed one's now" {
+        move from="Addressed" to="Stranded"
+        roles "daemon"
+        requires "follow is Followed" bound=#true
+    }
+}
+
+invariant "no-answer-is-stranded" "count(Answer, Stranded) == 0"
