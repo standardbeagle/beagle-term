@@ -116,7 +116,7 @@ public sealed class SmExecRoutedTests : IAsyncLifetime
         Assert.Equal("pty", started.GetProperty("result").GetProperty("route").GetString());
         // The launch is the latest command now: nothing more is asked.
         var next = (await Call(SmRpcHandler.LaunchCheckMethod, new { sessionId = id })).GetProperty("result");
-        Assert.Equal(JsonValueKind.Null, next.GetProperty("confirm").ValueKind);
+        Assert.False(next.TryGetProperty("confirm", out _), next.GetRawText());   // the wire omits a null
     }
 
     [Fact]

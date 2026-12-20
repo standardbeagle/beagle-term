@@ -671,7 +671,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <summary>
     /// <c>sm.launchCheck {sessionId, launchConfirmed?}</c>: a launch from the bar that is not a command line here
     /// (<c>/claude</c>, <c>/acp</c>, <c>/x</c>, <c>/tile</c>) asks whether the user must be asked first, by the same
-    /// rule <c>sm.execRouted</c> applies (<see cref="LaunchAfterFailedCd"/>). Answers <c>{ confirm }</c>; null means go
+    /// rule <c>sm.execRouted</c> applies (<see cref="LaunchAfterFailedCd"/>). Answers <c>{ confirm }</c>; absent means go
     /// ahead, and the launch is then the session's latest command.
     /// </summary>
     internal const string LaunchCheckMethod = "sm.launchCheck";
