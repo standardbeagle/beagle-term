@@ -310,6 +310,7 @@ internal sealed class WebHost : IAsyncDisposable
             Console.Error.WriteLine($"A web host is already running for instance '{instance}' (bctl web status).");
             return 2;
         }
+        WebHostEnd.Lock = hostLock;
 
         RestrictRemoteConnects();
         using var sessionManager = new SessionManager();

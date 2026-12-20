@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace BeagleTerm.Web;
 
 /// <summary>
@@ -63,10 +61,10 @@ internal static class Program
         }
 
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-        using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; WebHostEnd.Stop("Ctrl+C", cts.Cancel); };
+        using var signals = WebHostEnd.Watch(cts.Cancel);
         // Windows has no SIGTERM: a stop (bctl web stop, an install, an app update) sets this event instead.
-        using var exitEvent = BeagleTerm.App.RemoteAccess.WebHostExitEvent.Listen(() => cts.Cancel());
+        using var exitEvent = BeagleTerm.App.RemoteAccess.WebHostExitEvent.Listen(() => WebHostEnd.Stop("its exit event (bctl web stop, an install or an update)", cts.Cancel));
         return WebHost.RunAsync(options, cts.Token, args).GetAwaiter().GetResult();
     }
 }

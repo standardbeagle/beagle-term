@@ -13,6 +13,7 @@ internal sealed class WebHostLock : IDisposable
 {
     private readonly FileStream _handle;
     private string? _infoPath;
+    private (int Port, string StartedAt, IReadOnlyList<string> Args)? _published;
 
     private WebHostLock(FileStream handle) => _handle = handle;
 
@@ -45,18 +46,38 @@ internal sealed class WebHostLock : IDisposable
     /// </summary>
     public void PublishInfo(string infoPath, int port, IReadOnlyList<string>? args = null)
     {
+        _published = (port, DateTimeOffset.UtcNow.ToString("o"), args ?? []);
+        Write(infoPath, ended: null);
+        _infoPath = infoPath;
+    }
+
+    /// <summary>
+    /// Says in web.json why this host is ending when nobody stopped it, and leaves the file behind on dispose: the
+    /// window starts such a host again and shows the reason (<c>WebHostKeeper</c>). Never throws.
+    /// </summary>
+    public void EndedByItself(string reason)
+    {
+        if (_infoPath is not { } info) return;
+        _infoPath = null;
+        try { Write(info, reason); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void Write(string infoPath, string? ended)
+    {
+        var (port, startedAt, args) = _published!.Value;
         var info = new
         {
             pid = Environment.ProcessId,
             port,
             url = $"http://127.0.0.1:{port}/",
-            startedAt = DateTimeOffset.UtcNow.ToString("o"),
-            args = args ?? [],
+            startedAt,
+            args,
+            ended,
         };
         var temp = infoPath + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(info));
         File.Move(temp, infoPath, overwrite: true);
-        _infoPath = infoPath;
     }
 
     public void Dispose()

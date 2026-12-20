@@ -37,10 +37,12 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private readonly TailscaleCli _tailscale;
     private readonly WebHostControl _host;
     private readonly HostBridges? _hosts;
+    private readonly Func<WebHostNote?> _note;
 
     public RemoteAccessMessageHandler(MessageSender sender, SessionStore store, TailscaleCli? tailscale = null, WebHostControl? host = null,
-        HostBridges? hosts = null)
+        HostBridges? hosts = null, Func<WebHostNote?>? note = null)
     {
+        _note = note ?? (() => WebHostKeeper.ForWindow?.Note);
         _sender = sender;
         _store = store;
         _tailscale = tailscale ?? new TailscaleCli();
@@ -88,11 +90,14 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     {
         var ts = await _tailscale.StatusAsync(ct);
         var host = _host.Running();
+        var note = _note();
         var serving = ts.State == "running" && host is not null && await _tailscale.IsServingAsync(host.Port, ct);
         return new Dictionary<string, object?>
         {
             ["tailscale"] = new { state = ts.State, dnsName = ts.DnsName, serving, url = ts.DnsName is null ? null : $"https://{ts.DnsName}:{TailscaleCli.ServePort}/" },
-            ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url },
+            ["host"] = new { running = host is not null, port = host?.Port, url = host?.Url,
+                // Why the host ended by itself and what was done about it (WebHostKeeper); null when it did not.
+                note = note?.Text, noteAt = note?.At.ToString("o") },
         };
     }
 

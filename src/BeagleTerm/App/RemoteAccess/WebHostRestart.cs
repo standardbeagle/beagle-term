@@ -28,9 +28,8 @@ namespace BeagleTerm.App.RemoteAccess;
 /// <para>
 /// <b>A host nobody stopped</b> comes back too. An install records only a host that is running, so one that had died
 /// was skipped by every later deploy, and the phone got a 502 until someone started it by hand. A stopped host
-/// removes its web.json; one left behind by a dead process (<see cref="WebHostControl.DiedArgs"/>) is started again
-/// with its arguments. web.json stays until the new host replaces it, so a start that fails is tried again by the
-/// next window: once per window, never in a loop.
+/// removes its web.json; one left behind by a dead process is started again with its arguments, now and for as long as
+/// the window runs (<see cref="WebHostKeeper"/>).
 /// </para>
 /// </summary>
 internal static class WebHostRestart
@@ -44,30 +43,21 @@ internal static class WebHostRestart
     {
         if (Interlocked.Exchange(ref _resumed, 1) == 1) return;
         var host = WebHostControl.ForThisInstance();
-        var recorded = false;
+        IReadOnlyList<string>? updated = null;
         try
         {
-            recorded = WebHostResume.ResumeInBackground(host,
-                WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current), log);
+            updated = WebHostResume.Take(WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             log($"[WebHostRestart] the update's web host record could not be read: {ex.GetType().Name}");
         }
 
-        var exe = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exe)) return;
-        foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
-        {
-            recorded = true;
-            Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
-        }
+        if (Environment.ProcessPath is { Length: > 0 } exe)
+            foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
+                Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
 
-        if (!recorded && host.DiedArgs() is { } died)
-        {
-            log("[WebHostRestart] the web host ended without being stopped; starting it again");
-            WebHostResume.StartInBackground(host, died, "after it ended without being stopped", log);
-        }
+        WebHostKeeper.KeepForWindow(host, updated, log);
     }
 
     /// <summary>
