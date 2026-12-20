@@ -146,7 +146,7 @@ internal sealed partial class PostRpcHandler
     }
 
     /// <summary>The refusal for an answer that came after the question had its own: the one a post that is closed gives.</summary>
-    internal static AnswerResult Settled(Post? post) => (post is null ? null : Closed(post)) is { } closed
+    internal static AnswerResult AlreadyAnswered(Post? post) => (post is null ? null : Closed(post)) is { } closed
         ? new(null, null, closed.Message, closed.Data, closed.Reason)
         : new(null, null, "Already answered", new { reason = InboxRule.Answered, on = (string?)null }, InboxRule.Answered);
 
@@ -168,7 +168,7 @@ internal sealed partial class PostRpcHandler
 
         AnswerResult Failed(AnswerDelivery.Result result, Post? standing) => result switch
         {
-            AnswerDelivery.Result.Answered => Settled(standing),
+            AnswerDelivery.Result.Answered => AlreadyAnswered(standing),
             AnswerDelivery.Result.OwnerGone => PosterGone(),
             AnswerDelivery.Result.NotSaved => No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage),
             _ => No("queue-full", "The terminal that asked is not taking answers right now"),
