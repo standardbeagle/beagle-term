@@ -333,7 +333,7 @@ internal static class DispatchOrdering
         Add(Unordered, "check.list", "check.get", "check.report");
         // Status-bar items: one small store under its own lock; a configured run is a task of its own, never a chain.
         Add(Unordered, "status.set", "status.clear", "status.list", "status.configure", "status.run");
-        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.archiveList", "surface.archiveGet");
+        Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.

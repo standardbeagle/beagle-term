@@ -152,6 +152,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 await HandleAction(client, request, ct);
         });
         Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
+        Register("surface.ack", RpcWork.Plumbing, HandleAck);
         Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
         Register("surface.archiveGet", RpcWork.Plumbing, HandleArchiveGet);
     }
@@ -346,7 +347,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static object EventWire(SurfaceEvent e) => new
     {
         eventId = e.EventId, surfaceId = e.SurfaceId, type = e.Type, actionId = e.ActionId, values = e.Values,
-        at = e.At.ToString("O"),
+        at = e.At.ToString("O"), withheld = e.Withheld,
     };
 
     // ---- validation ---------------------------------------------------------------------------
@@ -844,6 +845,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // answered. A PART of an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
         var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial);
+        if (result == Posts.AnswerDelivery.Result.NotSaved)
+        {
+            await RefuseAsync(client, request, new(NotSavedMessage, new { reason = "not-saved" }), ct);
+            return;
+        }
         if (result != Posts.AnswerDelivery.Result.Delivered)
         {
             await RefuseAsync(client, request, new("The emitter is not taking events", new { reason = "queue-full" }), ct);
@@ -885,6 +891,43 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static string DismissedBy(ServerClient client) =>
         client.WindowOrigin == WindowOrigin.Remote ? "remote window (dismissed)" : "window (dismissed)";
 
+    /// <summary>What the user is told when their answer could not be written to disk, so it was not given.</summary>
+    internal const string NotSavedMessage = "That computer could not save the answer (its disk may be full), so it was not sent. Try again";
+
+    /// <summary>The ids a client acknowledges (<c>ack</c>, <c>ids</c>): null when absent, an error when malformed.</summary>
+    private static (IReadOnlyList<string>? Ids, bool Bad) AckIds(JsonElement? el)
+    {
+        if (el is null || el.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return (null, false);
+        if (el.Value.ValueKind != JsonValueKind.Array || el.Value.GetArrayLength() > SurfaceStore.MaxEventsPerOwner) return (null, true);
+        var ids = new List<string>();
+        foreach (var id in el.Value.EnumerateArray())
+        {
+            if (id.ValueKind != JsonValueKind.String || !IsCleanId(id.GetString())) return (null, true);
+            ids.Add(id.GetString()!);
+        }
+        return (ids, false);
+    }
+
+    private static Task BadAckAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new($"Acknowledge with a list of at most {SurfaceStore.MaxEventsPerOwner} event ids", new { reason = "bad-ack" }), ct);
+
+    /// <summary><c>surface.ack {as?, ids}</c>: the caller has these events of its own; they are not returned again.</summary>
+    private async Task HandleAck(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await OwnerAsync(client, request, ct) is not { } owner) return;
+        var (ids, bad) = AckIds(request.GetParam("ids"));
+        if (bad || ids is null) { await BadAckAsync(client, request, ct); return; }
+        Store.Heard(owner.Id, ids);
+        await client.ReplyAsync(request, new { acknowledged = ids.Count }, ct);
+    }
+
+    /// <summary>
+    /// <c>surface.waitEvent {as?, surfaceId?, waitMs?, ack?}</c>: the user's acts on the caller's surfaces, oldest first.
+    /// A client that sends <c>ack</c> (the ids it has, or an empty list) acknowledges: what it is given stays the
+    /// daemon's, on disk, and is given again to the next wait until an <c>ack</c> here or <c>surface.ack</c> names it;
+    /// the reply says <c>needsAck</c>. A client that does not (an older bctl) has an act once the reply is written to
+    /// its connection, and keeps it for the next wait when that write fails.
+    /// </summary>
     private async Task HandleWaitEvent(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
@@ -895,7 +938,21 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, new("Invalid surface id", new { reason = "bad-id" }), ct);
             return;
         }
+        var (ack, badAck) = AckIds(request.GetParam("ack"));
+        if (badAck) { await BadAckAsync(client, request, ct); return; }
+        if (ack is not null) Store.Heard(owner.Id, ack);
         var wait = TimeSpan.FromMilliseconds(Math.Clamp(GetIntParam(request, "waitMs") ?? 0, 0, (int)MaxWait.TotalMilliseconds));
+        // An act it has not heard yet comes first: the question was answered, so this wait does not ask it again. Unless
+        // the surface was redrawn since, for something new: then it asks that, and the old act is only handed over.
+        var unheard = await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: false, ct);
+        var asksAnew = surfaceId is not null && unheard.Count > 0
+            && Store.Get(owner.Id, surfaceId) is { Review: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At;
+        if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
+        {
+            var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;
+            await GiveAsync(client, request, owner.Id, now, ack is not null, ct);
+            return;
+        }
         // Waiting on a surface it has up is waiting on the user: the terminal says so (needs-input), and
         // the window rings its tab and notifies, as for any prompt (ManagedProcess.BeginUserWait).
         var asks = wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
@@ -919,12 +976,46 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
         try
         {
-            events = await Store.TakeEventsAsync(owner.Id, surfaceId, wait, ct);
+            events = await Store.OfferEventsAsync(owner.Id, surfaceId, wait, claim: ack is null, ct);
         }
         finally
         {
             if (userWait is not null) owner.Process.EndUserWait(userWait, answered: events.Count > 0, DateTime.UtcNow);
         }
-        await client.WriteResponseAsync(request.Id, new { events = events.Select(EventWire).ToArray() }, ct);
+        await GiveAsync(client, request, owner.Id, events, ack is not null, ct);
+    }
+
+    /// <summary>
+    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement: a write
+    /// that failed (the connection is gone) puts the events back for its next wait.
+    /// </summary>
+    private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, IReadOnlyList<SurfaceEvent> events,
+        bool acknowledges, CancellationToken ct)
+    {
+        var wire = events.Select(EventWire).ToArray();
+        if (acknowledges)
+        {
+            await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
+            return;
+        }
+        var written = false;
+        try
+        {
+            await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
+            written = !client.IsFaulted;
+        }
+        finally
+        {
+            if (events.Count > 0)
+            {
+                var ids = events.Select(e => e.EventId).ToArray();
+                if (written) Store.Heard(ownerId, ids);
+                else
+                {
+                    Store.Release(ownerId, ids);
+                    ServerLog.Log($"surface.waitEvent: the reply to {ownerId} was lost; {ids.Length} act(s) kept for its next wait");
+                }
+            }
+        }
     }
 }

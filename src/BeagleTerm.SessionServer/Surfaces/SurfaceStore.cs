@@ -71,9 +71,15 @@ internal sealed record SurfaceReview(string State, DateTime Since, string? Cwd, 
     internal const string Submitted = "submitted";
 }
 
-/// <summary>A user act on a surface, queued for its owner (<c>surface.waitEvent</c>).</summary>
+/// <summary>
+/// A user act on a surface, queued for its owner (<c>surface.waitEvent</c>). Its id is random and never changes: it is
+/// what a client acknowledges, across a restart or a live upgrade too. <see cref="Saved"/>: it is on disk
+/// (<see cref="Posts.UnheardAnswers"/>), which then decides whether it is still unheard. <see cref="Withheld"/>: the
+/// masked fields whose values were not written there (<see cref="Posts.MaskedValues"/>).
+/// </summary>
 internal sealed record SurfaceEvent(
-    string EventId, string SurfaceId, string Type, string? ActionId, JsonElement? Values, DateTime At);
+    string EventId, string SurfaceId, string Type, string? ActionId, JsonElement? Values, DateTime At,
+    bool Saved = false, IReadOnlyList<string>? Withheld = null);
 
 /// <summary>
 /// The daemon's surfaces (<see cref="SurfaceRpcHandler"/>): records keyed by owner process and
@@ -119,6 +125,8 @@ internal sealed class SurfaceStore
     {
         public readonly Dictionary<string, SurfaceRecord> Surfaces = new(StringComparer.Ordinal);
         public readonly List<SurfaceEvent> Events = [];
+        /// <summary>Events in a reply now being written to a client that does not acknowledge; nobody else gets them.</summary>
+        public readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
         public TaskCompletionSource Arrived = NewSignal();
         public double Tokens = RateBurst;
         public DateTime Refilled = DateTime.UtcNow;
@@ -129,8 +137,18 @@ internal sealed class SurfaceStore
     private readonly Dictionary<string, Owner> _owners = new(StringComparer.Ordinal);
     private long _totalBytes;
     private long _seq;
-    private long _eventSeq;
     private readonly Func<DateTime> _now;
+
+    /// <summary>
+    /// Held over every change that touches the disk and the queue together, so a read of the disk never brings back an
+    /// act acknowledged meanwhile. Taken before <see cref="_lock"/>, never inside it.
+    /// </summary>
+    private readonly object _unheardGate = new();
+    /// <summary>Acknowledged acts whose rows could not be removed yet, by owner: never returned again, removal retried.</summary>
+    private readonly Dictionary<string, HashSet<string>> _removals = new(StringComparer.Ordinal);
+
+    /// <summary>The acts on disk that no terminal has acknowledged (<see cref="Posts.AnswerDelivery"/> sets it).</summary>
+    internal Posts.UnheardAnswers Unheard { get; set; } = new(null);
 
     /// <summary>Raised after a record is stored or replaced. Outside the lock.</summary>
     internal Action<SurfaceRecord>? Changed { get; set; }
@@ -327,6 +345,8 @@ internal sealed class SurfaceStore
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
             owner.Gone = true;
+            if (owner.Events.Count(e => e.Saved) is > 0 and var unheard)
+                ServerLog.Log($"surface: {ownerProcessId} ended with {unheard} unread act(s) of the user's; they stay on disk");
             owner.Events.Clear();
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
@@ -354,41 +374,111 @@ internal sealed class SurfaceStore
         Expired(expired, "over the cap");
     }
 
+    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved }
+
+    /// <summary>Queues a user act for the owner, in memory only. False when the owner is gone or its queue is full.</summary>
+    public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false) =>
+        Raise(ownerProcessId, surfaceId, type, actionId, values, liveOwner, save: null) == RaiseResult.Queued;
+
     /// <summary>
-    /// Queues a user act for the owner. False when the owner is gone or its queue is full.
+    /// Queues a user act for the owner.
     /// <paramref name="liveOwner"/>: the caller knows the process is alive (a notice's answer, whose poster may
     /// never have posted a surface), so an owner with nothing here yet gets a queue; its exit removes it as any.
+    /// <paramref name="save"/> writes it to disk first; when that fails nothing is queued, unless
+    /// <paramref name="mustSave"/> is false. <paramref name="wake"/> false: the caller wakes the waiters
+    /// (<see cref="Wake"/>) once the rest of what the act means is recorded.
     /// </summary>
-    public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false)
+    internal RaiseResult Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner,
+        Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true)
+    {
+        var e = new SurfaceEvent("e-" + Guid.NewGuid().ToString("N")[..16], surfaceId, type, actionId, values?.Clone(), _now());
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId, create: liveOwner);
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(ownerProcessId, out var owner))
+                {
+                    if (!liveOwner) return RaiseResult.NoOwner;
+                    _owners[ownerProcessId] = owner = new Owner();
+                }
+                if (owner.Gone) return RaiseResult.NoOwner;
+                if (owner.Events.Count >= MaxEventsPerOwner) return RaiseResult.Full;
+            }
+            if (save is not null)
+            {
+                var saved = save(e);
+                if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable };
+                else if (mustSave) return saved == Posts.UnheardAnswers.AddResult.Full ? RaiseResult.Full : RaiseResult.NotSaved;
+            }
+            lock (_lock)
+            {
+                // An owner that went while it was written cannot hear it; what was saved stays on disk.
+                if (_owners.TryGetValue(ownerProcessId, out var owner) && !owner.Gone) owner.Events.Add(e);
+            }
+        }
+        if (wake) Wake(ownerProcessId);
+        return RaiseResult.Queued;
+    }
+
+    /// <summary>Wakes whoever waits on this owner's acts.</summary>
+    internal void Wake(string ownerProcessId)
     {
         TaskCompletionSource arrived;
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner))
-            {
-                if (!liveOwner) return false;
-                owner = new Owner();
-                _owners[ownerProcessId] = owner;
-            }
-            if (owner.Gone) return false;
-            if (owner.Events.Count >= MaxEventsPerOwner) return false;
-            owner.Events.Add(new SurfaceEvent("e" + Interlocked.Increment(ref _eventSeq), surfaceId, type, actionId,
-                values?.Clone(), _now()));
+            if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
             arrived = owner.Arrived;
             owner.Arrived = NewSignal();
         }
         arrived.TrySetResult();
-        return true;
     }
 
     /// <summary>
-    /// Takes the owner's queued events (only those for <paramref name="surfaceId"/> when given). With
-    /// <paramref name="wait"/>, waits for the first; empty on timeout or once the owner is gone.
+    /// Brings this owner's queue in step with the disk: acts saved by a daemon before this one (a crash, a live
+    /// upgrade) are queued, and ones acknowledged there are dropped. Under <see cref="_unheardGate"/>.
+    /// <paramref name="create"/> false: a process with nothing here (it has ended) gets no queue back.
     /// </summary>
-    public async Task<IReadOnlyList<SurfaceEvent>> TakeEventsAsync(string ownerProcessId, string? surfaceId,
-        TimeSpan wait, CancellationToken ct)
+    private void SyncLocked(string ownerProcessId, bool create = true)
+    {
+        if (!Unheard.IsDurable) return;
+        if (_removals.TryGetValue(ownerProcessId, out var failed) && Unheard.Remove(ownerProcessId, failed))
+        {
+            _removals.Remove(ownerProcessId);
+            failed = null;
+        }
+        if (Unheard.Read(ownerProcessId) is not { } rows) return;
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner))
+            {
+                if (rows.Count == 0 || !create) return;
+                _owners[ownerProcessId] = owner = new Owner();
+            }
+            if (owner.Gone) return;
+            var onDisk = rows.Select(r => r.EventId).ToHashSet(StringComparer.Ordinal);
+            owner.Events.RemoveAll(e => e.Saved && !onDisk.Contains(e.EventId));
+            var held = owner.Events.Select(e => e.EventId).ToHashSet(StringComparer.Ordinal);
+            var missing = rows.Where(r => !held.Contains(r.EventId) && failed?.Contains(r.EventId) != true).ToList();
+            if (missing.Count == 0) return;
+            owner.Events.AddRange(missing);
+            var ordered = owner.Events.OrderBy(e => e.At).ToList();
+            owner.Events.Clear();
+            owner.Events.AddRange(ordered);
+        }
+    }
+
+    /// <summary>
+    /// The owner's unheard acts (only those for <paramref name="surfaceId"/> when given), in the order the user did
+    /// them. With <paramref name="wait"/>, waits for the first; empty on timeout or once the owner is gone. They STAY
+    /// queued until <see cref="Heard"/>. <paramref name="claim"/>: for a client that never acknowledges: nobody else
+    /// gets them until the caller says how its reply went, <see cref="Heard"/> or <see cref="Release"/>.
+    /// </summary>
+    internal async Task<IReadOnlyList<SurfaceEvent>> OfferEventsAsync(string ownerProcessId, string? surfaceId,
+        TimeSpan wait, bool claim, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + wait;
+        lock (_unheardGate) SyncLocked(ownerProcessId);
         while (true)
         {
             Task arrived;
@@ -401,11 +491,11 @@ internal sealed class SurfaceStore
                     _owners[ownerProcessId] = owner;
                 }
                 if (owner.Gone) return [];
-                var taken = owner.Events.Where(e => surfaceId is null || e.SurfaceId == surfaceId).ToList();
-                if (taken.Count > 0)
+                var offered = owner.Events.Where(e => (surfaceId is null || e.SurfaceId == surfaceId) && !owner.Claimed.Contains(e.EventId)).ToList();
+                if (offered.Count > 0)
                 {
-                    owner.Events.RemoveAll(taken.Contains);
-                    return taken;
+                    if (claim) owner.Claimed.UnionWith(offered.Select(e => e.EventId));
+                    return offered;
                 }
                 arrived = owner.Arrived.Task;
             }
@@ -416,11 +506,77 @@ internal sealed class SurfaceStore
         }
     }
 
-    /// <summary>Removes the owner's queued events for one surface id, unread (a question taken back or re-asked).</summary>
-    public int Drain(string ownerProcessId, string surfaceId)
+    /// <summary>The owner has these acts: they are never offered again. Ids it does not hold are ignored.</summary>
+    internal void Heard(string ownerProcessId, IReadOnlyCollection<string> eventIds)
+    {
+        if (eventIds.Count == 0) return;
+        lock (_unheardGate)
+        {
+            // An id this daemon does not hold may still be on disk (acknowledged right after a restart).
+            HashSet<string> saved;
+            lock (_lock)
+                saved = eventIds.Where(id => !_owners.TryGetValue(ownerProcessId, out var o)
+                    || o.Events.FirstOrDefault(e => e.EventId == id) is not { Saved: false }).ToHashSet(StringComparer.Ordinal);
+            if (saved.Count > 0 && Unheard.IsDurable && !Unheard.Remove(ownerProcessId, saved))
+            {
+                if (_removals.TryGetValue(ownerProcessId, out var waiting)) waiting.UnionWith(saved);
+                else _removals[ownerProcessId] = saved;
+            }
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
+                owner.Events.RemoveAll(e => eventIds.Contains(e.EventId));
+                owner.Claimed.ExceptWith(eventIds);
+            }
+        }
+    }
+
+    /// <summary>The reply that claimed these acts was lost: they are offered again.</summary>
+    internal void Release(string ownerProcessId, IReadOnlyCollection<string> eventIds)
     {
         lock (_lock)
-            return _owners.TryGetValue(ownerProcessId, out var owner) ? owner.Events.RemoveAll(e => e.SurfaceId == surfaceId) : 0;
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
+            owner.Claimed.ExceptWith(eventIds);
+        }
+        Wake(ownerProcessId);
+    }
+
+    /// <summary>Takes the owner's acts and counts them as heard at once (<see cref="OfferEventsAsync"/>, then <see cref="Heard"/>).</summary>
+    public async Task<IReadOnlyList<SurfaceEvent>> TakeEventsAsync(string ownerProcessId, string? surfaceId,
+        TimeSpan wait, CancellationToken ct)
+    {
+        var taken = await OfferEventsAsync(ownerProcessId, surfaceId, wait, claim: true, ct).ConfigureAwait(false);
+        Heard(ownerProcessId, taken.Select(e => e.EventId).ToArray());
+        return taken;
+    }
+
+    /// <summary>Removes the owner's queued events for one surface id, unread (a question taken back, or its answer read elsewhere).</summary>
+    public int Drain(string ownerProcessId, string surfaceId)
+    {
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId);
+            string[] ids;
+            lock (_lock)
+                ids = _owners.TryGetValue(ownerProcessId, out var owner)
+                    ? owner.Events.Where(e => e.SurfaceId == surfaceId).Select(e => e.EventId).ToArray() : [];
+            Heard(ownerProcessId, ids);
+            return ids.Length;
+        }
+    }
+
+    /// <summary>
+    /// The terminals were served by a daemon that knows nothing of the acts on disk (an older build, after a rollback):
+    /// what it handed over is the truth, and rows left from before it may have been heard there.
+    /// </summary>
+    internal void ForgetSaved(IEnumerable<string> ownerProcessIds)
+    {
+        if (!Unheard.IsDurable) return;
+        lock (_unheardGate)
+            foreach (var id in ownerProcessIds)
+                if (Unheard.Read(id) is { Count: > 0 } rows && Unheard.RemoveOwner(id))
+                    ServerLog.Log($"live-upgrade: dropped {rows.Count} saved act(s) for {id}: the server that held it did not keep them in step");
     }
 
     /// <summary>
@@ -461,19 +617,41 @@ internal sealed class SurfaceStore
                 }
                 stored.Add(record);
             }
-            if (handed.Events.Count > 0)
-            {
-                if (!_owners.TryGetValue(handed.OwnerProcessId, out var owner)) _owners[handed.OwnerProcessId] = owner = new Owner();
-                foreach (var e in handed.Events.Take(Math.Max(0, MaxEventsPerOwner - owner.Events.Count)))
-                    owner.Events.Add(e with { EventId = "e" + Interlocked.Increment(ref _eventSeq) });
-                var arrived = owner.Arrived;
-                owner.Arrived = NewSignal();
-                arrived.TrySetResult();
-            }
         }
+        ImportEvents(handed);
         Expired(expired, "store full or aged out");
         foreach (var r in stored) Changed?.Invoke(r);
         return stored.Count;
+    }
+
+    /// <summary>
+    /// The handed acts, under the ids they had. For one the donor saved, the disk decides: no longer there means it was
+    /// acknowledged after the donor described it. The handed copy is still the one used, since it has the masked
+    /// values the disk does not. The rest (a part of an upload, an older donor's) are queued in memory as they came.
+    /// </summary>
+    private void ImportEvents(LiveUpgrade.HandedSurfaceOwner handed)
+    {
+        if (handed.Events.Count == 0) return;
+        lock (_unheardGate)
+        {
+            SyncLocked(handed.OwnerProcessId);
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(handed.OwnerProcessId, out var owner)) _owners[handed.OwnerProcessId] = owner = new Owner();
+                foreach (var e in handed.Events)
+                {
+                    var at = owner.Events.FindIndex(x => x.EventId == e.EventId);
+                    if (at >= 0) owner.Events[at] = e with { Saved = owner.Events[at].Saved };
+                    else if (e.Saved && Unheard.IsDurable) continue;
+                    else if (owner.Events.Count < MaxEventsPerOwner) owner.Events.Add(e with { Saved = false });
+                    else ServerLog.Log($"live-upgrade: an act on {handed.OwnerProcessId}/{e.SurfaceId} did not fit; not carried");
+                }
+                var ordered = owner.Events.OrderBy(e => e.At).ToList();
+                owner.Events.Clear();
+                owner.Events.AddRange(ordered);
+            }
+        }
+        Wake(handed.OwnerProcessId);
     }
 
     /// <summary>Test seam: bytes held.</summary>

@@ -503,6 +503,7 @@ public sealed partial class SessionServer
                 FdCount = fds.Count,
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
+                AnswersOnDisk = true,
             };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
@@ -751,6 +752,10 @@ public sealed partial class SessionServer
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
         }
+        // The donor went on recording after this daemon read the file: its answered questions are answered here too.
+        _noticeHandler.Store.Reload();
+        if (!manifest.AnswersOnDisk)
+            _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {

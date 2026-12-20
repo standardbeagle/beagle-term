@@ -218,6 +218,9 @@ internal sealed partial class PostRpcHandler
             case AnswerDelivery.Result.OwnerGone:
                 await RefuseAsync(client, request, "The terminal that asked has ended, so nobody can hear the answer", new { reason = "poster-gone" }, ct);
                 return false;
+            case AnswerDelivery.Result.NotSaved:
+                await RefuseAsync(client, request, Surfaces.SurfaceRpcHandler.NotSavedMessage, new { reason = "not-saved" }, ct);
+                return false;
             default:
                 await RefuseAsync(client, request, "The terminal that asked is not taking answers right now", new { reason = "queue-full" }, ct);
                 return false;

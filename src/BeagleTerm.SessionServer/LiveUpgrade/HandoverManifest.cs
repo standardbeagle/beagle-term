@@ -56,6 +56,12 @@ internal sealed record HandoverManifest
     /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
     public List<HandedSurfaceOwner>? Surfaces { get; init; }
 
+    /// <summary>
+    /// The donor keeps unheard answers on disk (<see cref="Posts.UnheardAnswers"/>), so the disk says what is still
+    /// unheard. False from an older donor: what it hands over is then all there is.
+    /// </summary>
+    public bool AnswersOnDisk { get; init; }
+
     /// <summary>An adopter's <c>hello</c> lists this when it adopts <see cref="Pipes"/>.</summary>
     internal const string FeaturePipes = "pipes";
 
