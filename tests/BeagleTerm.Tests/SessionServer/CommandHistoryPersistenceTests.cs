@@ -126,7 +126,9 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
         var exec = await _bridge.SendRequestAsync("sm.exec",
             new { sessionManagerId = smId, sessionId = smId, command = "Write-Output '!!'", bashMode = false });
         Assert.False(exec.IsError);
-        Assert.Equal(JsonValueKind.Null, exec.Result!.Value.GetProperty("expandedCommand").ValueKind);
+        // Nothing was expanded: the reply names no expanded line (the wire omits a null).
+        Assert.False(exec.Result!.Value.TryGetProperty("expandedCommand", out var expandedEl)
+            && expandedEl.ValueKind != JsonValueKind.Null);
     }
 
     [Fact]
