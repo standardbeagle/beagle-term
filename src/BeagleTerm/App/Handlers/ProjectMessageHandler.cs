@@ -36,6 +36,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     {
         _sender = sender;
         _pipeline = pipeline;
+        _pipeline.NamesUnreachable = true;
         _defaultSessionManagerId = defaultSessionManagerId;
     }
 
@@ -101,6 +102,8 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         // The version of the post the user answered (its updatedAt): the daemon refuses an answer to a question that
         // was re-posted since as `superseded`, rather than answering a question the user never read.
         if (Str(p, "seen", 40) is { } seen) args["seen"] = seen;
+        // The answer's own id: given once, also when this reply is lost and the answer comes again by the courier.
+        if (Str(p, "answerId", 64) is { } answerId) args["answerId"] = answerId;
         if (p.TryGetProperty("values", out var values) && values.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
         {
             if (values.GetRawText().Length > MaxValuesChars) return null;

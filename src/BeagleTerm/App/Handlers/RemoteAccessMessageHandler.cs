@@ -50,6 +50,9 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         _hosts = hosts;
     }
 
+    /// <summary>Takes back what a removed device gave for hosts that are away (<see cref="GivenMessageHandler.CancelDeviceAsync"/>).</summary>
+    public Func<string, Task>? Removed { get; init; }
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("remote:status", p => Guard("remote:status", p, StatusAsync));
@@ -301,7 +304,11 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
         }
         // A running host revokes AND closes the device's sockets; without one, the row is the whole record.
         if (_host.Running() is null || !await _host.RevokeAsync(id, CancellationToken.None))
+        {
             _store.RevokeWebDevice(id, DateTime.UtcNow);
+            // The web host does this for a device it removes; with none running, what the device gave would still be handed over.
+            if (Removed is { } removed) await removed(id);
+        }
         DiagnosticLog.Log($"[RemoteAccess] revoked {id}");
         _sender.Reply(method, ids, await DeviceListAsync());
     }

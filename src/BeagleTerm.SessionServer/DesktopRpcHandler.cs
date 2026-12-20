@@ -674,6 +674,29 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return Done(ForDesktop(id));
     }
 
+    /// <summary>
+    /// The name the user gave this desktop while this host was away (<see cref="DeliveryKinds.DesktopName"/>): given if its name is still one
+    /// they saw. Announced as any rename is.
+    /// </summary>
+    internal MessageRpcHandler.SettingResult RenameIf(string id, IReadOnlyList<string> seen, string name)
+    {
+        try
+        {
+            var (found, was, renamed) = _layout.RenameDesktopIf(id, seen, name);
+            if (!found) return new(MessageRpcHandler.SettingState.NotFound);
+            if (renamed) Publish("rename", GivenElsewhereOrigin, null, ForDesktop(id));
+            return renamed || was == name ? new(MessageRpcHandler.SettingState.Applied) : new(MessageRpcHandler.SettingState.Changed, was);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop {id} was not renamed as asked elsewhere: {ex.GetType().Name}");
+            return new(MessageRpcHandler.SettingState.NotSaved);
+        }
+    }
+
+    /// <summary>The origin of a change the user made while this host was away: no window's own echo.</summary>
+    internal const string GivenElsewhereOrigin = "given-elsewhere";
+
     private Outcome HandleSetHomeHost(JsonRpcRequest r)
     {
         var key = Text(r, "homeHostKey", MaxHomeHostChars);

@@ -254,7 +254,16 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             return;
         }
         if (TypingTypes.Contains(type!)) text = ApplyHeldGrant(client, text, ids);
+        if (type == "delivery:give") text = WithDevice(client, text);
         MessageReceived?.Invoke(text);
+    }
+
+    /// <summary>The frame with the web host's own word on which device sent it: removing that device takes back what it gave.</summary>
+    private static string WithDevice(Client client, string text)
+    {
+        if (JsonNode.Parse(text) is not JsonObject root || root["payload"] is not JsonObject payload) return text;
+        payload["device"] = client.Session.DeviceId;
+        return root.ToJsonString();
     }
 
     /// <summary>

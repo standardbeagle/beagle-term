@@ -1,0 +1,76 @@
+// UNPROTECTED VARIANT of ../windows-terminal-stop.kdl, for evidence only: the program is looked for by parent ids
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Stopping a terminal on Windows (PtyTermination.EndJobOnWindows). Every terminal has a job object of its own: its shell is
+// put in it before its first instruction, whatever runs in the terminal is born in it, and nothing leaves it.
+//
+// One terminal, held by the daemon or by the PTY host (the default on Windows): the shell, a command the shell started, and the
+// program that command started. The command may end and leave the program running, with no living parent.
+// The daemon ends the job, so it does not matter who started the program, or whether that process is still there.
+//
+// Safety: a terminal reads as stopped only when its program has ended (`stopped-ends-the-program`). Only what is in the
+// job is ended, and no pid is named, so a reused one cannot be. Nothing can detach itself from the job; what was
+// started for the user outside it (a service, a scheduled task) never was the terminal's.
+// The unprotected variant (unprotected/windows-terminal-stop.kdl) looks for the program by walking parent ids from a
+// shell that is the daemon's own child, as before: it misses a program whose parent has ended, and every program of a
+// terminal the PTY host holds, when the host tells the shell's exit before the wait for it runs out.
+// Checked only: WindowsTerminalStopTests stops a real terminal in each of these worlds.
+model "unprotected-windows-terminal-stop"
+fixture "a-program-started-by-a-command"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Holder" {
+    state "Daemon" initial=#true terminal=#true observe="the shell's parent is the daemon"
+    state "Host" terminal=#true observe="the shell's parent is the PTY host"
+    instance "holder"
+
+    action "heldByTheHost" environment=#true description="the terminal was started through the PTY host" {
+        move from="Daemon" to="Host"
+        roles "daemon"
+        requires "terminal is Running and command is Running"
+    }
+}
+
+machine "Terminal" {
+    state "Running" initial=#true observe="its shell runs"
+    state "Stopping" observe="process.kill has been asked; its exit is not reported"
+    state "Stopped" terminal=#true observe="its exit is reported"
+    instance "terminal"
+
+    action "stop" description="the user stops or closes the terminal" {
+        move from="Running" to="Stopping"
+        roles "user"
+    }
+    action "reportExit" environment=#true description="the shell has ended, after whatever the walk found" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        requires "program is Ended or holder is Host or command is Ended"
+    }
+}
+
+machine "Command" {
+    state "Running" initial=#true terminal=#true observe="the program's parent is alive, or ended with the job"
+    state "Ended" terminal=#true observe="the program's parent id names no process, or a later one"
+    instance "command"
+
+    action "commandEnds" environment=#true description="it has started the program and exits (start /b)" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        requires "terminal is Running"
+    }
+}
+
+machine "Program" {
+    state "Running" initial=#true observe="it runs, in the terminal's job"
+    state "Ended" terminal=#true observe="it has exited"
+    instance "program"
+
+    action "endTree" description="the processes whose parent ids lead to the shell, when the shell is the daemon's child" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        requires "terminal is Stopping and holder is Daemon and command is Running"
+    }
+}
+
+invariant "stopped-ends-the-program" "terminal is Stopped => program is Ended"

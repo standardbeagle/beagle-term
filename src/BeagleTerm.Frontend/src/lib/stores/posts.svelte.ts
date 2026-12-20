@@ -7,8 +7,8 @@
  * press an action, answer. The notice column, the rail's queue, the Inbox and the review archive are views
  * over it (`all` is the queue, `closed` the record of what was asked and how it ended).
  *
- * On every `sm:connected` it asks `post:list`, which also subscribes this window to `post:changed` /
- * `post:removed` for that host. A host whose daemon predates posts answers `unsupported`, and the store
+ * For every host this window is connected to (host-links.svelte.ts), a tab there or not, it asks `post:list`,
+ * which also subscribes this window to `post:changed` / `post:removed` for that host. A host whose daemon predates posts answers `unsupported`, and the store
  * falls back to `notice:list` (and `notice:changed` / `notice:removed`), where a notice is a post with fewer
  * parts and nothing in it asks a question (its questions are still the live surfaces). Unread posts survive
  * a reload and a daemon restart because the daemon keeps them; nothing here is persisted.
@@ -20,12 +20,16 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
-import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
 import { noticeColumn } from './notice-column.svelte';
+import { followGiven, given } from './given.svelte';
+import { answerToGive, hostDidNotAnswer, isUnderway, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from './given-list.svelte';
+import { surfaces } from './surfaces.svelte';
+import { hostLabelOf } from '$lib/utils/host-name';
 import { parseRoundDiff, type RoundDiff } from '$lib/utils/post-round';
 
 export type {
@@ -33,7 +37,7 @@ export type {
   PostAnswerInput
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
-import { parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -135,8 +139,8 @@ export function createPostsStore() {
     if (!sm) return undefined;
     const known = hostOfManager.get(sm);
     if (known) return { host: known, sm };
-    const model = sessionManagerStore.getSessionManager(sm);
-    return model ? { host: hostOf(model.connectionKey), sm } : undefined;
+    const host = hostKeyOfRoute(sm);
+    return host ? { host, sm } : undefined;
   }
 
   function put(n: Notice) {
@@ -207,7 +211,7 @@ export function createPostsStore() {
   }
 
   async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
-    const host = hostOf(connectionKey ?? sessionManagerStore.getSessionManager(sessionManagerId)?.connectionKey);
+    const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
     hostOfManager.set(sessionManagerId, host);
     let done: (how: 'posts' | 'notices' | 'none') => void = () => {};
     listing.set(sessionManagerId, new Promise((resolve) => (done = resolve)));
@@ -243,13 +247,11 @@ export function createPostsStore() {
     done(how);
   }
 
-  /** Groups notices by the session manager to address each host's daemon through. */
+  /** Groups notices by the route to address each host's daemon through. */
   function byManager(list: readonly Notice[]): Map<string, Notice[]> {
     const out = new Map<string, Notice[]>();
     for (const n of list) {
-      const live = sessionManagerStore.getSessionManager(n.sessionManagerId)
-        ? n.sessionManagerId
-        : sessionManagerStore.managersOn(n.hostKey)[0]?.id ?? n.sessionManagerId;
+      const live = hostLinks.routeTo(n.hostKey) ?? n.sessionManagerId;
       out.set(live, [...(out.get(live) ?? []), n]);
     }
     return out;
@@ -262,7 +264,58 @@ export function createPostsStore() {
     return outcome.ok ? parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId) : null;
   }
 
-  const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).sort(newestFirst);
+  /** Whether the window has no connection to a host now; a tab there is not needed. This computer's own daemon keeps what is given, so it is never away. */
+  const isAway = (host: string): boolean => host !== 'local' && !hostLinks.get(host);
+
+  /**
+   * An answer, given to its host, or kept on this computer while that host is away. Both under one id, so one that arrived although
+   * its reply was lost is not given twice. `settled`: the question ended before it.
+   */
+  async function give(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
+    const waits = given.find('answer', n.hostKey, n.id);
+    if (waits && isUnderway(waits)) return { refused: 'You answered this already. Take that answer back to give another' };
+    const answerId = mintGivenId();
+    if (!isAway(n.hostKey)) {
+      const [sessionManagerId] = [...byManager([n]).keys()];
+      const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:answer' : 'notice:answer', {
+        sessionManagerId, id: n.id,
+        ...(input.choices?.length ? { choices: input.choices } : {}),
+        ...(input.text?.trim() ? { text: input.text.trim() } : {}),
+        ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {}),
+        ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.edit ? { edit: input.edit } : {}),
+        // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
+        ...(!n.round && n.updatedAt ? { seen: n.updatedAt, answerId } : {})
+      });
+      if (outcome.ok) {
+        const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
+        if (answered) {
+          put(answered);
+          syncAttention();
+          flushSync();
+        }
+        return { refused: null };
+      }
+      const code = refusalCode(outcome.error);
+      if (code && (SETTLED_ELSEWHERE.has(code) || code === 'superseded')) {
+        // Settled before this answer arrived (first answer wins): show the post as it now stands, not an error.
+        const now = await fetchPost(n);
+        if (now) {
+          put(now);
+          syncAttention();
+          flushSync();
+        }
+        if (code !== 'superseded') return { refused: null, settled: true };
+      }
+      // Not its host's word: the host did not answer, or it went meanwhile and another daemon spoke for it.
+      if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && isAway(n.hostKey)))) return { refused: outcome.error.message };
+    }
+    if (!keepsAnswerTo(n)) return { refused: notSentAway(hostLabelOf(n.hostKey)) };
+    return { refused: await given.give(answerToGive(n, input, answerId, noticeHeadline(n))) };
+  }
+
+  const everyPost = (): Post[] => Object.values(byHost).flatMap((h) => Object.values(h)).map((p) => withGiven(p, given)).sort(newestFirst);
   /** The queue: what is posted and not dismissed or withdrawn. */
   const allNotices = (): Notice[] => everyPost().filter(inQueue);
 
@@ -310,7 +363,8 @@ export function createPostsStore() {
     },
     /** One notice by its host and id (ids are per host). */
     find(hostKey: string, id: string): Notice | undefined {
-      return byHost[hostKey]?.[id];
+      const n = byHost[hostKey]?.[id];
+      return n && withGiven(n, given);
     },
     /** Whether the host's list has been heard, so a notice absent from it is gone rather than loading. */
     listed(hostKey: string): boolean {
@@ -372,43 +426,14 @@ export function createPostsStore() {
     /**
      * The user answers a post in place: options chosen and/or text written (a question, a reply box), or one of its
      * surface's actions with the values sent. The daemon delivers it to the poster (the event `surface_ask` reads,
-     * or its mailbox) and records it; the host's post:changed brings the answered post. Resolves to a refusal, or null.
+     * or its mailbox) and records it; the host's post:changed brings the answered post. While its host is away the answer is kept on
+     * this computer (`given`) and given when the host is back, if the question still stands. Resolves to a refusal, or null.
      */
     async answer(n: Post, input: PostAnswerInput): Promise<string | null> {
-      const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest<{ post?: unknown; notice?: unknown }>(postHosts.has(n.hostKey) ? 'post:answer' : 'notice:answer', {
-        sessionManagerId, id: n.id,
-        ...(input.choices?.length ? { choices: input.choices } : {}),
-        ...(input.text?.trim() ? { text: input.text.trim() } : {}),
-        ...(input.actionId ? { actionId: input.actionId } : {}),
-        ...(input.values ? { values: input.values } : {}),
-        ...(input.answers ? { answers: input.answers } : {}),
-        ...(input.edit ? { edit: input.edit } : {}),
-        // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
-        ...(!n.round && n.updatedAt ? { seen: n.updatedAt } : {})
-      });
-      if (!outcome.ok) {
-        const code = refusalCode(outcome.error);
-        if (code && (SETTLED_ELSEWHERE.has(code) || code === 'superseded')) {
-          // Settled before this answer arrived (first answer wins): show the post as it now stands, not an error.
-          const now = await fetchPost(n);
-          if (now) {
-            put(now);
-            syncAttention();
-            flushSync();
-          }
-          if (code !== 'superseded') return null;
-        }
-        return outcome.error.message;
-      }
-      const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
-      if (answered) {
-        put(answered);
-        syncAttention();
-        flushSync();
-      }
-      return null;
+      return (await give(n, input)).refused;
     },
+    /** {@link answer}, for a caller that shows the question itself and must know that it ended first. */
+    give,
     /**
      * Both sides of a Program Edit diff offer, read by its host's daemon now (the user opened it): the other side
      * (`left`: the `against` path, or the file at the revision — `content: null` when the file is not there) and the
@@ -450,10 +475,9 @@ export function createPostsStore() {
         on<Stamped & { ids?: unknown; reason?: unknown }>('post:removed', removed),
         on<Stamped & { notice?: unknown }>('notice:changed', changed),
         on<Stamped & { ids?: unknown; reason?: unknown }>('notice:removed', removed),
-        on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId, p.connectionKey);
-        }),
-        onSessionManagerGone((id) => hostOfManager.delete(id))
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
+        onSessionManagerGone((id) => hostOfManager.delete(id)),
+        ...followGiven()
       ];
     },
     stop() {
@@ -485,10 +509,19 @@ posts.start();
 editRounds.useAnswerer(async (link, input) => {
   const known = posts.find(link.hostKey, link.postId);
   if (known) return posts.answer(known, input);
-  const sessionManagerId = sessionManagerStore.managersOn(link.hostKey)[0]?.id;
+  const sessionManagerId = hostLinks.routeTo(link.hostKey);
   if (!sessionManagerId) return 'Its host is not connected.';
   const outcome = await tryRequest('post:answer', { sessionManagerId, id: link.postId, ...(input.edit ? { edit: input.edit } : {}) });
   return outcome.ok ? null : outcome.error.message;
+});
+
+// A question drawn as a surface (a form, an interview round) is answered as its post, so that its answer is given once and may wait too.
+surfaces.useAnswerer((s, actionId, values) => {
+  const host = hostKeyOfRoute(s.sessionManagerId);
+  const post = posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
+    && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
+  if (!post || !posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) return null;
+  return posts.give(post, { actionId, ...(values ? { values } : {}) });
 });
 
 /** The store's name in the queue's views (one store: the notices are its posts). */

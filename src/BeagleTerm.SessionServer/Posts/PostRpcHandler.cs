@@ -574,7 +574,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (id is not null && actionId is not null && Store.Get(id) is { Surface: not null } fromSurface)
         {
             // A surface post's button is an answer to it, as surface.action would deliver it.
-            await AnswerAsync(client, request, fromSurface, actionId, request.GetParam("values"), [], null, ct);
+            await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
             return;
         }
         if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: not null } updated)

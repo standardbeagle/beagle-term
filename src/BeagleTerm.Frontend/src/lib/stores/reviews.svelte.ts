@@ -5,15 +5,14 @@
  * view over the posts store: a surface its emitter waited on is a post, and a closed one is the record of what
  * was asked and how it ended (`posts.closed`). Only a host whose daemon predates posts still has the old
  * archive (`surface.archiveList` / `.archiveGet`, its `reviews.db`), mirrored here as before — re-read on
- * every `sm:connected` and kept current by `surface:archived` / `surface:archiveRemoved`, an entry held once
+ * every host link (host-links.svelte.ts) and kept current by `surface:archived` / `surface:archiveRemoved`, an entry held once
  * by archive id however many tabs reach its host.
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
 import { surfaces } from './surfaces.svelte';
-import { sessionManagerStore } from './session-manager.svelte';
 import { posts, type Post } from './posts.svelte';
 import {
   groupReviews, parseArchived, pendingOf,
@@ -95,7 +94,7 @@ function createReviewsStore() {
 
   /** Whether a session manager's host keeps posts: its archive is the posts store's, not this one. */
   const keepsPosts = (sessionManagerId: string): boolean =>
-    posts.keepsPosts(sessionManagerStore.getSessionManager(sessionManagerId)?.connectionKey || 'local');
+    posts.keepsPosts(hostKeyOfRoute(sessionManagerId) ?? 'local');
 
   function archived(p: ArchivedPayload) {
     const host = hostOf(p);
@@ -141,7 +140,7 @@ function createReviewsStore() {
   }
 
   const hostKeyOf = (sessionManagerId: string): string | null =>
-    sessionManagerStore.getSessionManager(sessionManagerId)?.connectionKey ?? null;
+    hostKeyOfRoute(sessionManagerId) ?? null;
 
   // Plain getters, as in the surfaces store: a component reads them through `$derived`, and a
   // module-level derived read outside any effect can hand back a stale value.
@@ -192,10 +191,8 @@ function createReviewsStore() {
       unsubs = [
         on<ArchivedPayload>('surface:archived', archived),
         on<ArchiveRemovedPayload>('surface:archiveRemoved', archiveRemoved),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId);
-        }),
-        onSessionManagerGone(forgetHost)
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId)),
+        hostLinks.onGone((_hostKey, routeId) => forgetHost(routeId))
       ];
     },
     stop() {
