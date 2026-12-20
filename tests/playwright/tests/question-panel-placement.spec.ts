@@ -37,10 +37,14 @@ type XtermHost = HTMLElement & {
   __marked?: { resizes: number };
 };
 
-/** The terminal's text, its size, and how often it was resized since it was marked (-1: not the one marked). */
+/**
+ * The terminal's text, its size, and how often it was resized since it was marked (-1: not the one marked). A new tile
+ * builds its terminal twice while its program starts; the first one, read as it goes, has no handle and no text.
+ */
 const terminalNow = (term: Locator) => term.evaluate((el) => {
   const host = el as XtermHost;
-  const x = host.__beagleXterm!;
+  const x = host.__beagleXterm;
+  if (!x) return { text: '', cols: 0, rows: 0, resizes: -1 };
   const b = x.buffer.active;
   return {
     text: Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? '').join('\n'),
@@ -87,8 +91,6 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(() => processRows(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
     const term = page.locator(`${active} .inline-pty .xterm`).last();
     await expect(term).toBeVisible({ timeout: 30_000 });
-    // The element is drawn a moment before the terminal hangs its handle on it.
-    await expect.poll(() => term.evaluate((el) => !!(el as XtermHost).__beagleXterm), { timeout: 15_000 }).toBe(true);
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 60_000, message: 'the questions never went out' }).toContain(`asked-${token}`);
 
     // ---- beside ------------------------------------------------------------------------------------------------
