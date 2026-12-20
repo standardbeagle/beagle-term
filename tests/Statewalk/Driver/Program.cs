@@ -85,6 +85,7 @@ static class Program
                                 HostDropDriver.Fixture => new HostDropDriver(),
                                 WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
+                                HostJoinDriver.Fixture => new HostJoinDriver(),
                                 AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),

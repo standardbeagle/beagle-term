@@ -40,6 +40,8 @@ fails when a page and its model are out of step.
 
 - [host-drop-race](host-drop-race.md): A link that drops at the instant the user presses Disconnect (RemoteConnectionManagerBase: OnConnectionDisconnected, StartReconnect, Disconnect).
 
+- [host-join-replaced](host-join-replaced.md): A terminal's connect that waits on an away host's probe, when the user asks for the host and then presses Stop trying (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, ReconnectAsync, CancelReconnect, AskedFor).
+
 - [host-stop-race](host-stop-race.md): A quiet probe finding its host at the moment the user presses Disconnect, Stop trying or Reconnect now (RemoteConnectionManagerBase: ReconnectAsync, PublishEstablished, Disconnect, CancelReconnect, AskedFor).
 
 - [lease](lease.md): A lease on one shared machine (docs/features/fleet-leases.md): queued or held, then released by its holder, released by the user from the window, ended because its holder's process went, or expired because nobody renewed it within its TTL (default 2 min, swept every 15 s).
