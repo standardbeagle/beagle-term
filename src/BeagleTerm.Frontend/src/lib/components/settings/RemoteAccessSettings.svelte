@@ -17,7 +17,14 @@
 
   interface Status {
     tailscale: { state: 'missing' | 'stopped' | 'running'; dnsName: string | null; serving: boolean; url: string | null };
-    host: { running: boolean; port: number | null; url: string | null };
+    host: {
+      running: boolean;
+      port: number | null;
+      url: string | null;
+      /** Why the host ended by itself and what was done about it. */
+      note?: string | null;
+      noteAt?: string | null;
+    };
   }
   interface Device {
     id: string;
@@ -254,6 +261,11 @@
         {:else}
           Not running
         {/if}
+        {#if webHost?.note}
+          <p class="ra-note" data-testid="remote-host-note">
+            {#if webHost.noteAt}{when(webHost.noteAt)}: {/if}{webHost.note}
+          </p>
+        {/if}
       </dd>
       {#if status.tailscale.state === 'running'}
         <dt>On your tailnet</dt>
@@ -454,6 +466,10 @@
     font-size: 0.9em;
   }
   .ra-status dt {
+    color: var(--text-muted);
+  }
+  .ra-note {
+    margin: 2px 0 0;
     color: var(--text-muted);
   }
   .ra-status dd {

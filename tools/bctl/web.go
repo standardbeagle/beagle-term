@@ -251,12 +251,15 @@ func cmdWeb(args []string) {
 			fmt.Println("not running")
 			return
 		case "stale":
-			// Nothing is behind it: the OS released the lock when that process ended. Leave the file to
-			// the next host, which overwrites it; never kill a pid we cannot show is the web host.
-			fmt.Printf("not running (stale %s)\n", filepath.Base(path))
+			// Nothing is behind it: the OS released the lock when that process ended. Never kill a pid we
+			// cannot show is the web host. The file goes, because the window starts a host whose web.json
+			// was left behind again (WebHostRestart), and this one is to stay stopped.
+			forgetWebInfo(path, info.Pid)
+			fmt.Printf("not running (removed stale %s)\n", filepath.Base(path))
 			return
 		}
 		stopWeb(info)
+		forgetWebInfo(path, info.Pid)
 	case "autostart":
 		cmdWebAutostart(args[1:])
 	default:
@@ -291,6 +294,13 @@ func startWeb(path string, target webTarget, launch []string) {
 		}
 	}
 	fatal(fmt.Sprintf("the web host (pid %d) did not start serving within 20s", pid))
+}
+
+// forgetWebInfo removes web.json when it still names pid: a host that was killed could not remove its own.
+func forgetWebInfo(path string, pid int) {
+	if info := readWebInfo(path); info != nil && info.Pid == pid {
+		_ = os.Remove(path)
+	}
 }
 
 // stopWeb asks the host to stop through its own stop (SIGTERM; on Windows its exit event), so it releases its

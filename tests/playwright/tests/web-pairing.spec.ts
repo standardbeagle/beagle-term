@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { openSettings } from '../fixtures';
+import { openSettings, runCommand } from '../fixtures';
 
 const repo = path.resolve(__dirname, '../../..');
 const webDll = ['Debug', 'Release']
@@ -63,7 +63,10 @@ async function closeSettings(page: Page) {
 }
 
 test('a phone pairs with a code, is allowed on the desktop, and a revoked phone is cut off', async ({ localPage: desktop, browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
+  // A real terminal, for the paired phone's list.
+  await runCommand(desktop, '/x node -i');
+  await expect(desktop.locator('.desktop-content:not(.hidden) .xterm').last()).toContainText('Welcome to Node.js', { timeout: 30_000 });
   await openRemoteAccess(desktop);
   await desktop.getByTestId('remote-pair-code').click();
   const url = (await desktop.getByTestId('remote-pair-url').textContent())!.trim();
@@ -92,6 +95,11 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     await expect(card).toHaveCount(0);
 
     await expect.poll(() => phone.url(), { timeout: 15_000 }).toBe(`${origin}/m/`);
+    // The page the paired phone lands on is the working inbox: linked, with the desktop's terminal in its list.
+    await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+    await phone.getByTestId('mobile-tab-terminals').tap();
+    await expect(phone.getByTestId('mobile-terminal-card').filter({ hasText: 'node' }).first()).toBeVisible({ timeout: 30_000 });
+
     const session = await phone.evaluate(async () => (await fetch('/api/session')).json());
     expect(session.scopes).toEqual(['observe', 'respond']);
 

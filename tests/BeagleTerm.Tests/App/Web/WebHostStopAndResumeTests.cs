@@ -73,6 +73,50 @@ public sealed class WebHostStopAndResumeTests : IDisposable
         Assert.Empty(log);
     }
 
+    private WebHostControl ControlFor(int pid, DateTimeOffset startedAt, string args = ""","args":["--port","5290","--allow-host","box.tail1.ts.net:8443"]""")
+    {
+        var info = Path.Combine(_dir, "web.json");
+        File.WriteAllText(info, $"{{\"pid\":{pid},\"port\":5290,\"startedAt\":\"{startedAt:o}\"{args}}}");
+        return new WebHostControl(info, Path.Combine(_dir, "web.sock"));
+    }
+
+    [Fact]
+    public void AHostThatEndedWithoutBeingStoppedIsFoundWithItsArguments()
+    {
+        var control = ControlFor(int.MaxValue, DateTimeOffset.UtcNow);   // no such process
+        Assert.Null(control.Running());
+        Assert.Equal(new[] { "--port", "5290", "--allow-host", "box.tail1.ts.net:8443" }, control.Died()!.Args);
+        Assert.Null(control.Died()!.Ended);
+        // Still there for the next try, should this start fail.
+        Assert.NotNull(control.Died());
+    }
+
+    [Fact]
+    public void ARunningHostDidNotDie()
+    {
+        var control = ControlFor(Environment.ProcessId, DateTimeOffset.UtcNow);
+        Assert.NotNull(control.Running());
+        Assert.Null(control.Died());
+    }
+
+    [Fact]
+    public void AReusedPidIsNotTheHost()
+    {
+        // This process started long after that web.json was published: it only has the same pid.
+        var control = ControlFor(Environment.ProcessId, DateTimeOffset.UtcNow.AddDays(-30));
+        Assert.Null(control.Running());
+        Assert.NotNull(control.Died());
+    }
+
+    [Fact]
+    public void AStoppedHostOrOneWithNoRecordedArgumentsIsNotStartedAgain()
+    {
+        Assert.Null(new WebHostControl(Path.Combine(_dir, "web.json"), Path.Combine(_dir, "web.sock")).Died());
+        Assert.Null(ControlFor(int.MaxValue, DateTimeOffset.UtcNow, args: "").Died());
+        File.WriteAllText(Path.Combine(_dir, "web.json"), "not json");
+        Assert.Null(new WebHostControl(Path.Combine(_dir, "web.json"), Path.Combine(_dir, "web.sock")).Died());
+    }
+
     [Fact]
     public void TheLogInEntryIsNamedPerInstance_AndOnlyThoseNamesAreOurs()
     {

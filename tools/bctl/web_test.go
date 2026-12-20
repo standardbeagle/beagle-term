@@ -135,3 +135,20 @@ func TestAnEarlyExitIsExplainedPlainly(t *testing.T) {
 		}
 	}
 }
+
+// The window starts a host whose web.json was left behind again, so a stop must not leave one, and must not
+// remove the file of a host that has started since.
+func TestForgetWebInfoRemovesOnlyTheStoppedHostsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "web.json")
+	if err := os.WriteFile(path, []byte(`{"pid":41,"port":5290}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forgetWebInfo(path, 40)
+	if readWebInfo(path) == nil {
+		t.Fatal("removed another host's web.json")
+	}
+	forgetWebInfo(path, 41)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the stopped host's web.json is still there")
+	}
+}

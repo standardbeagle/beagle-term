@@ -25,6 +25,12 @@ namespace BeagleTerm.App.RemoteAccess;
 /// Only <c>--serve</c> command lines are honoured: the record lives in a user-writable directory and must not become
 /// a way to start anything else.
 /// </para>
+/// <para>
+/// <b>A host nobody stopped</b> comes back too. An install records only a host that is running, so one that had died
+/// was skipped by every later deploy, and the phone got a 502 until someone started it by hand. A stopped host
+/// removes its web.json; one left behind by a dead process is started again with its arguments, now and for as long as
+/// the window runs (<see cref="WebHostKeeper"/>).
+/// </para>
 /// </summary>
 internal static class WebHostRestart
 {
@@ -36,20 +42,22 @@ internal static class WebHostRestart
     public static void ResumePendingOnce(Action<string> log)
     {
         if (Interlocked.Exchange(ref _resumed, 1) == 1) return;
+        var host = WebHostControl.ForThisInstance();
+        IReadOnlyList<string>? updated = null;
         try
         {
-            WebHostResume.ResumeInBackground(WebHostControl.ForThisInstance(),
-                WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current), log);
+            updated = WebHostResume.Take(WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             log($"[WebHostRestart] the update's web host record could not be read: {ex.GetType().Name}");
         }
 
-        var exe = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exe)) return;
-        foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
-            Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
+        if (Environment.ProcessPath is { Length: > 0 } exe)
+            foreach (var arguments in TakeInstallRecord(AppContext.BaseDirectory, log))
+                Start(exe, arguments, BeagleTerm.Utilities.LaunchDirectory.ForChildren(), log);
+
+        WebHostKeeper.KeepForWindow(host, updated, log);
     }
 
     /// <summary>

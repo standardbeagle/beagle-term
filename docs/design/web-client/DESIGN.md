@@ -299,6 +299,20 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   beside web.json, and it is stopped through its event (`WebHostResume`). The relaunched app starts it again
   once its local daemon is up, never at start-up, where it raced the window for the daemon. The record is
   deleted first, so a host that cannot start is reported once, not at every launch.
+- **A host that died is started again** (`WebHostKeeper`). The two records above cover only a host that was running
+  when the install or update stopped it. One that had died was skipped by every later deploy, and the phone got a 502
+  from `tailscale serve` until someone started it by hand. Every stop removes web.json (`bctl web stop` and Settings
+  also after a kill, and for a stale file), so a web.json whose process is gone means nobody stopped it. A window
+  starts that host again when it opens (so a deploy does, too) and checks once a minute while it is open:
+  - with exactly the recorded `args`, so never published more widely than the user chose;
+  - at most 3 starts within an hour, then not until someone starts it or the next window opens;
+  - Settings → Remote access shows why it ended and what was done (`remote:status` → `host.note`).
+  A pid reused by a process that started after web.json was published does not count as the host. On Linux and macOS
+  a system shutdown is a SIGTERM like `bctl web stop`, so there a host comes back after a reboot only with
+  `--at-login`.
+- **The host says why it ends** (`WebHostEnd`): a stop names what asked for it, a crash writes its stack to the host's
+  debug log and its type to web.json (`ended`), and SIGHUP is ignored, because the host runs on its own. A log that
+  just breaks off means the process was ended from outside or the computer went down.
 - **The web host starts the local daemon only where the window could use it** (`LocalDaemonPlacement`): the
   user's own desktop session, not elevated. Anywhere else (session 0, elevated) it attaches only. It retries
   with backoff until the window's daemon appears, and its pages say "BeagleTerm is not running on this
