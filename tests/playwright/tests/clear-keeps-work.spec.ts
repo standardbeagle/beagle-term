@@ -4,7 +4,7 @@
  * They used to remove every block, kill the inline terminal any block still ran (a reflex Ctrl+L
  * ended a running claude), and rewrite the daemon's console transcript to the running commands
  * alone, so the history was gone for good. Now ended blocks fold away behind a "cleared" fold, a
- * live inline terminal keeps running in its block and still takes input, history recall still
+ * live inline terminal goes to the dock still running (as Ctrl+Shift+D sends it), history recall still
  * finds the old command, and after a reload the cleared blocks are still there behind the fold —
  * the daemon drew a line (`sm:mark-cleared`) and deleted nothing.
  *
@@ -19,6 +19,8 @@ const active = '.desktop-content:not(.hidden)';
 const blocks = (page: Page) => page.locator(`${active} .execution-block`);
 const liveTerminalBlock = (page: Page) => blocks(page).filter({ has: page.locator('.inline-pty:not(.exited) .xterm') });
 const clearedFold = (page: Page) => page.locator(`${active} [data-testid="cleared-fold"]`);
+
+const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
 
 type DesktopStore = {
   activeDesktopId: string | null;
@@ -45,7 +47,7 @@ test.describe('clear keeps running work and history', () => {
     await closeAllSessions();
   });
 
-  test('Ctrl+L folds ended blocks, leaves a running inline terminal alive, and keeps history', async ({ browser }) => {
+  test('Ctrl+L folds ended blocks, docks a running inline terminal alive, and keeps history', async ({ browser }) => {
     const context = await browser.newContext();
     const page = await context.newPage();
     const kills: string[] = [];
@@ -78,17 +80,20 @@ test.describe('clear keeps running work and history', () => {
       await textarea(page).click();
       await page.keyboard.press('Control+l');
 
-      // The ended block folded away; the running terminal stayed where it was.
+      // The ended block folded away; the running terminal went to the dock.
       await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(0, { timeout: 10_000 });
       await expect(clearedFold(page)).toBeVisible();
       await expect(clearedFold(page)).toContainText(/\d+ cleared block/);
-      await expect(liveTerminalBlock(page)).toHaveCount(1);
-
-      // Nothing was killed, and the block is bound to the same live process.
+      await expect(liveTerminalBlock(page)).toHaveCount(0);
+      await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
       expect(kills, 'the clear sent a process:kill').toEqual([]);
-      expect(await liveSessionOf(page, inline)).toBe(sessionBefore);
 
-      // Still reachable: it takes input and answers.
+      // Back from the dock it is the same live process, and it takes input and answers.
+      await dockCards(page).first().focus();
+      await page.keyboard.press('Enter');
+      await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
+      await expect(liveTerminalBlock(page)).toHaveCount(1, { timeout: 15_000 });
+      await expect.poll(() => liveSessionOf(page, inline), { timeout: 15_000 }).toBe(sessionBefore);
       await typeInXtermIn(page, liveTerminalBlock(page).first(), `Write-Output ("still-" + "alive-${stamp}")`);
       await expect.poll(() => readXtermContentIn(liveTerminalBlock(page).first()), { timeout: 20_000 })
         .toContain(`still-alive-${stamp}`);
@@ -111,12 +116,22 @@ test.describe('clear keeps running work and history', () => {
       await textarea(page).click();
       await page.keyboard.press('Control+l');
       await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(0, { timeout: 10_000 });
+      await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
       await page.reload();
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
       await expect(clearedFold(page)).toBeVisible({ timeout: 45_000 });
       await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(0);
       await clearedFold(page).click();
       await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(1, { timeout: 10_000 });
+      await expect(dockCards(page), 'the docked terminal did not come back').toHaveCount(1, { timeout: 30_000 });
+
+      // Only finished output is left in the console, so Ctrl+Shift+D clears it and docks nothing.
+      await textarea(page).click();
+      await page.keyboard.press('Control+Shift+D');
+      await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(0, { timeout: 10_000 });
+      await expect(clearedFold(page)).toBeVisible();
+      await expect(dockCards(page)).toHaveCount(1);
+      await expect(textarea(page)).toBeFocused();
       expect(kills, 'something sent a process:kill').toEqual([]);
     } finally {
       await context.close();

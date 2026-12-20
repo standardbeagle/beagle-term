@@ -170,43 +170,76 @@ describe('inline PTY lifecycle', () => {
     expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toContain(executionId);
   });
 
-  it('clearing the transcript (Ctrl+L) leaves the PTY running, recorded and on screen', () => {
+  /** The docked tile bound to `daemonId` on `desktopId`, if a clear made one. */
+  const dockedTile = (desktopId: string, daemonId: string) =>
+    desktopStore.desktops.find((d) => d.id === desktopId)?.processes
+      .find((p) => p.daemonProcessId === daemonId && dockStore.isDocked(desktopId, p.id));
+
+  it.each([
+    ['Ctrl+L', () => desktopStore.clear()],
+    ['`cls` (terminal:clear)', () => emit('terminal:clear', {})]
+  ])('%s sends every running terminal to the dock, still running', (_name, clear) => {
     restoreTwoDesktops();
-    const executionId = startInlinePty('process:htop');
+    const first = startInlinePty('process:htop');
+    const second = startInlinePty('process:claude');
     mockSend.mockClear();
 
-    desktopStore.clear();
+    clear();
 
     expect(sent('process:kill')).toEqual([]);
-    expect(sent('desktop:forgetAttachment')).toEqual([]);
-    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    expect(dockedTile('d1', 'process:htop')).toBeDefined();
+    expect(dockedTile('d1', 'process:claude')).toBeDefined();
+    // Out of the console, which stays in front.
+    const left = desktopStore.executionsForDesktop('d1').filter((e) => e.id === first || e.id === second);
+    expect(left).toEqual([]);
+    expect(desktopStore.desktops.find((d) => d.id === 'd1')!.foregroundProcessId).toBe('d1-p0');
+  });
+
+  it('a terminal that has not started yet stays in its block through a clear', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.clear();
     expect(desktopStore.renderableExecutionsForDesktop('d1').map((r) => r.execution.id)).toContain(executionId);
   });
 
-  it('`cls` (terminal:clear) is the same as Ctrl+L', () => {
-    restoreTwoDesktops();
-    const executionId = startInlinePty('process:htop');
-    mockSend.mockClear();
-
-    emit('terminal:clear', {});
-
-    expect(sent('process:kill')).toEqual([]);
-    expect(sent('desktop:forgetAttachment')).toEqual([]);
-    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
-  });
-
-  it('clearing one desktop touches no desktop\'s PTY', () => {
+  it('clearing one desktop leaves another desktop\'s terminal in its block', () => {
     restoreTwoDesktops();
     const onD1 = startInlinePty('process:one');
     desktopStore.setActiveDesktop('d2');
-    const onD2 = startInlinePty('process:two');
+    startInlinePty('process:two');
     mockSend.mockClear();
 
     desktopStore.clear(); // d2 is foreground
 
     expect(sent('process:kill')).toEqual([]);
     expect(desktopStore.getLiveInlinePtySession(onD1)).toBe('process:one');
-    expect(desktopStore.getLiveInlinePtySession(onD2)).toBe('process:two');
+    expect(dockedTile('d1', 'process:one')).toBeUndefined();
+    expect(dockedTile('d2', 'process:two')).toBeDefined();
+  });
+
+  it('the dock chord clears finished output, then docks the empty shell', () => {
+    restoreTwoDesktops();
+    desktopStore.addSystemInfo('one', 'done');
+    const chord = () => desktopStore.sendToDock({ cardProcessId: null, executionId: null });
+
+    expect(chord()).toMatchObject({ cleared: true });
+    expect(desktopStore.executionsForDesktop('d1').every((e) => e.clearedFromView)).toBe(true);
+    expect(dockStore.isDocked('d1', 'd1-p0')).toBe(false);
+
+    expect(chord()).toMatchObject({ docked: true });
+    expect(dockStore.isDocked('d1', 'd1-p0')).toBe(true);
+  });
+
+  it('the dock chord on one finished block clears that block alone', () => {
+    restoreTwoDesktops();
+    const live = startInlinePty('process:htop');
+    desktopStore.addSystemInfo('one', 'done');
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.command === 'one')!;
+
+    expect(desktopStore.sendToDock({ cardProcessId: null, executionId: live, blockId: block.id })).toMatchObject({ cleared: true });
+
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)!.clearedFromView).toBe(true);
+    expect(desktopStore.getLiveInlinePtySession(live)).toBe('process:htop');
   });
 
   it('a PTY that exits on its own is forgotten without a kill', () => {

@@ -37,7 +37,7 @@ import type { SmXrayPayload } from '$lib/types/xray';
 import type { PlaceDelivery } from '$lib/types/session-models';
 import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
-import { foldForClear, unfoldCleared } from '$lib/utils/console-clear';
+import { foldForClear, keepsThroughClear, unfoldCleared } from '$lib/utils/console-clear';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -170,7 +170,12 @@ const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
 // existing importers.
 export { STOP_ESCALATION_MS } from './execution-stops.svelte';
 
-export function createExecutionActions(ctx: DesktopContext) {
+export interface ExecutionActionDeps {
+  /** Docks the live terminal a block runs (inline-pty-dock.ts), its process untouched; false when it cannot yet. */
+  dockTerminal?(executionId: string): boolean;
+}
+
+export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActionDeps = {}) {
 
   /**
    * Retention must not evict a block whose inline PTY is still running — see appendExecution. A
@@ -278,9 +283,10 @@ export function createExecutionActions(ctx: DesktopContext) {
   /**
    * The user cleared one process's console: `clear`, `cls`, `Clear-Host` or Ctrl+L. That clears the
    * VIEW, as a shell's clear does (utils/console-clear.ts): the blocks fold away behind the "earlier"
-   * fold and nothing is removed or ended. A command still running and a block whose inline terminal
-   * is still live stay where they are — a reflex Ctrl+L must never kill a running claude, which the
-   * old remove-everything clear did.
+   * fold and nothing is removed or ended. A live inline terminal goes to the dock, exactly as
+   * Ctrl+Shift+D sends it there, still running — a reflex Ctrl+L must never kill a running claude,
+   * which the old remove-everything clear did. What cannot be docked stays where it is: a command
+   * running on the shell itself, and a terminal that has not started yet.
    *
    * The daemon is told where the line is (`sm:mark-cleared`), because a reload rebuilds the view
    * from its console timeline (`sm:get-history`) and would otherwise unfold everything. It deletes
@@ -293,6 +299,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function clearTranscript(processId: string, clearBlockId?: string) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
+    dockLiveTerminals(processId);
     let folded = 0;
     // Mutated directly, flushed after (flush-sync rule): the callers are a WS handler and a key
     // handler, and without the flush `cls` looked like it did nothing.
@@ -314,6 +321,41 @@ export function createExecutionActions(ctx: DesktopContext) {
         console.warn(`[execution-actions] sm:mark-cleared failed for ${processId}: ${outcome.error.message}`);
       }
     });
+  }
+
+  /** A shell's live inline terminals go to the dock. A terminal tile's own terminal is the tile: left alone. */
+  function dockLiveTerminals(processId: string) {
+    if (!deps.dockTerminal || ctx.ownerOf(processId)?.process.type === 'pty') return;
+    // Copied: docking takes the block out of the list.
+    const live = (ctx.getProcessState(processId)?.executions ?? [])
+      .filter((e) => !e.endTime && ctx.getLiveInlinePtySession(e.id) !== undefined)
+      .map((e) => e.id);
+    for (const id of live) deps.dockTerminal(id);
+  }
+
+  /**
+   * Clears finished output, for the dock chord (dock-chord.ts): the one ended block named, else a shell's
+   * whole view. False, and nothing changed, when there is work in it (the block, or the view, is not
+   * static) or nothing on screen to clear. One block folds in this view only: the daemon's clear mark is a
+   * line across the timeline, which a single block is not.
+   */
+  function clearStaticOutput(processId: string, executionId: string | null): boolean {
+    if (ctx.ownerOf(processId)?.process.type !== 'powershell') return false;
+    const shown = (ctx.getProcessState(processId)?.executions ?? []).filter((e) => !e.clearedFromView);
+    const isStatic = (e: Execution) => !keepsThroughClear(e, { holdsLiveInlinePty: holdsLiveInlinePty(e.id) });
+    if (!executionId) {
+      if (shown.length === 0 || !shown.every(isStatic)) return false;
+      clearTranscript(processId);
+      return true;
+    }
+    const block = shown.find((e) => e.id === executionId);
+    if (!block || !isStatic(block)) return false;
+    ctx.updateProcessState(processId, (s) => {
+      const target = s.executions.find((e) => e.id === executionId);
+      if (target) target.clearedFromView = true;
+    });
+    flushSync();
+    return true;
   }
 
   /** Opens a process's clear fold: the blocks a clear folded away are shown again. */
@@ -1638,6 +1680,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     registerLocalStop: stops.registerLocalStop,
     isDismissed: stops.isDismissed,
     clear,
+    clearStaticOutput,
     showCleared,
     removeExecutions,
     setInput,

@@ -7,8 +7,9 @@
  * the programs keep running and the scrollback is still there.
  *
  * Now a clear FOLDS blocks (`Execution.clearedFromView`) and removes nothing. What is still going
- * stays where it is: a command still running or queued, and a block whose inline terminal is still
- * live (a `top`, a `claude`) — hiding a live terminal would leave the user nothing to type into. The
+ * is never hidden: a live inline terminal (a `top`, a `claude`) goes to the dock first, as Ctrl+Shift+D
+ * sends it (execution-actions `clearTranscript`), and what cannot be docked — a command running or queued
+ * on the shell, a terminal that has not started — stays where it is. The
  * folded blocks come back from the "earlier" fold above the list. The daemon is told where the line
  * is (`sm:mark-cleared`) so a reload opens folded at the same place; its transcript keeps every entry.
  *
