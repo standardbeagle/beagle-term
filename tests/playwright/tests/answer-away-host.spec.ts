@@ -46,7 +46,7 @@ while ./bctl msg peek 2>&1 | grep -q 'not a BeagleTerm terminal' && [ $n -lt 50 
 id=$(./bctl notice post --kind action --title "$(cat title)" --summary 'The build is ready.' --option 'ship=Ship it' --option 'hold=Hold it' 2>>said) || { echo "refused" >>said; exit 1; }
 echo "asked" >>said
 ( while [ ! -e withdraw ]; do sleep 0.2; done; ./bctl notice withdraw --id "$id" >>said 2>&1 && echo "took it back" >>said ) &
-echo "heard $(./bctl notice wait "$id" --timeout 15m 2>&1)" >>said
+echo "heard $(./bctl notice wait "$id" --timeout 10m 2>&1)" >>said
 echo "then $(./bctl msg recv --wait 3 2>/dev/null | grep -c 'notice wait')" >>said
 sleep 900
 `;
@@ -77,8 +77,6 @@ async function openInbox(page: Page) {
 let bctl: Buffer;
 let up = false;
 let dir = '';
-
-test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async () => {
   up = await checkSshFixturePort(2231);
