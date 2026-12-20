@@ -89,6 +89,7 @@ static class Program
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerHeardDriver.Fixture => new AnswerHeardDriver(Path.Combine(scratch, "ah" + Guid.NewGuid().ToString("N")[..8])),
+                                AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
                                 MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxCourierDriver.Fixture => new OutboxCourierDriver(Path.Combine(scratch, "oc" + Guid.NewGuid().ToString("N")[..8])),

@@ -17,8 +17,11 @@ namespace BeagleTerm.SessionServer.Posts;
 /// </summary>
 internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
 {
-    /// <summary><c>NotSaved</c>: the answer could not be written to disk, so nothing was delivered or recorded.</summary>
-    internal enum Result { Delivered, OwnerGone, QueueFull, NotSaved }
+    /// <summary>
+    /// <c>NotSaved</c>: the answer could not be written to disk, so nothing was delivered or recorded. <c>Answered</c>: the
+    /// question has an answer (the post returned with it), and the terminal that asked hears nothing of this one.
+    /// </summary>
+    internal enum Result { Delivered, OwnerGone, QueueFull, NotSaved, Answered }
 
     internal SurfaceStore Surfaces { get; } = Keeping(surfaces, posts);
 
@@ -103,6 +106,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// it again until it acknowledges it.
     /// </para>
     /// <para>
+    /// First answer wins, whichever way each comes (<see cref="HasAnswer"/>): asked, and recorded, under the lock that queues the
+    /// answer, so of two at once exactly one is delivered.
+    /// </para>
+    /// <para>
     /// <paramref name="postId"/>: the post being answered. Its poster may have been closed and resumed since the caller
     /// looked; the answer goes to whoever has the question when it is saved. A terminal that ended and may be resumed
     /// (<see cref="AwaitsResume"/>) gets its answer saved for then, unless a masked value would be lost on the way.
@@ -115,6 +122,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var live = IsLive(ownerId);
         Post? post = null;
         SurfaceEvent? saved = null;
+        SurfaceRecord? submitted = null;
         string OwnerNow() => ownerId = OwnerOf(postId) ?? ownerId;
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
@@ -128,14 +136,20 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             }
             // What is mailed is what is saved: never a masked value (AnswerMail names them only).
             saved = e with { Values = kept?.Clone(), Withheld = withheld };
-            return Posts.SaveAnswer(ownerId, saved, open?.Id,
+            var added = Posts.SaveAnswer(ownerId, saved, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
                 IsLive, out post, taken);
-        }, wake: partial, ownerNow: OwnerNow);
+            if (added == UnheardAnswers.AddResult.Added)
+                submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
+                    ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
+            return added;
+        }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId));
         switch (raised)
         {
             case SurfaceStore.RaiseResult.Queued: break;
             case SurfaceStore.RaiseResult.NotSaved: return (Result.NotSaved, null);
+            case SurfaceStore.RaiseResult.Answered:
+                return (Result.Answered, postId is null ? Posts.LastIn(ownerId, thread) : Posts.Get(postId));
             default:
                 return (Surfaces.IsOwnerGone(ownerId) || (!live && Surfaces.Get(ownerId, thread) is null) ? Result.OwnerGone : Result.QueueFull, null);
         }
@@ -143,8 +157,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         try
         {
             Settle(ownerId, thread);
-            Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
-                ? rv with { State = SurfaceReview.Submitted } : r.Review);
+            if (submitted is not null) Surfaces.Announce(submitted);
             if (post is not null)
             {
                 Posts.Announce(post);
@@ -157,6 +170,14 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         Mailed(ownerId, saved, post?.Id ?? postId);
         return (Result.Delivered, post);
     }
+
+    /// <summary>
+    /// Whether what <paramref name="ownerId"/> asked has its answer: the post being answered no longer stands, or, when the
+    /// surface itself is answered, the user submitted it and its terminal has not posted it again nor waited on it again.
+    /// </summary>
+    private bool HasAnswer(string ownerId, string thread, string? postId) => postId is null
+        ? Surfaces.Get(ownerId, thread)?.Review?.State == SurfaceReview.Submitted
+        : Posts.Get(postId) is { } post && (post.Answer is not null || post.State != Post.Open);
 
     private string? OwnerOf(string? postId) => postId is null ? null : Posts.Get(postId)?.From.ProcessId;
 

@@ -16,6 +16,8 @@ fails when a page and its model are out of step.
 
 - [answer-is-heard](answer-is-heard.md): The asker hears every answer (docs/features/process-messaging.md, "Answers reach the asker").
 
+- [answer-twice-race](answer-twice-race.md): Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer).
+
 - [answers](answers.md): The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers, AnswerDelivery, SurfaceStore).
 
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
