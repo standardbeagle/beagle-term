@@ -1,5 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { resolve } from 'path';
+import * as fs from 'fs';
+import { execFileSync } from 'child_process';
 import { test, expect } from '@playwright/test';
 import {
   waitForSession,
@@ -263,13 +265,21 @@ test('/ssh opens the host it names, and runs a command there, not here', async (
   // container, where the Windows -F path does not exist ("Can't open user config file C:\\Users\\...": OpenSSH escapes the
   // backslashes in what it prints, on every platform). A fresh layout gives Desktop 1 a console on this computer.
   await closeAllSessions();
+  // The system ssh client refuses a key others can read, and on Windows it reads the ACL: the checkout's fixture key
+  // inherits its folder's (Everyone can read it on some boxes), so ssh ignored it and the login was refused. A copy
+  // only this user can read, passed with -i, as psremote.spec.ts does for the same client.
+  const key = resolve(__dirname, '../.ssh-test-state', `ssh_test_key_${process.pid}`);
+  fs.copyFileSync(resolve(__dirname, '../fixtures/ssh/test_key'), key);
+  if (process.platform === 'win32') execFileSync('icacls', [key, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:R`], { stdio: 'ignore' });
+  else fs.chmodSync(key, 0o600);
+
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
     await waitForSession(page, '/?auto-session');
     await expect(activeTab(page).locator('.connection-badge'), 'the /ssh tab must be on this computer').toHaveCount(0);
     // The container's hostname is its alias, so this can only be printed by the far end.
-    await textarea(page).fill(`/ssh -F '${config}' beagle-test-ssh echo "on:$(hostname)"`);
+    await textarea(page).fill(`/ssh -F '${config}' -i '${key}' beagle-test-ssh echo "on:$(hostname)"`);
     await textarea(page).press('Enter');
     await expect(xtermContainer(page).first()).toBeVisible({ timeout: 20_000 });
     await expectXtermText(page, 'on:beagle-test-ssh', 30_000);
@@ -278,6 +288,12 @@ test('/ssh opens the host it names, and runs a command there, not here', async (
     await expect(page.locator('[data-testid="pty-context"] [data-testid="pty-host"]').first()).toHaveText('beagle-test-ssh');
   } finally {
     await context.close();
+    try {
+      if (process.platform === 'win32') execFileSync('icacls', [key, '/grant:r', `${process.env.USERNAME}:F`], { stdio: 'ignore' });
+      fs.rmSync(key, { force: true });
+    } catch {
+      /* a leftover key copy in the gitignored test state is harmless */
+    }
   }
 });
 
