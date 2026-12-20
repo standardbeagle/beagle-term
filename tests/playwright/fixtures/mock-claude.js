@@ -8,6 +8,12 @@
 
 'use strict';
 
+// As the real CLI: says its version and ends, in a terminal too (a spec uses it for an agent that must not stay).
+if (process.argv.includes('--version')) {
+  process.stdout.write('0.0.0 (Mock Claude)\n');
+  process.exit(0);
+}
+
 // `--resume <id>` is what the real CLI takes to continue a conversation; the mock honours it by
 // adopting that id and announcing the resume as its first assistant message, so a test can tell
 // "resumed the old conversation" from "started a new one" without a real transcript.
