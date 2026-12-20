@@ -13,6 +13,7 @@ import {
   checkWorkspaceServer,
   focusXterm,
   readXtermContent,
+  closeAllSessions,
 } from '../fixtures';
 
 // All describe groups run serially; each manages its own context/page.
@@ -23,9 +24,9 @@ async function expectXtermText(page: Page, text: string, timeout = 15_000): Prom
 }
 
 /**
- * Helper: connect to a workspace URI with a 20s timeout, return the page.
- * Uses waitForSession directly (no closeAllSessions) to avoid killing the shared
- * worker-scoped local session.
+ * Helper: connect to a workspace URI with a 45s timeout, return the page.
+ * Starts from a fresh layout (closeAllSessions), as ssh-pty's groups do: the shared worker-scoped local
+ * page this invalidates is re-established by the next resetAppState on it (reestablishSessionIfClosed).
  *
  * Throws on failure — callers must only invoke this when the fixture is confirmed
  * available. If the fixture is unavailable, use test.skip() BEFORE calling this.
@@ -36,6 +37,10 @@ async function connectWorkspace(
   browser: import('@playwright/test').Browser,
   uri: string,
 ): Promise<{ context: BrowserContext; page: Page }> {
+  // A fresh layout for each group. The E2E instance keeps its layout, so every group's page used to restore the tabs of
+  // the groups before it and reconnect each one: the direct-IP group's tab (127.0.0.1, no key) asked for a password again
+  // on every later page, and the "PTY over workspace session" page got an "Authentication required" dialog over its clicks.
+  await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
   // A connect that needs a credential the fixture's keys cannot give (the direct-IP group: no key for 127.0.0.1) asks
