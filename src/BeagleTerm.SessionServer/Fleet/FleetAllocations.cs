@@ -41,12 +41,11 @@ internal sealed partial class FleetAllocations : IDisposable
     private readonly ConcurrentDictionary<string, FleetMachinePoller> _pollers = new(StringComparer.OrdinalIgnoreCase);
     // The machines the snapshot shows, in inventory order (a renamed local poller keeps its old name above as an alias).
     private volatile IReadOnlyList<FleetMachineSpec> _specs = [];
-    private readonly ConcurrentDictionary<string, Func<string, Task>> _subscribers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Func<string, Task> Send, bool Steps)> _subscribers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal); // process id → Claude session id
     private readonly ConcurrentDictionary<string, string> _wrapped = new(StringComparer.Ordinal);  // btop label → process id
     private readonly ITimer? _push;
-    private long _rev;
-    private string? _lastContent;
+    private readonly FleetSnapshotLog _log = new();
     private int _dirty;
     private string? _inventoryProblem;
     private int _noTmanSaid;
@@ -305,20 +304,33 @@ internal sealed partial class FleetAllocations : IDisposable
     // Under _gate.
     private FleetSnapshotWire Current()
     {
-        var (snap, content) = Build(_rev);
-        if (content != _lastContent)
-        {
-            _rev++;
-            _lastContent = content;
-            Interlocked.Exchange(ref _dirty, 1);
-        }
-        return snap with { Rev = _rev };
+        var (snap, content) = Build(_log.Rev);
+        if (_log.Take(content)) Interlocked.Exchange(ref _dirty, 1);
+        return snap with { Rev = _log.Rev };
     }
+
+    /// <summary>
+    /// What a reader that holds <paramref name="since"/> of this daemon's revisions still needs: the steps after it, or the whole
+    /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
+    /// </summary>
+    public object SnapshotSince(long? since, string? instanceId)
+    {
+        NoteInterest();
+        lock (_gate)
+        {
+            var snap = Current();
+            return since is { } rev && instanceId == snap.InstanceId && StepsSince(rev, snap) is { } steps ? steps : snap;
+        }
+    }
+
+    // Under _gate.
+    private FleetStepsWire? StepsSince(long rev, FleetSnapshotWire snap) =>
+        _log.Since(rev) is { } steps ? new FleetStepsWire(snap.InstanceId, rev, snap.Rev, steps, FleetClockWire.Of(snap)) : null;
 
     /// <summary>The bars a machine's free disk is held to: those of a host BeagleTerm measures itself (<c>BEAGLE_DISK_*</c>).</summary>
     private static readonly BeagleTerm.SessionServer.Capabilities.HostHealthThresholds DiskThresholds = BeagleTerm.SessionServer.Capabilities.HostHealthThresholds.FromEnvironment();
 
-    internal (FleetSnapshotWire Snapshot, string Content) Build(long rev)
+    internal (FleetSnapshotWire Snapshot, byte[] Content) Build(long rev)
     {
         var machines = _specs.Select(s => (s, _pollers.TryGetValue(s.Name, out var p) ? p.Last : Unpolled(s))).ToList();
         var agents = Agents().Select(a => a.AgentSession is null && _sessions.TryGetValue(a.ProcessId, out var s) ? a with { AgentSession = s } : a).ToList();
@@ -330,7 +342,7 @@ internal sealed partial class FleetAllocations : IDisposable
         // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
         // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
         // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
-        var content = JsonSerializer.Serialize(snap with
+        var content = JsonSerializer.SerializeToUtf8Bytes(snap with
         {
             Rev = 0,
             At = 0,
@@ -343,30 +355,36 @@ internal sealed partial class FleetAllocations : IDisposable
     private static List<FleetUsageSeriesWire> Clockless(List<FleetUsageSeriesWire> series) =>
         series.Select(s => s with { NowAt = null }).ToList();
 
-    public bool Subscribe(string clientId, Func<string, Task> send)
+    /// <param name="steps">The subscriber takes steps (<see cref="FleetStepsWire"/>); one that does not say so is sent whole snapshots.</param>
+    public bool Subscribe(string clientId, Func<string, Task> send, bool steps = false)
     {
         if (_subscribers.Count >= 64 && !_subscribers.ContainsKey(clientId)) return false;
         NoteInterest();
-        _subscribers[clientId] = send;
+        _subscribers[clientId] = (send, steps);
         return true;
     }
 
     public void Unsubscribe(string clientId) => _subscribers.TryRemove(clientId, out _);
 
-    /// <summary>Once a second at most: a new snapshot, when anything in it changed, to every subscriber.</summary>
+    /// <summary>Once a second at most, when anything changed: the steps since the last push to every subscriber that takes them, the snapshot to the rest.</summary>
     internal void PushIfChanged()
     {
         if (Interlocked.Exchange(ref _dirty, 0) == 0 || _subscribers.IsEmpty) return;
         FleetSnapshotWire snap;
+        FleetStepsWire? steps;
         lock (_gate)
         {
             snap = Current();
             if (snap.Rev == _pushedRev) return;
+            steps = StepsSince(_pushedRev, snap);
             _pushedRev = snap.Rev;
         }
-        var line = JsonRpcProtocol.SerializeNotification("fleet.allocationChanged", new { rev = snap.Rev, snapshot = snap });
-        foreach (var (id, send) in _subscribers)
+        string? stepsLine = null, wholeLine = null;
+        foreach (var (id, (send, takesSteps)) in _subscribers)
         {
+            var line = takesSteps && steps is not null
+                ? stepsLine ??= JsonRpcProtocol.SerializeNotification("fleet.allocationChanged", steps)
+                : wholeLine ??= JsonRpcProtocol.SerializeNotification("fleet.allocationChanged", new { rev = snap.Rev, snapshot = snap });
             Task sent;
             try { sent = send(line); }
             catch (Exception) { _subscribers.TryRemove(id, out _); continue; }

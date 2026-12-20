@@ -475,9 +475,32 @@ export interface FleetRunStats {
   retentionDays: number;
 }
 
+/** A push of the whole snapshot: what an older daemon always sends, and a newer one when the steps would weigh more. */
 export interface FleetAllocationChanged {
   rev: number;
   snapshot: FleetSnapshot;
+}
+
+/** One change: the value at `p` is now `v`, is gone (`drop`), or is a keyed list whose entries now stand in `order`. */
+export interface FleetStepOp {
+  p: string[];
+  v?: unknown;
+  drop?: boolean;
+  order?: string[];
+}
+
+/** What takes a reader from `base`, or any revision between, to `rev`; `clock` is the times a revision leaves out. */
+export interface FleetSteps {
+  instanceId: string;
+  base: number;
+  rev: number;
+  steps: { rev: number; ops: FleetStepOp[] }[];
+  clock?: {
+    at?: FleetTime;
+    polled?: Record<string, number>;
+    usageHosts?: Record<string, number>;
+    usageMachines?: Record<string, number>;
+  };
 }
 
 export interface FleetReserveParams {
