@@ -98,6 +98,10 @@ internal sealed partial class SecretRpcHandler
         await AskWindowToStoreAsync(client, request, items, replace, ct);
     }
 
+    /// <summary>Where there is no vault a restore asks the user in the window, and its answer is this connection's, as <c>secret.store</c>'s is.</summary>
+    internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
+        request.Method == "secret.restore" && _vault is null ? LiveUpgrade.HandoverRule.AskAgain : null;
+
     private async Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
         bool replace, CancellationToken ct)
     {

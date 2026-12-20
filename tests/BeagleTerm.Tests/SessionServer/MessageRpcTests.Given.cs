@@ -147,7 +147,30 @@ public partial class MessageRpcTests
         var cancelled = Result(await CallAsync(near.Rig, phone, "delivery.cancelDevice", new { window = true, remote = true, device = "dev-a" }));
         Assert.Equal(1, cancelled.GetProperty("cancelled").GetInt32());
         Assert.Equal([ItemId(2), ItemId(3)], (await GivenAsync(near)).Select(i => i.GetProperty("id").GetString()).Order());
-        Assert.Equal("not-for-devices", Reason(await CallAsync(near.Rig, phone, "delivery.give", Give(ItemId(4), to: "post-4", device: "dev-a", remote: true))));
+        // Nor by the daemon that serves next: an answer on its way through a live upgrade is passed on to that one.
+        near.Restart();
+        Assert.Equal("not-for-devices", Reason(await CallAsync(near.Rig, near.Rig.Other, "delivery.give",
+            new { window = true, remote = true, proof = CourierProof.For(Key, near.Id), id = ItemId(4), host = FarLabel, kind = DeliveryKinds.Answer, to = "post-4", title = "Which one?", device = "dev-a", data = new { seen = SeenAt, choices = new[] { "yes" } } })));
+    }
+
+    /// <summary>An item that ends while this daemon hands over is told by the one that serves next: a notice written here now is in an Inbox nobody reads.</summary>
+    [Fact]
+    public async Task WhatEndsDuringAHandOver_IsToldByTheDaemonThatServesNext()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var told = new List<string>();
+        near.Rig.Handler.GivenEnded = end => { told.Add("old"); return true; };
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1))));
+        near.Rig.Handler.Mailboxes.Freeze();
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.settle", new { window = true, id = ItemId(1), outcome = new { state = "refused", reason = "gone" } }));
+        Assert.Equal("refused", near.Store.Get(ItemId(1))!.State);
+        Assert.Empty(told);
+
+        near.Restart();
+        near.Rig.Handler.GivenEnded = end => { told.Add("new"); return true; };
+        near.Rig.Handler.StartDeliveries();
+        Assert.Equal(["new"], told);
     }
 
     /// <summary>What a removed phone gave and a courier had in hand may be there: it is not handed over again, and the user is told so.</summary>
