@@ -301,6 +301,25 @@ public class TerminalProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task AShellThatMovedIntoARepository_IsInThatProjectsSummary()
+    {
+        // The project view placed a terminal by where it STARTED on a host that cannot read another process's directory
+        // (Windows), so a shell that moved into a project was missing from it, and its dock icon showed no CPU or memory.
+        var repo = Repo("acme-summary");
+        var start = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var p = Terminal("t8", "pwsh");
+        p.LaunchCwd = start;
+        daemon.ProcessHandlerForTests.SeedProcessForTest(p);
+        p.OnOscForTest($"9;9;\"{repo}\"");
+
+        var summary = await daemon.ProjectSummaryForTests.BuildAsync(null, window: true, CancellationToken.None)
+            .WaitAsync(TestTimeouts.Hang);
+        var project = Assert.Single(summary.Projects, x => x.Name == "acme-summary");
+        Assert.Equal("t8", Assert.Single(project.Terminals).ProcessId);
+    }
+
+    [Fact]
     public void AShellsReportedDirectory_IsWhereItIs()
     {
         // PowerShell's Set-Location never moves the process's own directory; a prompt that reports it (OSC 9;9, as

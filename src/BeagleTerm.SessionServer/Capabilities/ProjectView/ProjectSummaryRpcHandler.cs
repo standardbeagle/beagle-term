@@ -6,7 +6,9 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
-internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd);
+/// <param name="Cwd">Where the daemon says the terminal is (<see cref="ProcessRpcHandler.CurrentCwdOf"/>), for a host
+/// whose process tree cannot be asked: on Windows no process tells another its directory.</param>
+internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? Cwd);
 
 /// <summary>
 /// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
@@ -131,7 +133,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         {
             var reading = readings.GetValueOrDefault(t.ProcessId);
             var cwd = t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null;
-            if (Resolve(cwd ?? t.LaunchCwd) is not { } where) continue;
+            if (Resolve(cwd ?? t.Cwd) is not { } where) continue;
             var rate = reading is null ? null : _sampler.Rate(t.ProcessId, reading.CpuTime);
             terminals.Add(new TerminalFact(t.ProcessId, t.Name, t.Agent, t.State, t.StartedAt, where.Project,
                 where.Repo.Root, where.Repo.Branch, where.Repo.IsLinkedWorktree, reading is not null, rate,
@@ -223,7 +225,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
                 var cwd = terminal.Pid is > 0 ? SafeCwd(terminal.Pid.Value, await Task.Run(Snapshot, ct).ConfigureAwait(false)) : null;
                 ProjectRef? project;
-                try { project = ResolveProject(cwd ?? terminal.LaunchCwd)?.Project; }
+                try { project = ResolveProject(cwd ?? terminal.Cwd)?.Project; }
                 catch (Exception) { project = null; }
                 recorded = project is not null;
                 if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);

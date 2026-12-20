@@ -549,6 +549,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
+    /// <summary>The <c>project.summary</c> handler as this daemon wired it, for tests.</summary>
+    internal Capabilities.ProjectView.ProjectSummaryRpcHandler ProjectSummaryForTests => _projectSummaryHandler;
+
     /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
     internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
 
@@ -1115,7 +1118,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 var m = p.Model;
                 return new Capabilities.ProjectView.LiveTerminal(m.Id, _processHandler.NameOf(m.Id) ?? m.Name, p.DetectedAgent,
-                    p.CurrentActivity(DateTime.UtcNow)?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, p.LaunchCwd);
+                    p.CurrentActivity(DateTime.UtcNow)?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, _processHandler.CurrentCwdOf(p));
             }),
             ResolveProject = dir =>
             {
