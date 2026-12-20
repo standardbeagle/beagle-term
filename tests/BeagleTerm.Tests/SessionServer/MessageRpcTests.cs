@@ -96,7 +96,8 @@ public partial class MessageRpcTests
     /// the teammate's terminal, and its token — process-wide, so any test may have issued it — makes the
     /// teammate eligible.
     /// </param>
-    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "claude")
+    private static Rig NewRig(bool mateHeldByWindow = false, bool windowDeclared = false, bool ping = false, string mateCommand = "claude",
+        ProcessMailboxes? mailboxes = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var processes = new ProcessRpcHandler(new(), clients);
@@ -124,7 +125,7 @@ public partial class MessageRpcTests
         processes.Panes.Bind("p-mate", mateNumber, leadNumber, title: "reviewer", cwd: "/work");
 
         var desktops = new Dictionary<string, (string Id, string Name)> { ["p-lead"] = ("d1", "Main") };
-        var handler = new MessageRpcHandler(processes, () => desktops);
+        var handler = new MessageRpcHandler(processes, () => desktops, mailboxes);
         handler.Ping.Enabled = ping;
         return new Rig
         {

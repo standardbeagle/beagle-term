@@ -43,16 +43,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>The daemon's event bus, once wired (<see cref="SessionServer"/>); null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
 
-    internal ProcessMailboxes Mailboxes { get; } = new();
+    internal ProcessMailboxes Mailboxes { get; }
     internal WaitChannels Channels { get; } = new();
 
     /// <summary>The idle ping: types "you have mail" into an idle agent's terminal (<see cref="MailboxPing"/>).</summary>
     internal MailboxPing Ping { get; }
 
     public MessageRpcHandler(ProcessRpcHandler processes,
-        Func<IReadOnlyDictionary<string, (string Id, string Name)>>? desktops = null)
+        Func<IReadOnlyDictionary<string, (string Id, string Name)>>? desktops = null, ProcessMailboxes? mailboxes = null)
     {
         _processes = processes;
+        Mailboxes = mailboxes ?? new ProcessMailboxes();
         _desktops = desktops;
         _processes.ExitReported = DeliverExitReport;
         _processes.AttentionNoted = DeliverAttentionNote;
@@ -66,6 +67,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // A typed message held until the target is ready (TerminalInputWriter.InputPolicy.ReadyWait).
         Feature("msg.send.whenReady");
         Register("msg.recv", RpcWork.Plumbing, HandleRecv);
+        // A reader that says it will ack what it is handed (msg.recv {willAck}).
+        Feature("msg.recv.willAck");
         Register("msg.ack", RpcWork.Plumbing, HandleAck);
         Register("msg.waiting", RpcWork.Plumbing, HandleWaiting);
         Register("msg.signal", RpcWork.Plumbing, HandleSignal);
@@ -232,12 +235,14 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <param name="WaitedMs">When-ready: how long it was held before the outcome.</param>
     /// <param name="Typed">Typed mode: the text reached the terminal. Never true on a refusal.</param>
     /// <param name="AsksUser">Queued: the user's window holds the target, and the user will be asked to allow it once it is ready.</param>
+    /// <param name="Duplicate">Mailbox: this recipient already had this message id (a retry); nothing was added.</param>
     /// <param name="Note">What happened and what the sender can do, in words, for a refusal or a hold.</param>
     internal sealed record Delivery(string Address, string ProcessId, bool Delivered, string Mode,
         string? Reason = null, string? State = null, string? HolderClientId = null,
         long? WaitedForDraftMs = null, bool? DraftExpired = null,
         bool? Queued = null, long? TimeoutMs = null, int? EnterPresses = null, bool? Submitted = null, long? WaitedMs = null,
-        bool? Typed = null, bool? AsksUser = null, string? Note = null, string? Status = null, string? Host = null)
+        bool? Typed = null, bool? AsksUser = null, string? Note = null, string? Status = null, string? Host = null,
+        bool? Duplicate = null)
     {
         /// <summary>
         /// The one-word outcome a tool reads (<c>msg deliver</c>): <c>queued</c> — in the recipient's mailbox,
@@ -401,10 +406,12 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 ? new ProcessMailboxes.Sender(chat.Id, chat.Id, null, chat.Name, client.Id, Label: label, Verified: true)
                 : new ProcessMailboxes.Sender("client:" + client.Id, null, null, null, client.Id, Label: label, AsUser: device);
 
-        // A retry of this client's own earlier message keeps its id and thread.
+        // A retry of this sender's own earlier message keeps its id and thread — from the same connection, or (after
+        // this daemon was restarted or replaced) from the process that provably sent it.
         string? id = null, thread = null;
         if (Mailboxes.Recall(request.GetStringParam("retryOf")) is { } prior
-            && prior.From.ClientId == client.Id && prior.From.Address == sender.Address)
+            && ((prior.From.ClientId == client.Id && prior.From.Address == sender.Address)
+                || (prior.From is { Verified: true, Host: null, ProcessId: { } sentBy } && sender.Verified && sentBy == sender.ProcessId)))
         {
             id = request.GetStringParam("retryOf");
             thread = prior.Thread;
@@ -448,13 +455,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             thread ??= id;
             Mailboxes.Remember(id, thread, sender);
             var toChatMessage = new ProcessMailboxes.Message(id, thread, replyTo, sender, toChat.Id, toChat.Id, text, mode, DateTime.UtcNow, false);
-            var chatDelivery = (Mailboxes.Enqueue(toChatMessage) switch
-            {
-                ProcessMailboxes.EnqueueResult.Ok => new Delivery(toChat.Id, toChat.Id, true, "mailbox"),
-                ProcessMailboxes.EnqueueResult.MailboxFull => new Delivery(toChat.Id, toChat.Id, false, "mailbox", "mailbox-full"),
-                _ => new Delivery(toChat.Id, toChat.Id, false, "mailbox", "store-full"),
-            }).WithStatus();
-            ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={toChat.Id} delivered={chatDelivery.Delivered}");
+            var chatDelivery = DeliverMailbox(toChat.Id, toChat.Id, toChatMessage).WithStatus();
+            ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={toChat.Id} delivered={chatDelivery.Delivered}{ReasonSuffix(chatDelivery)}");
             await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { chatDelivery } }, ct);
             return;
         }
@@ -508,7 +510,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                         device ? InputPolicy.DeviceMessage(interrupt, fullTerminal) : null);
             delivery = delivery.WithStatus();
             results.Add(delivery);
-            if (delivery.Delivered)
+            if (delivery is { Delivered: true, Duplicate: null })
             {
                 Notify(peer, message, client);
                 // Who wrote to whom, never what: the text is the mailbox's, and events are logged.
@@ -518,17 +520,26 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             }
         }
         ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
-                      $"delivered={results.Count(d => d.Delivered)}/{results.Count}");
+                      $"delivered={results.Count(d => d.Delivered)}/{results.Count}{string.Concat(results.Select(ReasonSuffix).Distinct())}");
         await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results }, ct);
     }
 
-    private Delivery DeliverMailbox(Peer peer, ProcessMailboxes.Message message) =>
+    private Delivery DeliverMailbox(Peer peer, ProcessMailboxes.Message message) => DeliverMailbox(peer.Address, peer.Id, message);
+
+    private Delivery DeliverMailbox(string address, string processId, ProcessMailboxes.Message message) =>
         Mailboxes.Enqueue(message) switch
         {
-            ProcessMailboxes.EnqueueResult.Ok => new(peer.Address, peer.Id, true, "mailbox"),
-            ProcessMailboxes.EnqueueResult.MailboxFull => new(peer.Address, peer.Id, false, "mailbox", "mailbox-full"),
-            _ => new(peer.Address, peer.Id, false, "mailbox", "store-full"),
+            ProcessMailboxes.EnqueueResult.Ok => new(address, processId, true, "mailbox"),
+            ProcessMailboxes.EnqueueResult.Duplicate => new(address, processId, true, "mailbox", Duplicate: true),
+            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full"),
+            ProcessMailboxes.EnqueueResult.NotSaved => new(address, processId, false, "mailbox", "not-saved",
+                Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
+            ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
+                Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
+            _ => new(address, processId, false, "mailbox", "store-full"),
         };
+
+    private static string ReasonSuffix(Delivery d) => d.Delivered || d.Reason is null ? "" : " reason=" + d.Reason;
 
     private async Task<Delivery> DeliverTypedAsync(Peer peer, ProcessMailboxes.Message message, string sanitized,
         ServerClient client, JsonRpcRequest request, Peer? senderPeer, bool interrupt, bool submit,
@@ -847,7 +858,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             Notify(parent, message, sender: null);
             Arrived(parent, ping: true);
         }
-        ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}");
+        ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}{ReasonSuffix(delivery)}");
     }
 
     /// <summary>
@@ -888,7 +899,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             Notify(peer, message, sender: null);
             Arrived(peer, ping: true);
         }
-        ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}");
+        ServerLog.Log($"msg.daemonNote: {id} -> {peer.Address} mailbox delivered={delivery.Delivered}{ReasonSuffix(delivery)}");
         return delivery;
     }
 
@@ -958,12 +969,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             await client.WriteResponseAsync(request.Id, new
             {
-                address = peer.Address, messages = Array.Empty<object>(), remaining = Mailboxes.Count(peer.Address),
+                address = peer.Address, messages = Array.Empty<object>(), remaining = Mailboxes.Remaining(peer.Address),
                 context = (string?)null, ignored = "nested-agent",
             }, ct);
             return;
         }
-        var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek || render, wait, ct);
+        if (!peek && !render)
+        {
+            await HandOverAsync(client, request, peer.Address, max, wait, ct);
+            return;
+        }
+        var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek: true, wait, ct);
         string? context = null;
         if (render)
         {
@@ -975,9 +991,51 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             address = peer.Address,
             messages = messages.Select(MessageWire).ToArray(),
-            remaining = Mailboxes.Count(peer.Address),
+            remaining = Mailboxes.Remaining(peer.Address),
             context,
         }, ct);
+    }
+
+    /// <summary>
+    /// A read that takes. The messages leave the mailbox when the reader acks them: <c>willAck: true</c> says it will,
+    /// and they come back if its connection ends first (<see cref="CleanupClient"/>). A reader from before that never
+    /// acks, so for it the written reply is the delivery; one that could not be written puts them back.
+    /// </summary>
+    private async Task HandOverAsync(ServerClient client, JsonRpcRequest request, string address, int max, TimeSpan wait, CancellationToken ct)
+    {
+        if (Mailboxes.IsFrozen)
+        {
+            await RefuseAsync(client, request, new("This host's session server is handing over to a newer one; read again in a few seconds",
+                new { reason = "upgrading" }), ct);
+            return;
+        }
+        var willAck = request.GetParam("willAck") is { ValueKind: JsonValueKind.True };
+        var messages = await Mailboxes.OfferAsync(address, max, new(client.Id, () => client.IsLiveHolder), willAck, wait, ct);
+        var written = false;
+        try
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                address, messages = messages.Select(MessageWire).ToArray(), remaining = Mailboxes.Remaining(address), context = (string?)null,
+            }, ct);
+            // A dead transport does not throw; it faults the client.
+            written = !client.IsFaulted;
+        }
+        finally
+        {
+            if (!written) Mailboxes.Release(client.Id, messages);
+            else if (!willAck) Mailboxes.Taken(client.Id, messages);
+        }
+    }
+
+    /// <summary>A process left the index: its mailbox goes with it, now, so its mail is not found again after a restart.</summary>
+    internal void OnProcessGone() => Mailboxes.Prune(CurrentAddress);
+
+    /// <summary>Processes arrived from another daemon (a live upgrade, a crash recovery): their saved mail is theirs again.</summary>
+    internal void OnProcessesAdopted()
+    {
+        Mailboxes.SyncFromStore();
+        Mailboxes.Prune(CurrentAddress);
     }
 
     /// <summary>Where a process's unread mail may be held: its address now, and its process id until the next prune moves it.</summary>
@@ -1007,6 +1065,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, new("No such live terminal", new { reason = "no-recipient" }), ct);
             return;
         }
+        Mailboxes.Prune(CurrentAddress);
         var max = Math.Clamp(GetIntParam(request, "max") ?? DefaultRecvMax, 1, MaxRecvMax);
         var (unread, newest) = Mailboxes.Waiting(AddressesOf(peer), max);
         await client.WriteResponseAsync(request.Id, new
@@ -1034,11 +1093,12 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, new("Pass 'ids' or 'all'", new { reason = "bad-ack" }), ct);
             return;
         }
+        Mailboxes.Prune(CurrentAddress);
         var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : "ack";
         var acked = Mailboxes.Ack(peer.Address, ids, via);
         if (acked > 0) Bus?.Emit(MessageReadEvent, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
             new { address = peer.Address, ids = ids?.Take(32).ToArray(), all = ids is null, acked, via });
-        await client.ReplyAsync(request, new { address = peer.Address, acked, remaining = Mailboxes.Count(peer.Address) }, ct);
+        await client.ReplyAsync(request, new { address = peer.Address, acked, remaining = Mailboxes.Remaining(peer.Address) }, ct);
     }
 
     // ---- wait-for channels --------------------------------------------------------------------

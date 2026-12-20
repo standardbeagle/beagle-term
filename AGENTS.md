@@ -1417,6 +1417,13 @@ falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` on
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
 
+**A mailbox message is on disk before its sender hears "delivered"** (`MailboxStore`, the additive `inbox` table in
+`posts.db`; `ProcessMailboxes` is the view over it). What cannot be saved is refused (`not-saved`), never kept in
+memory only. Rows are keyed by process id, never by pane number. Reading offers; only an ack (or, for an older
+reader, the written reply) removes. "No such process" drops mail only for a process this daemon had: mail read back
+from disk is held until its process arrives. Never bump `user_version` for a new table here: an older daemon would
+refuse the whole file.
+
 **A post never renders among the terminals.** Mixing questions in with agent tiles confused which
 terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
 column), the Inbox and the rail. A terminal, chat or dock card shows only a marker ("Asks you

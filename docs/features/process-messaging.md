@@ -11,11 +11,13 @@ would work.
 ## Where it lives
 
 The daemon is the source of truth (`tmux-architecture`). Mailboxes live in the daemon, so they survive
-GUI reloads and reconnects. They are held **in memory only** and do **not** survive a daemon restart.
+GUI reloads and reconnects. Each message is on disk before its sender is told `delivered: true`, so unread
+mail also survives a daemon restart and a silent live upgrade, in order and once ("Mail on disk" below).
 
 | Piece | File |
 |---|---|
 | Mailbox store (bounded, FIFO, waiters) | `src/BeagleTerm.SessionServer/ProcessMailboxes.cs` |
+| Its file: the `inbox` table in `posts.db` | `src/BeagleTerm.SessionServer/MailboxStore.cs` |
 | `wait-for` channels | `src/BeagleTerm.SessionServer/WaitChannels.cs` |
 | `msg.*` RPCs (directory, send, recv, ack, channels) | `src/BeagleTerm.SessionServer/MessageRpcHandler.cs` |
 | GUI forwarding of `process.message` | `src/BeagleTerm/App/Handlers/ProcessHandler.cs` (router map) |
@@ -91,7 +93,8 @@ after the user's unsent text.
 - `whenReady`: `true` with `mode: "typed"` holds the line in the daemon until the target is ready, then
   types it ("Typed when ready" below). `timeoutMs` bounds the hold: default 30 minutes, at most 24 hours.
   Not with `interrupt` (`bad-mode`); a `timeoutMs` that is not a positive number is `bad-timeout`.
-- `retryOf`: a message id this same client sent earlier. The retry reuses that message's id and thread.
+- `retryOf`: a message id this same client, or this same terminal, sent earlier. The retry reuses that message's id
+  and thread. A recipient whose mailbox already had that id is not sent it twice: `delivered: true, duplicate: true`.
   This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
 
 Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large`, `bad-mode`,
@@ -103,6 +106,8 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 |---|---|
 | `mailbox-full` | that mailbox already holds the maximum |
 | `store-full` | the daemon's total message budget is used up |
+| `not-saved` | the message could not be written to the daemon's disk (full, read-only); nothing was stored, and `server.log` says why |
+| `upgrading` | the daemon is handing over to its successor; send again in a few seconds |
 | `no-terminal` | `typed` mode, but the target is a pipes process |
 | `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` — also after a draft wait, when the user's own Enter started something |
 | `held` | `typed` mode, and another client holds the terminal (`holderClientId`) |
@@ -113,13 +118,19 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
 | `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
-### `msg.recv {as, max?, waitMs?, peek?, render?}`
+### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?}`
 
 Returns `{address, messages: [...], remaining, context?}`. With `render: "agent"` it peeks, and
 `context` is the messages framed for an agent (`AgentMessageFraming`, at most 48 KB). `messages` is
 then exactly the ones in `context`, which is what the plugin's hooks ack.
 
-- Without `peek`, the returned messages are removed: at-most-once.
+- With `willAck: true` (feature `msg.recv.willAck`), the returned messages are handed to this connection and stay in
+  the mailbox until it sends `msg.ack`. No other reader is given them meanwhile. If the connection ends first they
+  are unread again, so a lost reply loses nothing; a reader drops a message id it has already handled. `bctl msg
+  recv`, `bctl tmux read-messages` and `message_read` read this way and ack once the messages were printed.
+- Without `peek` or `willAck` (an older reader), the messages are removed once the reply was written. A reply that
+  could not be written removes nothing. One lost after that (the reader died with it unread) is lost.
+- During a hand-over to a new daemon a read that takes is refused with `reason: "upgrading"`.
 - With `peek: true`, nothing is removed. Pair it with `msg.ack` for at-least-once delivery.
 - `waitMs` (at most 600 000) long-polls until at least one message is present.
 - `max` defaults to 50 and is at most 100.
@@ -127,7 +138,7 @@ then exactly the ones in `context`, which is what the plugin's hooks ack.
 ### `msg.ack {as, ids? | all?, via?}`
 
 Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
-or `hook` / `socket`) says how they were taken, for `msg.status`.
+or `recv` / `hook` / `socket`) says how they were taken, for `msg.status`.
 
 ### `msg.waiting {processId, max?}`
 
@@ -269,7 +280,7 @@ With `whenReady` the daemon holds the line instead and types it when the target 
   `typed`, `not-submitted`, `timed-out`, `exited`, `draft-present`, `held`, `user-held`, `user-declined`,
   `user-no-answer`, `no-terminal`. When the sender was answered `queued` and the outcome is anything but
   `typed`, the sender's terminal also gets a note in its mailbox from `beagleterm`, which the idle ping
-  announces. A held message lives in the daemon's memory, like a mailbox, and does not survive its restart.
+  announces. A held message lives in the daemon's memory, unlike a mailbox message, and does not survive its restart.
 
 Mailbox delivery reaches anything that runs `bctl`. Typed delivery reaches anything that reads its
 own terminal. An agent idle at its prompt reads nothing until something types into it, so the daemon
@@ -358,6 +369,22 @@ same way and ends its own end-with-parent children.
 `term split` / `terminal_split` show an existing terminal; they spawn nothing and take no flag. tmux
 `split-window` panes are related to their leader by session, not by a report-to link.
 
+## Mail on disk
+
+The `inbox` table sits beside the posts in `posts.db`, in the daemon's data directory, readable by its user alone.
+It is additive: an older daemon ignores it. Commits are synced before the sender is answered.
+
+- **What a row holds**: the message, its state and its receipt. The recipient and a sender on this host are named by
+  process id, because pane numbers start again in the next daemon. No connection id and no process token is stored,
+  and the text goes through the output redactor, so a leased secret in a message is delivered from memory but saved
+  masked. Reading or dropping a message deletes its text. The newest 4 096 settled rows stay, without text, for
+  `msg.status`, `replyTo` and the duplicate check.
+- **Live upgrade**: the old daemon stops taking and handing out mail before it gives up its socket. The new one gives
+  each adopted terminal its mailbox back. If the hand-over fails, the old daemon carries on with the same mail.
+- **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown. Nothing
+  delivers it to a resumed agent's new process yet.
+- **Exit**: a process that the running daemon saw end loses its unread mail, as before (`dropped` in `msg.status`).
+
 ## Bounds (checked before anything is stored)
 
 | Bound | Value |
@@ -368,6 +395,7 @@ same way and ends its own end-with-parent children.
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
 | total text held | 4 Mi chars (`store-full`) |
+| mail held for processes this daemon has not got | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |

@@ -38,7 +38,7 @@ internal sealed class PostStore
     internal const int MaxPerProject = 200;
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
-    private const int SchemaVersion = 1;
+    internal const int SchemaVersion = 1;
     private const string ImportedMarker = "imported-legacy";
 
     internal static readonly JsonSerializerOptions Json = new()
