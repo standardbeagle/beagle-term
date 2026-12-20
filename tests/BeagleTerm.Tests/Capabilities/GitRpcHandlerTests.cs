@@ -436,6 +436,31 @@ public sealed class GitRpcHandlerTests
     }
 
     [Fact]
+    public async Task RebaseEditTodo_InALinkedWorktree_WritesTheTodoOfItsOwnGitDirectory()
+    {
+        var top = Directory.CreateTempSubdirectory("git-todo-worktree-").FullName;
+        try
+        {
+            var worktree = Directory.CreateDirectory(Path.Combine(top, "wt")).FullName;
+            var gitDir = Path.Combine(top, "main", ".git", "worktrees", "wt");
+            var todo = Path.Combine(Directory.CreateDirectory(Path.Combine(gitDir, "rebase-merge")).FullName, "git-rebase-todo");
+            await File.WriteAllTextAsync(todo, "pick old old-subject\n");
+            await File.WriteAllTextAsync(Path.Combine(worktree, ".git"), $"gitdir: {gitDir}\n");
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(worktree));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
+                new GitRebaseTodoRequest(worktree, [new GitRebaseTodoItem("drop", "abc123", "replacement")]));
+
+            Assert.True(result.GetProperty("success").GetBoolean());
+            Assert.Equal("drop abc123 replacement", (await File.ReadAllTextAsync(todo)).TrimEnd('\r', '\n'));
+        }
+        finally { DeleteTree(top); }
+    }
+
+    [Fact]
     public async Task RebaseEditTodo_MissingTargetIsNotCreated()
     {
         var root = Directory.CreateTempSubdirectory("git-todo-missing-").FullName;

@@ -86,17 +86,16 @@ public sealed class GitBisectService : GitServiceBase
 
     /// <summary>
     /// Returns the current state of an active bisect session.
-    /// Checks .git/BISECT_START and parses bisect log output to determine progress.
+    /// Checks BISECT_START in the git directory and parses bisect log output to determine progress.
     /// </summary>
     public async Task<GitBisectState> GetBisectState(
         string dir, CancellationToken ct = default)
     {
-        // Check if bisect is active by looking for .git/BISECT_START
-        var repoRoot = await GetRepositoryRoot(dir, ct).ConfigureAwait(false);
-        if (repoRoot is null)
+        var gitDir = await ResolveGitDirAsync(dir, ct).ConfigureAwait(false);
+        if (gitDir is null)
             return new GitBisectState { IsActive = false, Status = "not a git repository" };
 
-        var bisectStartPath = Path.Combine(repoRoot, ".git", "BISECT_START");
+        var bisectStartPath = Path.Combine(gitDir, "BISECT_START");
         if (!File.Exists(bisectStartPath))
             return new GitBisectState { IsActive = false, Status = "no bisect in progress" };
 
