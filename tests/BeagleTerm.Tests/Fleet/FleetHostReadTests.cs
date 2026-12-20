@@ -28,12 +28,13 @@ public sealed class FleetHostReadTests : IDisposable
     }
 
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("bt-fleet-host-read-");
-    private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-20T00:00:00Z"));
+    private readonly NapClock _time = new(DateTimeOffset.Parse("2026-12-20T00:00:00Z"));
     private readonly FleetAllocations _alloc;
     private readonly FleetMachinePoller _poller;
     private readonly List<string> _asked = [];
     private int _ssh;
     private bool _sshAnswers = true;
+    private volatile string _runs = """{"runs":[],"holds":[]}""";
     private Func<string, WindowRequests.Answer?> _window = _ => null;
 
     public FleetHostReadTests()
@@ -52,7 +53,7 @@ public sealed class FleetHostReadTests : IDisposable
         _poller.Run = (_, args, _, _) =>
         {
             Interlocked.Increment(ref _ssh);
-            return Task.FromResult(!_sshAnswers ? new TmanResult(255, "", "ssh: connect to host buildhost3: No route to host", false, false) : Tman(args));
+            return Task.FromResult(!_sshAnswers ? new TmanResult(255, "", "ssh: connect to host buildhost3: No route to host", false, false) : args[0] == "ls" ? new TmanResult(0, _runs, "", false, false) : Tman(args));
         };
     }
 
@@ -152,7 +153,7 @@ public sealed class FleetHostReadTests : IDisposable
     {
         Assert.True(_alloc.Subscribe("window", _ => Task.CompletedTask, steps: true));
         Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
-        Assert.Equal(TimeSpan.FromMinutes(5), _poller.WaitNow!());
+        Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow!());
 
         _alloc.SnapshotSince(null, null, watching: false);
         Assert.Equal(TimeSpan.FromSeconds(60), _poller.WaitNow());
@@ -164,7 +165,7 @@ public sealed class FleetHostReadTests : IDisposable
         _time.Advance(TimeSpan.FromSeconds(31));   // the fleet was closed two minutes ago; the window is still visible
         Assert.Equal(TimeSpan.FromSeconds(60), _poller.WaitNow());
         _time.Advance(FleetAllocations.InterestWindow);
-        Assert.Equal(TimeSpan.FromMinutes(5), _poller.WaitNow());
+        Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow());
         Assert.Null(_alloc.Poller(_alloc.LocalMachine)!.WaitNow);
     }
 
@@ -201,13 +202,155 @@ public sealed class FleetHostReadTests : IDisposable
     [Fact]
     public async Task AReportIsKeptForThreeOfTheWaitsTheMachineIsAskedBy()
     {
-        // Nobody looks: one poll in five minutes, so one that fails is no reason to call the machine gone.
+        // Nobody looks: one poll in two minutes, so one that fails is no reason to call the machine gone.
         _poller.Start();
         await WaitFor(() => _poller.Last.State == "ok");
-        await WaitFor(() => _poller.WaitChosen == TimeSpan.FromMinutes(5));
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);
         _sshAnswers = false;
-        _time.Advance(TimeSpan.FromMinutes(5));
+        _time.Advance(FleetMachinePoller.IdleInterval);
         Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+    }
+
+    // ---- the daemon reads the polls too, with no window open --------------------------------------------
+
+    private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
+    private static readonly string Fits = """{"runs":[""" + Run + """ "currentCores":1,"currentMemMb":1024}],"holds":[]}""";
+    private static readonly string EatsTheMachine = """{"runs":[""" + Run + """ "currentCores":1,"currentMemMb":14000}],"holds":[]}""";
+    private static readonly string EatsCores = """{"runs":[""" + Run + """ "currentCores":7.5,"currentMemMb":1024}],"holds":[]}""";
+
+    [Fact]
+    public async Task AMachineWithARun_IsNotLeftOnTheLongWait_AndAnIdleOneIs()
+    {
+        _runs = Fits;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
+        Assert.Equal(TimeSpan.FromSeconds(60), _poller.WaitNow!());
+        _runs = """{"runs":[{"id":"r1","state":"exited","command":"dotnet"}],"holds":[]}""";
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow());
+    }
+
+    [Fact]
+    public void TheLongWait_IsShorterThanEveryGraceACheckGivesASilentMachine()
+    {
+        Assert.True(FleetMachinePoller.IdleInterval < FleetOveruse.SnapshotLag);
+        Assert.True(FleetMachinePoller.IdleInterval < FleetOveruse.UnreachableGrace);
+        Assert.True(FleetMachinePoller.IdleInterval < FleetPairs.StaleAfter);
+    }
+
+    [Fact]
+    public async Task AHoldTakenHere_AsksTheMachineAtOnce_AndKeepsItOffTheLongWait()
+    {
+        var polls = new SemaphoreSlim(0);
+        _poller.Polled = _ => polls.Release();
+        _poller.Start();
+        Assert.True(await polls.WaitAsync(Bound));
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);
+        var (hold, error) = _alloc.Holds.Start(new ReserveSpec("buildhost3", null, "build", Cores: 2, Reason: "test"));
+        Assert.Null(error);
+        Assert.True(await polls.WaitAsync(Bound), "the next poll was two minutes away");
+        await WaitFor(() => _poller.WaitChosen == FleetAllocations.PassingInterval);   // tman has not listed it yet
+        _alloc.Holds.Release(hold!.Id, "test");
+        Assert.True(await polls.WaitAsync(Bound));
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);
+    }
+
+    /// <summary>
+    /// The real poller and the real over-use check, no window. A run started without this daemon just after a poll found the machine
+    /// idle is the worst case: nothing knows of it until the long wait is over.
+    /// </summary>
+    [Fact]
+    public async Task AMemorySpikeNobodyLooksAt_IsAnIncidentWithinTheLongWait()
+    {
+        using var rig = await OveruseRig.StartAsync(this);
+        _runs = EatsTheMachine;
+        var found = await rig.UntilAsync("started", TimeSpan.FromMinutes(10));
+        Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
+        Assert.InRange(found, TimeSpan.Zero, FleetMachinePoller.IdleInterval + OveruseRig.Step);
+    }
+
+    [Fact]
+    public async Task ARunThatGoesOverItsCoresWhileNobodyLooks_IsAnIncidentAfterTheSustainedMinute()
+    {
+        _runs = Fits;
+        using var rig = await OveruseRig.StartAsync(this);
+        Assert.Equal(FleetAllocations.PassingInterval, _poller.WaitChosen);
+        _runs = EatsCores;
+        var found = await rig.UntilAsync("started", TimeSpan.FromMinutes(10));
+        Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
+        // Seen within the minute, then over for SustainFor, read every 15 seconds.
+        Assert.InRange(found, OveruseRule.SustainFor, FleetAllocations.PassingInterval + OveruseRule.SustainFor + FleetOveruse.SuspectPollEvery + OveruseRig.Step);
+    }
+
+    /// <summary>Steps the clock as the daemon's 5-second check does, letting the poller finish each poll it owes before the check reads it.</summary>
+    private sealed class OveruseRig : IDisposable, IFleetOveruseHost
+    {
+        public static readonly TimeSpan Step = TimeSpan.FromSeconds(5);
+        private readonly FleetHostReadTests _t;
+        private readonly FleetOveruse _check;
+        private readonly HashSet<string> _states = [];
+        private int _wakes;
+
+        private OveruseRig(FleetHostReadTests t) => (_t, _check) = (t, new FleetOveruse(this, t._time, startTimer: false));
+
+        public static async Task<OveruseRig> StartAsync(FleetHostReadTests t)
+        {
+            t._time.Count = true;
+            t._poller.Start();
+            await WaitFor(() => t._time.Naps == 1);
+            return new OveruseRig(t);
+        }
+
+        /// <summary>How long after now the check first announces <paramref name="state"/>.</summary>
+        public async Task<TimeSpan> UntilAsync(string state, TimeSpan atMost)
+        {
+            var from = _t._time.GetUtcNow();
+            while (_t._time.GetUtcNow() - from < atMost)
+            {
+                _t._time.Advance(Step);
+                await WaitFor(() => _t._time.NapEnds > _t._time.GetUtcNow());
+                var (naps, wakes) = (_t._time.Naps, _wakes);
+                await _check.TickAsync(CancellationToken.None);
+                if (_states.Contains(state)) return _t._time.GetUtcNow() - from;
+                if (_wakes > wakes) await WaitFor(() => _t._time.Naps > naps);
+            }
+            throw new Xunit.Sdk.XunitException($"no '{state}' in {atMost}");
+        }
+
+        public FleetSnapshotWire Snapshot() => _t._alloc.Build(0).Snapshot;
+        public void Wake(string machine) { if (machine == _t._poller.Machine) { _wakes++; _t._poller.Wake(); } }
+        public void Emit(string type, string? processId, object data) => _states.Add((string)data.GetType().GetProperty("state")!.GetValue(data)!);
+        public string Owner => "test-owner";
+        public string? ActivityOf(string processId) => null;
+        public Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct) => Task.FromResult(false);
+        public bool Ask(OveruseQuestion question) => true;
+        public void Withdraw(string ownerProcessId, string questionId) { }
+        public Task<bool> CancelRunAsync(string machine, string runId, CancellationToken ct) => Task.FromResult(false);
+        public Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<OveruseTrace?>(null);
+        public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) => Task.FromResult(false);
+        public Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct) => Task.FromResult(false);
+        public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<(string, IReadOnlyList<string>)?>(null);
+        public Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct) => Task.FromResult<IReadOnlyDictionary<int, IReadOnlyList<int>>?>(null);
+        public void Dispose() => _check.Dispose();
+    }
+
+    /// <summary>A test clock that knows when the poller has gone back to sleep: once the rig has started, its naps are the only timers made here (one wait can be two of them).</summary>
+    private sealed class NapClock(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private readonly object _naps = new();
+        private (int Count, DateTimeOffset Ends) _last;
+        public volatile bool Count;
+        public int Naps { get { lock (_naps) return _last.Count; } }
+        public DateTimeOffset NapEnds { get { lock (_naps) return _last.Ends; } }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (Count)
+                lock (_naps) _last = (_last.Count + 1, GetUtcNow() + dueTime);
+            return timer;
+        }
     }
 
     private static async Task WaitFor(Func<bool> condition)

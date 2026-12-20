@@ -14,6 +14,9 @@ internal sealed record MachinePoll(
     // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
     FleetDiskReading? Disk = null)
 {
+    /// <summary>Whether tman lists anything there that has not ended: a run, a waiter, a hold.</summary>
+    public bool HasWork => Queue?.Queues.Any(q => q.Entries.Any(e => e.State != "exited")) == true || Runs?.Any(r => r.State != "exited") == true;
+
     public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
 }
 
@@ -56,7 +59,7 @@ internal sealed class FleetMachinePoller : IDisposable
     private Process? _watcher;
     private Task? _loop;
 
-    internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(2);
 
     /// <summary>How long to leave the machine alone after this poll (<see cref="FleetAllocations.RemoteWait"/>); null for its own interval.</summary>
     public Func<TimeSpan>? WaitNow { get; set; }
@@ -113,7 +116,7 @@ internal sealed class FleetMachinePoller : IDisposable
             catch (Exception ex) { ServerLog.Log($"fleet: poll of {Machine} failed: {ex.GetType().Name}"); }
             if (!_transport.ViaSsh && _watch) EnsureWatcher();
             var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
-            // Another machine: as often as someone looks (a Wake still asks at once).
+            // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
             if (WaitNow is { } now) wait = now();
             Interlocked.Exchange(ref _waitTicks, wait.Ticks);
             try
@@ -123,13 +126,22 @@ internal sealed class FleetMachinePoller : IDisposable
                 var spacing = WatchSpacingLeft();
                 if (spacing > TimeSpan.Zero && spacing < wait)
                 {
-                    if (await _wake.WaitAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
+                    if (await WokenWithinAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
                     wait -= spacing;
                 }
-                await _wake.WaitAsync(wait, ct).ConfigureAwait(false);
+                await WokenWithinAsync(wait, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { return; }
         }
+    }
+
+    /// <summary>Waits for a wake, at most <paramref name="wait"/> on the poller's own clock. False when none came.</summary>
+    private async Task<bool> WokenWithinAsync(TimeSpan wait, CancellationToken ct)
+    {
+        using var over = new CancellationTokenSource(wait, _time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(over.Token, ct);
+        try { await _wake.WaitAsync(either.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 
     /// <summary>One poll: the capability probe when due, then the queue and the runs.</summary>

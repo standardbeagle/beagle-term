@@ -65,18 +65,24 @@ decides — the hub's hostname is not its label. `FLEET_LOCAL_MACHINE=<name>` fo
 the background after start-up; until it lands, the daemon polls itself under its machine name.
 
 Polling: the local machine every 5s (60s on a daemon that does not aggregate), with `tman watch
---json` as the wake-up where tman has it; other machines as often as someone looks
+--json` as the wake-up where tman has it; other machines as often as someone looks, or their work needs
 (`FleetAllocations.RemoteWait`, [states](../states/fleet-poll-cadence.md)):
 
 | who looks | over a connection the window holds | over ssh |
 |---|---|---|
 | the Fleet panel or lens is open | 15 s | 15 s |
 | a visible window shows the fleet's lines | 15 s | 60 s |
-| nobody | 60 s | 5 min |
+| nobody, and the machine has work (its last poll listed a run, a waiter or a hold, or this daemon has a hold there) | 60 s | 60 s |
+| nobody, and it has none | 60 s | 2 min |
 
 A look is a `fleet:allocation` read in the last two minutes, and `watching: false` in it says that the fleet is shown only
 in passing. A subscription is not a look: a window holds one for as long as it runs. A look that asks for more than the last
 one wakes the pollers.
+
+The daemon reads the polls with no window open: the over-use check, the holds, the wait and stalled notices. So work is never left on
+the long wait once it is known. A hold taken or ended here asks the machine at once, and a run that looks over its booking is read every 15 s, whoever
+looks. A run started elsewhere on an idle machine is seen after at most 2 minutes: a memory spike is an incident at that first sight, cores
+over the booking a minute later. 2 minutes is under every grace a check gives a silent machine (the shortest is 3).
 
 Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
 already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
@@ -137,7 +143,7 @@ queue is the host's whole load, the fullest is taken); where tman cannot measure
 the bookings alone and the series says `bookedOnly`. No extra call is made: it is the `tman queue --json`
 the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` and `mem` as whole
 percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
-— machines reached over ssh are polled every 5 minutes while nobody looks, so those minutes are gaps, shown as gaps.
+— machines reached over ssh are polled every 2 minutes while idle and nobody looks, so those minutes are gaps, shown as gaps.
 A host's value is its largest measured surface (a measured Windows surface would see its WSL VM inside
 its own load) plus the bookings of the surfaces tman cannot measure. Such a host's series says `partial`, and the dock
 marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked work there — CI runners,
