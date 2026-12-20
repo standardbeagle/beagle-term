@@ -412,7 +412,16 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 Limits:
 
 - An agent whose conversation the daemon cannot prove is not followed. That covers agents that report no id, and a Claude
-  typed into a shell whose hooks do not report.
+  typed into a shell whose hooks do not report. On Windows no terminal can report (OSC 7577 is offered on Linux only), so
+  only a Claude started with `--resume` or `--session-id` is followed there.
+- **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
+  `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
+- When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
+  an answer") and can no longer be answered. Its unread mail is dropped, and the sender's `msg.status` says `dropped`. An
+  answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
+  answered.
+- A question with only a title, a body and options is asked by `bctl` as a round of the open question protocol, which ends
+  with the program that asked, also when the agent can be resumed. One with a summary (`--summary`) is a notice and is kept.
 - A masked value is never saved, so a form with one cannot be answered while its agent is gone.
 - A program in a terminal holds that terminal's secret and could report a conversation that is not its own. It runs as the
   same user, who can read the conversation's file anyway.
