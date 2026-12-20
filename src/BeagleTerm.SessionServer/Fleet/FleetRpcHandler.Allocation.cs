@@ -30,14 +30,19 @@ internal sealed partial class FleetRpcHandler
         switch (method)
         {
             case "fleet.allocation":
-                if (alloc.Aggregates) await client.ReplyAsync(request, alloc.Snapshot(), ct);
+                // {since, instanceId}: the revision a reader that takes steps already holds.
+                if (alloc.Aggregates)
+                {
+                    long? since = request.GetParam("since") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var rev) ? rev : null;
+                    await client.ReplyAsync(request, alloc.SnapshotSince(since, request.GetStringParam("instanceId")), ct);
+                }
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
 
             case "fleet.subscribe":
             {
                 if (!alloc.Aggregates) { await FailAsync(client, request, "not-here", ct); return; }
-                if (!alloc.Subscribe(client.Id, line => client.WriteLineAsync(line, CancellationToken.None)))
+                if (!alloc.Subscribe(client.Id, line => client.WriteLineAsync(line, CancellationToken.None), request.GetParam("steps") is { ValueKind: JsonValueKind.True }))
                 { await FailAsync(client, request, "busy", ct); return; }
                 var snap = alloc.Snapshot();
                 await client.ReplyAsync(request, new { rev = snap.Rev, snapshot = snap }, ct);

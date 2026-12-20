@@ -16,6 +16,10 @@ namespace BeagleTerm.SessionServer;
 /// (TerminateProcess; SIGHUP then SIGKILL), and a pipes child is killed with its tree, so the
 /// escalation is a no-op there.
 /// </para>
+/// <para>
+/// On Linux it ends the terminal, not only its leader: what that takes, and what it must leave running, is
+/// <see cref="TerminalSession"/>'s.
+/// </para>
 /// </summary>
 internal static class PtyTermination
 {
@@ -29,6 +33,9 @@ internal static class PtyTermination
         Unconfirmed,
     }
 
+    /// <summary>How long a hung-up shell has before its foreground job is hung up as well.</summary>
+    private static readonly TimeSpan ForegroundAfter = TimeSpan.FromMilliseconds(250);
+
     /// <param name="hardKill">Test seam; defaults to <see cref="HardKillOwnChild"/>.</param>
     /// <param name="rethrowRefusedKill">
     /// A strict stop (<c>sm.stop</c>) reports a refused polite kill to its caller rather than
@@ -39,24 +46,54 @@ internal static class PtyTermination
     {
         // Windows: the provider's Kill ends the shell and nothing under it — measured, a `ping -t`
         // started from the shell outlived it — so closing a terminal orphaned whatever ran in it.
-        // Its kill is already a hard one, so ending the tree first is no harsher; it has to come
-        // first, while the shell is alive and its descendants can still be found.
-        if (OperatingSystem.IsWindows()) KillTreeOnWindows(connection);
+        // Its kill is already a hard one, so ending everything first is no harsher.
+        if (OperatingSystem.IsWindows()) EndJobOnWindows(connection, softGrace);
+
+        var session = TerminalSession.Of(connection);
+        try { session?.Freeze(); return Terminate(connection, session, softGrace, hardWait, hardKill, rethrowRefusedKill); }
+        finally { session?.Thaw(); }
+    }
+
+    private static Outcome Terminate(IPtyConnection connection, TerminalSession? session, TimeSpan softGrace, TimeSpan hardWait,
+        Func<int, bool>? hardKill, bool rethrowRefusedKill)
+    {
+        // Everything in the foreground is told while it is stopped; a job-control parent is left to wait for its job,
+        // the terminal's own program, and gets the kill below when that has ended.
+        session?.HangUp();
+        if (session is { UnderJobParent: true })
+        {
+            session.Thaw();
+            if (!WaitForSoftExit(() => session.OwnProgramEnded, session, softGrace))
+                return KillHard(connection, session, softGrace, hardWait, hardKill);
+        }
 
         // Kill first even if it may have exited: a provider whose exit is not yet observed still
         // needs the signal, and killing an exited child is answered by the catch below.
         try { connection.Kill(); }
-        catch (Exception) when (connection.WaitForExit(0)) { return Outcome.Exited; }
+        // A job-control parent ends by itself once its job has, so its exit may be a moment from being reported.
+        catch (Exception) when (connection.WaitForExit(session is { UnderJobParent: true } ? 1000 : 0)) { session?.HangUpLateChildren(); return Outcome.Exited; }
         catch (Exception) when (rethrowRefusedKill) { throw; }
         catch (Exception ex) { ServerLog.Log($"pty terminate: polite kill failed: {ex.GetType().Name}: {ex.Message}"); }
 
-        if (connection.WaitForExit(ToMs(softGrace))) return Outcome.Exited;
+        session?.Thaw();
 
+        if (session is null ? connection.WaitForExit(ToMs(softGrace)) : WaitForSoftExit(() => connection.WaitForExit(0), session, softGrace))
+        {
+            session?.HangUpLateChildren();
+            return Outcome.Exited;
+        }
+        return KillHard(connection, session, softGrace, hardWait, hardKill);
+    }
+
+    private static Outcome KillHard(IPtyConnection connection, TerminalSession? session, TimeSpan softGrace, TimeSpan hardWait,
+        Func<int, bool>? hardKill)
+    {
         int pid;
         try { pid = connection.Pid; }
         catch (Exception) { pid = 0; }
         var signalled = false;
-        if (connection is PtyHost.HostPtyConnection inHost)
+        if (session is not null && hardKill is null) signalled = session.KillHard();
+        else if (connection is PtyHost.HostPtyConnection inHost)
         {
             // Not this daemon's child: the PTY host, its parent, ends it hard.
             try { signalled = inHost.KillAsync(entireProcessTree: true, grace: TimeSpan.Zero).Wait(ToMs(hardWait)); }
@@ -75,11 +112,43 @@ internal static class PtyTermination
         return signalled ? Outcome.Forced : Outcome.Exited;
     }
 
+    private static bool WaitForSoftExit(Func<bool> ended, TerminalSession session, TimeSpan grace)
+    {
+        if (grace <= ForegroundAfter) return SpinWait.SpinUntil(ended, grace);
+        if (SpinWait.SpinUntil(ended, ForegroundAfter)) return true;
+        session.HangUpForeground();
+        return SpinWait.SpinUntil(ended, grace - ForegroundAfter);
+    }
+
     private static int ToMs(TimeSpan t) => (int)Math.Clamp(t.TotalMilliseconds, 0, int.MaxValue);
 
     /// <summary>
-    /// Ends the shell's descendants, then the shell — only when the pid is still THIS process's
-    /// child, the same guard <see cref="HardKillOwnChild"/> keeps on Linux. The connection has not
+    /// Ends everything in the terminal's job object. Each terminal has its own: its program is put in it before its
+    /// first instruction, whatever that starts is born in it, and nothing can leave it, so the job is exactly the
+    /// terminal — no pid is named, and a program whose parent has exited is still in it. Walking parent ids
+    /// (<see cref="KillTreeOnWindows"/>) missed that one, and did nothing for a terminal the PTY host holds, whose parent
+    /// is the host: its shell was ended, and its program only if the soft grace ran out before the host told the exit,
+    /// which it does 2 s later. <c>process.kill</c> waits those same 2 s, so there it was chance.
+    /// </summary>
+    private static void EndJobOnWindows(IPtyConnection connection, TimeSpan budget)
+    {
+        try
+        {
+            if (connection.KillAsync(entireProcessTree: true, grace: TimeSpan.Zero).Wait(ToMs(budget)))
+            {
+                // Windows refuses the kill that follows for a process that is still on its way out.
+                if (connection is not PtyHost.HostPtyConnection) connection.WaitForExit(ToMs(budget));
+                return;
+            }
+            ServerLog.Log("pty terminate: the terminal's job was not confirmed ended in time");
+        }
+        catch (Exception ex) { ServerLog.Log($"pty terminate: ending the terminal's job failed: {ex.GetBaseException().GetType().Name}"); }
+        KillTreeOnWindows(connection);
+    }
+
+    /// <summary>
+    /// The fallback when the job could not be ended: ends the shell's descendants, then the shell — only when the pid is
+    /// still THIS process's child, the same guard <see cref="HardKillOwnChild"/> keeps on Linux. The connection has not
     /// reported the exit, so its own pid cannot have been reused; the parent check is what keeps
     /// anything else (a test double's made-up pid) from ever reaching a real process tree. Best
     /// effort: whatever this misses, the provider's Kill below still ends the shell.

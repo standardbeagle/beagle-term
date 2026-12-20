@@ -3,26 +3,28 @@
  *
  * The daemon beside the window aggregates every machine's tman queues, leases and agents into one
  * `FleetSnapshot`; this store holds the latest one and nothing else. It asks once when the first
- * viewer starts (`fleet:allocation`), then takes the daemon's pushes (`fleet:allocationChanged
- * {rev, snapshot}`, full snapshots). A push or reply whose `rev` is not newer than the one held is
- * dropped — a reply that was in flight while a push landed must not roll the view back — unless it
- * comes from a different daemon instance, whose revisions start over.
+ * viewer starts (`fleet:allocation`), then takes the daemon's pushes (`fleet:allocationChanged`): the
+ * steps since the push before (`fleet-steps.ts`), or a whole snapshot. A push or reply whose `rev` is not newer than
+ * the one held is dropped — a reply that was in flight while a push landed must not roll the view back —
+ * unless it comes from a different daemon instance, whose revisions start over. Steps that start after the revision
+ * held mean a push was missed: it asks, naming the revision it holds, and is answered with the steps it lacks or the whole.
  *
  * The acts it offers are the user's: Cancel (`fleet:cancel`, `force: "user"`, after the page asked;
  * a lease goes through the lease table's own release), Reserve and Unreserve. Each hands back the
  * daemon's refusal as text. Nothing here decides what is allowed — the daemon refuses, the panel
  * shows the refusal.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { tryRequest } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import {
   FLEET_OVERUSE_OWNER, type FleetAgent, type FleetAllocation, type FleetAllocationChanged, type FleetHost, type FleetMachine,
-  type FleetQueueChange, type FleetReserveParams, type FleetSnapshot
+  type FleetQueueChange, type FleetReserveParams, type FleetSnapshot, type FleetSteps
 } from '$lib/types/fleet';
 import { toMs } from '$lib/utils/fleet-view';
+import { isFleetSteps, takeSteps } from '$lib/components/fleet/fleet-steps';
 import { registerReviewHome } from '$lib/utils/review-homes';
 import { pinnedHosts, type PinnedHostSpec } from './pinned-hosts.svelte';
 
@@ -68,7 +70,8 @@ function reread(held: FleetSnapshot, next: FleetSnapshot): FleetSnapshot {
 }
 
 function createFleetAllocationStore() {
-  let snapshot = $state<FleetSnapshot | null>(null);
+  // Raw: it is only ever replaced, part by part, and what a step leaves alone keeps its identity.
+  let snapshot = $state.raw<FleetSnapshot | null>(null);
   /** Why the last ask failed, while there is no snapshot to show instead. */
   let error = $state<string | null>(null);
   let loading = $state(false);
@@ -78,6 +81,8 @@ function createFleetAllocationStore() {
   let stopPoll: (() => void) | undefined;
   let stopEvents: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
+  /** A push told of a revision this page could not step to, since the last ask went out. */
+  let missed: { instanceId: string; rev: number } | null = null;
 
   /**
    * Takes a snapshot if it is newer than the one held: a higher `rev` from the same daemon
@@ -97,22 +102,54 @@ function createFleetAllocationStore() {
     return true;
   }
 
+  /** Takes the steps when they start at or before the revision held; notes what was missed when they do not. */
+  function applySteps(s: FleetSteps): void {
+    const next = takeSteps(snapshot, s);
+    if (next === 'missed') {
+      missed = { instanceId: s.instanceId, rev: s.rev };
+    } else if (next !== snapshot) {
+      snapshot = normalize(next);
+      error = null;
+      flushSync();
+    }
+  }
+
+  /** Whether the snapshot still lacks what a push told of. */
+  const behind = () => !!missed && !(snapshot?.instanceId === missed.instanceId && snapshot.rev >= missed.rev);
+
   async function refreshNow() {
+    // An answer already on its way when a push told of something newer may have been made before it: ask again.
+    do {
+      missed = null;
+      if (!await askOnce()) return;
+    } while (behind());
+  }
+
+  /** Asks for the snapshot, or the steps after the one held. False when the daemon could not be asked. */
+  async function askOnce(): Promise<boolean> {
     loading = true;
-    const outcome = await tryRequest<FleetSnapshot | { snapshot: FleetSnapshot }>('fleet:allocation', {});
+    const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
+      'fleet:allocation', snapshot ? { since: snapshot.rev, instanceId: snapshot.instanceId } : {});
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
       if (!snapshot) error = outcome.error.message;
       flushSync();
-      return;
+      return false;
     }
-    const value = outcome.value as FleetSnapshot & { snapshot?: FleetSnapshot };
-    if (!apply(value.snapshot ?? value)) flushSync();
+    if (isFleetSteps(outcome.value)) {
+      applySteps(outcome.value);
+    } else {
+      const value = outcome.value as FleetSnapshot & { snapshot?: FleetSnapshot };
+      apply(value.snapshot ?? value);
+    }
+    flushSync();
+    return true;
   }
 
   function refresh(): Promise<void> {
-    inFlight ??= refreshNow().finally(() => { inFlight = null; });
+    // Untracked: a viewer starts this in an effect of its own, which a new snapshot must not start again.
+    inFlight ??= untrack(refreshNow).finally(() => { inFlight = null; });
     return inFlight;
   }
 
@@ -123,7 +160,12 @@ function createFleetAllocationStore() {
   function start(): () => void {
     if (viewers++ === 0) {
       live = true;
-      stopEvents = on<FleetAllocationChanged>('fleet:allocationChanged', (p) => {
+      stopEvents = on<FleetAllocationChanged | FleetSteps>('fleet:allocationChanged', (p) => {
+        if (isFleetSteps(p)) {
+          applySteps(p);
+          if (behind()) void refresh();
+          return;
+        }
         const next = p?.snapshot;
         if (!next) return;
         // The envelope's rev is the push's; the snapshot carries the same one.
@@ -231,6 +273,7 @@ function createFleetAllocationStore() {
     /** Test reset. */
     reset() {
       snapshot = null;
+      missed = null;
       error = null;
       loading = false;
     }
