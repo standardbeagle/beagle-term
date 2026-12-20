@@ -15,6 +15,11 @@
 //                   it mid-wait, as a user editing tman's config does.
 //                   "admitDelayMs": M = an admission that fits lands M ms after it first fits, so the
 //                   strip's words about it can be seen.
+//                   "queueControls": true = tman 0.24's queue controls: the `default` queue reports `measured`
+//                   (trust mode "observe") and two waiters with priorities — `q-false` (project proj-a, fits by
+//                   measure: `measuredSince`) and `q-short` (proj-a, more memory than is free) — and `start-now` /
+//                   `prio` answer `{"changed":[…]}` (exit 3 when nothing matched) and append each call to
+//                   commands.log, one JSON line {cmd, args}, so the queue-controls spec sees what was sent.
 //   holds/<id>.json one per `tman hold` this fake is serving (removed by release/kill, and ignored
 //                   once its process is gone: the daemon ends an old-style hold by killing it).
 //   holds.log       one JSON line per thing that happened to a hold: {event: hold|admitted|ended,
@@ -91,6 +96,7 @@ function report() {
     .filter((e) => !ended.has(e.id));
   const budget = budgetNow();
   const admittedDefault = [build].filter((e) => !ended.has(e.id));
+  const waitingDefault = scenario.queueControls ? queueWaiters() : [];
   return {
     schema: 1,
     host: { cores: 8, memMb: 16384, userReserve: { cores: 2, memMb: 4096 } },
@@ -106,11 +112,40 @@ function report() {
         booked: { cores: 2 * admittedDefault.length, memMb: 2048 * admittedDefault.length, slots: 0 },
         free: { cores: 6 - 2 * admittedDefault.length, memMb: 12288 - 2048 * admittedDefault.length, slots: null },
         unattributed: { cores: 0.5, memMb: 1024 }, exclusiveHeld: false,
-        admittedCount: admittedDefault.length, waitingCount: 0, admitted: admittedDefault, waiting: []
+        admittedCount: admittedDefault.length, waitingCount: waitingDefault.length, admitted: admittedDefault, waiting: waitingDefault,
+        ...(scenario.queueControls ? {
+          probe: { cores: 1, memMb: 1024, slots: 0, admitsNow: false, bookedAdmitsNow: false, measuredAdmitsNow: true },
+          measured: { mode: 'observe', freeCores: 4, freeMemMb: 9000, inUseMb: 5000, busyCores: 2, toComeMb: 0, toComeCores: 0, marginMb: 1600, margin: 0.1, closed: null }
+        } : {})
       }
     ]
   };
 }
+
+// tman 0.24's waiters for the queue-controls spec; their priority and start-now come from queue-state.json.
+const queueStateFile = path.join(dir, 'queue-state.json');
+function queueState() {
+  try { return JSON.parse(fs.readFileSync(queueStateFile, 'utf8')); } catch { return { 'q-false': { priority: 0 }, 'q-short': { priority: 0 } }; }
+}
+function queueWaiters() {
+  const st = queueState();
+  const base = (id, over) => ({
+    id, state: 'queued', hold: false, position: 1, queuedAt: iso(15 * 60_000), waitedSeconds: 900,
+    priority: st[id]?.priority ?? 0, startNowAt: st[id]?.startNowAt ?? null, startNowBy: st[id]?.startNowAt ? 'user' : null,
+    waitingOn: null, predicted: null, predictedStartAt: null, predictedWallSeconds: null, measuredSince: null, ...over
+  });
+  return [
+    base('q-false', { command: 'cargo build', name: 'cargo-build', cores: 6, memMb: 2048, position: 1,
+      measuredSince: iso(10 * 60_000), predicted: { memMb: 1500, cores: 1.5, wallSeconds: 420 }, predictedWallSeconds: 420,
+      labels: { kind: 'build', repo: 'proj-a' } }),
+    base('q-short', { command: 'make', name: 'make-all', cores: 1, memMb: 30000, position: 2, queuedAt: iso(12 * 60_000),
+      waitingOn: st['q-short']?.startNowAt ? 'memory pressure' : null, labels: { kind: 'build', repo: 'proj-a' } })
+  ];
+}
+function logCommand(cmd, argv) {
+  try { fs.appendFileSync(path.join(dir, 'commands.log'), JSON.stringify({ at: new Date().toISOString(), cmd, args: argv }) + '\n'); } catch { /* best effort */ }
+}
+function saveQueueState(st) { fs.writeFileSync(queueStateFile, JSON.stringify(st)); }
 
 function labelsOf(argv) {
   const labels = {};
@@ -179,6 +214,26 @@ switch (cmd) {
       log({ event: 'admitted', id, bthold: labels.bthold });
       process.stderr.write(`tman: holding 1 slot in agents\n`);
     }, 500);
+    break;
+  }
+  case 'start-now':
+  case 'prio': {
+    logCommand(cmd, rest);
+    if (!scenario.queueControls) { process.stderr.write(`tman: unknown command "${cmd}"\n`); process.exit(2); }
+    const st = queueState();
+    const ids = Object.keys(st);
+    const label = rest.indexOf('--label') >= 0 ? rest[rest.indexOf('--label') + 1] : null;
+    const words = rest.filter((a, i) => !a.startsWith('--') && rest[i - 1] !== '--label' && rest[i - 1] !== '--reason');
+    const matched = label ? (label === 'repo=proj-a' ? ids : []) : ids.filter((id) => id === words[0]);
+    if (matched.length === 0) { process.stdout.write(JSON.stringify({ changed: [] }) + '\n'); process.exit(3); }
+    const now = new Date().toISOString();
+    for (const id of matched) {
+      if (cmd === 'start-now') st[id] = { ...st[id], startNowAt: now };
+      else st[id] = { ...st[id], priority: Number(words[words.length - 1]) };
+    }
+    saveQueueState(st);
+    process.stdout.write(JSON.stringify({ changed: matched.map((id) => ({ id, name: id, queue: 'default', priority: st[id].priority ?? 0, startNowAt: st[id].startNowAt ?? null })) }) + '\n');
+    process.exit(0);
     break;
   }
   case 'release':

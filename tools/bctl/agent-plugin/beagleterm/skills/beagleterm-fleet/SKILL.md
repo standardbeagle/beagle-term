@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - bctl fleet lease waits for a named machine or the first free one of a kind, holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what and who is waiting; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel and fleet_overuse_reply MCP tools; bctl provenance (and provenance_of) says which terminal, agent and project started any run. Use when you are about to run E2E, a build or anything heavy on a machine other agents also use, before touching a shared Windows E2E machine, when a shared box seems busy or broken by someone else's run, or to answer BeagleTerm's message that your run uses more than it booked (fleet overuse reply).
+description: Take turns on shared machines with other agents - bctl fleet lease waits for a machine (by name or kind), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet start-now and fleet prio start a run waiting on a false bottleneck or move work in line; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel, fleet_start_now, fleet_prio and fleet_overuse_reply MCP tools; bctl provenance says who started any run. Use when you are about to run E2E, a build or anything heavy on a shared machine, when a shared box seems busy or broken by someone else's run, when your run waits on a false bottleneck or BeagleTerm asks you to scale back, or to answer its message that your run uses more than it booked.
 ---
 
 # Fleet leases
@@ -100,6 +100,28 @@ wait_seconds), `fleet_unreserve`, `fleet_cancel` and `fleet_overuse_reply` (inci
 Subagents: with `BEAGLE_FLEET_SUBAGENTS=1` set, the beagleterm plugin's hooks take a subagent slot
 before each Agent/Task call and give it back when the subagent stops. Off by default.
 
+## The queue: false bottlenecks, start now, priority
+
+tman 0.24 measures the room each machine really has. A waiter that fits that room but still waits on
+bookings is a **false bottleneck**: `fleet_allocation` marks it `bottleneck: "false"` (with
+`measuredSince`), `bottleneck: "shortage"` when the room is really not there; each waiter also has its
+`priority` (-9..9), `estimatedStartAt` and `predictedWallSeconds`, and a machine its `trustMode` (tman's
+"trust real use" switch: `on`, `observe`, `off` - the user's to change). The window shows the same in the
+Fleet panel's Queue, by project.
+
+    bctl fleet start-now <run-id> --reason "false bottleneck: fits by measure"
+    bctl fleet prio <run-id> 3              # one waiting run of yours, -9..9 (each step = 5 min in line)
+    bctl fleet prio --project my-repo -2    # yield: every waiting run of the project, and its future runs
+
+Start-now skips the line and the bookings, never the machine's limits: tman still checks the real free
+memory and cores with its pressure guard and memory floor, and when they do not fit yet the run keeps
+waiting and `waitingOn` says on what. You may start or move only your own runs, and may only LOWER a
+project; raising one or touching another agent's run is the user's (tell them; the Fleet panel has the
+buttons). When BeagleTerm's state review posts that a machine is short (`state-review-shortage-<host>`),
+scale back: lower your project (`bctl fleet prio --project <repo> -3`), cancel what can wait, or move it to
+another host (`fleet-run --host`). MCP: `fleet_start_now` (allocation_id, reason), `fleet_prio`
+(allocation_id or project, priority).
+
 ## When BeagleTerm says your run uses more than it booked
 
 The fleet's over-use check messages the agent that started a run (found by its labels, or traced by
@@ -191,7 +213,9 @@ If the run stays over, the user is asked whether to cancel it, and their answer 
 
 ## When it refuses
 
-- *force-required* / *not yours*: the allocation belongs to another terminal or agent; leave it.
+- *force-required* / *not yours*: the allocation belongs to another terminal or agent (or you tried to
+  raise a project); leave it, or ask the user.
+- *not waiting*: the run started or ended before your start-now or prio landed.
 - *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.

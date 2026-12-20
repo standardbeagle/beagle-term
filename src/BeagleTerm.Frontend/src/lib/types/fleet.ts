@@ -38,6 +38,28 @@ export interface FleetQueue {
   exclusiveHeld?: boolean;
   admittedCount?: number;
   waitingCount?: number;
+  /** What the machine really has (tman 0.24's `measured` + `probe`); absent from an older tman. */
+  measured?: FleetQueueMeasured;
+}
+
+/**
+ * tman's measured view of a queue: real free room, what is in use and still to come, the margin it keeps, the trust
+ * switch (`mode`: on | observe | off) and `closed` — the pressure guard's reason it admits nothing now, or null.
+ */
+export interface FleetQueueMeasured {
+  mode?: string | null;
+  freeCores?: number | null;
+  freeMemMb?: number | null;
+  inUseMb?: number | null;
+  busyCores?: number | null;
+  toComeMb?: number | null;
+  toComeCores?: number | null;
+  marginMb?: number | null;
+  margin?: number | null;
+  closed?: string | null;
+  bookedAdmitsNow?: boolean | null;
+  measuredAdmitsNow?: boolean | null;
+  admitsNow?: boolean | null;
 }
 
 export interface FleetMachineLease {
@@ -97,6 +119,8 @@ export interface FleetMachine {
   volumes?: HostVolume[] | null;
   /** The daemon's verdict on it: a `disk` alert when that volume is under the floor; absent when none. */
   alerts?: HostAlert[] | null;
+  /** Its tman's "trust real use" switch (on | observe | off), as its queues report it; absent from an older tman. */
+  trustMode?: string | null;
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */
@@ -183,7 +207,8 @@ export interface FleetOwner {
   name?: string;
 }
 
-export type FleetAction = 'cancel' | 'unreserve';
+/** `start-now` and `prio`: tman 0.24's queue controls, offered on a waiting tman run. */
+export type FleetAction = 'cancel' | 'unreserve' | 'start-now' | 'prio';
 
 export interface FleetAllocation {
   id: string;
@@ -240,6 +265,35 @@ export interface FleetAllocation {
   /** When the daemon expects it to end (running) or start (waiting), from that history; absent without one. */
   estimatedEndAt?: number;
   estimatedStartAt?: number;
+  /** A waiter's priority, -9..9 (`tman prio`): each step places it 5 minutes earlier or later in line. */
+  priority?: number;
+  /** Since when it fits the room the machine really has but waits on bookings (a false bottleneck). */
+  measuredSince?: number;
+  /** A start-now request: when, by whom, and the guard's reason it cannot start yet (`waitingOn`). */
+  startNowAt?: number;
+  startNowBy?: string;
+  waitingOn?: string;
+  /** tman's predicted cost of this work, from its history. */
+  predictedMemMb?: number;
+  predictedCores?: number;
+  /** A running job: memory it may still add, and the rest of its usual peak. */
+  toComeMb?: number;
+  restPeakMb?: number;
+  /**
+   * The daemon's verdict on a waiter: `false` — a false bottleneck (it fits by measure, only bookings hold it);
+   * `shortage` — the room is really not there. Absent otherwise.
+   */
+  bottleneck?: 'false' | 'shortage';
+}
+
+/** What `fleet:startNow` / `fleet:prio` answer: the runs tman changed, and for a project whether future runs follow. */
+export interface FleetQueueChange {
+  id: string;
+  name?: string;
+  queue?: string;
+  priority?: number;
+  startNowAt?: number;
+  machine: string;
 }
 
 /** Where a run or hold came from: the terminal that started it and how that was found. */

@@ -228,6 +228,66 @@ func fleetMCPTools() []mcpTool {
 			},
 		},
 		{
+			Name: "fleet_start_now",
+			Description: "Start a waiting tman run of yours now, past the line and the bookings - for a false bottleneck (fleet_allocation " +
+				"marks a waiter bottleneck:\"false\" when it fits the room the machine really has but waits on bookings). tman still checks " +
+				"the real free memory and cores with its pressure guard and memory floor: if they do not fit yet it keeps waiting, and the " +
+				"reply's waitingOn (and the run's, in fleet_allocation) says on what. Another agent's run is refused; only the user may start anyone's.",
+			InputSchema: noHost(map[string]map[string]any{
+				"allocation_id": str("The waiting run's id (fleet_allocation)."),
+				"machine":       str("Its machine, when the id could be on more than one."),
+				"reason":        str("Why it should start now; recorded by tman (measured.jsonl)."),
+			}, "allocation_id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					p := map[string]any{"allocationId": strArg(a, "allocation_id")}
+					if m := strArg(a, "machine"); m != "" {
+						p["machine"] = m
+					}
+					if r := strArg(a, "reason"); r != "" {
+						p["reason"] = r
+					}
+					r, err := c.Call("fleet.startNow", p)
+					return string(r), err
+				})
+			},
+		},
+		{
+			Name: "fleet_prio",
+			Description: "Move waiting work up or down tman's line: priority -9..9, each step places it 5 minutes earlier (or later) than it " +
+				"joined - aging, not a lane. Give allocation_id for one waiting run of yours, or project (a repo name) for every waiting run " +
+				"of that project on every machine and its runs from now on (where the hub keeps project priorities; the reply's future says " +
+				"whether it did). An agent may move its own runs and may only LOWER a project (yield, e.g. when BeagleTerm says a machine is " +
+				"short and asks to scale back); raising a project or moving another agent's run is the user's.",
+			InputSchema: noHost(map[string]map[string]any{
+				"allocation_id": str("One waiting run's id (fleet_allocation)."),
+				"machine":       str("Its machine, when the id could be on more than one."),
+				"project":       str("A project (repo name) instead of one run."),
+				"priority":      num("-9..9; 0 is the default."),
+			}, "priority"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				return own(s, func(c *Client) (string, error) {
+					n := numArg(a, "priority", 0)
+					if n != float64(int(n)) || n < -9 || n > 9 {
+						return "", fmt.Errorf("priority must be a whole number from -9 to 9")
+					}
+					p := map[string]any{"priority": int(n)}
+					if proj := strArg(a, "project"); proj != "" {
+						p["repo"] = proj
+					} else if id := strArg(a, "allocation_id"); id != "" {
+						p["allocationId"] = id
+						if m := strArg(a, "machine"); m != "" {
+							p["machine"] = m
+						}
+					} else {
+						return "", fmt.Errorf("give allocation_id (one run) or project")
+					}
+					r, err := c.Call("fleet.prio", p)
+					return string(r), err
+				})
+			},
+		},
+		{
 			Name: "fleet_overuse_reply",
 			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked. " +
 				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +

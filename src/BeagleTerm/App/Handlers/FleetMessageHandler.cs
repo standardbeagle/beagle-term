@@ -17,7 +17,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
 {
     /// <summary>Daemon reasons whose message is written for the user (FleetRpcHandler.Reasons).</summary>
     private static readonly HashSet<string> UserFacingReasons = ["not-found", "bad-request", "no-identity", "not-yours", "force-required", "no-tman", "not-here", "refused",
-         "cancelled", "unknown", "unreachable", "busy", "invalid"];
+         "cancelled", "unknown", "unreachable", "busy", "invalid", "not-waiting", "failed"];
 
     private readonly MessageSender _sender;
     private readonly Func<CancellationToken, Task<ISessionBridge>> _local;
@@ -71,11 +71,23 @@ internal sealed class FleetMessageHandler : IMessageHandler
         }, payload, JsonPayload.String(payload, "sessionManagerId")));
         register("fleet:reserve", payload => RelayAsync("fleet:reserve", "fleet.reserve", Pick(payload,
             "machine", "kind", "queue", "cores", "memMb", "slots", "reason", "ttlMs"), payload));
+        // The queue controls (tman 0.24): start a waiting run now, change a run's or a project's place in line — as the user,
+        // after the panel explained and asked. The aggregator runs the tman command on the run's machine.
+        register("fleet:startNow", payload => RelayAsync("fleet:startNow", "fleet.startNow", WithForce(Pick(payload,
+            "machine", "allocationId", "reason")), payload));
+        register("fleet:prio", payload => RelayAsync("fleet:prio", "fleet.prio", WithForce(Pick(payload,
+            "machine", "allocationId", "repo", "priority")), payload));
         register("fleet:unreserve", payload => RelayAsync("fleet:unreserve", "fleet.unreserve", new Dictionary<string, object?>
         {
             ["allocationId"] = JsonPayload.String(payload, "allocationId") ?? JsonPayload.String(payload, "id"),
             ["force"] = "user",
         }, payload));
+    }
+
+    private static Dictionary<string, object?> WithForce(Dictionary<string, object?> args)
+    {
+        args["force"] = "user";
+        return args;
     }
 
     /// <summary>The named fields the page sent, as they are; the daemon validates them.</summary>

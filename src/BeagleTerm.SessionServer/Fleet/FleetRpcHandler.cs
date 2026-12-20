@@ -72,13 +72,14 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
-        "incident", "action", "note"];
+        "incident", "action", "note", "priority", "repo"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -186,6 +187,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.retry", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
         Register("fleet.stats", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
         Register("fleet.overuseReply", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.overuseReply", ct));
+        Register("fleet.startNow", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.startNow", ct));
+        Register("fleet.prio", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.prio", ct));
     }
 
     public void Dispose()
@@ -398,6 +401,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// </summary>
     internal static string PlaneOf(string method) =>
         method is "fleet.allocation" or "fleet.reserve" or "fleet.unreserve" or "fleet.cancel" or "fleet.stats" or "fleet.overuseReply"
+            or "fleet.startNow" or "fleet.prio"
             ? "allocation"
             : "lease";
 
