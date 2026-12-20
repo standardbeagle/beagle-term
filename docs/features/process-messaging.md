@@ -585,7 +585,7 @@ brings back is always taken. It is told when a window that reached a host no lon
 
 The two may overlap for a moment, as two windows may: the receiver answers a repeat from what it stored, and a note that is wanted now is claimed first.
 A window that sees two machines with that host's id (`same-id`) holds the phone service back too, because the phone service may be connected to only
-one of them and could not tell that it is the wrong one. It carries messages only, and not to or from a host whose BeagleTerm is too old for `delivery.*`.
+one of them and could not tell that it is the wrong one. It carries messages, answers and settings under this one rule, and nothing to or from a host whose BeagleTerm is too old for `delivery.*`.
 
 It proves itself. "I am a remote window" is only a claim, so it opens nothing here. The window on the user's computer makes a random key
 (`courier-key` in its data directory, readable by the user only). It tells each host it connects to the hash of a proof made from that key for that
@@ -617,6 +617,45 @@ this still hands its sends to the window as `msg.forwardRequested {op: "send"}`.
 `msg.directory {allHosts: true}` (`bctl msg peers`, `process_list all_hosts`) asks the window for
 every host's directory: `{hosts: [{host, label, self, processes | reason}]}`. The asking host's own
 rows come from itself (with `you`). With no window it lists this host alone, with `note: "no-window"`.
+
+### Answers and settings
+
+The user can answer a question, rename a desktop or pin a project of a host that is away. The daemon on the computer they are at saves it
+(`delivery.give`), and the couriers above carry it when the host is back. The list is fixed (`DeliveryKinds`). The daemon that saves an item checks the kind,
+and so does the one that receives it, so a courier cannot name another:
+
+| kind | from the window | from a phone |
+|---|---|---|
+| `answer`: to a question in the Inbox, a notice's or a page's | yes | yes, if it may answer |
+| `setting.desktop-name` | yes | no |
+| `setting.project-pin` | yes | no |
+
+**Everything else is refused while its host is away**, with "Not sent: … is away", and what the user typed or chose stays on the screen. That is every
+question that must be seen as it stands now or that allows something: a permission prompt in a chat, a program's own question, an edit
+offer, a question of BeagleTerm itself (a secret, a takeover), a page that a program draws, one part of an answer. It is also what a chat may
+do, review rules, and reading or clearing a notice.
+
+**An answer is given once, to the question it was given for.** It names the question and the version the user read. The host that
+asked decides, through the code a live answer takes: if the question was answered, changed, dismissed or taken back meanwhile, the answer is too late,
+and the user is told why. It saves what became of the answer in the commit that gives it, and says the same to a repeat. A live answer carries an id too (`answerId`),
+so one whose reply was lost is saved under that id and is not given twice.
+
+**No clock decides about a setting.** The change names the value the user saw, and the host applies it only while its value is still
+that one. Else the host's value stays and the user is told. A later change to the same setting replaces one that waits.
+
+**Where it stands.** Every window and the phone see the list (`delivery.given`, `delivery.givenChanged`): waiting, being handed over, may have arrived,
+and how it ended. A question with an answer under way asks nobody, and a second answer to it is refused (`already-waiting`). If it was answered on two
+computers, the host takes one and the other is told that it was answered elsewhere. What did not arrive is in the Inbox as well, also when no window
+was open. It waits 90 days, as a message does.
+
+**Taking it back** (`delivery.takeBack`) works until a courier has had it. A courier claims an item before it hands it over, so the user is never told
+"taken back" of one the host applies; they are told that it is being handed over.
+
+**A text that looks like it holds a secret** is not saved and not changed. It stays in the box, with the reason.
+
+**Phones.** An answer keeps the device it came from. Removing the device takes back what it has waiting (`delivery.cancelDevice`), and one that arrives from it later is refused.
+
+The models are `outbox-answer` and `outbox-setting` (`docs/states`).
 
 ## Delivery to an agent without typing
 
