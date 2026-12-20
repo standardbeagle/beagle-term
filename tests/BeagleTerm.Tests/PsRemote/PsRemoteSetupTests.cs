@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Tests.Helpers;
 using System.Management.Automation.Remoting;
 using Xunit;
 
@@ -28,6 +30,49 @@ public class PsRemoteSetupTests
         var problem = PsRemoteSshProbe.Judge(Answer(pwsh: "", os: os, release: release), subsystemRefused: true)!;
         Assert.Equal(HostSetupKind.PowerShellMissing, problem.Kind);
         Assert.Contains(command, problem.Command);
+    }
+
+    /// <summary>
+    /// The command as a user pastes it, run by a real <c>sh</c> whose curl fails a number of times and knows only the options
+    /// curl has always had: a broken download is tried again, and one that never works ends the command with nothing installed.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(0, 1, true)]
+    [InlineData(2, 3, true)]
+    [InlineData(99, 3, false)]
+    public async Task TheInstallCommand_TriesABrokenDownloadAgain_AndInstallsOnlyAWholeOne(int failures, int tries, bool installed)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "runs sh");
+        var command = PsRemoteSshProbe.Judge(Answer(pwsh: "", release: "ubuntu"), subsystemRefused: true)!.Command!;
+        Assert.DoesNotContain('\n', command);
+        var dir = Directory.CreateTempSubdirectory("bt-install-").FullName;
+        try
+        {
+            void Program(string name, string body)
+            {
+                File.WriteAllText(Path.Combine(dir, name), "#!/bin/sh\n" + body + "\n");
+                File.SetUnixFileMode(Path.Combine(dir, name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            Program("sudo", "exec \"$@\"");
+            Program("sleep", "");
+            Program("apt-get", $"echo \"$*\" >> {dir}/apt");
+            Program("curl", $"""
+                for a in "$@"; do case "$a" in -fsSL|-o|/tmp/*|https://*) ;; *) echo "curl: option $a: is unknown" >&2; exit 2;; esac; done
+                echo try >> {dir}/tries
+                [ "$(wc -l < {dir}/tries)" -gt {failures} ] || exit 56
+                """);
+            var psi = new ProcessStartInfo("sh") { RedirectStandardError = true, RedirectStandardOutput = true };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(command);
+            psi.Environment["PATH"] = dir + ":" + Environment.GetEnvironmentVariable("PATH");
+            using var sh = Process.Start(psi)!;
+            await sh.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal(installed ? 0 : 56, sh.ExitCode);
+            Assert.Equal(tries, File.ReadAllLines(Path.Combine(dir, "tries")).Length);
+            Assert.Equal(installed, File.ReadAllText(Path.Combine(dir, "apt")).Contains("install -y /tmp/powershell.deb"));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     [Fact]
