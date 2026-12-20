@@ -526,6 +526,8 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+`test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
+(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
