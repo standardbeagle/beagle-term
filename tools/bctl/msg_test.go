@@ -491,3 +491,24 @@ func TestMsgSendQueuedForAUserHeldTargetSaysTheUserIsAskedThen(t *testing.T) {
 		t.Fatalf("ok %v out %q err %q", ok, out.String(), errOut.String())
 	}
 }
+
+// A message for a host that is away: success, and the daemon's words that it has not arrived. --now is the sender's say.
+func TestMsgSendToAHostThatIsAway_SaysItHasNotArrived(t *testing.T) {
+	f := newMsgFake()
+	f.send = func(int, map[string]any) (any, error) {
+		return msgSendReply{MessageID: "d-1", Results: []msgDelivery{
+			{Address: "buildhost3/%3", Mode: "mailbox", Reason: "host-away", Queued: true, Status: "queued", Note: "not delivered yet: it waits"},
+		}}, nil
+	}
+	code, out, errOut := runMsgT(t, f, "send", "buildhost3/%3", "hi")
+	if code != 0 || out != "d-1 -> buildhost3/%3 queued: not delivered yet: it waits\n" {
+		t.Fatalf("code %d out %q err %q", code, out, errOut)
+	}
+	if p := f.sends[0]; p["now"] != nil {
+		t.Fatalf("params %v", p)
+	}
+	runMsgT(t, f, "send", "buildhost3/%3", "hi", "--now")
+	if p := f.sends[1]; p["now"] != true || p["text"] != "hi" {
+		t.Fatalf("params %v", p)
+	}
+}

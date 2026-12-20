@@ -66,7 +66,9 @@ func messagingMCPTools() []mcpTool {
 				"still delivered, the text is in the box, so never resend it. Each result's note says what happened in words. " +
 				"to: %N, a processId, @N (every pane in that window except you), \"*\" (everyone but you), a " +
 				"unique name, or host/target for a process on another host (process_list all_hosts=true; mailbox only, " +
-				"relayed by the BeagleTerm window). Reply with reply_to (to may then be omitted: it goes to the original " +
+				"carried by the BeagleTerm window; when that host is away the result is queued=true, delivered=false with a note: " +
+				"it is kept and delivered once when a window is connected to it again, so do not resend it and do not act as if " +
+				"it was read; now=true refuses instead). Reply with reply_to (to may then be omitted: it goes to the original " +
 				"sender, on whatever host it is). Never type into another agent's prompt to talk to it: mailbox messages " +
 				"reach a Claude Code agent through the beagleterm plugin's hooks. " +
 				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +
@@ -90,6 +92,7 @@ func messagingMCPTools() []mcpTool {
 				"when_ready":      flag("typed: hold it until the target is idle or needs-input, then type it, its Enter confirmed (cannot be combined with interrupt)."),
 				"timeout_seconds": map[string]any{"type": "number", "description": "when_ready only: how long it may be held (default 1800, at most 86400)."},
 				"no_ping":         flag("mailbox only: do not have the daemon tell an idle recipient agent it has mail."),
+				"now":             flag("host/target only: refuse instead of keeping the message when that host is not connected."),
 				"as":              asProp,
 			}, "text"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -113,6 +116,9 @@ func messagingMCPTools() []mcpTool {
 				}
 				if v, ok := a["submit"].(bool); ok && !v {
 					params["submit"] = false
+				}
+				if boolArg(a, "now") {
+					params["now"] = true
 				}
 				if boolArg(a, "no_ping") {
 					params["noPing"] = true
@@ -206,7 +212,9 @@ func messagingMCPTools() []mcpTool {
 		{
 			Name: "message_status",
 			Description: "What became of messages you sent: per message, queued (unread), read (and via: recv, ack, hook, " +
-				"socket), dropped (its recipient exited with it unread) or unknown. Works for host/mN ids from another host.",
+				"socket), dropped (its recipient exited with it unread) or unknown. " +
+				"A message to another host is queued (with waitingFor, until a window carries it there), delivered, read, refused, " +
+				"expired (given up after 90 days) or uncertain (it may or may not have arrived and was not sent again; ask the recipient).",
 			InputSchema: schema(map[string]map[string]any{
 				"ids": {"type": "array", "items": map[string]any{"type": "string"}, "description": "messageIds a send or deliver returned."},
 			}, "ids"),

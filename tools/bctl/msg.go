@@ -39,7 +39,10 @@ const msgUsage = `Usage:
                     is an idle agent (it is told by default; see the beagleterm-messaging skill)
       --force <clientId>   typed only: type into a terminal another agent's client holds (the refusal
                     names it; your own team's panes need no force)
-      <to> may also be host/target: a process on another host the BeagleTerm window reaches (msg peers)
+      <to> may also be host/target: a process on another host the BeagleTerm window reaches (msg peers). When that
+                    host is away the message is kept and delivered, once, when a window is connected to it again;
+                    the answer says "queued: not delivered yet". If it never arrives you get a message saying so.
+      --now         host/target only: refuse instead of keeping it when that host is not connected
   bctl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread (any host)
   bctl msg peers [--agents] [--json]           Every process on every host the window reaches; agents marked
   bctl msg deliver --to <x> [--from-label <tool>] [--thread <t>] [--json] -- <text…>
@@ -47,7 +50,9 @@ const msgUsage = `Usage:
                     OS pid (the agent's own or its shell's), a name, self (your terminal) or host/target.
                     Prints "<id> queued|delivered <address>"; failed exits 1. For tools such as agnt:
                     docs/guides/deliver-to-agent.md
-  bctl msg status <messageId…> [--json]        queued | read (via recv, ack, hook, socket) | dropped | unknown
+  bctl msg status <messageId…> [--json]        queued | read (via recv, ack, hook, socket) | dropped | unknown;
+                    for another host also delivered | refused | expired (given up after 90 days) | uncertain (it may
+                    or may not have arrived, and was not sent again)
   bctl msg hook <event>                        The beagleterm plugin's Claude Code hooks (session-start,
                     user-prompt-submit, post-tool-use, stop): hands your unread mail to the agent, then acks it
   bctl msg recv [--wait <s>] [--max <n>] [--peek] [--json]   Read (and remove) your messages
@@ -107,7 +112,7 @@ type msgDelivery struct {
 	Host string `json:"host,omitempty"`
 }
 
-// accepted is a delivery that needs nothing more from the sender: delivered, or queued to be typed when ready.
+// accepted is a delivery that needs nothing more from the sender: delivered, queued to be typed when ready, or kept for a host that is away.
 func (d msgDelivery) accepted() bool { return d.Delivered || d.Queued }
 
 type msgSendReply struct {
@@ -302,6 +307,10 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			fmt.Fprintf(out, "%s -> %s (%s)%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d))
 			continue
 		}
+		if d.Queued && d.Mode == "mailbox" {
+			fmt.Fprintf(out, "%s -> %s queued: %s\n", r.MessageID, d.Address, firstNonEmpty(d.Note, "not delivered yet"))
+			continue
+		}
 		if d.Queued {
 			asks := ""
 			if d.AsksUser {
@@ -324,6 +333,8 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			detail = fmt.Sprintf("typed, but still in its input box after %d Enter presses", d.EnterPresses)
 		case "queue-full":
 			detail = "too many messages already waiting for it; try later or use the mailbox"
+		case "uncertain", "expired":
+			detail = d.Note
 		case "not-saved":
 			detail = "that host's session server could not save it (its disk is full or cannot be written); send it again once that is fixed"
 		case "upgrading":
@@ -433,7 +444,8 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		timeoutArg, rest := takeStringFlag(rest, "--timeout")
 		typed, interrupt, noEnter := hasFlag(rest, "--typed"), hasFlag(rest, "--interrupt"), hasFlag(rest, "--no-enter")
 		noPing, whenReady := hasFlag(rest, "--no-ping"), hasFlag(rest, "--when-ready")
-		for _, f := range []string{"--typed", "--interrupt", "--no-enter", "--no-ping", "--when-ready"} {
+		now := hasFlag(rest, "--now")
+		for _, f := range []string{"--typed", "--interrupt", "--no-enter", "--no-ping", "--when-ready", "--now"} {
 			rest = dropFlag(rest, f)
 		}
 		if whenReady && interrupt {
@@ -474,6 +486,9 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		}
 		if thread != "" {
 			params["thread"] = thread
+		}
+		if now {
+			params["now"] = true
 		}
 		if noPing {
 			params["noPing"] = true

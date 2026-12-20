@@ -61,6 +61,7 @@ type msgStatusRow struct {
 	MessageID  string               `json:"messageId"`
 	State      string               `json:"state"`
 	Reason     string               `json:"reason"`
+	Note       string               `json:"note"`
 	Recipients []msgStatusRecipient `json:"recipients"`
 }
 
@@ -124,6 +125,10 @@ func runMsgBridge(c caller, sub string, args []string, asJSON bool, stdin func()
 			fmt.Fprintf(errOut, "%s failed: %s\n", reply.MessageID, firstNonEmpty(d.Note, d.Reason, "refused"))
 		} else {
 			fmt.Fprintf(out, "%s %s %s\n", reply.MessageID, status, d.Address)
+			// Kept for a host that is away: said beside the line tools read, which stays as it was.
+			if d.Queued && d.Note != "" {
+				fmt.Fprintf(errOut, "bctl: %s\n", d.Note)
+			}
 		}
 		if status == "failed" {
 			return 1, true
@@ -152,6 +157,9 @@ func runMsgBridge(c caller, sub string, args []string, asJSON bool, stdin func()
 			line := m.MessageID + " " + m.State
 			if m.Reason != "" {
 				line += " (" + m.Reason + ")"
+			}
+			if m.Note != "" {
+				line += ": " + m.Note
 			}
 			for _, rc := range m.Recipients {
 				line += fmt.Sprintf("  %s:%s", rc.To, rc.State)
