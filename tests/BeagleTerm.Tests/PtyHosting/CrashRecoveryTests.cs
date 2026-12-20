@@ -280,15 +280,17 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     [SkippableTheory]
     [InlineData("process.attach")]
     [InlineData("sm.reconcile")]
+    [InlineData("sm.listProcesses")]
     public async Task ATerminalTakenOverWhileARequestIsAnswered_IsInTheAnswer(string method)
     {
+        const string SessionKey = "taken-over-in-between";
         SkipUnlessShell();
         UseHost();
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
         Daemon? next = null;
         try
         {
-            var (processId, _, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, _, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first, SessionKey);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 
@@ -300,19 +302,28 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await using var client = await DaemonWireClient.ConnectAsync(next);
             Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
 
+            if (method == "sm.listProcesses")
+            {
+                // A list is asked of a session the window has. Reconnected before the take-over, it has a new one under the
+                // same key, and the terminal joins that one.
+                var connect = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }), "sm.connect");
+                managerId = connect.GetProperty("sessionManagerId").GetString()!;
+                Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
+            }
+
             next.ReadingLeftForTests = () =>
             {
                 next.ReadingLeftForTests = null;
                 Volatile.Write(ref silent, false);
                 TakenOverAsync(next).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
             };
-            var answer = await client.RequestAsync(method, new { processId, sessionManagerId = managerId });
+            var answer = await client.RequestAsync(method, new { processId, sessionManagerId = managerId, sessionId = managerId });
 
             Assert.Null(next.ReadingLeftForTests); // the take-over did happen inside the request
             var result = LiveUpgradeTests.Result(answer, method);
             if (method == "process.attach") return;
             // Only these two say that it runs: the crashed server was in this process, so lostWithHost names it as well.
-            var alive = result.GetProperty("alive").EnumerateArray().Select(p => p.GetProperty("id").GetString());
+            var alive = result.GetProperty(method == "sm.reconcile" ? "alive" : "processes").EnumerateArray().Select(p => p.GetProperty("id").GetString());
             var left = result.TryGetProperty("stillRunning", out var still) && still.ValueKind == JsonValueKind.Object
                 ? still.GetProperty("ids").EnumerateArray().Select(i => i.GetString()) : [];
             Assert.Contains(processId, alive.Concat(left));
