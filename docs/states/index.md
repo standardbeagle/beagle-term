@@ -48,6 +48,8 @@ fails when a page and its model are out of step.
 
 - [lease-waiter-race](lease-waiter-race.md): A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and fleet.renew, owner side).
 
+- [left-message](left-message.md): A message for a terminal of a crashed server that the new server has yet to take over (MessageRpcHandler.DeliverStillRunningAsync, OnNeverTakenOverAsync).
+
 - [leftover-reaper](leftover-reaper.md): Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules).
 
 - [machine-poll-race](machine-poll-race.md): Two overlapping polls of one machine's tman, and a hold that tman admits between them (FleetMachinePoller.PollOnceAsync, FleetAllocations' poller Changed -> FleetHolds.ApplyReport).
