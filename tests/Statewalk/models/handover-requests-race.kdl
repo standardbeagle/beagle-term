@@ -42,7 +42,7 @@ machine "Handover" {
         roles "daemon"
         effect machine="Request" from="Waiting" to="Done"
     }
-    action "giveUp" environment=#true description="the hand-over fails: the gate opens and the first daemon serves what waited" {
+    action "giveUp" environment=#true description="the hand-over fails, or a request under way takes too long: the gate opens and the first daemon serves what waited; closing again is the next try" {
         move from="Closing" to="Serving"
         move from="Described" to="Serving"
         roles "daemon"

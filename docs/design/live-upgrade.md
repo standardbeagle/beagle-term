@@ -374,6 +374,7 @@ client was told it was done. That is one fault, not one per store:
 | `fleet.lease`, `fleet.renew`, `fleet.release` on the host that keeps the table | a lease the adopter never heard of (two holders), or a released one that came back |
 | `secret.*` writes, leases and revocations; backup settings | unknown to the adopter's vault |
 | check, status, project and backlog writes, review rules, `events.emit` | lost, or lost until the next reload, depending on what the adopter had read |
+| what the user gives for a host that is away, or takes back; how such an item ended (`delivery.give`, `.settle`, ...) | refused as `upgrading` to the user; the Inbox notice about it written where nobody reads |
 | `process.spawn` and other new work | a terminal that was not in the manifest and ended with the donor |
 
 `HandoverGate` stands in front of every request (`SessionServer.DispatchAsync`). It closes **before the freeze**:
@@ -388,10 +389,10 @@ with no rule fails `HandoverGateTests`:
 
 | Rule | Requests | Once the adopter serves |
 |---|---|---|
-| `Here` | reads, streams, input, subscriptions, the courier's claims and reports (its outbox is a file read on every call), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
+| `Here` | reads, streams, input, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
-| `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap` | the same, but one under way does not delay the upgrade |
-| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
+| `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
+| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
 | `HangUp` | `surface.waitEvent`, `fleet.renew` | no answer: the connection ends and its clients ask the adopter |
 | `StartThere` | new work (`RpcWork.NewWork`) | refused as a draining daemon does (with `upgrading: true`): the window starts it on the new server |
 
@@ -400,6 +401,28 @@ A passed-on request goes over the adopter's own socket, one connection each, as 
 parameters, and the window declaration when the client is a window. Parameters are never logged. If the adopter
 could not be reached the request was not done and is refused as `upgrading`; if it was sent and not answered in 10 s the
 client gets no answer, because "not done" would be a guess.
+
+**A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has
+ended (`SessionServer.HandOverAsync`): three tries in all, waiting at most 30 s for such requests, with everything served
+between two tries. It is the daemon's and not the requester's, so the window, a deploy, an installer and the command line
+all have it, and it fits in the 120 s a deploy gives its swap. Then `stage: "requests"` goes to the requester, and the window's
+automatic upgrade does what it does for every refusal (§5.1b): it asks the user, and "Later" keeps the older server marked on the
+host's tag. An upgrade is never dropped without a word.
+
+What can take that long, and why it is waited for or not:
+
+| Request | How long | Rule |
+|---|---|---|
+| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 60 s for the user's answer, before anything is done | `AskAgain` |
+| `secret.restore` without a vault, `secret.store` | until the user answers | `AskAgain` |
+| `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
+| `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
+| `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
+| `desktop.shutdown` | as many stops as the desktop has, one after another; asked by a terminal or `bctl`, until the window has ended what is on other hosts | `PassOn`: its last step forgets the desktop, which the adopter would otherwise bring back |
+| `secret.lease` | no wait: the window asked the user before it lends | `PassOn` |
+
+The other `PassOn` requests write a file or memory, or have a shorter limit of their own (the git read of `process.place` 1.5 s,
+the connect of `msg.registerInbox` 5 s).
 
 The order of the calls is a checked model, [handover-requests-race](../states/handover-requests-race.md). `server.log` has
 how long the terminals were paused and how many requests were held.
@@ -410,7 +433,7 @@ how long the terminals were paused and how many requests were held.
 |---|---|
 | Preflight (non-Linux, no pidfd, a terminal without cancellable reads, a `psremote` manager owning a terminal) | nothing has been touched; `{upgraded: false}`. The caller takes the ledger path |
 | The adopter does not start, does not say `hello`, speaks no common format | the donor deletes the socket and carries on; nothing was frozen |
-| A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here; `stage: "requests"` |
+| A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here. Tried again when it has ended, three times in all (§5.6); then `stage: "requests"` |
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
