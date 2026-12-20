@@ -442,6 +442,23 @@ describe('createHostReconnect', () => {
     await expect(done).resolves.toBe('connected');
   });
 
+  it('lifts a disconnect before it retries the panes of that host', async () => {
+    // The backend refuses every connect to a host the user disconnected until Reconnect reaches it.
+    const w = world();
+    w.connection.set('u@h:22', 'disconnected');
+    const order: string[] = [];
+    const d = deps(w);
+    d.connectionReconnect = async () => { order.push('lift'); return false; };
+    d.retryFailedConnectsOn = () => { order.push('retry'); return 1; };
+    const acts = createHostReconnect(d);
+    const done = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(order).toEqual(['lift', 'retry']);
+    w.connection.set('u@h:22', 'connected');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.not.toBe('nothing-to-reconnect');
+  });
+
   it('a retried pane connect that fails again settles failed', async () => {
     const w = world();
     w.connection.set('u@h:22', 'failed');

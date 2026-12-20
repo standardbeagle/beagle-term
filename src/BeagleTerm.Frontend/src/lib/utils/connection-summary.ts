@@ -481,8 +481,11 @@ export function createHostReconnect(deps: HostReconnectDeps) {
           return outcome;
         }
       } else {
+        // A host the user disconnected refuses every connect until this reaches the backend, the panes' included.
+        const lifted = deps.connectionState(key) === 'disconnected'
+          ? await deps.connectionReconnect(key).catch(() => false) : null;
         const retried = deps.retryFailedConnectsOn?.(key) ?? 0;
-        const triggered = retried > 0 || await deps.connectionReconnect(key).catch(() => false);
+        const triggered = retried > 0 || (lifted ?? await deps.connectionReconnect(key).catch(() => false));
         if (!triggered) {
           outcome = 'nothing-to-reconnect';
           views.set(key, { phase: 'nothing-to-reconnect' });

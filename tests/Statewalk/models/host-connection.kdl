@@ -14,9 +14,9 @@
 // The unprotected variant (unprotected/host-connection.kdl) is the old rule, the end of the ramp is the end:
 // statewalk check finds linkLost, rampEnds.
 //
-// Not modelled: a second window, two terminals opened during one connect, replacing the server, SSH's own Reconnect now
-// (it restarts the attempts from every state; this is the shared default WSL uses), a host never reached since the
-// app started.
+// This is the shared rule, and WSL's. SSH's Reconnect now differs: host-connection-ssh.kdl. A link that drops as the
+// user disconnects: host-drop-race.kdl. Not modelled: a second window, two terminals opened during one connect,
+// replacing the server, a host never reached since the app started.
 model "host-connection"
 fixture "host-connected"
 
@@ -148,10 +148,10 @@ machine "Host" {
         no-route "world"
     }
     action "disconnect" description="Disconnect the host" {
-        move from="NeedsUser" to="NeedsUser"
-        move from="Failed" to="Failed"
-        move from="Stopped" to="Stopped"
-        move from="LeftAlone" to="LeftAlone"
+        move from="NeedsUser" to="Disconnected"
+        move from="Failed" to="Disconnected"
+        move from="Stopped" to="Disconnected"
+        move from="LeftAlone" to="Disconnected"
         move from="Disconnected" to="Disconnected"
         move from="Connected" to="Disconnected" { set "may" "'nothing'"; }
         move from="Reconnecting" to="Disconnected" { set "may" "'nothing'"; }

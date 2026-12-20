@@ -149,10 +149,10 @@ machine "Host" {
         no-route "world"
     }
     action "disconnect" description="Disconnect the host" {
-        move from="NeedsUser" to="NeedsUser"
-        move from="Failed" to="Failed"
-        move from="Stopped" to="Stopped"
-        move from="LeftAlone" to="LeftAlone"
+        move from="NeedsUser" to="Disconnected"
+        move from="Failed" to="Disconnected"
+        move from="Stopped" to="Disconnected"
+        move from="LeftAlone" to="Disconnected"
         move from="Disconnected" to="Disconnected"
         move from="Connected" to="Disconnected" { set "may" "'nothing'"; }
         move from="Reconnecting" to="Disconnected" { set "may" "'nothing'"; }

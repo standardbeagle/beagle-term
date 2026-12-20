@@ -73,7 +73,9 @@ static class Program
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
                                 PollDriver.Fixture => new PollDriver(),
-                                HostConnectionDriver.Fixture => new HostConnectionDriver(),
+                                HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
+                                HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
+                                HostDropDriver.Fixture => new HostDropDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
                                 _ => null,
                             };

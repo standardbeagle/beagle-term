@@ -225,6 +225,83 @@ public class AwayHostTests
         Assert.Equal(1, manager.GaveUp);
     }
 
+    // ---- a disconnect stays, whatever the link is doing at that moment ----
+
+    private static async Task AssertLeftAsync(FakeHostManager manager)
+    {
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        Assert.True(manager.IsDetachedByUser("box"));
+        Assert.Equal(ConnectionStateKind.Disconnected, manager.StatesSoFar()[^1].State);
+        Assert.Null(manager.TryGetConnectedBridge(new FakeHostConfig("box")));
+        Assert.Equal(1, manager.GaveUp); // whatever waited on the link is told, once
+        var refused = await Assert.ThrowsAsync<ConnectionFailedException>(
+            () => manager.GetOrCreateAsync(new FakeHostConfig("box")));
+        Assert.Equal(ConnectionFailureReason.DetachedByUser, refused.Reason);
+    }
+
+    [Fact]
+    public async Task ADisconnectTheInstantTheLinkDrops_IsKept()
+    {
+        using var manager = new FakeHostManager();
+        var connection = await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        lock (manager.Policies) manager.Policies.Clear();
+        // The dropped connection is out of the registry and its reconnect loop is not started yet.
+        manager.Evicted = () => manager.Disconnect("box");
+
+        connection.Drop();
+
+        await AssertLeftAsync(manager);
+        Assert.Empty(manager.PoliciesSoFar()); // nothing contacted the host
+    }
+
+    [Fact]
+    public async Task ADisconnectTheInstantAReplacementTakesTheOldConnectionOut_IsKept()
+    {
+        using var manager = new FakeHostManager();
+        var connection = await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        lock (manager.Policies) manager.Policies.Clear();
+        connection.Disconnected += (_, _) => manager.Disconnect("box");
+
+        await Assert.ThrowsAsync<ConnectionFailedException>(
+            () => manager.ReplaceBridgeAsync(new FakeHostConfig("box")));
+
+        await AssertLeftAsync(manager);
+        Assert.Empty(manager.PoliciesSoFar());
+    }
+
+    [Fact]
+    public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
+    {
+        using var manager = new FakeHostManager();
+        manager.Host = _ => throw new ConnectionFailedException(ConnectionFailureReason.AuthFailed);
+        await Assert.ThrowsAsync<ConnectionFailedException>(() => manager.GetOrCreateAsync(new FakeHostConfig("box")));
+
+        manager.Disconnect("box");
+
+        Assert.True(manager.IsDetachedByUser("box"));
+        Assert.Equal(ConnectionStateKind.Disconnected, manager.StatesSoFar()[^1].State);
+    }
+
+    [Fact]
+    public async Task AnSshHostTheUserDisconnected_RefusesABackgroundConnect_UntilReconnect()
+    {
+        var config = new WorkspaceTransportConfig { Hostname = "host.invalid", Port = 22, Username = "nobody" };
+        var dials = 0;
+        using var manager = new WorkspaceConnectionManager { HostForTest = (_, _) => { dials++; return Task.CompletedTask; } };
+        await manager.GetOrCreateAsync(config);
+
+        manager.Disconnect(config.ConnectionKey!);
+
+        var refused = await Assert.ThrowsAsync<ConnectionFailedException>(() => manager.GetOrCreateAsync(config));
+        Assert.Equal(ConnectionFailureReason.DetachedByUser, refused.Reason);
+        Assert.Equal(1, dials);
+
+        // Reconnect lifts it. The disconnect forgot the config, so the caller connects.
+        Assert.False(manager.TriggerReconnect(config.ConnectionKey!));
+        await manager.GetOrCreateAsync(config);
+        Assert.Equal(2, dials);
+    }
+
     [Fact]
     public void TheProbeInterval_GrowsToFiveMinutes_AndIsSpread()
     {

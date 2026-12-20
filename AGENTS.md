@@ -698,8 +698,11 @@ needed them, and each set of copies had drifted:
   somebody asks for — `sm:connect`, Reconnect (`AskedFor`) — gets a full attempt at once; any other
   request that joins brings the next probe forward. The page is told with `reconnecting` +
   `away` / `lastSeen`; its wording is `awayPhrases` (connection-summary.ts), and nothing spins.
-  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl` and
-  `host-stop-race.kdl`. Change the rule and the model together.
+  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl`,
+  `host-connection-ssh.kdl`, `host-stop-race.kdl` and `host-drop-race.kdl`. Change the rule and the model
+  together.
+- *Leaving a host* — `RemoteConnectionManagerBase.Disconnect`, for both transports. It holds the key, and every
+  later connect and every reconnect loop (`StartReconnect`) is refused until Reconnect (`TriggerReconnect`).
 - *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
   (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
   `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's

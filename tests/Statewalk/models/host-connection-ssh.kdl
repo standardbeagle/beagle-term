@@ -1,0 +1,208 @@
+// The life of one SSH host's connection as the window keeps it (WorkspaceConnectionManager over
+// RemoteConnectionManagerBase): host-connection.kdl with SSH's own Reconnect now. The window remembers how it last
+// reached the host (`memory`), so Reconnect now starts the full attempts over from every state, a live connection
+// included. Disconnect forgets that, so the first Reconnect after it is one connect, as on WSL. Everything else,
+// Disconnect included, is the shared rule, and the same three invariants hold.
+//
+// Not modelled: what host-connection.kdl does not model, and Reconnect now during a connect.
+model "host-connection-ssh"
+fixture "ssh-host-connected"
+
+actor "user" role="user"
+actor "world" role="world"
+
+machine "Host" {
+    state "Connected" initial=#true observe="the tab shows the host as connected" description="The link is up and its terminals are live."
+    state "Reconnecting" observe="the tab reads reconnecting, attempt N of 30" description="The link dropped. BeagleTerm tries again in full, so it may start the session server there or ask for a password."
+    state "Away" observe="the tab reads away, last seen at a time, trying again" description="The host did not answer for about 13 minutes: asleep or off the network. BeagleTerm looks for it every few minutes and only attaches to what is running there."
+    state "AwayNoServer" observe="the tab reads away, and the reason is that no session server is running there" description="The host is back, but its session server is not, as after a reboot. A quiet probe never starts one, so it takes the user: Reconnect now, or opening a terminal there."
+    state "Connecting" observe="the tab reads connecting" description="One full connect that the user asked for."
+    state "NeedsUser" observe="the tab reads failed, and says the sign-in was refused or the host key is not trusted" description="Only the user can fix this. BeagleTerm does not try again by itself: hosts lock accounts after repeated refusals."
+    state "NeedsSetup" observe="the tab reads failed, and says what has to be installed on the host" description="The host cannot run the session server yet. BeagleTerm asks now and then whether it can, attach-only, and connects once it can."
+    state "Failed" observe="the tab reads failed, with the reason and Reconnect" description="The connect the user asked for did not work. Nothing is running; the next step is the user's."
+    state "Stopped" observe-as="Failed" observe="the tab reads failed, with Reconnect" description="The user pressed Stop trying. Nothing contacts the host until the user asks for it again."
+    state "Disconnected" observe="the tab reads disconnected, and a connect to the host is refused" description="The user disconnected the host. Every connect to it is refused until the user presses Reconnect."
+    state "LeftAlone" observe="the tab reads disconnected" description="The host is away and nothing needs it any more, so BeagleTerm stopped looking for it. This is not a failure."
+
+    field "may" type="string" initial="nothing" observe="what the connect now in progress may do to the host: full, attach-only, or nothing when none is running"
+    instance "host"
+
+    action "linkLost" environment=#true description="the link drops" {
+        move from="Connected" to="Reconnecting" { set "may" "'full'"; }
+        roles "world"
+    }
+    action "attemptFails" environment=#true description="one full attempt finds no host" {
+        move from="Reconnecting" to="Reconnecting"
+        roles "world"
+    }
+    action "rampEnds" environment=#true description="the rest of the 30 attempts find no host, and a pane needs it" {
+        move from="Reconnecting" to="Away" { set "may" "'attach-only'"; }
+        roles "world"
+        requires "pane is Needed" bound=#true
+    }
+    action "rampEndsUnneeded" environment=#true description="the rest of the 30 attempts find no host, and nothing needs it" {
+        move from="Reconnecting" to="LeftAlone" { set "may" "'nothing'"; }
+        roles "world"
+        requires "pane is Unneeded" bound=#true
+    }
+    action "probeFindsNothing" environment=#true description="a quiet probe gets no answer" {
+        move from="Away" to="Away"
+        move from="AwayNoServer" to="Away"
+        roles "world"
+        requires "pane is Needed" bound=#true
+    }
+    action "probeFindsNoServer" environment=#true description="a quiet probe finds the host without its session server" {
+        move from="AwayNoServer" to="AwayNoServer"
+        move from="Away" to="AwayNoServer"
+        roles "world"
+        requires "pane is Needed" bound=#true
+    }
+    action "probeUnneeded" environment=#true description="a quiet probe gets no answer, and nothing needs the host any more" {
+        move from="Away" to="LeftAlone" { set "may" "'nothing'"; }
+        move from="AwayNoServer" to="LeftAlone" { set "may" "'nothing'"; }
+        roles "world"
+        requires "pane is Unneeded" bound=#true
+    }
+    action "hostAnswers" environment=#true description="the session server on the host answers" {
+        move from="Reconnecting" to="Connected" { set "may" "'nothing'"; }
+        move from="Away" to="Connected" { set "may" "'nothing'"; }
+        move from="AwayNoServer" to="Connected" { set "may" "'nothing'"; }
+        move from="Connecting" to="Connected" { set "may" "'nothing'"; }
+        roles "world"
+        effect instance="memory" from="Forgotten" to="Remembered"
+    }
+    action "signInRefused" environment=#true description="the host answers and refuses the sign-in" {
+        move from="Reconnecting" to="NeedsUser" { set "may" "'nothing'"; }
+        move from="Away" to="NeedsUser" { set "may" "'nothing'"; }
+        move from="AwayNoServer" to="NeedsUser" { set "may" "'nothing'"; }
+        move from="Connecting" to="NeedsUser" { set "may" "'nothing'"; }
+        roles "world"
+    }
+    action "setupMissing" environment=#true description="the host answers, and lacks something the session server needs" {
+        move from="NeedsSetup" to="NeedsSetup"
+        move from="Reconnecting" to="NeedsSetup" { set "may" "'attach-only'"; }
+        move from="Away" to="NeedsSetup" { set "may" "'attach-only'"; }
+        move from="AwayNoServer" to="NeedsSetup" { set "may" "'attach-only'"; }
+        move from="Connecting" to="NeedsSetup" { set "may" "'attach-only'"; }
+        roles "world"
+    }
+    action "setupInstalled" environment=#true description="someone installs it: the next check sees that, and the window connects" {
+        move from="NeedsSetup" to="Connecting" { set "may" "'full'"; }
+        roles "world"
+    }
+    action "connectFails" environment=#true description="the connect the user asked for finds no host" {
+        move from="Connecting" to="Failed" { set "may" "'nothing'"; }
+        roles "world"
+    }
+    action "hoursPass" environment=#true description="ten hours pass: nothing contacts the host" {
+        move from="NeedsUser" to="NeedsUser"
+        move from="Failed" to="Failed"
+        move from="Stopped" to="Stopped"
+        move from="Disconnected" to="Disconnected"
+        move from="LeftAlone" to="LeftAlone"
+        roles "world"
+        clock by="PT10H"
+    }
+    // Moves the guards never allow keep the attempt from being probed as forbidden, as in host-connection.kdl.
+    action "reconnectNow" description="Reconnect now, with the last connection remembered: the full attempts start over" {
+        move from="Connecting" to="Connecting"
+        move from="Connected" to="Reconnecting" { set "may" "'full'"; }
+        move from="Reconnecting" to="Reconnecting" { set "may" "'full'"; }
+        move from="Away" to="Reconnecting" { set "may" "'full'"; }
+        move from="AwayNoServer" to="Reconnecting" { set "may" "'full'"; }
+        move from="NeedsUser" to="Reconnecting" { set "may" "'full'"; }
+        move from="NeedsSetup" to="Reconnecting" { set "may" "'full'"; }
+        move from="Failed" to="Reconnecting" { set "may" "'full'"; }
+        move from="Stopped" to="Reconnecting" { set "may" "'full'"; }
+        move from="LeftAlone" to="Reconnecting" { set "may" "'full'"; }
+        move from="Disconnected" to="Disconnected"
+        roles "user"
+        no-route "world"
+        requires "memory is Remembered and not (host in (Connecting, Disconnected))" bound=#true
+    }
+    action "reconnectAfterLeaving" description="Reconnect with nothing remembered since the disconnect: one connect" {
+        move from="Connecting" to="Connecting"
+        move from="Connected" to="Connected"
+        move from="Reconnecting" to="Reconnecting"
+        move from="Away" to="Away"
+        move from="AwayNoServer" to="AwayNoServer"
+        move from="NeedsUser" to="Connecting" { set "may" "'full'"; }
+        move from="NeedsSetup" to="Connecting" { set "may" "'full'"; }
+        move from="Failed" to="Connecting" { set "may" "'full'"; }
+        move from="Stopped" to="Connecting" { set "may" "'full'"; }
+        move from="LeftAlone" to="LeftAlone"
+        move from="Disconnected" to="Connecting" { set "may" "'full'"; }
+        roles "user"
+        no-route "world"
+        requires "memory is Forgotten and not (host in (Connecting, Connected, Reconnecting, Away, AwayNoServer, LeftAlone))" bound=#true
+    }
+    action "stopTrying" description="Stop trying (Cancel while reconnecting)" {
+        move from="Connected" to="Connected"
+        move from="Connecting" to="Connecting"
+        move from="NeedsUser" to="NeedsUser"
+        move from="Failed" to="Failed"
+        move from="Stopped" to="Stopped"
+        move from="Disconnected" to="Disconnected"
+        move from="LeftAlone" to="LeftAlone"
+        move from="Reconnecting" to="Stopped" { set "may" "'nothing'"; }
+        move from="Away" to="Stopped" { set "may" "'nothing'"; }
+        move from="AwayNoServer" to="Stopped" { set "may" "'nothing'"; }
+        move from="NeedsSetup" to="Stopped" { set "may" "'nothing'"; }
+        roles "user"
+        no-route "world"
+    }
+    action "disconnect" description="Disconnect the host" {
+        move from="NeedsUser" to="Disconnected"
+        move from="Failed" to="Disconnected"
+        move from="Stopped" to="Disconnected"
+        move from="LeftAlone" to="Disconnected"
+        move from="Disconnected" to="Disconnected"
+        move from="Connected" to="Disconnected" { set "may" "'nothing'"; }
+        move from="Reconnecting" to="Disconnected" { set "may" "'nothing'"; }
+        move from="Away" to="Disconnected" { set "may" "'nothing'"; }
+        move from="AwayNoServer" to="Disconnected" { set "may" "'nothing'"; }
+        move from="Connecting" to="Disconnected" { set "may" "'nothing'"; }
+        move from="NeedsSetup" to="Disconnected" { set "may" "'nothing'"; }
+        roles "user"
+        no-route "world"
+        effect instance="memory" from="Remembered" to="Forgotten"
+    }
+    action "openTerminal" description="the user opens a terminal on the host" {
+        move from="Connecting" to="Connecting"
+        move from="Connected" to="Connected"
+        move from="Reconnecting" to="Reconnecting"
+        move from="Away" to="Reconnecting" { set "may" "'full'"; }
+        move from="AwayNoServer" to="Reconnecting" { set "may" "'full'"; }
+        move from="NeedsUser" to="Connecting" { set "may" "'full'"; }
+        move from="NeedsSetup" to="Connecting" { set "may" "'full'"; }
+        move from="Failed" to="Connecting" { set "may" "'full'"; }
+        move from="Stopped" to="Connecting" { set "may" "'full'"; }
+        move from="LeftAlone" to="Connecting" { set "may" "'full'"; }
+        roles "user"
+        no-route "world"
+        requires "not (host is Connecting)" bound=#true
+        effect instance="pane" from="Unneeded" to="Needed"
+        refusal "detached-by-user" from="Disconnected" reason="state" text="You disconnected this host"
+    }
+}
+
+machine "Memory" {
+    state "Remembered" initial=#true observe="the manager can restart the host's connection by itself" description="The window remembers how it last reached the host."
+    state "Forgotten" observe="the manager has nothing to restart the host's connection from" description="The user disconnected the host, and it has not been reached since."
+    instance "memory"
+}
+
+machine "Pane" {
+    state "Needed" initial=#true observe="a terminal or a desktop uses the host" description="Something on screen, or on a closed desktop, still belongs to this host."
+    state "Unneeded" observe="no terminal and no desktop uses the host" description="Nothing uses the host any more."
+    instance "pane"
+
+    action "lastPaneCloses" environment=#true description="the last terminal and desktop on the host are closed" {
+        move from="Needed" to="Unneeded"
+        roles "world"
+    }
+}
+
+invariant "needed-is-never-dropped" "pane is Needed => not (host is LeftAlone)"
+invariant "unattended-only-attaches" "host in (Away, AwayNoServer, NeedsSetup) => host.may == 'attach-only'"
+invariant "waiting-contacts-nothing" "host in (NeedsUser, Failed, Stopped, Disconnected, LeftAlone) => host.may == 'nothing'"

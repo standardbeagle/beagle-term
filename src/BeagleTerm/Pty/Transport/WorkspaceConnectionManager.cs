@@ -724,7 +724,13 @@ public sealed class WorkspaceConnectionManager
 
     protected override Task BootstrapAsync(WorkspaceConnection connection, CancellationToken ct,
         IProgress<ConnectionProgress>? progress)
-        => connection.ConnectAsync(ct, progress);
+        => HostForTest is { } host ? connection.ConnectForTestAsync(() => host(connection, ct), progress) : connection.ConnectAsync(ct, progress);
+
+    /// <summary>Test seam: what a host does with a connect, in place of dialling one. Null in the product.</summary>
+    internal Func<WorkspaceConnection, CancellationToken, Task>? HostForTest { get; set; }
+
+    /// <summary>Test seam: whether <see cref="TriggerReconnect"/> would restart <paramref name="key"/> by itself.</summary>
+    internal bool RemembersConfig(string key) => _lastConfigs.ContainsKey(key);
 
     protected override bool IsConnected(WorkspaceConnection connection)
         => connection.State == WorkspaceConnectionState.Connected;
@@ -847,65 +853,12 @@ public sealed class WorkspaceConnectionManager
         });
     }
 
-    /// <summary>
-    /// Gracefully disconnects a connection by key. Cancels any in-progress connect or reconnect,
-    /// removes the connection from cache, disposes it, and fires Disconnected state.
-    /// Does NOT trigger auto-reconnect (intentional disconnect).
-    ///
-    /// <para>Disconnected is the ONLY state this raises, reconnect loop or not. A loop it cancels
-    /// ends as abandoned (<see cref="IsReconnectAbandoned"/>): BridgeReconnectFailed still
-    /// releases whatever was waiting on the key, but neither Failed nor
-    /// <see cref="ReconnectFailed"/> is raised — the user asked to leave, nothing failed.</para>
-    /// </summary>
-    public override void Disconnect(string connectionKey)
-    {
-        if (IsDisposed) return;
+    /// <summary>A disconnect forgets how the host was reached, so nothing can restart its loop behind the user.</summary>
+    protected override void OnDisconnectedByUser(string connectionKey) => _lastConfigs.TryRemove(connectionKey, out _);
 
-        // An initial connect still running for the key is cancelled too. Only the reconnect loop
-        // used to be: a connect in flight finished, published itself with no cancellation check,
-        // and came back Connected on the host the user had just disconnected — with no way to
-        // stop it but waiting for it. Cancelled BEFORE the eviction below, so a publish that wins
-        // the race is still seen by the publish step's post-write check.
-        CancelConnect(connectionKey);
+    protected override bool ReportsDisconnectOfAnyKey => true;
 
-        // Cancel any in-progress reconnect first
-        CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
-        StopSetupWatch(connectionKey);
-
-        RemoveConnection(connectionKey, beforeDispose: () =>
-        {
-            if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
-            {
-                BeagleTrace.Emit(BeagleTrace.Category.Transport, "bridge_dispose", new
-                {
-                    connectionKey,
-                    reason = "disconnect",
-                });
-            }
-        });
-
-        // Remove cached config so reconnect cannot be triggered for this key
-        _lastConfigs.TryRemove(connectionKey, out _);
-
-        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
-        {
-            BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new
-            {
-                connectionKey,
-                state = nameof(ConnectionStateKind.Disconnected),
-                source = "disconnect",
-            });
-        }
-
-        // Fire disconnected state so frontend knows
-        RaiseConnectionStateChanged(
-            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
-
-        Console.Error.WriteLine(
-            $"[{LogPrefix}] Intentionally disconnected {connectionKey}");
-    }
-
-    // CancelReconnect is the base's: it serves WSL as well now.
+    // CancelReconnect and Disconnect are the base's: they serve WSL as well.
 
     /// <summary>
     /// Triggers a manual reconnect for the given connection key.

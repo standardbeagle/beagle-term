@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.Services.Diagnostics;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -709,7 +710,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     //
     // On the manager interface so a caller holding a connection key never has to know which
     // transport owns it. The defaults are what a manager with no user-driven reconnect loop
-    // does; SSH overrides all three.
+    // does; SSH overrides TriggerReconnect. Stopping and leaving a host are one rule for both.
 
     /// <summary>
     /// A user-requested reconnect of <paramref name="connectionKey"/>. True means this manager
@@ -777,37 +778,58 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <summary>
-    /// A deliberate disconnect of the key, with no reconnect to follow: cancels a connect still in
-    /// flight, abandons the reconnect loop (its waiters are released without a failure — see
-    /// <see cref="IsReconnectAbandoned"/>), evicts and disposes the connection, and reports
-    /// <c>Disconnected</c> — but only when this manager owned something for the key, since the
-    /// resolver addresses every manager with every key.
+    /// A deliberate disconnect of the key, with no reconnect to follow: holds the key
+    /// (<see cref="IsDetachedByUser"/>), cancels a connect still in flight, abandons the reconnect loop (its waiters
+    /// are released without a failure, see <see cref="IsReconnectAbandoned"/>), evicts and disposes the connection,
+    /// and reports <c>Disconnected</c>. One rule for every transport: SSH had its own copy, which never held the key,
+    /// so the next background connect brought the host back.
+    /// <para>
+    /// The resolver addresses every manager with every key, so it acts on a host this manager has served, whatever
+    /// that host is doing now. It used to ask for something live to end, and a link that had just dropped has nothing:
+    /// its connection is out of the registry and its loop is not started yet. The press then did nothing, and the loop
+    /// brought back the host the user had left.
+    /// </para>
     /// </summary>
-    public virtual void Disconnect(string connectionKey)
+    public void Disconnect(string connectionKey)
     {
         if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
 
-        // Held BEFORE anything is cancelled: a connect queued behind the lock, or one that wins its
-        // race with the cancel, must already find the key held (ConnectUnderLockAsync re-checks).
-        // Taken back when this manager turns out to own nothing — the resolver hands every key to
-        // every manager, and a key this manager never served is not its to hold.
+        // Held BEFORE anything is cancelled: a connect queued behind the lock, one that wins its race with the
+        // cancel, or a drop about to start its loop must already find the key held (ConnectUnderLockAsync and
+        // StartReconnect look again).
         var heldHere = _userDetached.TryAdd(connectionKey, 0);
-        var owned = CancelConnect(connectionKey);
-        owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
-        owned |= RemoveConnection(connectionKey);
-        owned |= StopSetupWatch(connectionKey);
-        if (!owned)
+        var served = _configs.ContainsKey(connectionKey);
+        served |= CancelConnect(connectionKey);
+        served |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
+        served |= RemoveConnection(connectionKey, () => TraceDisconnect("bridge_dispose", new { connectionKey, reason = "disconnect" }));
+        served |= StopSetupWatch(connectionKey);
+        OnDisconnectedByUser(connectionKey);
+        if (!served)
         {
             if (heldHere) ReleaseUserDetach(connectionKey);
-            return;
+            if (!ReportsDisconnectOfAnyKey) return;
         }
 
         // The loop it abandoned raises no state of its own, so without this the host would read
         // "reconnecting" forever with nothing reconnecting it.
+        TraceDisconnect("connection_state",
+            new { connectionKey, state = nameof(ConnectionStateKind.Disconnected), source = "disconnect" });
         RaiseConnectionStateChanged(
             new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
         Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
+
+    private static void TraceDisconnect(string name, object fields)
+    {
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
+            BeagleTrace.Emit(BeagleTrace.Category.Transport, name, fields);
+    }
+
+    /// <summary>What else a transport forgets about a host the user disconnected.</summary>
+    protected virtual void OnDisconnectedByUser(string connectionKey) { }
+
+    /// <summary>Whether a disconnect of a key this manager never served is reported as Disconnected too (SSH; nothing is held).</summary>
+    protected virtual bool ReportsDisconnectOfAnyKey => false;
 
     // --- The reconnect loop's cancel registry (both transports) ---------------
 
@@ -1121,6 +1143,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// a user-initiated connect.
     /// </summary>
     internal SemaphoreSlim GetConnectLockForTest(string key) => GetConnectLock(key);
+
+    /// <summary>Test seam: the key's reconnect loop, or a completed task when none runs.</summary>
+    internal Task ReconnectLoopOf(string key) => ReconnectTasks.TryGetValue(key, out var loop) ? loop : Task.CompletedTask;
 
     /// <summary>Test seam: one reconnect attempt, exactly as <see cref="ReconnectAsync"/> runs it.</summary>
     internal Task<TConn?> RunOneReconnectAttemptForTestAsync(
@@ -1678,12 +1703,24 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
         CancellationTokenSource? superseded = null;
         CancellationTokenSource? cts = null;
+        var left = false;
         lock (_reconnectGate)
         {
             // Asked under the gate every cancel takes: a loop the user has just stopped is not started over.
             if (onlyIfAway && !IsAway(key)) return false;
 
-            while (true)
+            // The user disconnected the host while whoever calls this was on the way here (a link that dropped at that
+            // instant, a replacement). Disconnect holds the key before it cancels under this gate, so it is seen here
+            // or finds the loop.
+            if (_userDetached.ContainsKey(key))
+            {
+                left = true;
+                // A loop still running has been cancelled, and tells the waiters itself.
+                if (ReconnectTasks.TryGetValue(key, out var running) && !running.IsCompleted
+                    && !_finishingReconnects.ContainsKey(key)) return false;
+            }
+
+            while (!left)
             {
                 if (ReconnectTasks.TryAdd(key, self))
                 {
@@ -1721,6 +1758,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
                         .Remove(new KeyValuePair<string, Task>(key, existing));
             }
+        }
+
+        if (left)
+        {
+            Console.Error.WriteLine($"[{LogPrefix}] Not reconnecting {key}: the user disconnected it");
+            BridgeReconnectFailed?.Invoke(this,
+                new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+            return false;
         }
 
         if (superseded is not null)
