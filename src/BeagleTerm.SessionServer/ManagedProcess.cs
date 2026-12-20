@@ -340,6 +340,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // changed since the last poll. The clock-dependent half is cheap and runs every time.
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
+    private (long Ticks, int Times) _activityUnread;
+    /// <summary>How often one screen is tried again that could not be read in time. After that it is unknown until the program writes.</summary>
+    internal const int MaxUnreadTries = 3;
+    /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
+    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
     private string? _activityForProgram;
     // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
@@ -1147,13 +1152,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             Interlocked.Increment(ref s_screenReads);
             var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
-            var computed = ActivityClassifier.MatchPrompt(program, tail, cursorLine);
+            var computed = MatchPrompt(program, tail, cursorLine);
             lock (_activityLock)
             {
-                _activityMatch = computed;
-                _activityForTicks = ticks;
-                _activityForProgram = program;
-                match = _activityMatch;
+                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict))
+                    _activityUnread = (ticks, _activityUnread.Ticks == ticks ? _activityUnread.Times + 1 : 1);
+                // Kept for this output, it would hold an agent at its prompt as unknown until it next drew, which may be never.
+                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict) && _activityUnread.Times < MaxUnreadTries)
+                    match = program == _activityForProgram ? _activityMatch : computed;
+                else
+                {
+                    _activityMatch = computed;
+                    _activityForTicks = ticks;
+                    _activityForProgram = program;
+                    match = _activityMatch;
+                }
             }
         }
         else
