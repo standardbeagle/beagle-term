@@ -35,6 +35,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj" />
+    <!-- The window's side: RemoteConnectionManagerBase, for the host-* models. -->
+    <ProjectReference Include="..\..\..\src\BeagleTerm\BeagleTerm.csproj" />
+  </ItemGroup>
+
+  <!-- The fake host and the jumping clock the unit tests run the same manager with (AwayHostTests). -->
+  <ItemGroup>
+    <Compile Include="..\..\BeagleTerm.Tests\Helpers\FakeHostManager.cs" Link="Hosts\FakeHostManager.cs" />
+    <Compile Include="..\..\BeagleTerm.Tests\Helpers\JumpingTimeProvider.cs" Link="Hosts\JumpingTimeProvider.cs" />
   </ItemGroup>
 
 </Project>
