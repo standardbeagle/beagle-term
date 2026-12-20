@@ -1,0 +1,87 @@
+// UNPROTECTED VARIANT of ../outbox-now.kdl, for evidence only: a courier hands the note over without a claim.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A note from BeagleTerm to a terminal on another host that is about now, such as "your run uses more than it booked"
+// (MessageRpcHandler.SendFromDaemonToHostAsync). Its caller waits for the answer and goes on to its next step without one, so the note may not
+// turn up days later, from the outbox, after the caller was told that it did not arrive.
+//
+// The protection: a window must claim such a note before it hands it over (delivery.claim), and gets the claim only while the caller
+// waits. When the wait ends, the note is withdrawn if nobody has claimed it. If somebody has, a window has it in hand: its
+// report is waited for a little longer, and then nobody can say, and nobody hands it over again.
+//
+// Safety: a note that was withdrawn is not there and never will be (`withdrawn-is-final`), and one whose caller was told that it
+// arrived is there (`arrived-is-true`). Without the claim, statewalk check finds: list, hand, waitEnds.
+//
+// Driven: the real call and its wait on the test clock, one courier by hand.
+model "unprotected-outbox-now"
+fixture "a-note-about-now"
+
+actor "daemon" role="daemon"
+
+machine "Courier" {
+    state "Idle" initial=#true terminal=#true observe="it has not read the list"
+    state "Listed" observe="it has read that the note waits"
+    state "Handed" observe="it handed the note over and has not reported"
+    state "Done" terminal=#true observe="it reported"
+    state "Gone" terminal=#true observe="it stopped while the note was its"
+    instance "courier"
+
+    action "list" environment=#true description="delivery.pending" {
+        move from="Idle" to="Listed"
+        roles "daemon"
+        requires "note is Waiting" bound=#true
+    }
+    action "hand" environment=#true description="delivery.accept" {
+        move from="Listed" to="Handed"
+        roles "daemon"
+        effect machine="Mate" from="None" to="One"
+    }
+    action "report" environment=#true description="delivery.settle: delivered, also when the caller has given up on it" {
+        move from="Handed" to="Done"
+        roles "daemon"
+        effect machine="Note" from="Waiting" to="Arrived"
+        effect machine="Note" from="Uncertain" to="Arrived"
+        effect machine="Caller" from="Waits" to="ToldArrived"
+    }
+    action "goes" environment=#true description="its connection to the sender's daemon ends" {
+        move from="Handed" to="Gone"
+        roles "daemon"
+    }
+}
+
+machine "Note" {
+    state "Waiting" initial=#true observe="in the outbox, on offer"
+    state "Held" observe="in the outbox, claimed by one courier"
+    state "Arrived" terminal=#true observe="in the outbox: delivered"
+    state "Uncertain" terminal=#true observe="in the outbox: nobody can say"
+    state "Withdrawn" terminal=#true observe="not in the outbox any more"
+    instance "note"
+}
+
+machine "Caller" {
+    state "Waits" initial=#true observe="the call has not returned"
+    state "ToldArrived" terminal=#true observe="it returned true"
+    state "ToldNot" terminal=#true observe="it returned false"
+    instance "caller"
+
+    action "waitEnds" environment=#true description="30 seconds, and no courier has it: withdrawn" {
+        move from="Waits" to="ToldNot"
+        roles "daemon"
+        requires "note is Waiting" bound=#true
+        effect machine="Note" from="Waiting" to="Withdrawn"
+    }
+    action "inHandEnds" environment=#true description="30 seconds, and 40 more for the courier that has it in hand" {
+        move from="Waits" to="ToldNot"
+        roles "daemon"
+        requires "note is Held" bound=#true
+        effect machine="Note" from="Held" to="Uncertain"
+    }
+}
+
+machine "Mate" {
+    state "None" initial=#true terminal=#true observe="the terminal has no note"
+    state "One" terminal=#true observe="it has it"
+    instance "mate"
+}
+
+invariant "withdrawn-is-final" "note is Withdrawn => mate is None"
+invariant "arrived-is-true" "caller is ToldArrived => mate is One"

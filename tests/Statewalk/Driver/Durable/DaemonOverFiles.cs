@@ -147,6 +147,15 @@ sealed class PostsFile(string directory)
         return rows;
     }
 
+    /// <summary>From here on one row cannot be saved in <paramref name="table"/>, and every other can.</summary>
+    public void RefuseOne(string table, string id)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = $"CREATE TRIGGER statewalk_one BEFORE INSERT ON {table} WHEN NEW.id = '{id}' BEGIN SELECT RAISE(ABORT, 'this row fails'); END";
+        cmd.ExecuteNonQuery();
+    }
+
     /// <summary>
     /// From here on these writes to <paramref name="table"/> fail inside SQLite, for every connection and every later
     /// daemon, as they do on a full disk; or they work again.

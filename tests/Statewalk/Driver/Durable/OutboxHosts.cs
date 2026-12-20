@@ -92,11 +92,22 @@ sealed class OutboxHosts : IDisposable
         return Rpc.Refusal(await Rpc.CallAsync(Near.Messages, window, "delivery.courier", new JsonObject { ["window"] = true, ["hosts"] = new JsonArray(row) }));
     }
 
+    /// <summary>The sending daemon's own note to the mate, which it waits for (<c>SendFromDaemonToHostAsync</c>).</summary>
+    public Task<bool> NoteAsync(string text) => Near.Messages.SendFromDaemonToHostAsync(FarLabel, _mate, "BeagleTerm", text, CancellationToken.None);
+
+    /// <summary>Whether the receiving daemon could take and save an item now (<c>delivery.accept {check}</c>).</summary>
+    public async Task<bool> TakesAsync()
+    {
+        var frame = await Rpc.CallAsync(Far.Messages, Far.NewPeer(), "delivery.accept", new JsonObject { ["window"] = true, ["toHost"] = FarId, ["check"] = true });
+        return frame.GetProperty("result").GetProperty("ready").GetBoolean();
+    }
+
     /// <summary>The lead sends the mate a message; its id, when it was queued.</summary>
-    public async Task<(string? Id, Reply? Refused)> SendAsync(string text)
+    /// <param name="byName">To the mate's name instead of its process: another conversation with the same terminal.</param>
+    public async Task<(string? Id, Reply? Refused)> SendAsync(string text, bool byName = false)
     {
         var frame = await Rpc.CallAsync(Near.Messages, Near.NewPeer(), "msg.send",
-            new JsonObject { ["to"] = FarLabel + "/" + _mate, ["text"] = text, ["callerToken"] = _leadToken });
+            new JsonObject { ["to"] = FarLabel + "/" + (byName ? "claude" : _mate), ["text"] = text, ["callerToken"] = _leadToken });
         if (Rpc.Refusal(frame) is { } refused) return (null, refused);
         var result = frame.GetProperty("result");
         return result.GetProperty("results")[0].GetProperty("status").GetString() == "queued"

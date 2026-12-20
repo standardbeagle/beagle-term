@@ -12,9 +12,18 @@
 // arrives while the first has not been there (`in-order`). With the predecessor fixed when the message is sent, statewalk
 // check finds the deadlock: gives up, list.
 //
-// Driven: delivery.pending, delivery.accept and delivery.settle by hand; "forgets" empties the receiving daemon's record of ids.
+// A conversation that cannot go on holds up no other, and not itself for good either. The receiving daemon fails on `bad`, the first
+// message of another conversation, every time, and takes others. A pass sets it aside with what comes after it and reads on
+// (DeliveryCourier.CarryAsync), so `m2` arrives while `bad` still fails; after ten failures over an hour the sender's daemon ends it
+// (DeliveryStore.Failed), its sender is told that it may or may not have arrived, and `next`, behind it, goes. Time passes in this
+// model only when nothing that could be handed over waits (`hour`), so a message that waits for another conversation
+// is a deadlock too. With a pass that stops at `bad` statewalk check finds one (unprotected/outbox-drain-held-up.kdl), and
+// with a `bad` that nothing ends another (unprotected/outbox-drain-never-ends.kdl).
+//
+// Driven: delivery.pending, delivery.accept and delivery.settle by hand; "forgets" empties the receiving daemon's record of ids,
+// and `bad` fails inside the receiving daemon's file.
 model "outbox-drain"
-fixture "two-messages-in-line"
+fixture "two-conversations"
 
 actor "daemon" role="daemon"
 
@@ -98,4 +107,46 @@ machine "Second" {
     }
 }
 
+machine "Bad" {
+    state "Waiting" initial=#true observe="it is on offer"
+    state "Failing" observe="it is on offer, and the receiving daemon failed on it"
+    state "Ended" terminal=#true observe="msg.status: uncertain; its sender was told"
+    instance "bad"
+
+    action "fails" environment=#true description="delivery.accept fails, the daemon says that it can take others, and the courier reports failed" {
+        move from="Waiting" to="Failing"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="the tenth failure, an hour after the first" {
+        move from="Failing" to="Ended"
+        roles "daemon"
+        requires "time is Later" bound=#true
+    }
+}
+
+machine "Next" {
+    state "Waiting" initial=#true observe="it is on offer behind bad"
+    state "Delivered" terminal=#true observe="the mate has it"
+    instance "next"
+
+    action "handNext" environment=#true description="delivery.pending, with nothing before it, and delivery.accept" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "bad is Ended" bound=#true
+    }
+}
+
+machine "Time" {
+    state "Now" initial=#true observe="what can be handed over is being handed over"
+    state "Later" terminal=#true observe="more than an hour has passed"
+    instance "time"
+
+    action "hour" environment=#true description="nothing that could be handed over waits, and an hour passes" {
+        move from="Now" to="Later"
+        roles "daemon"
+        requires "m2 is Delivered and bad is Failing" bound=#true
+    }
+}
+
 invariant "in-order" "m2 is Delivered => m1 in (Arrived, Delivered, Refused, GivenUp)"
+invariant "behind" "next is Delivered => bad is Ended"

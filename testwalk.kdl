@@ -51,6 +51,7 @@ tier "models" {
     statewalk "gen" "tests/Statewalk/models/outbox-old-receiver.kdl" "--out" ".statewalk/features/outbox-old-receiver"
     statewalk "gen" "tests/Statewalk/models/outbox-two-couriers.kdl" "--out" ".statewalk/features/outbox-two-couriers"
     statewalk "gen" "tests/Statewalk/models/outbox-drain.kdl" "--out" ".statewalk/features/outbox-drain"
+    statewalk "gen" "tests/Statewalk/models/outbox-now.kdl" "--out" ".statewalk/features/outbox-now"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
@@ -85,6 +86,7 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/outbox-old-receiver.kdl"
     statewalk "check" "tests/Statewalk/models/outbox-two-couriers.kdl"
     statewalk "check" "tests/Statewalk/models/outbox-drain.kdl"
+    statewalk "check" "tests/Statewalk/models/outbox-now.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
     statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
@@ -118,6 +120,7 @@ tier "models" {
     statewalk "run" "tests/Statewalk/models/outbox-old-receiver.kdl" ".statewalk/features/outbox-old-receiver" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outbox-two-couriers.kdl" ".statewalk/features/outbox-two-couriers" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outbox-drain.kdl" ".statewalk/features/outbox-drain" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/outbox-now.kdl" ".statewalk/features/outbox-now" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -158,4 +161,5 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/outbox-old-receiver.kdl"
     statewalk "tlc" "tests/Statewalk/models/outbox-two-couriers.kdl"
     statewalk "tlc" "tests/Statewalk/models/outbox-drain.kdl"
+    statewalk "tlc" "tests/Statewalk/models/outbox-now.kdl"
 }
