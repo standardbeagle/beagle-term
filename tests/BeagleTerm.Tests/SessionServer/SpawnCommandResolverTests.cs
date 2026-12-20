@@ -119,6 +119,21 @@ public sealed class SpawnCommandResolverTests : IDisposable
         Assert.Same(pathEx, SpawnCommandResolver.TranslateStartFailure(pathEx, absolute));
     }
 
+    /// <summary>A shell can stand in a folder that was deleted; a start there says so, where it said "Internal error".</summary>
+    [Fact]
+    public void AStart_InAFolderThatIsGone_SaysSo()
+    {
+        var gone = Path.Combine(_dir, "deleted");
+        var refused = Assert.Throws<WorkingFolderMissingException>(() => SpawnCommandResolver.ThrowIfFolderIsGone("claude", gone));
+        Assert.Equal("no-folder", refused.Reason);
+        Assert.Equal("claude", refused.Command);
+        Assert.Contains(gone, refused.Message);
+
+        SpawnCommandResolver.ThrowIfFolderIsGone("claude", _dir);
+        SpawnCommandResolver.ThrowIfFolderIsGone("claude", null);
+        SpawnCommandResolver.ThrowIfFolderIsGone("claude", "relative");
+    }
+
     /// <summary>
     /// A PTY fork succeeds before its exec fails, so on Unix an unknown program used to end the
     /// terminal blank with exit 2 — a Restart of the bash alias <c>cdsp</c> did exactly that. A bare

@@ -195,6 +195,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         IPtyConnection ptyConnection;
         try
         {
+            SpawnCommandResolver.ThrowIfFolderIsGone(command, cwd);
             SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
             ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
             {
@@ -212,7 +213,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         {
             RpcErrorScrub.LogFault("session.create", ex);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+                new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

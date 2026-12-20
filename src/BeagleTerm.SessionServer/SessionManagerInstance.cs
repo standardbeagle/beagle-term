@@ -1737,6 +1737,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 WindowsShellHost.ApplyEnvironment(env, windows.InteropSocket);
                 (program, programArgs, cwd) = (windows.Executable, windows.Args, windows.Cwd);
             }
+            SpawnCommandResolver.ThrowIfFolderIsGone(command, cwd);
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(program, programArgs);
             // A bare name is found the way the user's shell would find it (~/.bashrc PATH
             // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.

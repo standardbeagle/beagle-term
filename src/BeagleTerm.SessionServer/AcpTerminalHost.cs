@@ -78,9 +78,10 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
             managed = await _processes.SpawnAgentTerminalAsync(sm, program, args, spec.Cwd, spec.Env, buffer.Append,
                 (code, exiting) => ended.TrySetResult((code, exiting)), ct).ConfigureAwait(false);
         }
-        catch (ExecutableNotFoundException)
+        catch (ExecutableNotFoundException refused)
         {
-            throw new AcpUserFacingException($"'{spec.Command}' was not found on this host.");
+            throw new AcpUserFacingException(refused is WorkingFolderMissingException
+                ? refused.Message : $"'{spec.Command}' was not found on this host.");
         }
 
         var created = new Terminal(managed.Id, chatId, line, spec.Cwd, managed.Model.SessionManagerId, buffer);
