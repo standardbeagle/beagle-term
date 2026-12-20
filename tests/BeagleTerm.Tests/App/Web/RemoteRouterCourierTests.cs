@@ -30,7 +30,7 @@ public sealed class RemoteRouterCourierTests
         store.UpsertConnectionProfile(new ConnectionProfile { Id = "p1", Name = "box", TransportKind = "ssh", Hostname = "box", Username = "me" });
         using Daemon home = new(HomeId), box = new(BoxId);
         using var sessions = new SessionManager();
-        using var router = new MessageRouter(new NoTransport(), sessions, attention: null, WebHost.RouterOptions,
+        await using var router = new MessageRouter(new NoTransport(), sessions, attention: null, WebHost.RouterOptions,
             new MessageRouter.Seams(store, _ => Task.FromResult<ISessionBridge?>(home), _ => new Manager(box), () => Key));
         await using var homeDaemon = new HomeDaemon(_ => Task.FromResult<ISessionBridge>(home), () => HomeKind.Local);
         using var registration = new WebHostRegistration(_ => throw new InvalidOperationException("not asked"), () => "");
@@ -47,18 +47,43 @@ public sealed class RemoteRouterCourierTests
         }
     }
 
+    /// <summary>The web host ends its router last of all: no message is still being carried when that returns.</summary>
+    [Fact]
+    public async Task TheRemoteRouterIsDisposed_OnceNothingIsBeingCarried()
+    {
+        using var store = TempStore.Create();
+        using Daemon home = new(HomeId) { Hold = new() };
+        using var sessions = new SessionManager();
+        var router = new MessageRouter(new NoTransport(), sessions, attention: null, WebHost.RouterOptions,
+            new MessageRouter.Seams(store, _ => Task.FromResult<ISessionBridge?>(home), _ => new Manager(home), () => Key));
+        await using var homeDaemon = new HomeDaemon(_ => Task.FromResult<ISessionBridge>(home), () => HomeKind.Local);
+        using var registration = new WebHostRegistration(_ => throw new InvalidOperationException("not asked"), () => "");
+        WebHost.WireHome(homeDaemon, router, registration);
+        await homeDaemon.GetAsync(CancellationToken.None);
+        await EventWaiters.WaitForConditionAsync(() => home.Introductions.Any(), TestTimeouts.Hang, "the courier asks home who it is");
+
+        var closing = router.DisposeAsync().AsTask();
+        await Task.WhenAny(closing, Task.Delay(200));
+        Assert.False(closing.IsCompleted, "the router was disposed with a pass still running");
+        home.Hold.SetResult();
+        await closing.WaitAsync(TestTimeouts.Hang);
+    }
+
     /// <summary>A session server as far as a courier needs one: it has an id, and nothing waits.</summary>
     private sealed class Daemon(string hostId) : ISessionBridge
     {
         private readonly ConcurrentQueue<(string Method, JsonElement Params)> _calls = new();
         public string HostId => hostId;
+        /// <summary>The courier's first call is answered only then, whatever it was cancelled for.</summary>
+        public TaskCompletionSource? Hold { get; init; }
         public string Host => "box";
         public IEnumerable<JsonElement> Introductions => _calls.Where(c => c.Method == "delivery.courier").Select(c => c.Params);
         public bool AskedFor(string toHost) => _calls.Any(c => c.Method == "delivery.pending" && c.Params.GetProperty("toHost").GetString() == toHost);
 
-        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             _calls.Enqueue((method, JsonSerializer.SerializeToElement(@params)));
+            if (method == "delivery.courier" && Hold is { } hold) await hold.Task.WaitAsync(TestTimeouts.Hang, CancellationToken.None);
             object? result = method switch
             {
                 "server.capabilities" => new { features = new[] { BeagleTerm.App.RemoteAccess.RemoteHostWatch.RemoteWindowFeature, "msg.send.whenReady" } },
@@ -67,8 +92,8 @@ public sealed class RemoteRouterCourierTests
                 "delivery.pending" => new { floor = 0, items = Array.Empty<object>() },
                 _ => null,
             };
-            return Task.FromResult(result is null ? new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"))
-                : new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(result), null));
+            return result is null ? new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"))
+                : new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(result), null);
         }
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;

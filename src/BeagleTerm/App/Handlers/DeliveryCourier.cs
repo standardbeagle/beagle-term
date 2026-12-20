@@ -22,7 +22,7 @@ namespace BeagleTerm.App.Handlers;
 /// </para>
 /// </summary>
 /// <param name="key">This computer's courier key: the window makes it, the phone service reads it.</param>
-internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null, Func<string?>? key = null) : IDisposable
+internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null, Func<string?>? key = null) : IDisposable, IAsyncDisposable
 {
     internal static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(5);
@@ -37,10 +37,11 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private readonly Dictionary<(End From, End To), Runner> _pairs = [];
     private bool _disposed;
 
-    /// <summary>How long <see cref="Dispose"/> waits for the passes it cancels. They end at once unless a bridge keeps its thread.</summary>
+    /// <summary>How long <see cref="DisposeAsync"/> waits for the passes it cancelled. They end at once unless a bridge keeps its thread.</summary>
     internal static readonly TimeSpan StopWait = TimeSpan.FromSeconds(5);
-    /// <summary>The passes that run; its own lock. Null once the courier is disposed: none starts any more.</summary>
-    private HashSet<Task>? _running = [];
+    /// <summary>The passes that run, and whether the courier is disposed: none starts any more. Under <see cref="_runningGate"/>.</summary>
+    private readonly HashSet<Task> _running = [];
+    private bool _stopped;
     private readonly object _runningGate = new();
 
     /// <summary>One connected host. <c>Id</c> is null until its daemon has said it.</summary>
@@ -129,7 +130,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         introduce?.Kick();
     }
 
-    /// <summary>Ends the passes and waits for them, so that nothing is carried or asked of a host once this returns.</summary>
+    /// <summary>Cancels every pass, and none starts after it. One that runs may still end its last call: <see cref="DisposeAsync"/> waits for that.</summary>
     public void Dispose()
     {
         lock (_gate)
@@ -137,23 +138,27 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             _disposed = true;
             foreach (var end in _ends.Values.ToList()) DropLocked(end);
         }
+        lock (_runningGate) _stopped = true;
+    }
+
+    /// <summary><see cref="Dispose"/>, and returns once no pass runs: nothing is carried or asked of a host after it.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
         Task[] running;
-        lock (_runningGate)
-        {
-            running = [.. _running ?? []];
-            _running = null;
-        }
-        if (!Task.WaitAll(running, StopWait)) Log($"disposed with {running.Count(t => !t.IsCompleted)} pass(es) still running");
+        lock (_runningGate) running = [.. _running];
+        try { await Task.WhenAll(running).WaitAsync(StopWait).ConfigureAwait(false); }
+        catch (TimeoutException) { Log($"disposed with {running.Count(t => !t.IsCompleted)} pass(es) still running"); }
     }
 
     private void Start(Func<Task> run)
     {
         lock (_runningGate)
         {
-            if (_running is null) return;
+            if (_stopped) return;
             var task = Task.Run(run, CancellationToken.None);
             _running.Add(task);
-            task.ContinueWith(ended => { lock (_runningGate) _running?.Remove(ended); },
+            task.ContinueWith(ended => { lock (_runningGate) _running.Remove(ended); },
                 CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
     }

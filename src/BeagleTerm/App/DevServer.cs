@@ -9,7 +9,7 @@ namespace BeagleTerm.App;
 /// Development server that runs the backend with WebSocket transport.
 /// Allows testing the frontend in a regular browser with hot-reload.
 /// </summary>
-public sealed class DevServer : IDisposable
+public sealed class DevServer : IDisposable, IAsyncDisposable
 {
     private readonly WebSocketTransport _transport;
     private readonly MessageRouter _router;
@@ -188,5 +188,11 @@ public sealed class DevServer : IDisposable
         _router.Dispose();
         _transport.Dispose();
         _sessionManager.Dispose();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return _router.DisposeAsync();
     }
 }
