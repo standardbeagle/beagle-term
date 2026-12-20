@@ -386,6 +386,89 @@ public partial class MessageRpcTests
         Assert.Contains("may or may not have arrived", Assert.Single(await ReadsAsync(near, "p-later")));
     }
 
+    // ---- for a terminal of this host that is still to be taken over -----------------------------
+
+    /// <summary>A daemon that has yet to take over <c>p-later</c>, and what <see cref="MessageRpcHandler.Settled"/> does when asked the second time: after a message was saved.</summary>
+    private static Rig StillToTakeOver(MailDir dir, Action<Rig>? onceSaved = null)
+    {
+        var rig = NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(dir.Db)));
+        string[] left = ["p-later"];
+        var asked = 0;
+        rig.Handler.StillRunning = () => left;
+        rig.Handler.Settled = () =>
+        {
+            if (++asked == 2 && onceSaved is not null)
+            {
+                left = [];
+                onceSaved(rig);
+            }
+            return left.Length == 0;
+        };
+        return rig;
+    }
+
+    private static void TakeOver(Rig rig)
+    {
+        var late = NewProcess("p-later", "claude", new QuietPty());
+        late.AttachAndStartReading(null);
+        rig.Processes.SeedProcessForTest(late);
+    }
+
+    private static Task<JsonElement> SendLaterAsync(Rig rig, string text, string to = "p-later", string mode = "mailbox") =>
+        CallAsync(rig, "msg.send", new { from = rig.LeadPane, to, text, mode });
+
+    private static async Task<string[]> ReadsAsync(Rig rig, string processId) =>
+        Texts(await CallAsync(rig, rig.Other, "msg.recv", new { @as = processId }));
+
+    [Fact]
+    public async Task AMessageForATerminalStillToBeTakenOver_IsSaved_AndReadOnceItIs()
+    {
+        using var dir = new MailDir();
+        var rig = StillToTakeOver(dir);
+        foreach (var text in new[] { "one", "two" })
+        {
+            var sent = First(await SendLaterAsync(rig, text));
+            Assert.True(sent.GetProperty("delivered").GetBoolean());
+            Assert.Contains("still taking over", sent.GetProperty("note").GetString());
+        }
+        // Everyone means it too.
+        Assert.Contains("p-later", Result(await SendLaterAsync(rig, "all", to: "*")).GetProperty("results").EnumerateArray().Select(r => r.GetProperty("processId").GetString()));
+        TakeOver(rig);
+        rig.Handler.OnProcessesAdopted();
+        Assert.Equal(["one", "two", "all"], await ReadsAsync(rig, "p-later"));
+    }
+
+    /// <summary>A name may be that of the terminal still to come, and typing needs its program: nothing is sent, and the sender may ask again.</summary>
+    [Fact]
+    public async Task WhoCannotBeKnownOrTypedToYet_IsAnsweredTryAgain_AndNoSuchRecipientOnceAllAreHere()
+    {
+        using var dir = new MailDir();
+        var rig = StillToTakeOver(dir);
+        Assert.Equal("starting", Reason(await SendLaterAsync(rig, "x", mode: "typed")));
+        foreach (var to in new[] { "builder", "%77", "@77", "p-other" }) Assert.Equal("starting", Reason(await SendLaterAsync(rig, "x", to)));
+        rig.Handler.StillRunning = () => [];
+        rig.Handler.Settled = () => true;
+        foreach (var to in new[] { "builder", "%77", "@77", "p-other", "p-later" }) Assert.Equal("no-recipient", Reason(await SendLaterAsync(rig, "x", to)));
+    }
+
+    /// <summary>Its take-over, or its end, can go by while the message is saved: then the sender's own look afterwards settles it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalTakenOverOrEndedWhileItsMessageIsSaved_GetsIt_OrItsSenderIsTold(bool takenOver)
+    {
+        using var dir = new MailDir();
+        var rig = StillToTakeOver(dir, r => { if (takenOver) TakeOver(r); });
+        var id = IdOf(await SendLaterAsync(rig, "hello"));
+        if (takenOver) Assert.Equal(["hello"], await ReadsAsync(rig, "p-later"));
+        else
+        {
+            await rig.Handler.OnNeverTakenOverAsync(["p-later"]); // said twice: told once
+            Assert.Contains("ended before", Assert.Single(await ReadsAsync(rig, "p-lead")));
+            Assert.Equal("dropped", StatusOf(await CallAsync(rig, "msg.status", new { from = rig.LeadPane, ids = new[] { id } })));
+        }
+    }
+
     /// <summary>The item before was settled, or the receiver lost its file and knows no id: what waits behind it still goes.</summary>
     [Fact]
     public async Task WhatWaitsBehindASettledItem_IsOfferedWithoutIt_AndAReceiverThatForgotEverythingTakesIt()

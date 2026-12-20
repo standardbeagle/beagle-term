@@ -263,6 +263,68 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A message for a terminal the server has yet to take over is saved and read once that is done. When the terminal ended
+    /// instead, its sender is told: it had been answered that the message was saved.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(bool ends)
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (to, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (from, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.UnansweredForTests = id => id == to && Volatile.Read(ref silent);
+            await StartAsync(next);
+            Assert.Equal([to], next.LeftRunning.StillRunning);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            async Task<string[]> PeekAsync(string id) => [.. LiveUpgradeTests.Result(await client.RequestAsync("msg.recv",
+                new { callerToken = ProcessTokens.TokenOf(id), peek = true }), "msg.recv").GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
+
+            Assert.Contains("still taking over", (await client.RequestAsync("msg.send", new { to, text = "typed", mode = "typed" })).GetRawText());
+            var sent = LiveUpgradeTests.Result(await client.RequestAsync("msg.send", new { to, text = "for later", callerToken = ProcessTokens.TokenOf(from) }), "msg.send");
+            Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
+            Assert.Empty(await PeekAsync(from));
+
+            if (ends)
+            {
+                using var program = System.Diagnostics.Process.GetProcessById(pid);
+                program.Kill();
+                await AssertEndsAsync(pid, "the program was killed");
+            }
+            Volatile.Write(ref silent, false);
+            var until = DateTime.UtcNow + TestTimeouts.Hang;
+            while (next.LeftRunning.StillRunning.Count > 0)
+            {
+                Assert.True(DateTime.UtcNow < until, "it was never taken over");
+                await next.RetryLeftAsync(CancellationToken.None);
+            }
+            if (ends) Assert.Contains("ended before this host's session server could take it over", Assert.Single(await PeekAsync(from)));
+            else
+            {
+                Assert.Equal(["for later"], await PeekAsync(to));
+                Assert.Empty(await PeekAsync(from));
+            }
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The host itself does not answer at start (a busy machine): it runs, so its terminals do. Nothing is called lost, no
     /// upgrade leaves them behind, and they are taken over once it answers.
     /// </summary>

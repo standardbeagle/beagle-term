@@ -58,6 +58,7 @@ tier "models" {
     statewalk "gen" "tests/Statewalk/models/outbox-answer.kdl" "--out" ".statewalk/features/outbox-answer"
     statewalk "gen" "tests/Statewalk/models/outbox-setting.kdl" "--out" ".statewalk/features/outbox-setting"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
+    statewalk "check" "tests/Statewalk/models/left-message.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
     statewalk "check" "tests/Statewalk/models/program-status.kdl"
@@ -147,6 +148,7 @@ tier "models" {
 tier "models-tlc" {
     named-only
     statewalk "tlc" "tests/Statewalk/models/lease.kdl"
+    statewalk "tlc" "tests/Statewalk/models/left-message.kdl"
     statewalk "tlc" "tests/Statewalk/models/overuse.kdl"
     statewalk "tlc" "tests/Statewalk/models/mailbox.kdl"
     statewalk "tlc" "tests/Statewalk/models/program-status.kdl"

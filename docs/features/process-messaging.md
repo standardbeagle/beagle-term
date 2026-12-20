@@ -98,7 +98,15 @@ after the user's unsent text.
   This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
 
 Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large`, `bad-mode`,
-`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`.
+`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`, `starting`.
+
+**While the daemon takes over the terminals of one that crashed**, some may not have answered yet. They run, so:
+
+- A mailbox message to one whose process id is known is saved and answered as delivered, with a `note`. The terminal gets
+  it when it is taken over. If it ended instead, the message is `dropped` and its sender gets a message that says so.
+- A recipient the daemon does not know may be one of them, under a name it cannot read yet. The send is refused with
+  `starting`, and nothing is sent. So is a `typed` message to one of them, which needs its program. `bctl` and the MCP
+  tools ask again by themselves for up to 30 seconds.
 
 Refusals for one recipient appear in `results[].reason` and do not fail the request:
 
@@ -107,6 +115,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `mailbox-full` | that mailbox already holds the maximum |
 | `store-full` | the daemon's total message budget is used up |
 | `not-saved` | the message could not be written to the daemon's disk (full, read-only); nothing was stored, and `server.log` says why |
+| `starting` | `typed` mode to several: this one is still to be taken over |
 | `upgrading` | the daemon is handing over to its successor; send again in a few seconds |
 | `no-terminal` | `typed` mode, but the target is a pipes process |
 | `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` — also after a draft wait, when the user's own Enter started something |

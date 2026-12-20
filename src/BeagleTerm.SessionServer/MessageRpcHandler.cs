@@ -120,8 +120,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// The processes a list of targets names: pane, process id, window broadcast (<c>@N</c>), all
     /// (<c>*</c>), or a unique name. A broadcast leaves the sender out; naming the sender does not.
     /// </summary>
-    private (List<Peer> Peers, Refusal? Error) ResolveRecipients(IReadOnlyList<string> targets, Peer? sender)
+    /// <param name="takingOver">Read before this call: it gets the terminals meant that this daemon has yet to take over.</param>
+    private (List<Peer> Peers, Refusal? Error) ResolveRecipients(IReadOnlyList<string> targets, Peer? sender, TakingOver? takingOver = null)
     {
+        Refusal NotHere(Refusal refusal) => takingOver is { Settled: false } && refusal.Data is { } data && ReasonIn(data) == "no-recipient"
+            ? StillStarting(targets) : refusal;
         var found = new Dictionary<string, Peer>(StringComparer.Ordinal);
         List<Peer>? all = null;
         List<Peer> All() => all ??= Peers();
@@ -143,7 +146,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             if (t.StartsWith(PidPrefix, StringComparison.Ordinal))
             {
                 var (owner, why) = ResolvePid(t);
-                if (owner is null) return ([], why!);
+                if (owner is null) return ([], NotHere(why!));
                 found.TryAdd(owner.Id, owner);
                 continue;
             }
@@ -151,14 +154,18 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             if (t is "*" or "all")
             {
                 foreach (var p in All().Where(NotSender)) found.TryAdd(p.Id, p);
+                takingOver?.MeantAll();
                 continue;
             }
             if (t[0] == '@')
             {
                 if (_processes.Panes.ResolveWindow(t) is not { } window)
-                    return ([], new("No such window", new { reason = "no-recipient", target = t }));
+                    return ([], NotHere(new("No such window", new { reason = "no-recipient", target = t })));
                 foreach (var (pid, _) in _processes.Panes.InWindow(window))
-                    if (Resolve(pid) is { } p && NotSender(p)) found.TryAdd(p.Id, p);
+                {
+                    if (Resolve(pid) is not { } p) takingOver?.Meant(pid);
+                    else if (NotSender(p)) found.TryAdd(p.Id, p);
+                }
                 continue;
             }
             if (Resolve(t) is { } direct)
@@ -166,12 +173,13 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 found.TryAdd(direct.Id, direct);
                 continue;
             }
+            if (takingOver?.Meant(t[0] == '%' ? _processes.Panes.ResolveProcess(t) : t) == true) continue;
             // By the name every surface shows, the pane title it may differ from, or the spawn name it had before.
             var named = All().Where(p => string.Equals(p.Name, t, StringComparison.OrdinalIgnoreCase)
                                          || string.Equals(p.Pane?.Title, t, StringComparison.OrdinalIgnoreCase)
                                          || string.Equals(p.Process.Model.Name, t, StringComparison.OrdinalIgnoreCase)).ToList();
             if (named.Count == 0)
-                return ([], new("No such recipient", new { reason = "no-recipient", target = t }));
+                return ([], NotHere(new("No such recipient", new { reason = "no-recipient", target = t })));
             if (named.Count > 1)
                 return ([], new("Recipient name is ambiguous", new
                 {
@@ -179,8 +187,36 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 }));
             found.TryAdd(named[0].Id, named[0]);
         }
+        takingOver?.Found(found.Keys);
         return (found.Values.ToList(), null);
     }
+
+    /// <summary>
+    /// The terminals a crashed server left that still run and this one does not hold yet (<see cref="SessionServer.LeftRunning"/>).
+    /// </summary>
+    internal Func<IReadOnlyList<string>> StillRunning { get; set; } = () => [];
+
+    /// <summary>
+    /// What this daemon has yet to take over, and which of it a send meant. Made before the processes are looked through: one
+    /// taken over meanwhile is then found there.
+    /// </summary>
+    private sealed class TakingOver(bool settled, IReadOnlyList<string> stillRunning)
+    {
+        private readonly HashSet<string> _meant = new(StringComparer.Ordinal);
+        /// <summary>Nothing is left to take over, so one that is not here is nowhere.</summary>
+        public bool Settled => settled;
+        public IReadOnlyCollection<string> Recipients => _meant;
+        public bool Meant(string? process) => process is not null && stillRunning.Contains(process) && (_meant.Add(process) || true);
+        public void MeantAll() => _meant.UnionWith(stillRunning);
+        public void Found(IEnumerable<string> here) => _meant.ExceptWith(here);
+    }
+
+    private static string? ReasonIn(object data) => Str(JsonSerializer.SerializeToElement(data), "reason");
+
+    /// <summary>Nothing was sent: who is meant cannot be known, or cannot be typed to, until this daemon has its terminals. bctl asks again by itself.</summary>
+    private static Refusal StillStarting(IReadOnlyList<string> targets) => new(
+        "This host's session server is still taking over its terminals, and has no such recipient yet. Try again in a moment",
+        new { reason = "starting", target = targets[0] });
 
     private static List<string> Targets(JsonRpcRequest request)
     {
@@ -466,7 +502,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results = new[] { chatDelivery } }, ct);
             return;
         }
-        var (peers, error) = ResolveRecipients(targets, senderPeer);
+        var takingOver = new TakingOver(Settled(), StillRunning());
+        var (peers, error) = ResolveRecipients(targets, senderPeer, takingOver);
+        // Typing needs the program on the line.
+        if (error is null && mode == "typed" && peers.Count == 0 && takingOver.Recipients.Count > 0) error = StillStarting(targets);
         if (error is not null)
         {
             await RefuseAsync(client, request, error, ct);
@@ -525,6 +564,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 if (mode == "mailbox") Arrived(peer, ping);
             }
         }
+        foreach (var process in takingOver.Recipients)
+            results.Add((mode == "typed"
+                ? new Delivery(process, process, false, mode, "starting", Note: "not typed: this host's session server is still taking over that terminal. Try again in a moment")
+                : await DeliverStillRunningAsync(new ProcessMailboxes.Message(id, thread, replyTo, sender, process, process, text, mode, now, ping))).WithStatus());
         ServerLog.Log($"msg.send: {id} {mode} from={sender.Address} to={string.Join(',', targets)} " +
                       $"delivered={results.Count(d => d.Delivered)}/{results.Count}{string.Concat(results.Select(ReasonSuffix).Distinct())}");
         await client.ReplyAsync(request, new { messageId = id, thread, from = SenderWire(sender), results }, ct);
@@ -532,8 +575,48 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private Delivery DeliverMailbox(Peer peer, ProcessMailboxes.Message message) => DeliverMailbox(peer.Address, peer.Id, message);
 
+    /// <summary>
+    /// Saves a message for a terminal this daemon has yet to take over. Whichever way that went while it was saved, whoever looks
+    /// last sees the message: the take-over, which gives it, the end, which drops it and tells its sender, or this.
+    /// </summary>
+    private async Task<Delivery> DeliverStillRunningAsync(ProcessMailboxes.Message message)
+    {
+        var process = message.ToProcessId!;
+        var delivery = DeliveryOf(process, process, Mailboxes.EnqueueKept(message, stillRunning: true) ?? ProcessMailboxes.EnqueueResult.NotSaved);
+        var ended = Settled(); // before the process is looked for
+        if (Resolve(process) is { } here)
+        {
+            Mailboxes.Prune(CurrentAddress);
+            Arrived(here, message.Ping);
+        }
+        else if (ended) await OnNeverTakenOverAsync([process]);
+        return delivery.Delivered ? delivery with { Note = "saved: this host's session server is still taking over that terminal, which gets the message then" } : delivery;
+    }
+
+    /// <summary>
+    /// Terminals this daemon meant to take over and that ended first. What was sent to them is dropped, as an exited process's mail
+    /// is, and its senders are told: they were answered that it was saved. Told first, under an id of its own, so once.
+    /// </summary>
+    internal async Task OnNeverTakenOverAsync(IReadOnlyList<string> processes)
+    {
+        foreach (var process in processes)
+        {
+            var messages = Mailboxes.HeldFor(process);
+            if (messages.Count == 0) continue;
+            foreach (var m in messages)
+                if (m.From is { Host: null, ProcessId: { } sender })
+                    await SendFromDaemonAsync(sender, "BeagleTerm", $"{m.Id}: your message to {process} was not read: that terminal ended before this host's " +
+                        $"session server could take it over.\nIt began: {Shorten(m.Text, 200)}", typed: false, CancellationToken.None, $"n{m.Id}.{process}", StillRunning().Contains(sender));
+            Mailboxes.DropHeld(process, messages);
+            ServerLog.Log($"Mailboxes: dropped {messages.Count} unread message(s) for {process}, which ended before it was taken over");
+        }
+    }
+
     private Delivery DeliverMailbox(string address, string processId, ProcessMailboxes.Message message) =>
-        Mailboxes.Enqueue(message) switch
+        DeliveryOf(address, processId, Mailboxes.Enqueue(message));
+
+    private static Delivery DeliveryOf(string address, string processId, ProcessMailboxes.EnqueueResult result) =>
+        result switch
         {
             ProcessMailboxes.EnqueueResult.Ok => new(address, processId, true, "mailbox"),
             ProcessMailboxes.EnqueueResult.Duplicate => new(address, processId, true, "mailbox", Duplicate: true),
@@ -874,8 +957,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// prompt has highlighted — and after the user's unfinished line (the draft wait), re-checking the
     /// state afterwards. No ownership check: the sender is the daemon on the user's behalf, not a client
     /// acting on a terminal another holds. <paramref name="messageId"/>: for mail that may be sent twice and must arrive once.
+    /// <paramref name="stillRunning"/>: one not here runs and is yet to be taken over, so mail for it is saved.
     /// </summary>
-    internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null)
+    internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null,
+        bool stillRunning = false)
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId)
@@ -886,7 +971,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             var keptId = messageId ?? Mailboxes.NextId();
             Mailboxes.Remember(keptId, keptId, keptFrom);
             var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
-                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow));
+                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow), stillRunning: stillRunning);
             var arrived = kept is ProcessMailboxes.EnqueueResult.Ok or ProcessMailboxes.EnqueueResult.Duplicate;
             return new(processId, processId, arrived, mode, arrived ? null : "exited");
         }
