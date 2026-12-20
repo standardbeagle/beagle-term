@@ -53,7 +53,7 @@ internal sealed class BridgeRequestPipeline
         try
         {
             var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config);
-            _wire(bridge, route.IsLocal ? null : sessionManagerId);
+            _wire(bridge, route.WireId(sessionManagerId));
             return bridge;
         }
         catch (Exception ex)

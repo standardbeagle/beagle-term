@@ -69,6 +69,15 @@ export function connectionKeyFromUri(uri?: string): string | undefined {
   return match[2] || undefined;
 }
 
+const HOST_ROUTE = 'host:';
+
+/** The route id of a host itself (stores/host-links.svelte.ts), linked or not. */
+export const hostRouteId = (connectionKey: string): string => HOST_ROUTE + connectionKey;
+
+/** The host a host route's id names; undefined for a session manager's id. */
+export const hostKeyOfRouteId = (id: string): string | undefined =>
+  id.startsWith(HOST_ROUTE) ? id.slice(HOST_ROUTE.length) || undefined : undefined;
+
 /**
  * The connection key a session manager lives on: `local` for a local one, else the key the
  * backend sent with it, else (a manager adopted from an older backend) its URI's.

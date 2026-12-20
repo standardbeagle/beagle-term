@@ -48,6 +48,7 @@ import {
   LOCAL_HOST,
   parseActivity,
   hasPlaceFacts,
+  isRemoteRoute,
   THIS_COMPUTER,
   type InboxHost,
   type MobileInbox,
@@ -174,8 +175,6 @@ interface Stamped {
 }
 
 const LOCAL = LOCAL_HOST;
-/** Every remote host's route id starts with this (`RemoteHostWatch.RoutePrefix`). */
-const ROUTE_PREFIX = 'host:';
 
 export interface MobileInboxOptions {
   now?: () => number;
@@ -241,7 +240,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const stampOf = (p: Stamped): string | null => rowHostOf(p).via ?? p.sessionManagerId ?? p.sessionId ?? null;
   /** A frame naming a remote route this page does not show (offline, forgotten, raced its drop): not a row. */
   const fromHiddenHost = (p: Stamped): boolean =>
-    [p.sessionId, p.sessionManagerId].some((id) => typeof id === 'string' && id.startsWith(ROUTE_PREFIX) && !isListed(id));
+    [p.sessionId, p.sessionManagerId].some((id) => isRemoteRoute(id) && !isListed(id));
   const isListed = (routeId: string): boolean => {
     const known = hosts.get(routeId);
     return !!known && listVia.get(known.key) === routeId;
@@ -951,7 +950,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (rowStatus[key]?.busy) return null;
       setRow(key, { busy: true, error: null });
       flushSync();
-      const via = p.sessionManagerId?.startsWith(ROUTE_PREFIX) ? p.sessionManagerId : null;
+      const via = isRemoteRoute(p.sessionManagerId) ? p.sessionManagerId : null;
       let error: string | null = null;
       let code: string | null = null;
       if (answer !== 'cancel' && prompt.sensitive) {

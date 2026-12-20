@@ -7,8 +7,8 @@
  * press an action, answer. The notice column, the rail's queue, the Inbox and the review archive are views
  * over it (`all` is the queue, `closed` the record of what was asked and how it ended).
  *
- * On every `sm:connected` it asks `post:list`, which also subscribes this window to `post:changed` /
- * `post:removed` for that host. A host whose daemon predates posts answers `unsupported`, and the store
+ * For every host this window is connected to (host-links.svelte.ts), a tab there or not, it asks `post:list`,
+ * which also subscribes this window to `post:changed` / `post:removed` for that host. A host whose daemon predates posts answers `unsupported`, and the store
  * falls back to `notice:list` (and `notice:changed` / `notice:removed`), where a notice is a post with fewer
  * parts and nothing in it asks a question (its questions are still the live surfaces). Unread posts survive
  * a reload and a daemon restart because the daemon keeps them; nothing here is persisted.
@@ -20,8 +20,8 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
-import { sessionManagerStore } from './session-manager.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
@@ -135,8 +135,8 @@ export function createPostsStore() {
     if (!sm) return undefined;
     const known = hostOfManager.get(sm);
     if (known) return { host: known, sm };
-    const model = sessionManagerStore.getSessionManager(sm);
-    return model ? { host: hostOf(model.connectionKey), sm } : undefined;
+    const host = hostKeyOfRoute(sm);
+    return host ? { host, sm } : undefined;
   }
 
   function put(n: Notice) {
@@ -207,7 +207,7 @@ export function createPostsStore() {
   }
 
   async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
-    const host = hostOf(connectionKey ?? sessionManagerStore.getSessionManager(sessionManagerId)?.connectionKey);
+    const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
     hostOfManager.set(sessionManagerId, host);
     let done: (how: 'posts' | 'notices' | 'none') => void = () => {};
     listing.set(sessionManagerId, new Promise((resolve) => (done = resolve)));
@@ -243,13 +243,11 @@ export function createPostsStore() {
     done(how);
   }
 
-  /** Groups notices by the session manager to address each host's daemon through. */
+  /** Groups notices by the route to address each host's daemon through. */
   function byManager(list: readonly Notice[]): Map<string, Notice[]> {
     const out = new Map<string, Notice[]>();
     for (const n of list) {
-      const live = sessionManagerStore.getSessionManager(n.sessionManagerId)
-        ? n.sessionManagerId
-        : sessionManagerStore.managersOn(n.hostKey)[0]?.id ?? n.sessionManagerId;
+      const live = hostLinks.routeTo(n.hostKey) ?? n.sessionManagerId;
       out.set(live, [...(out.get(live) ?? []), n]);
     }
     return out;
@@ -450,9 +448,7 @@ export function createPostsStore() {
         on<Stamped & { ids?: unknown; reason?: unknown }>('post:removed', removed),
         on<Stamped & { notice?: unknown }>('notice:changed', changed),
         on<Stamped & { ids?: unknown; reason?: unknown }>('notice:removed', removed),
-        on<{ sessionManagerId?: string; connectionKey?: string | null }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId, p.connectionKey);
-        }),
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
         onSessionManagerGone((id) => hostOfManager.delete(id))
       ];
     },
@@ -485,7 +481,7 @@ posts.start();
 editRounds.useAnswerer(async (link, input) => {
   const known = posts.find(link.hostKey, link.postId);
   if (known) return posts.answer(known, input);
-  const sessionManagerId = sessionManagerStore.managersOn(link.hostKey)[0]?.id;
+  const sessionManagerId = hostLinks.routeTo(link.hostKey);
   if (!sessionManagerId) return 'Its host is not connected.';
   const outcome = await tryRequest('post:answer', { sessionManagerId, id: link.postId, ...(input.edit ? { edit: input.edit } : {}) });
   return outcome.ok ? null : outcome.error.message;

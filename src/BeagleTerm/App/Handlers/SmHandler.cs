@@ -794,5 +794,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     public void WireIfNeeded(ISessionBridge bridge, string? sessionManagerId) =>
         _notificationRouter.WireIfNeeded(bridge, sessionManagerId);
 
+    /// <summary>Forwards what is the host's own under its own id (<see cref="HostLinks"/>); null ends that.</summary>
+    public void WireHost(ISessionBridge bridge, string? hostId) => _notificationRouter.WireHost(bridge, hostId);
+
     public void Dispose() => _notificationRouter.Dispose();
 }

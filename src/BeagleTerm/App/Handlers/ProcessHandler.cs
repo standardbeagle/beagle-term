@@ -240,7 +240,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return null;
         }
 
-        WireIfNeeded(bridge, route.IsLocal ? null : sessionManagerId);
+        WireIfNeeded(bridge, route.WireId(sessionManagerId));
         return bridge;
     }
 

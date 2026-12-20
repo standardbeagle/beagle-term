@@ -7,12 +7,16 @@
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { widgetPanelStore, type WidgetPanel } from '$lib/stores/widget-panels.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
+import { hostLinks, hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import type { CheckRun } from './checks';
 
-/** The tab a run's terminal belongs to: its session manager's process, else the host's it arrived by. */
+/** A session on the host a run was heard from. */
+const sessionOnHost = (run: CheckRun): string | undefined => hostLinks.managerOn(hostKeyOfRoute(run.hostSessionManagerId) ?? '');
+
+/** The tab a run's terminal belongs to: its session manager's process, else one on its host. */
 function ownerOf(run: CheckRun): { desktopId: string; processId: string } | undefined {
   return (run.sessionManagerId && desktopStore.findProcessBySessionManagerId(run.sessionManagerId))
-    || (run.hostSessionManagerId && desktopStore.findProcessBySessionManagerId(run.hostSessionManagerId))
+    || desktopStore.findProcessBySessionManagerId(sessionOnHost(run) ?? '')
     || undefined;
 }
 
@@ -29,7 +33,7 @@ checksStore.setDesktopResolver({
 export function openChecksPanel(run: CheckRun, fallbackDesktopId?: string | null): WidgetPanel | null {
   const hit = ownerOf(run);
   const desktopId = hit?.desktopId ?? fallbackDesktopId ?? desktopStore.activeDesktopId;
-  const sessionManagerId = run.hostSessionManagerId ?? run.sessionManagerId;
+  const sessionManagerId = sessionOnHost(run) ?? run.hostSessionManagerId ?? run.sessionManagerId;
   const repoPath = run.repoRoot ?? run.cwd;
   if (!desktopId || !sessionManagerId || !repoPath) return null;
   return widgetPanelStore.open(desktopId, 'checks', { sessionManagerId, repoPath }, null, hit?.processId ?? null);

@@ -48,7 +48,7 @@ namespace BeagleTerm.App.RemoteAccess;
 internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
 {
     /// <summary>The prefix of every route id. A daemon-minted session manager id never starts with it.</summary>
-    public const string RoutePrefix = "host:";
+    public const string RoutePrefix = SessionTransportRegistry.HostLinkPrefix;
 
     /// <summary>At most this many remote hosts are watched (most recently used first).</summary>
     public const int MaxHosts = 16;

@@ -2,15 +2,15 @@
  * Surfaces (docs/features/surfaces.md): what programs in this window's terminals asked BeagleTerm
  * to show beside them — a pinned note, a plan to approve, a table, a chart, a form, a frame.
  *
- * The daemon owns them (`surface.*`); this store mirrors each connected host's set. On every
- * `sm:connected` it asks `surface:list`, which also subscribes this window to `surface:changed` /
+ * The daemon owns them (`surface.*`); this store mirrors each connected host's set. For every
+ * host link (host-links.svelte.ts) it asks `surface:list`, which also subscribes this window to `surface:changed` /
  * `surface:removed` for that host, so a reconnect re-reads rather than trusting what it held.
- * Keyed by session manager, owner process and the emitter's id: two hosts' process ids never
+ * Keyed by the id the host is reached by, owner process and the emitter's id: two hosts' process ids never
  * collide here even if their spellings do.
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { onSessionManagerGone } from './session-manager-gone';
+import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
 import type { RepoIdentity } from '$lib/types';
 
@@ -161,9 +161,7 @@ function hostOf(p: { sessionId?: string; sessionManagerId?: string }): string | 
 }
 
 /**
- * One surface once. A host's frames reach the page once for EACH of its session managers (the backend
- * fans a host-wide notification out), so two tabs on a host hold two copies of every surface it posted.
- * Owner ids are daemon-minted GUIDs, so the owner and id name the surface; the newest copy wins.
+ * One surface once, should two routes to a host each have brought it. Owner ids are daemon-minted GUIDs, so the owner and id name the surface; the newest copy wins.
  */
 function distinct(list: Surface[]): Surface[] {
   const seen = new Map<string, Surface>();
@@ -330,10 +328,8 @@ function createSurfacesStore() {
       unsubs = [
         on<ChangedPayload>('surface:changed', changed),
         on<RemovedPayload>('surface:removed', removed),
-        on<{ sessionManagerId?: string }>('sm:connected', (p) => {
-          if (p.sessionManagerId) void refresh(p.sessionManagerId);
-        }),
-        onSessionManagerGone(forgetHost)
+        hostLinks.onLinked((l) => void refresh(l.sessionManagerId)),
+        hostLinks.onGone((_hostKey, routeId) => forgetHost(routeId))
       ];
     },
     stop() {

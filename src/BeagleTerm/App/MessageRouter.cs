@@ -267,6 +267,13 @@ public sealed class MessageRouter : IDisposable
         // Jobs and modules are a session manager's own state: ask the host that owns it.
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
+        // What is a host's own reaches the page by a link to that host, which lives as long as the connection. The web host's
+        // phones ask for themselves.
+        var hostLinks = _options.RemoteWindow ? null : new HostLinks(_sessionTransportRegistry, _dispatcher.Sender, (bridge, hostId) =>
+        {
+            _smHandler.WireHost(bridge, hostId);
+            if (hostId is not null) _processHandler.WireIfNeeded(bridge);
+        });
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
@@ -299,6 +306,7 @@ public sealed class MessageRouter : IDisposable
                 ? new LocalTransportConfig()
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
+            Links = hostLinks,
             // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
             HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
             {
@@ -307,6 +315,7 @@ public sealed class MessageRouter : IDisposable
             },
         };
         _desktopBackend = desktopBackend;
+        if (hostLinks is not null) desktopBackend.Follow(_services.BridgeManagers);
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
         if (!_options.RemoteWindow)
@@ -393,6 +402,7 @@ public sealed class MessageRouter : IDisposable
                     nameof(StatusMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             layoutHandler,
+            hostLinks,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
             new ObjectStyleHandler(_dispatcher.Sender),
 

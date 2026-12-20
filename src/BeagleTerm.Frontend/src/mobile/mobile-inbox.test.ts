@@ -381,6 +381,11 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
 
     t.emit('process:activity', { processId: 'p-ghost', sessionId: 'host:me@gone:22', state: 'needs-input' });
     expect(store.inbox.needs.some((r) => r.key === 'term:p-ghost')).toBe(false);
+
+    // This computer's own, from the window's backend.
+    t.emit('post:changed', { sessionId: 'host:local', post: askPost({ id: 'n-here', createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }) });
+    const here = store.inbox.needs.find((r) => r.key === 'post:n-here');
+    expect(here?.kind === 'post' && here.post.hostKey).toBe('local');
     store.stop();
   });
 
