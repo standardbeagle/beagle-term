@@ -68,8 +68,6 @@ internal sealed partial class MessageRpcHandler
     private readonly ConcurrentDictionary<string, (ServerClient Client, bool Phone)> _givenTo = new(StringComparer.Ordinal);
     private readonly object _givenTelling = new();
     private long _givenRev;
-    /// <summary>Devices the user removed: an answer that was on its way here as they did is not kept.</summary>
-    private readonly ConcurrentDictionary<string, bool> _removedDevices = new(StringComparer.Ordinal);
 
     private void RegisterGiven()
     {
@@ -138,12 +136,12 @@ internal sealed partial class MessageRpcHandler
         var title = request.GetStringParam("title") is { Length: > 0 } t ? Secrets.SecretText.Redact(Shorten(Detail(t)!, MaxTitleChars)) : "";
         lock (_ending)
         {
-            if (device is not null && _removedDevices.ContainsKey(device)) return No("not-for-devices", "This device was removed");
             var (item, reason) = store.Give(id, host.HostId, kind, new(to, title, null, null, Data: given),
                 new("user", null, null, null, null, Verified: true, phone ? ClientKinds.Web : ClientKinds.Desktop, phone ? device : null));
             return reason switch
             {
                 null => (item, null),
+                DeliveryStore.DeviceRemoved => No("not-for-devices", "This device was removed"),
                 DeliveryStore.AlreadyWaiting => No(reason, $"You answered this already. The answer waits until {host.Label} is connected",
                     GivenWire(new(item!, store.WasHanded(item!.Id)))),
                 "not-saved" => No(reason, "Not sent: this computer's session server could not save it (its disk is full or cannot be written)"),
@@ -237,7 +235,6 @@ internal sealed partial class MessageRpcHandler
         var (gone, uncertain) = (0, 0);
         lock (_ending)
         {
-            _removedDevices[device] = true;
             if (Deliveries?.CancelDevice(device) is { } result)
             {
                 (gone, uncertain) = (result.Gone, result.Uncertain.Count);
@@ -317,6 +314,8 @@ internal sealed partial class MessageRpcHandler
     private void TellOfGiven(DeliveryStore.Item item)
     {
         if (item.State == DeliveryStore.Delivered) { GivenEnded?.Invoke(new(item.Id, null, "")); return; }
+        // Handing over: the successor has read the Inbox, or is about to. It finds the item untold and tells the user itself.
+        if (Mailboxes.IsFrozen) return;
         var host = Deliveries?.PeerOf(item.ToHost)?.Label ?? item.ToHost;
         var about = item.Body.Text is { Length: > 0 } t ? $"\"{t}\"" : "a question";
         var may = item.State == DeliveryStore.Uncertain;
