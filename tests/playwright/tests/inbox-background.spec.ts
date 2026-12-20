@@ -70,7 +70,7 @@ async function openLens(page: Page, id: 'inbox' | 'sessions'): Promise<void> {
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
-test('an agent waiting on its own background work is working in background, and finished only when the work ends', async ({ localPage: page }) => {
+test('an agent waiting on its own background work is still working, says what it waits on, and is finished only when the work ends', async ({ localPage: page }) => {
   test.setTimeout(180_000);
   const base = join(e2eTmpdir(), `beagle-inbox-bg-${randomUUID().slice(0, 8)}`);
   const { exe, release } = makeFake(base);
@@ -85,9 +85,8 @@ test('an agent waiting on its own background work is working in background, and 
   await openLens(page, 'inbox');
 
   const sidebar = desktopSidebar(page);
-  const working = sidebar.locator('[data-testid="inbox-working"] li.row').filter({ hasText: 'working in background' });
-  await expect(working, 'the paused turn never reached Working as "working in background"').toHaveCount(1, { timeout: 60_000 });
-  await expect(working).toContainText('waiting on 1 subagent');
+  const working = sidebar.locator('[data-testid="inbox-working"] li.row').filter({ hasText: 'waiting on 1 subagent' });
+  await expect(working, 'the paused turn never reached Working as waiting on its subagent').toHaveCount(1, { timeout: 60_000 });
   await expect(working.locator('[data-testid="inbox-subagents"]')).toContainText('Run the suites');
   // The calm orb, not the live turn's.
   await expect(working.locator('.lead')).toHaveAttribute('data-s', 'running');
