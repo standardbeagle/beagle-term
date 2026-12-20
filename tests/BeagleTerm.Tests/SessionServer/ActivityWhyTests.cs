@@ -202,4 +202,46 @@ public class ActivityWhyTests
         waits.Retain(new HashSet<string> { "p1" });
         Assert.Empty(waits.Of("p2", T0));
     }
+
+    [Fact]
+    public void AQueuedRunWithAStartEstimate_SaysWhenTheNextOneStarts()
+    {
+        var why = ActivityWhy.Decide(new(Working, null, T0,
+            Waits: [Queued("build-a", 4, "memory full") with { StartsAt = T0.AddMinutes(15), Basis = "p90 of 32 runs" }]))!;
+        Assert.Equal(ActivityWhy.EstimateStarts, why.Eta!.Kind);
+        Assert.Equal("Working · waiting on 1 fleet run queued on build-a (memory full, #4 in line) · next run starts in ~15m · active now", why.Text(T0));
+        // A spent estimate says nothing.
+        Assert.DoesNotContain("starts in", why.Text(T0.AddMinutes(16)));
+    }
+
+    [Fact]
+    public void RunningRuns_AllWithAnEnd_SayWhenTheyAreDone_AndOneWithoutAnEndSaysNothing()
+    {
+        var a = new ActivityWhy.Wait("fleet run", ActivityWhy.Running, "build-a", EndsAt: T0.AddMinutes(6));
+        var b = new ActivityWhy.Wait("fleet run", ActivityWhy.Running, "build-b", EndsAt: T0.AddMinutes(2));
+        Assert.Contains("runs done in ~6m", ActivityWhy.Decide(new(Working, null, T0, Waits: [a, b]))!.Text(T0));
+        var unknown = new ActivityWhy.Wait("fleet run", ActivityWhy.Running, "build-c");
+        Assert.Null(ActivityWhy.Decide(new(Working, null, T0, Waits: [a, unknown]))!.Eta);
+    }
+
+    [Fact]
+    public void NoHistory_NoEstimate() =>
+        Assert.Null(ActivityWhy.Decide(new(Working, null, T0, Waits: [Queued("build-a", 2)]))!.Eta);
+
+    [Fact]
+    public void TheAgentsTaskList_IsProgress_NotATimeGuess()
+    {
+        var why = ActivityWhy.Decide(new(Working, null, T0, RunningTool: "Edit", ToolCount: 1, Steps: (3, 7)))!;
+        Assert.Equal("Working · running Edit · 3 of 7 steps · active now", why.Text(T0));
+        Assert.Null(why.Eta);
+    }
+
+    [Fact]
+    public void AReportedWait_CarriesItsEstimate()
+    {
+        using var doc = JsonDocument.Parse($$"""{"noun":"fleet run","state":"queued","position":2,"startsAt":{{new DateTimeOffset(T0.AddMinutes(5)).ToUnixTimeMilliseconds()}},"basis":"p90 of 9 runs"}""");
+        var w = ProcessWaits.Parse(doc.RootElement)!;
+        Assert.Equal(T0.AddMinutes(5), w.StartsAt);
+        Assert.Equal("p90 of 9 runs", w.Basis);
+    }
 }

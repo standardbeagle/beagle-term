@@ -54,7 +54,21 @@ internal static class ActivityWhy
     /// place in line, why it waits ("memory full"), and a flag worth saying beside it ("using more than it booked").
     /// All display text, bounded on the way in; never a command line.
     /// </summary>
-    internal sealed record Wait(string Noun, string State, string? Where = null, int? Position = null, string? Reason = null, string? Flag = null);
+    /// <para><paramref name="EndsAt"/> / <paramref name="StartsAt"/>: when the reporter's own history says a running one
+    /// ends or a queued one starts, and <paramref name="Basis"/> what that rests on ("p90 of 32 runs"). Absent where there
+    /// is no history: an estimate is never made up here.</para>
+    internal sealed record Wait(string Noun, string State, string? Where = null, int? Position = null, string? Reason = null, string? Flag = null,
+        DateTime? EndsAt = null, DateTime? StartsAt = null, string? Basis = null);
+
+    /// <summary>
+    /// When what it waits on is expected to move, from the waits' own estimates: <c>starts</c> (the soonest queued run
+    /// starts) or <c>ends</c> (the last running run ends), and what that rests on. Text renders it relative to now
+    /// ("next run starts in ~15m", "runs done in ~6m"), so it is a time, not a phrase, in the decision.
+    /// </summary>
+    internal sealed record Estimate(string Kind, DateTime At, string? Basis);
+
+    internal const string EstimateStarts = "starts";
+    internal const string EstimateEnds = "ends";
 
     internal const string Queued = "queued";
     internal const string Running = "running";
@@ -82,10 +96,12 @@ internal static class ActivityWhy
         bool Suspended = false,
         bool ChildBusy = false,
         IReadOnlyList<Wait>? Waits = null,
-        DateTime Now = default);
+        DateTime Now = default,
+        (int Done, int Total)? Steps = null);
 
     /// <summary>The answer. <see cref="Text"/> renders it the way every surface does.</summary>
-    internal sealed record Why(string Level, string Headline, string? Detail, string? AgeStyle, DateTime? AgeFrom, long? QuietAfterMs)
+    internal sealed record Why(string Level, string Headline, string? Detail, string? AgeStyle, DateTime? AgeFrom, long? QuietAfterMs,
+        Estimate? Eta = null)
     {
         /// <summary>The one-line answer at <paramref name="now"/>: "Working · waiting on 2 build runs … · last activity 3m ago".</summary>
         public string Text(DateTime now)
@@ -99,8 +115,9 @@ internal static class ActivityWhy
                 else if (AgeStyle == AgeTrailing) tail = age == NowText ? "active now" : $"last activity {age} ago";
             }
             if (AgeStyle == AgeActive) tail = "active now";
-            var parts = new List<string>(3) { head };
+            var parts = new List<string>(4) { head };
             if (!string.IsNullOrEmpty(Detail)) parts.Add(Detail!);
+            if (EstimateText(Eta, now) is { } eta) parts.Add(eta);
             if (tail is not null) parts.Add(tail);
             return string.Join(" · ", parts);
         }
@@ -115,12 +132,42 @@ internal static class ActivityWhy
             ageStyle = AgeStyle,
             ageFrom = AgeFrom is { } a ? Ms(a) : (long?)null,
             quietAfterMs = QuietAfterMs,
+            estimate = Eta is { } e ? new { kind = e.Kind, at = Ms(e.At), basis = e.Basis } : null,
             // The line as it reads at the moment this was produced: for a client that renders no age of its own.
             text = Text(now),
         };
     }
 
     internal const string NowText = "now";
+
+    /// <summary>"next run starts in ~15m" / "runs done in ~6m" at <paramref name="now"/>; null once the time has passed
+    /// (an estimate that has run out says nothing, rather than "any moment" forever).</summary>
+    internal static string? EstimateText(Estimate? eta, DateTime now)
+    {
+        if (eta is null || eta.At <= now) return null;
+        var left = AgeText(eta.At - now);
+        if (left == NowText) left = "a moment";
+        else left = "~" + left;
+        return eta.Kind == EstimateStarts ? $"next run starts in {left}" : $"runs done in {left}";
+    }
+
+    /// <summary>The estimate a line carries: the soonest start of a queued wait, else the last end of a running one.</summary>
+    internal static Estimate? EstimateOf(IReadOnlyList<Wait> waits)
+    {
+        if (waits.Where(w => w.State == Queued && w.StartsAt is not null).OrderBy(w => w.StartsAt).FirstOrDefault() is { } q)
+            return new Estimate(EstimateStarts, q.StartsAt!.Value, q.Basis);
+        // Only when every running wait has an end: one with no history could run past the others.
+        var running = waits.Where(w => w.State == Running).ToList();
+        if (running.Count > 0 && running.All(w => w.EndsAt is not null) && !waits.Any(w => w.State == Queued))
+        {
+            var last = running.OrderByDescending(w => w.EndsAt).First();
+            return new Estimate(EstimateEnds, last.EndsAt!.Value, last.Basis);
+        }
+        return null;
+    }
+
+    private static string? StepsPhrase((int Done, int Total)? steps) =>
+        steps is { } s && s.Total > 0 ? $"{s.Done} of {s.Total} steps" : null;
 
     /// <summary>
     /// An age at human scale, the buckets every surface uses: under 10 s "now", under a minute in tens of seconds
@@ -192,14 +239,16 @@ internal static class ActivityWhy
             return new Why(Idle, "Idle", Join(waitPhrase, flags), trail, since, null);
 
         // Working.
+        var steps = StepsPhrase(f.Steps);
         if (waitPhrase is not null)
             // Waiting on a queue or a run is silence by design: never "may be stuck" while it holds.
             // Its age is the last sign of life whatever it is: silence is what waiting looks like, so the moment it
             // goes quiet is no news and is never a frame of its own.
-            return new Why(anyQueued ? Waiting : Working, "Working", Join(waitPhrase, BackgroundPhrase(v, f), flags), AgeTrailing, f.LastActivityAt, null);
+            return new Why(anyQueued ? Waiting : Working, "Working", Join(waitPhrase, BackgroundPhrase(v, f), steps, flags), AgeTrailing, f.LastActivityAt, null,
+                EstimateOf(waits));
 
         if (v.InBackground)
-            return new Why(Working, "Working", Join(BackgroundPhrase(v, f) ?? "background work finishing", flags), AgeTrailing, f.LastActivityAt, null);
+            return new Why(Working, "Working", Join(BackgroundPhrase(v, f) ?? "background work finishing", steps, flags), AgeTrailing, f.LastActivityAt, null);
 
         if (f.Quiet is { } quiet)
         {
@@ -207,11 +256,11 @@ internal static class ActivityWhy
             if (f.ToolCount == 0 && f.SubagentCount == 0) checks.Add("no tools running");
             if (!f.ChildBusy) checks.Add("no busy processes");
             checks.Add("nothing queued");
-            return new Why(Stuck, "Quiet", Join($"{string.Join(", ", checks)}, so it may be stuck", flags), AgeAfterHeadline, quiet.Since, 0);
+            return new Why(Stuck, "Quiet", Join($"{string.Join(", ", checks)}, so it may be stuck", steps, flags), AgeAfterHeadline, quiet.Since, 0);
         }
 
         // Active: what it is doing changes with every tool call and subagent, which is no news.
-        if (active) return new Why(Working, "Working", flags, AgeActive, null, null);
+        if (active) return new Why(Working, "Working", Join(steps, flags), AgeActive, null, null);
         var subagents = f.SubagentCount > 0 ? Count(f.SubagentCount, "subagent") + " running" : null;
 
         // Silent, with something to show for it: the tool or subagent its hooks say runs, or a busy child.
@@ -221,7 +270,7 @@ internal static class ActivityWhy
         // Silence past the quiet threshold means something only when nothing else accounts for it.
         long? quietAfter = f.ToolCount == 0 && f.SubagentCount == 0 && !f.ChildBusy
             ? (long)ActivityQuiet.After.TotalMilliseconds : null;
-        return new Why(Working, "Working", Join(doing, flags), trail, since, quietAfter);
+        return new Why(Working, "Working", Join(doing, steps, flags), trail, since, quietAfter);
     }
 
     private static string? BackgroundPhrase(ActivityClassifier.Verdict v, Facts f)

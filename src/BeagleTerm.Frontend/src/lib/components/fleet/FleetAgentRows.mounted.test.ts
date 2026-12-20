@@ -55,7 +55,8 @@ describe('FleetAgentRows', () => {
   it('lists agents stuck-first with their why-line, age and runs', async () => {
     processActivity.apply({
       processId: 'p-work', sessionManagerId: 'sm-hub', state: 'working', agent: 'claude',
-      why: { level: 'waiting', rank: 2, headline: 'Working', detail: 'waiting on 1 fleet run queued on build-a (memory full, #4 in line)', ageStyle: 'trailing', ageFrom: NOW - 3 * 60_000 }
+      why: { level: 'waiting', rank: 2, headline: 'Working', detail: 'waiting on 1 fleet run queued on build-a (memory full, #4 in line)', ageStyle: 'trailing', ageFrom: NOW - 3 * 60_000,
+        estimate: { kind: 'starts', at: NOW + 15 * 60_000 + 30_000, basis: 'p90 of 32 runs' } }
     });
     processActivity.apply({
       processId: 'p-ask', sessionManagerId: 'sm-hub', state: 'needs-input', agent: 'codex',
@@ -68,7 +69,7 @@ describe('FleetAgentRows', () => {
     processActivity.apply({ processId: 'p-shell', sessionManagerId: 'sm-hub', state: 'working', status: 'building' });
     const snapshot = {
       rev: 1, instanceId: 'i', machines: [], hosts: [], agents: [],
-      allocations: [{ id: 'r1', machine: 'build-a', kind: 'test', state: 'waiting', name: 'tman gate', group: 'test', position: 4, waitReason: 'memory full', origin: { method: 'label', processId: 'p-work' } }]
+      allocations: [{ id: 'r1', machine: 'build-a', kind: 'test', state: 'waiting', name: 'tman gate', group: 'test', position: 4, waitReason: 'memory full', estimatedStartAt: NOW + 15 * 60_000 + 30_000, predictedRuns: 32, origin: { method: 'label', processId: 'p-work' } }]
     } as unknown as FleetSnapshot;
     const focused: string[] = [];
     const host = render(snapshot, (agent) => { focused.push(agent.processId ?? ''); return true; });
@@ -79,10 +80,12 @@ describe('FleetAgentRows', () => {
     expect(rows[1].querySelector('[data-testid="agent-row-why"]')?.textContent).toBe('Quiet 12m · nothing queued, so it may be stuck');
     expect(rows[1].querySelector('[data-testid="activity-age"]')?.hasAttribute('data-alarm')).toBe(true);
     expect(rows[2].querySelector('[data-testid="agent-row-why"]')?.textContent)
-      .toBe('Working · waiting on 1 fleet run queued on build-a (memory full, #4 in line) · last activity 3m ago');
+      .toBe('Working · waiting on 1 fleet run queued on build-a (memory full, #4 in line) · next run starts in ~15m · last activity 3m ago');
+    expect(rows[2].querySelector('[data-testid="agent-row-estimate"]')?.textContent).toBe('next run starts in ~15m');
+    expect(rows[2].querySelector('[data-testid="agent-row-run-estimate"]')?.textContent?.trim()).toBe('· starts in ~15m');
     expect(rows[2].querySelector('[data-testid="activity-age"]')?.textContent).toBe('3m');
     expect(rows[2].querySelector('[data-testid="activity-age"]')?.hasAttribute('data-alarm')).toBe(false);
-    expect(rows[2].querySelector('[data-testid="agent-row-run"]')?.textContent).toBe('tman gate — queued on build-a · #4 in line · memory full');
+    expect(rows[2].querySelector('[data-testid="agent-row-run"]')?.textContent).toBe('tman gate — queued on build-a · #4 in line · memory full · starts in ~15m');
     expect(rows[2].textContent).toContain('hub-a');
 
     (rows[0].querySelector('button') as HTMLButtonElement).click();

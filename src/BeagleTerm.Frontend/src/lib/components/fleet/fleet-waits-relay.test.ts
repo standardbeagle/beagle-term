@@ -70,3 +70,20 @@ describe('createWaitsRelay', () => {
     vi.useRealTimers();
   });
 });
+
+describe('estimates in the report and the row', () => {
+  it('carries the daemon\'s start and end estimates with their basis, and words them for a row', async () => {
+    const { waitOf, runEstimate } = await import('./fleet-agent-waits');
+    const now = Date.parse('2026-12-19T12:00:00Z');
+    const queued = { id: 'q', machine: 'build-a', kind: 'test', state: 'waiting', group: 'test', position: 4, predictedWallSeconds: 660, predictedRuns: 32, estimatedStartAt: now + 15 * 60_000 } as FleetAllocation;
+    expect(waitOf(queued)).toEqual({ noun: 'fleet run', state: 'queued', where: 'build-a', position: 4, startsAt: now + 15 * 60_000, basis: 'p90 of 32 runs' });
+    expect(runEstimate(queued, now)).toBe('starts in ~15m');
+    const running = { id: 'r', machine: 'build-a', kind: 'test', state: 'running', group: 'test', predictedWallSeconds: 660, predictedRuns: 32, estimatedEndAt: now + 6 * 60_000 } as FleetAllocation;
+    expect(runEstimate(running, now)).toBe('~6m left (usually up to 11m)');
+    expect(runEstimate({ ...running, estimatedEndAt: undefined }, now)).toBe('past its usual 11m');
+    // No history: nothing is invented.
+    const bare = { id: 'b', machine: 'build-a', kind: 'test', state: 'running', group: 'test' } as FleetAllocation;
+    expect(runEstimate(bare, now)).toBeUndefined();
+    expect(waitOf(bare)).toEqual({ noun: 'fleet run', state: 'running', where: 'build-a' });
+  });
+});

@@ -76,6 +76,8 @@ internal sealed class ProcessWaits
         if (noun is null || state is not (ActivityWhy.Queued or ActivityWhy.Running or ActivityWhy.Held)) return null;
         int? position = el.TryGetProperty("position", out var pos) && pos.ValueKind == System.Text.Json.JsonValueKind.Number
             && pos.TryGetInt32(out var n) && n is > 0 and < 100_000 ? n : null;
-        return new ActivityWhy.Wait(noun, state, Str("where"), position, Str("reason"), Str("flag"));
+        DateTime? At(string name) => el.TryGetProperty(name, out var t) && t.ValueKind == System.Text.Json.JsonValueKind.Number
+            && t.TryGetInt64(out var ms) && ms is > 0 and < 32503680000000 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
+        return new ActivityWhy.Wait(noun, state, Str("where"), position, Str("reason"), Str("flag"), At("endsAt"), At("startsAt"), Str("basis"));
     }
 }

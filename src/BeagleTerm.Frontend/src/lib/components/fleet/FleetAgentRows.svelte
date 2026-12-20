@@ -16,10 +16,10 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { humanClock } from '$lib/stores/human-clock.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { formatAge, whyText, type ActivityWhy } from '$lib/utils/activity-why';
+  import { estimateText, formatAge, whyText, type ActivityWhy } from '$lib/utils/activity-why';
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { FleetAgent, FleetAllocation, FleetSnapshot } from '$lib/types/fleet';
-  import { runsByTerminal, runLabel } from './fleet-agent-waits';
+  import { runsByTerminal, runLabel, runEstimate } from './fleet-agent-waits';
 
   interface Props {
     snapshot: FleetSnapshot | null;
@@ -101,13 +101,16 @@
               {/if}
               <ActivityAge why={row.why} />
             </span>
+            {#if estimateText(row.why?.estimate, humanClock.now)}
+              <span class="estimate" data-testid="agent-row-estimate" title={row.why?.estimate?.basis ? `From its history: ${row.why.estimate.basis}` : undefined}>{estimateText(row.why?.estimate, humanClock.now)}</span>
+            {/if}
             {#if row.why}
               <span class="why" data-testid="agent-row-why" class:attention={row.why.level === 'needs-you' || row.why.level === 'stuck'}>{whyText(row.why, humanClock.now)}</span>
             {/if}
             {#if row.runs.length > 0}
               <span class="runs" data-testid="agent-row-runs">
                 {#each row.runs as run (run.id)}
-                  <span class="run" data-testid="agent-row-run" data-state={run.state}>{run.name || run.program || run.kind} — {runLabel(run)}</span>
+                  <span class="run" data-testid="agent-row-run" data-state={run.state}>{run.name || run.program || run.kind} — {runLabel(run)}{#if runEstimate(run, humanClock.now)}<span class="run-eta" data-testid="agent-row-run-estimate">{` · ${runEstimate(run, humanClock.now)}`}</span>{/if}</span>
                 {/each}
               </span>
             {/if}
@@ -177,6 +180,7 @@
   .muted { color: var(--fg-muted, var(--text-muted, inherit)); font-size: 11px; }
   .host { margin-left: auto; }
   .why { font-size: 12px; overflow-wrap: anywhere; }
+  .estimate { font-size: 11px; color: var(--fg-muted, var(--text-muted, inherit)); }
   .why.attention { color: var(--accent-yellow, var(--accent-orange, inherit)); }
 
   .runs {

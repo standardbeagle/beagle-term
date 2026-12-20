@@ -758,7 +758,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// newest sign of life (output, a hook of its agent's, the report behind its verdict), what its hooks say runs,
     /// and whether a process under it used CPU in the quiet rule's last sample.
     /// </summary>
-    internal (DateTime? LastActivityAt, string? RunningTool, int Tools, int Subagents, bool ChildBusy) WhyFacts(
+    internal (DateTime? LastActivityAt, string? RunningTool, int Tools, int Subagents, bool ChildBusy, (int Done, int Total)? Steps) WhyFacts(
         ActivityClassifier.Verdict? verdict, DateTime utcNow)
     {
         lock (_activityLock)
@@ -767,8 +767,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (_work.LastHeardAt is { } heard && (last is null || heard > last)) last = heard;
             if (verdict?.ReportedAt is { } reported && (last is null || reported > last)) last = reported;
             var busy = _childBusyAt is { } b && utcNow - b < ChildBusyHold;
-            return (last, _work.Running()?.What, _work.ToolCount, _work.SubagentCount, busy);
+            return (last, _work.Running()?.What, _work.ToolCount, _work.SubagentCount, busy, Steps);
         }
+    }
+
+    /// <summary>
+    /// The agent's task list as progress (its TodoWrite, counted by bctl): steps completed of how many; null before it
+    /// reports one, or after a nonsense count. A fact, never a time guess.
+    /// </summary>
+    internal (int Done, int Total)? Steps => _steps is { } st ? (st.Done, st.Total) : null;
+    private sealed record StepCount(int Done, int Total);
+    private volatile StepCount? _steps;
+
+    internal void ReportSteps(int done, int total)
+    {
+        _steps = total is > 0 and <= 500 && done >= 0 && done <= total ? new StepCount(done, total) : null;
     }
 
     /// <summary>The why-line the activity tick last decided for this terminal (<see cref="ActivityWhy"/>); null before.</summary>

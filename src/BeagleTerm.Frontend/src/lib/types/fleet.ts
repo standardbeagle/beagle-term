@@ -234,6 +234,12 @@ export interface FleetAllocation {
   origin?: FleetOrigin;
   /** Why a waiting run is not admitted yet, in the daemon's words ("memory full", "cores full", "behind earlier runs"). */
   waitReason?: string;
+  /** How long such a run takes here, from its history (tman's prediction: p90 wall seconds), and from how many runs. */
+  predictedWallSeconds?: number;
+  predictedRuns?: number;
+  /** When the daemon expects it to end (running) or start (waiting), from that history; absent without one. */
+  estimatedEndAt?: number;
+  estimatedStartAt?: number;
 }
 
 /** Where a run or hold came from: the terminal that started it and how that was found. */
