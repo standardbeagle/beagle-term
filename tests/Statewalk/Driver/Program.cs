@@ -83,6 +83,7 @@ static class Program
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
                                 HostDropDriver.Fixture => new HostDropDriver(),
+                                WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
                                 AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
