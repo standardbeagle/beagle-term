@@ -1,0 +1,98 @@
+// A window attaching to a host whose session server is being replaced by a new version (StdioBridge.AuthenticateAsync,
+// RemoteConnectionBase.VerifyBridgeWithRetryAsync, AwaitSuccessorAsync). A live upgrade hands the terminals to the new
+// server: the old one stops listening, removes its socket, pid and key, and closes what is still connecting; the new one
+// holds the terminals from then on and binds the same socket a moment later. An attach caught by it sees its connection
+// close during authentication, and for that moment finds no socket: what it also sees when the server has crashed.
+//
+// The attach: it authenticates; closed, it looks for a server; finding none, it waits for one (SuccessorGrace); and only
+// then it decides on a restart, which runs on the host a moment later. The restart (RestartDaemonScript) ends the server
+// the pid file names, and the new server writes its pid when it binds.
+//
+// Safety: a restart never ends the server that holds the terminals (`terminals-kept`), and only a server that died is
+// restarted (`only-a-dead-server-is-restarted`; otherwise the host has a second, empty one). The unprotected variant
+// (unprotected/attach-replaced-race.kdl) is the old rule, no socket means no server: statewalk check finds that the new
+// server binds between the look and the restart, and the restart ends it.
+//
+// The wait has a bound, and the model takes the new server to bind within it: one that takes longer is restarted as a
+// dead one would be. Check and TLC only: the servers are processes on a host. RemoteConnectionGuardTests drives the
+// window's side and StdioBridgeAttachTests the attach's, with a socket that closes at each step.
+model "attach-replaced-race"
+
+actor "window" role="window"
+actor "server" role="server"
+
+machine "OldServer" {
+    state "Serving" initial=#true terminal=#true observe="it listens on the socket and answers" description="The session server the window is attaching to."
+    state "HandedOver" terminal=#true observe="no socket, pid or key of its own; its connections are closed" description="It gave its terminals to the new version."
+    state "Crashed" terminal=#true observe="no process; its connections are closed" description="It died, and its terminals with it."
+    instance "d"
+
+    action "handOver" environment=#true description="the upgrade: the old server gives its terminals to the new one, stops listening and closes its connections" {
+        move from="Serving" to="HandedOver"
+        roles "server"
+        effect instance="a" from="None" to="Adopting"
+        effect instance="w" from="Authenticating" to="Closed"
+    }
+    action "crash" environment=#true description="the old server dies" {
+        move from="Serving" to="Crashed"
+        roles "server"
+        effect instance="w" from="Authenticating" to="Closed"
+    }
+}
+
+machine "NewServer" {
+    state "None" initial=#true terminal=#true observe="(no upgrade is under way)" description="There is no new version running."
+    state "Adopting" observe="a process that holds the terminals; no socket yet" description="The new version has the terminals and is about to listen."
+    state "Listening" terminal=#true observe="it listens on the same socket, and the pid file names it" description="The new version serves the terminals."
+    state "Killed" terminal=#true observe="no process: the restart ended the pid it wrote" description="A restart ended the new version, and the user's terminals with it."
+    instance "a"
+
+    action "listen" environment=#true description="the new server binds the socket" {
+        move from="Adopting" to="Listening"
+        roles "server"
+    }
+}
+
+machine "Attach" {
+    state "Authenticating" initial=#true observe="(the relay is connected; the key is not accepted yet)" description="The window is connecting."
+    state "Closed" observe="the relay says the server closed the connection during authentication, and exits 1" description="The server went away while the window was connecting."
+    state "Waiting" observe="(no socket; the window asks for one every 250 ms)" description="The window gives a new version time to appear."
+    state "Attached" terminal=#true observe="connected" description="The window shows the host's terminals."
+    state "Restarting" observe="(no server was found; the restart is on its way to the host)" description="The window has decided to start the server again."
+    state "Restarted" terminal=#true observe="(the window started the server again)" description="The window started a fresh server on the host."
+    instance "w"
+
+    action "accepted" environment=#true description="the server accepts the key" {
+        move from="Authenticating" to="Attached"
+        roles "window"
+        requires "d is Serving" bound=#true
+    }
+    action "attachAgain" environment=#true description="the window looks for a server, finds the new one, and attaches to it" {
+        move from="Closed" to="Attached"
+        roles "window"
+        requires "a is Listening" bound=#true
+    }
+    action "wait" environment=#true description="the window looks for a server, finds none, and waits for one" {
+        move from="Closed" to="Waiting"
+        roles "window"
+        requires "not (a is Listening)" bound=#true
+    }
+    action "findSuccessor" environment=#true description="the new server appears while the window waits, and it attaches to it" {
+        move from="Waiting" to="Attached"
+        roles "window"
+        requires "a is Listening" bound=#true
+    }
+    action "giveUp" environment=#true description="none appeared in time: the window decides on a restart" {
+        move from="Waiting" to="Restarting"
+        roles "window"
+        requires "d is Crashed" bound=#true
+    }
+    action "restart" environment=#true description="the restart runs on the host: it ends the server the pid file names and starts one" {
+        move from="Restarting" to="Restarted"
+        roles "window"
+        effect instance="a" from="Listening" to="Killed"
+    }
+}
+
+invariant "terminals-kept" "not (a is Killed)"
+invariant "only-a-dead-server-is-restarted" "w is Restarted => d is Crashed"
