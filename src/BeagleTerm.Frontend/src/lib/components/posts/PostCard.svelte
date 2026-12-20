@@ -89,8 +89,12 @@
   });
 
   const takesAnswer = $derived(open && post.answerable);
-  /** An answer given while this host was away: where it stands, until the post itself shows that it was answered. */
-  const kept = $derived(live && !post.answer ? given.find('answer', post.hostKey, post.id) : undefined);
+  /**
+   * An answer given while this host was away: where it stands, also on a question that was taken back meanwhile. Once the post shows
+   * an answer, only that this one arrived: an earlier one that came too late is not what it was answered with.
+   */
+  const sentLater = $derived(given.find('answer', post.hostKey, post.id));
+  const kept = $derived(!post.answer || sentLater?.state === 'delivered' ? sentLater : undefined);
   const surfaceActions = $derived(surfaceAnswerActions(post));
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));

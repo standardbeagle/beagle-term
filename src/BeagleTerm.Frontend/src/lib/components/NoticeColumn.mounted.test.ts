@@ -441,6 +441,23 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
   });
 
+  it('an answered card says that the answer given while its computer was away arrived, and not that an earlier one came too late', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres' }], recommended: [], multiple: false, freeText: true };
+    await listed([wire('w2', { kind: 'action', title: 'Which database?', body: null, question, answerable: false, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x' } })]);
+    const post = notices.find('local', 'w2')!;
+    const item = (state: string, extra = {}) => ({ id: 'd-2', kind: 'answer', to: 'w2', host: 'box', hostNames: [post.hostKey], state, at: '2026-12-01T10:00:00Z', ...extra });
+    given.apply({ daemonInstanceId: 'w2', rev: 1, items: [item('delivered')] });
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', post);
+    await settle();
+    const text = (id: string) => column()!.querySelector(`[data-testid="${id}"]`)?.textContent;
+    expect(text('post-answered')).toContain('Postgres');
+    expect(text('given-note')).toMatch(/^Delivered to /);
+    given.apply({ daemonInstanceId: 'w2', rev: 2, items: [item('refused', { note: 'The question changed after you read it' })] });
+    await settle();
+    expect(text('given-note')).toBeUndefined();
+  });
+
   it('a notice that asks with no options shows a reply box, counts as a question, and sends the reply', async () => {
     // n-ee7229dc304f43af: decisions written into a body with nothing to choose. The daemon says it takes a reply.
     await listed([
