@@ -321,6 +321,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _clients = clients;
         _transcripts = transcripts;
         _operations = operations;
+        TileStarts.IsLive = id => TryGetLiveProcess(id, out _);
         Register("process.transcript", RpcWork.Plumbing, HandleProcessTranscript);
 
         Register("process.run", RpcWork.NewWork, HandleProcessRun);
@@ -426,6 +427,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             request = request with { Params = recorded };
         }
 
+        // A tile's command is started once, whichever window asks, and however many (TileStarts).
+        var asked = request;
+        await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
+            start => StartProcessAsync(client, asked, autoContinueAsk, sessionManagerId, sm, start, cancellationToken), cancellationToken);
+    }
+
+    private async Task StartProcessAsync(ServerClient client, JsonRpcRequest request, JsonRpcRequest autoContinueAsk,
+        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken)
+    {
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
         // default, as a missing value does; only an oversized geometry is refused.
         var cols = GetIntParam(request, "cols") is int c and > 0 ? c : 80;
@@ -586,7 +596,32 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         var admission = await AdmitThroughFleetAsync(client, request, sessionManagerId, command, args, extraEnv, cancellationToken);
-        if (admission.Refused) return;
+        if (admission.Refused)
+        {
+            if (start is not null) start.Refusal = admission.Refusal;
+            return;
+        }
+        var processId = SessionManagerInstance.NewProcessId();
+        if (start is not null)
+        {
+            // The last moment at which a window that went away has started nothing.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                admission.Abandon();
+                return;
+            }
+            // On disk before there is a process: a daemon that is killed right after still leaves word of it.
+            if (!start.Begin(processId))
+            {
+                admission.Abandon();
+                start.Refusal = ("not-saved", null, StartNotSaved);
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, StartNotSaved, new { reason = "not-saved" }, cancellationToken);
+                return;
+            }
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("process.spawn.recorded");
+#endif
+        }
         var bound = false;
 
         try
@@ -595,7 +630,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var pane = _panes.Allocate();
             var managed = await sm.SpawnProcessAsync(admission.Command, admission.Args, cols, rows,
                 OnProcessExited, cancellationToken, usePty, cwd, extraEnv,
-                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl);
+                tmuxPane: usePty ? PaneRegistry.PaneId(pane) : null, jobControl: jobControl, processId: processId);
             bound = true;
             admission.Bind(managed.Id);
             // A title the caller or its template gave wins; a command wrapped in tman is otherwise named
@@ -610,6 +645,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
+            if (start is not null) start.StartedAs(managed.Id);
+            else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
             _processOwners[managed.Id] = client.Id;
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
@@ -2221,6 +2258,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
             ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
+        TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
