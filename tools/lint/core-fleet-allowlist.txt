@@ -105,6 +105,7 @@ src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect
 src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = await tryRequest<{ retaken?: boolean; why?: string; position?: number | null }>('fleet:retry', {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.retry", "fleet.stats");  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.hostRead");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here until then
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::<FleetLens bind:this={fleetLens} />  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;  # phase 1: the Fleet UI becomes the plugin's frontend

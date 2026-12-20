@@ -1,0 +1,84 @@
+// UNPROTECTED VARIANT of ../fleet-host-read.kdl, for evidence only: a held connection that does not answer is the last word on the machine.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-fleet-host-read"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Held" {
+    state "Up" initial=#true terminal=#true observe="the window holds a connection that answers" description="A window is connected to the machine's own daemon."
+    state "Down" terminal=#true observe="no window is connected to it, or the connection does not answer" description="No held connection gives a report."
+    instance "c"
+
+    action "drops" environment=#true description="the connection ends or hangs" {
+        move from="Up" to="Down"
+        roles "window"
+    }
+    action "returns" environment=#true description="the window is connected again" {
+        move from="Down" to="Up"
+        roles "window"
+    }
+}
+
+machine "Machine" {
+    state "There" initial=#true terminal=#true observe="ssh reaches it" description="The machine is up."
+    state "Away" terminal=#true observe="ssh does not reach it" description="The machine is off or cut off."
+    instance "m"
+
+    action "goes" environment=#true description="the machine goes away, and the connection to it with it" {
+        move from="There" to="Away"
+        roles "daemon"
+        effect instance="c" from="Up" to="Down"
+    }
+}
+
+machine "Poll" {
+    state "Due" initial=#true observe="(a poll starts)" description="The machine is about to be asked."
+    state "Window" observe="fleet.forwardRequested {plane: host}" description="A window has been asked to read it over its connection."
+    state "Ssh" observe="ssh <machine> tman queue --json" description="It is being asked over ssh."
+    state "Read" terminal=#true observe="state ok" description="The machine's report is here."
+    state "Lost" terminal=#true observe="state unreachable" description="The machine could not be asked by any way."
+    instance "p"
+
+    action "asksWindow" environment=#true description="a window is connected: it is asked first" {
+        move from="Due" to="Window"
+        roles "daemon"
+    }
+    action "answered" environment=#true description="the window's report arrives" {
+        move from="Window" to="Read"
+        roles "window"
+        requires "c is Up" bound=#true
+    }
+    action "goesBySsh" environment=#true description="no answer in ten seconds: the machine is unreachable" {
+        move from="Window" to="Lost"
+        roles "daemon"
+        requires "c is Down" bound=#true
+        effect instance="late" from="None" to="Coming"
+    }
+    action "sshReads" environment=#true description="ssh answers" {
+        move from="Ssh" to="Read"
+        roles "daemon"
+        requires "m is There" bound=#true
+    }
+    action "sshFails" environment=#true description="ssh does not reach it either" {
+        move from="Ssh" to="Lost"
+        roles "daemon"
+        requires "m is Away" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="(nothing is late)" description="No answer is outstanding."
+    state "Coming" terminal=#true observe="(the window may still answer)" description="The window was given up on and may still answer."
+    state "Refused" terminal=#true observe="fleet.forwardResult -> {settled: false}" description="It answered too late, and the answer was not taken."
+    state "Taken" terminal=#true observe="(an old report replaced the newer)" description="A late answer was taken for the machine's state."
+    instance "late"
+
+    action "arrives" environment=#true description="the answer comes after its poll went on" {
+        move from="Coming" to="Refused"
+        roles "window"
+    }
+}
+
+invariant "a-machine-ssh-reaches-is-not-lost" "p is Lost => m is Away"
+invariant "a-late-answer-is-not-taken" "count(Answer, Taken) == 0"

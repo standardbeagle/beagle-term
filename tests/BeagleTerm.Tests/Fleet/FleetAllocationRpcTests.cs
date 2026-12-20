@@ -436,4 +436,53 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.False(used.GetProperty("result").GetProperty("used").GetBoolean());
         Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Id == "lease-1");
     }
+
+    // ---- one read of a host, for a window's own daemon (tests/Statewalk/models/fleet-host-read.kdl) ----------
+
+    [Fact]
+    public async Task HostRead_RunsOnlyItsOwnReads_AndOnlyForTheDesktopWindow()
+    {
+        var (h, alloc) = await NewHandler(new FakeLauncher());
+        using var _ = alloc;
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.hostRead", new { what = "queue" })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead", new { what = "kill --all" })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead", new { })));
+        // The fake transport names a program that may not be here: either way the answer is the command's own result.
+        var read = (await Call(h, NewWindow(), "fleet.hostRead", new { what = "hold-help" })).GetProperty("result");
+        Assert.NotNull(FleetHostRead.TmanResultOf(read));
+        var disk = (await Call(h, NewWindow(), "fleet.hostRead", new { what = "disk" })).GetProperty("result");
+        Assert.True(FleetHostRead.DiskOf(disk) is { TotalMb: > 0 });
+    }
+
+    [Fact]
+    public async Task ThePollersQuestion_ReachesAWindow_AndALateAnswerIsNotTaken()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        var feed = new DesktopChangeFeed();
+        var h = new FleetRpcHandler(new FleetLeaseTable(), null, feed, _live.Contains, pid => pid, allocations: alloc);
+        Assert.Null(await alloc.AskWindow!("workspace://me@buildhost3", "queue", CancellationToken.None).WaitAsync(Bound));
+
+        var window = NewWindow();
+        Assert.True(feed.Subscribe(window.Client.Id, window: true, line => window.Client.WriteLineAsync(line, CancellationToken.None)));
+        var asking = alloc.AskWindow("workspace://me@buildhost3", "queue", CancellationToken.None);
+        JsonElement asked = default;
+        var deadline = DateTime.UtcNow + Bound;
+        while (asked.ValueKind == JsonValueKind.Undefined)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the window was not asked");
+            asked = window.Frames().Where(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested")
+                .Select(f => f.GetProperty("params")).FirstOrDefault();
+            await Task.Delay(10);
+        }
+        Assert.Equal("host", asked.GetProperty("plane").GetString());
+        Assert.Equal("fleet.hostRead", asked.GetProperty("method").GetString());
+        Assert.Equal("workspace://me@buildhost3", asked.GetProperty("params").GetProperty("uri").GetString());
+
+        var answer = new { forwardId = asked.GetProperty("forwardId").GetString(), ok = true, result = new { exit = 0, stdout = "{}", stderr = "", timedOut = false } };
+        var settled = await Call(h, window, "fleet.forwardResult", answer);
+        Assert.True(settled.GetProperty("result").GetProperty("settled").GetBoolean());
+        Assert.Equal("{}", FleetHostRead.TmanResultOf((await asking.WaitAsync(Bound))!.Result!.Value)!.Stdout);
+        var late = await Call(h, window, "fleet.forwardResult", answer);
+        Assert.False(late.GetProperty("result").GetProperty("settled").GetBoolean());
+    }
 }

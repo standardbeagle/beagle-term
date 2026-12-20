@@ -268,6 +268,8 @@ internal static class DispatchOrdering
             // A retry polls tman and may re-book a hold: unordered for the same reasons. The run
             // history's stats read a copy taken under the history's own lock; no stream either.
             "fleet.retry", "fleet.stats");
+        // One bounded read of this host's tman, shared by whoever asks at once.
+        Add(Unordered, "fleet.hostRead");
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");

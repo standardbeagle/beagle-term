@@ -76,6 +76,8 @@ function createFleetAllocationStore() {
   let error = $state<string | null>(null);
   let loading = $state(false);
   let viewers = 0;
+  /** Viewers that have the fleet open, not only its lines: the daemon asks the machines as often as someone looks. */
+  let watchers = 0;
   /** Whether a viewer holds the store fed: the snapshot is current, not the last one seen. Reactive. */
   let live = $state(false);
   let stopPoll: (() => void) | undefined;
@@ -129,7 +131,7 @@ function createFleetAllocationStore() {
   async function askOnce(): Promise<boolean> {
     loading = true;
     const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
-      'fleet:allocation', snapshot ? { since: snapshot.rev, instanceId: snapshot.instanceId } : {});
+      'fleet:allocation', { watching: watchers > 0, ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
@@ -157,7 +159,14 @@ function createFleetAllocationStore() {
     if (pageVisibility.isVisible()) void refresh();
   }
 
-  function start(): () => void {
+  /**
+   * Keeps the snapshot current until the returned stop is called. `watching`: the caller is the fleet itself, open in front of the user;
+   * a line or a list that shows a part of it in passing leaves it out, and other machines are then asked less often.
+   */
+  function start({ watching = false }: { watching?: boolean } = {}): () => void {
+    const opened = watching && watchers++ === 0;
+    // Said at once; a read already on its way said otherwise, so it is followed by another.
+    if (opened && viewers > 0) void (inFlight ? inFlight.then(() => refresh()) : refresh());
     if (viewers++ === 0) {
       live = true;
       stopEvents = on<FleetAllocationChanged | FleetSteps>('fleet:allocationChanged', (p) => {
@@ -178,6 +187,7 @@ function createFleetAllocationStore() {
     return () => {
       if (stopped) return;
       stopped = true;
+      if (watching) watchers--;
       if (--viewers === 0) {
         live = false;
         stopPoll?.();

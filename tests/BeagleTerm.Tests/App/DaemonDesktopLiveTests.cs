@@ -617,6 +617,48 @@ public sealed class DaemonDesktopLiveTests
         Assert.Equal("no-window", remote.Calls.Single(c => c.Method == "window.callResult").Args.GetProperty("reason").GetString());
     }
 
+    [Fact]
+    public async Task ThisComputersDaemon_ReadsAHostOverTheConnectionTheWindowHolds()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        local.Raise("fleet.forwardRequested", Forward("h1", "fleet.hostRead", "host", """{"uri":"workspace://me@basehub","what":"queue"}"""));
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        Assert.True(ResultOf(local, "h1").GetProperty("ok").GetBoolean());
+        var read = Assert.Single(remote.Calls, c => c.Method == "fleet.hostRead").Args;
+        Assert.Equal("queue", read.GetProperty("what").GetString());
+        Assert.True(read.GetProperty("window").GetBoolean());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.hostRead");
+    }
+
+    [Fact]
+    public async Task AHostTheWindowIsNotConnectedTo_IsNotConnectedForARead_AndAnotherHostsDaemonIsToldNothing()
+    {
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote");
+        var reached = new List<string?>();
+        var backend = new DaemonDesktopBackend((host, _) =>
+        {
+            lock (reached) reached.Add(host);
+            return Task.FromResult<ISessionBridge>(host is null ? local : remote);
+        }, notify: (_, _) => { });
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        local.Raise("fleet.forwardRequested", Forward("h1", "fleet.hostRead", "host", """{"uri":"workspace://me@otherhost","what":"queue"}"""));
+        local.Raise("fleet.forwardRequested", Forward("h2", "desktop.shutdown", "host", """{"uri":"workspace://me@basehub","what":"queue"}"""));
+        remote.Raise("fleet.forwardRequested", Forward("h3", "fleet.hostRead", "host", """{"uri":"workspace://me@basehub","what":"queue"}"""));
+        await Until(() => local.Calls.Count(c => c.Method == "fleet.forwardResult") == 2 && remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+
+        Assert.Equal("unreachable", ResultOf(local, "h1").GetProperty("reason").GetString());
+        Assert.False(ResultOf(local, "h2").GetProperty("ok").GetBoolean());
+        Assert.Equal("unreachable", ResultOf(remote, "h3").GetProperty("reason").GetString());
+        Assert.DoesNotContain(remote.Calls.Concat(local.Calls), c => c.Method is "fleet.hostRead" or "desktop.shutdown");
+        lock (reached) Assert.DoesNotContain(reached, h => h?.Contains("otherhost") == true);
+    }
+
     [Theory]
     [InlineData("workspace://me@203.0.113.7:2222", "me@203.0.113.7:2222")]
     [InlineData("workspace://me@203.0.113.7", "me@203.0.113.7:22")]

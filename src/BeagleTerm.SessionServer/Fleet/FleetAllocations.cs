@@ -4,6 +4,9 @@ using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
+/// <summary>Who is looking at the fleet: nobody, a visible window that shows its lines among other things, or someone with the fleet open.</summary>
+internal enum FleetAttention { Nobody, Passing, Watching }
+
 /// <summary>
 /// Fleet allocation on one daemon (docs/features/fleet-allocation.md). On EVERY daemon: its own
 /// host's tman (a poller), the holds it supervises (<see cref="FleetHolds"/>), the agent-slot gate
@@ -19,20 +22,50 @@ internal sealed partial class FleetAllocations : IDisposable
     internal static readonly TimeSpan PushEvery = TimeSpan.FromSeconds(1);
     /// <summary>A daemon that does not aggregate only needs its tman's capabilities for the gate.</summary>
     internal static readonly TimeSpan IdleLocalInterval = TimeSpan.FromSeconds(60);
-    /// <summary>How long a snapshot read keeps the remote machines polled at full rate.</summary>
+    /// <summary>How often another machine is asked while a window shows the fleet's lines but nobody has the fleet open.</summary>
+    internal static readonly TimeSpan PassingInterval = TimeSpan.FromSeconds(60);
+    /// <summary>How long a snapshot read counts as someone looking. A visible window reads every 30 seconds.</summary>
     internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
-    private long _interestTicks;
+    private long _passingTicks;
+    private long _watchingTicks;
 
-    /// <summary>Whether a subscriber or a recent read wants the remote machines' state.</summary>
-    private bool Interested => !_subscribers.IsEmpty
-        || _time.GetUtcNow().UtcTicks - Interlocked.Read(ref _interestTicks) < InterestWindow.Ticks;
-
-    private void NoteInterest()
+    /// <summary>
+    /// Who is looking at the fleet, as the reads of the last two minutes say. A subscription does not: a window holds one for as
+    /// long as it runs, hidden or not. Model: tests/Statewalk/models/fleet-poll-cadence.kdl.
+    /// </summary>
+    internal FleetAttention Attention
     {
-        var wasIdle = !Interested;
-        Interlocked.Exchange(ref _interestTicks, _time.GetUtcNow().UtcTicks);
-        if (wasIdle) foreach (var p in _pollers.Values.Distinct()) p.Wake();
+        get
+        {
+            var since = _time.GetUtcNow().UtcTicks - InterestWindow.Ticks;
+            return Interlocked.Read(ref _watchingTicks) > since ? FleetAttention.Watching
+                : Interlocked.Read(ref _passingTicks) > since ? FleetAttention.Passing
+                : FleetAttention.Nobody;
+        }
     }
+
+    /// <summary>Someone looked. A look that asks for more than the pollers last went by wakes them: whoever opens the fleet is not left with a wait begun before.</summary>
+    private void NoteInterest(bool watching = true)
+    {
+        var before = Attention;
+        Interlocked.Exchange(ref (watching ? ref _watchingTicks : ref _passingTicks), _time.GetUtcNow().UtcTicks);
+        if (Attention > before) foreach (var p in _pollers.Values.Distinct()) p.Wake();
+    }
+
+    /// <summary>
+    /// How long another machine is left alone after a poll. Over a connection a window holds, asking costs a message: every
+    /// 15 seconds while a window is visible, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
+    /// connection each time: every 15 seconds only while someone has the fleet open.
+    /// </summary>
+    internal static TimeSpan RemoteWait(FleetAttention attention, bool held) => attention switch
+    {
+        FleetAttention.Watching => RemoteInterval,
+        FleetAttention.Passing => held ? RemoteInterval : PassingInterval,
+        _ => held ? PassingInterval : FleetMachinePoller.IdleInterval,
+    };
+
+    /// <summary>Asks a window for one read of a machine it holds a connection to (<see cref="FleetHostRead"/>); null where no window can be asked.</summary>
+    internal Func<string, string, CancellationToken, Task<WindowRequests.Answer?>>? AskWindow { get; set; }
     internal const string AgentsQueue = "agents";
 
     private readonly TimeProvider _time;
@@ -236,11 +269,16 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         FleetMachinePoller? poller = null;
         var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
+        var held = HeldUriOf(spec) is { } uri
+            ? new FleetHostReader(uri, (u, what, ct) => AskWindow is { } ask ? ask(u, what, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
+            : null;
+        var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null,
-            Active = () => spec.Reach == "local" || Interested,
+            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            Held = held,
+            WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true),
             Polled = p =>
             {
                 if (!Aggregates) return;
@@ -255,6 +293,15 @@ internal sealed partial class FleetAllocations : IDisposable
         };
         return poller;
     }
+
+    /// <summary>The URI a window would be connected to this machine by; null for this computer and a Windows surface, which runs no session server to ask.</summary>
+    internal static string? HeldUriOf(FleetMachineSpec spec) => spec.Reach switch
+    {
+        _ when string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase) => null,
+        "ssh" when spec.Ssh is { } target => "workspace://" + target,
+        "wsl" when spec.Wsl is { } distro => "wsl://" + distro,
+        _ => null,
+    };
 
     private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
     {
@@ -313,9 +360,10 @@ internal sealed partial class FleetAllocations : IDisposable
     /// What a reader that holds <paramref name="since"/> of this daemon's revisions still needs: the steps after it, or the whole
     /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
     /// </summary>
-    public object SnapshotSince(long? since, string? instanceId)
+    /// <param name="watching">Whether the reader has the fleet open; false for a window that shows its lines in passing.</param>
+    public object SnapshotSince(long? since, string? instanceId, bool watching = true)
     {
-        NoteInterest();
+        NoteInterest(watching);
         lock (_gate)
         {
             var snap = Current();
@@ -359,7 +407,6 @@ internal sealed partial class FleetAllocations : IDisposable
     public bool Subscribe(string clientId, Func<string, Task> send, bool steps = false)
     {
         if (_subscribers.Count >= 64 && !_subscribers.ContainsKey(clientId)) return false;
-        NoteInterest();
         _subscribers[clientId] = (send, steps);
         return true;
     }

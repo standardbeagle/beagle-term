@@ -12,7 +12,7 @@
   let { post }: { post: Post } = $props();
 
   const notice = $derived(queueNoticeOf(post.key));
-  onMount(() => fleetAllocationStore.start());
+  onMount(() => fleetAllocationStore.start({ watching: true }));
 </script>
 
 {#if notice}

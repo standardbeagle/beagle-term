@@ -53,6 +53,21 @@ describe('fleetAllocationStore', () => {
     expect(handlers.has('fleet:allocationChanged')).toBe(false);
   });
 
+  it('says whether the fleet is open, and says so at once when it opens beside a viewer that shows its lines', async () => {
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => a.payload.watching);
+    const stopLines = fleetAllocationStore.start();
+    await tick();
+    expect(reads()).toEqual([false]);
+    const stopPanel = fleetAllocationStore.start({ watching: true });
+    await tick();
+    expect(reads().at(-1)).toBe(true);
+    stopPanel();
+    stopPanel();
+    await fleetAllocationStore.refresh();
+    expect(reads().at(-1)).toBe(false);
+    stopLines();
+  });
+
   it('drops a push or reply that is not newer than what it holds', async () => {
     fleetAllocationStore.apply(fixtureSnapshot({ rev: 10 }));
     expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 9 }))).toBe(false);
@@ -152,7 +167,7 @@ describe('fleetAllocationStore', () => {
     answers['fleet:allocation'] = async () => ({ ok: true, value: steps(4, 6) });
     handlers.get('fleet:allocationChanged')!(steps(5, 6));
     expect(cores()).toBe(before);
-    expect(reads().at(-1)!.payload).toEqual({ since: 4, instanceId: 'inst-a' });
+    expect(reads().at(-1)!.payload).toEqual({ watching: false, since: 4, instanceId: 'inst-a' });
     await tick();
     expect(fleetAllocationStore.snapshot!.rev).toBe(6);
     expect(cores()).toBe(6);

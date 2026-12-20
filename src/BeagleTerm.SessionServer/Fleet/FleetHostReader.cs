@@ -1,0 +1,98 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>
+/// The reads a machine's poll is made of, by name: the fixed <c>tman</c> commands and the free disk. A window that already holds
+/// a connection to the machine reads them there, through the machine's own daemon (<c>fleet.hostRead {what}</c>), so a poll starts no
+/// ssh. Read-only, and only these: nothing a caller writes reaches a command line.
+/// </summary>
+internal static class FleetHostRead
+{
+    public const string Disk = "disk";
+
+    private static readonly (string What, string[] Args)[] Commands =
+        [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"])];
+
+    /// <summary>The name of the read that runs <paramref name="tmanArgs"/>; null for any other command.</summary>
+    public static string? WhatOf(IReadOnlyList<string> tmanArgs) => Commands.FirstOrDefault(c => c.Args.SequenceEqual(tmanArgs)).What;
+
+    private static readonly ConcurrentDictionary<string, Lazy<Task<object>>> Running = new(StringComparer.Ordinal);
+
+    /// <summary>Reads this host. Two windows asking at once share one read. Null for a name that is no read.</summary>
+    public static async Task<object?> HereAsync(string what, ITmanTransport local)
+    {
+        var args = Commands.FirstOrDefault(c => c.What == what).Args;
+        if (args is null && what != Disk) return null;
+        var read = Running.GetOrAdd(what, _ => new Lazy<Task<object>>(() => args is null ? Task.FromResult(DiskHere()) : TmanHereAsync(local, args)));
+        try { return await read.Value.ConfigureAwait(false); }
+        finally { Running.TryRemove(KeyValuePair.Create(what, read)); }
+    }
+
+    private static async Task<object> TmanHereAsync(ITmanTransport local, string[] args)
+    {
+        var r = await TmanExec.RunAsync(local, args, FleetMachinePoller.CallTimeout, CancellationToken.None).ConfigureAwait(false);
+        // "Could not start it" is the host saying it has no tman, as its shell says it over ssh.
+        return r.StartFailed
+            ? new { exit = 127, stdout = "", stderr = "tman: not found", timedOut = false }
+            : new { exit = r.ExitCode, stdout = r.Stdout, stderr = r.Stderr.Length > 2000 ? r.Stderr[^2000..] : r.Stderr, timedOut = r.TimedOut };
+    }
+
+    private static object DiskHere() =>
+        FleetDisk.Local(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) is { } d
+            ? new { mount = (string?)d.Mount, totalMb = d.TotalMb, freeMb = d.FreeMb }
+            : new { mount = (string?)null, totalMb = 0L, freeMb = 0L };
+
+    /// <summary>What <see cref="HereAsync"/> answered on the other host, as the result the same command gives over ssh; null when it is not one.</summary>
+    public static TmanResult? TmanResultOf(JsonElement r) =>
+        r.ValueKind == JsonValueKind.Object
+        && r.TryGetProperty("exit", out var exit) && exit.ValueKind == JsonValueKind.Number && exit.TryGetInt32(out var code)
+        && r.TryGetProperty("stdout", out var stdout) && stdout.ValueKind == JsonValueKind.String
+            ? new TmanResult(code, stdout.GetString()!,
+                r.TryGetProperty("stderr", out var stderr) && stderr.ValueKind == JsonValueKind.String ? stderr.GetString()! : "",
+                r.TryGetProperty("timedOut", out var timedOut) && timedOut.ValueKind == JsonValueKind.True, StartFailed: false)
+            : null;
+
+    public static FleetDiskReading? DiskOf(JsonElement r) =>
+        r.ValueKind == JsonValueKind.Object
+        && r.TryGetProperty("mount", out var mount) && mount.ValueKind == JsonValueKind.String
+        && r.TryGetProperty("totalMb", out var total) && total.ValueKind == JsonValueKind.Number && total.TryGetInt64(out var totalMb) && totalMb > 0
+        && r.TryGetProperty("freeMb", out var free) && free.ValueKind == JsonValueKind.Number && free.TryGetInt64(out var freeMb)
+            ? new FleetDiskReading(mount.GetString()!, totalMb, freeMb)
+            : null;
+}
+
+/// <summary>
+/// One machine's reads over the connection a window holds to it, when one does (<paramref name="ask"/>: the machine's URI and the read's name → the
+/// answer, or null). Null always means "ask it the other way": no window, no connection, a daemon too old, an answer that is not one. A window
+/// that takes the question and does not answer is not asked again for <see cref="QuietFor"/>, so a hung connection costs one
+/// wait and not one a poll. Model: tests/Statewalk/models/fleet-host-read.kdl.
+/// </summary>
+internal sealed class FleetHostReader(string uri, Func<string, string, CancellationToken, Task<WindowRequests.Answer?>> ask, TimeProvider time)
+{
+    internal static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan QuietFor = TimeSpan.FromMinutes(2);
+
+    private long _quietUntil;
+
+    /// <summary>Whether the last read was answered over a held connection.</summary>
+    public bool Held { get; private set; }
+
+    public async Task<TmanResult?> TmanAsync(IReadOnlyList<string> args, CancellationToken ct) =>
+        FleetHostRead.WhatOf(args) is { } what && await ReadAsync(what, ct).ConfigureAwait(false) is { } r ? FleetHostRead.TmanResultOf(r) : null;
+
+    public async Task<FleetDiskReading?> DiskAsync(CancellationToken ct) =>
+        await ReadAsync(FleetHostRead.Disk, ct).ConfigureAwait(false) is { } r ? FleetHostRead.DiskOf(r) : null;
+
+    private async Task<JsonElement?> ReadAsync(string what, CancellationToken ct)
+    {
+        Held = false;
+        if (time.GetUtcNow().UtcTicks < Interlocked.Read(ref _quietUntil)) return null;
+        var answer = await ask(uri, what, ct).ConfigureAwait(false);
+        if (answer is { Ok: false, Reason: "timeout" }) Interlocked.Exchange(ref _quietUntil, (time.GetUtcNow() + QuietFor).UtcTicks);
+        if (answer is not { Ok: true, Result: { } result }) return null;
+        Held = true;
+        return result;
+    }
+}
