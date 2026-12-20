@@ -59,7 +59,8 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet prio --project <repo> <n> [--json]
       Move a waiting run of yours up (n > 0) or down the line, -9..9 (each step is 5 minutes). --project
       moves every waiting run of the project on every machine, and its runs from now on where the hub
-      keeps project priorities; an agent may only lower a project (yield). Anything else is the user's.
+      keeps project priorities; an agent may only lower its own project
+      (yield): never above what the project or any waiting run of it has now. Anything else is the user's.
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
       the message). needs-user puts it to the user now; any other answer stands the question down unless

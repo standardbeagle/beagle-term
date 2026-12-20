@@ -553,9 +553,15 @@ runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{ch
 --label repo=<repo> <n> --json` on every machine that answers, then `fleet-run prio --project <repo> <n>
 --json` on the inventory's hub so the project's future runs carry it (`future: true`; false when there is no
 hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
-(`FleetQueueControl.Refusal`): the window may do anything, with `force: "user"` on what is not its own; an
-agent may start or move its own run (the proof `fleet.cancel` uses) and may lower (priority ≤ 0) a project,
-never raise one. Both are forwarded through the window like `fleet.cancel` (plane `allocation`).
+(`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
+its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
+agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
+waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's
+priority now (fleet-run's `priorities` file, read on the hub) and that of every waiting run of it (each answering
+machine is asked again; a stale machine's last report counts), else `not-lower`. When either cannot be read, or the
+inventory names no hub, the answer is `priority-unknown` and nothing is sent. A machine already `unreachable` has no
+known waiters, so they are not compared. Both are forwarded through the window like `fleet.cancel` (plane `allocation`).
 
 The window shows the queue by project in the Fleet panel, and the state review's notices
 (`state-review-false-bottleneck-<host>`, `state-review-shortage-<host>`) as banners there and under the notice

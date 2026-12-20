@@ -73,6 +73,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
         ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
+        ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
+        ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
+        ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
@@ -343,6 +346,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var args = new JsonObject();
         foreach (var f in ForwardFields)
             if (request.GetParam(f) is { } v && v.ValueKind != JsonValueKind.Null) args[f] = JsonNode.Parse(v.GetRawText());
+        // The owner cannot see this host's terminals: which project the caller's is filed under is this daemon's to say.
+        if (method == "fleet.prio" && callerPid is not null && ProjectOf?.Invoke(callerPid) is { } filedUnder) args[CallerProjectParam] = filedUnder;
         var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
         if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);

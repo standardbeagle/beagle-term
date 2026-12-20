@@ -111,13 +111,15 @@ Fleet panel's Queue, by project.
 
     bctl fleet start-now <run-id> --reason "false bottleneck: fits by measure"
     bctl fleet prio <run-id> 3              # one waiting run of yours, -9..9 (each step = 5 min in line)
-    bctl fleet prio --project my-repo -2    # yield: every waiting run of the project, and its future runs
+    bctl fleet prio --project my-repo -2    # yield your own project: its waiting runs, and its future runs
 
 Start-now skips the line and the bookings, never the machine's limits: tman still checks the real free
 memory and cores with its pressure guard and memory floor, and when they do not fit yet the run keeps
-waiting and `waitingOn` says on what. You may start or move only your own runs, and may only LOWER a
-project; raising one or touching another agent's run is the user's (tell them; the Fleet panel has the
-buttons). When BeagleTerm's state review posts that a machine is short (`state-review-shortage-<host>`),
+waiting and `waitingOn` says on what. You may start or move only your own runs, and may only LOWER your
+OWN project (the one your terminal, or a run of yours, is in): never above what the project or any of its
+waiting runs has now, so 0 is refused (`not-lower`) for a project the user set to -5. When that cannot be read
+the answer is `priority-unknown` and nothing changes. Raising a project, another project
+(`not-your-project`) or another agent's run is the user's (tell them; the Fleet panel has the buttons). When BeagleTerm's state review posts that a machine is short (`state-review-shortage-<host>`),
 scale back: lower your project (`bctl fleet prio --project <repo> -3`), cancel what can wait, or move it to
 another host (`fleet-run --host`). MCP: `fleet_start_now` (allocation_id, reason), `fleet_prio`
 (allocation_id or project, priority).

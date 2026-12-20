@@ -174,7 +174,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `fleet_unreserve` | destructive | End one or all reservations made by this terminal. |
 | `fleet_cancel` | destructive | Cancel an allocation (`allocation_id`, optional `machine`) owned by this terminal or its agent session. |
 | `fleet_start_now` | | Start a waiting tman run of yours now (`allocation_id`, optional `machine`, `reason`); tman still checks the machine's real free memory and cores, and `waitingOn` says what it waits on if they do not fit. |
-| `fleet_prio` | | Set a waiting run's priority (`allocation_id`) or a project's (`project`: its waiting runs and future runs), `priority` -9..9. Agents may move their own runs and only lower a project. |
+| `fleet_prio` | | Set a waiting run's priority (`allocation_id`) or a project's (`project`: its waiting runs and future runs), `priority` -9..9. Agents may move their own runs and only lower their own project, never above its current priority. |
 | `fleet_overuse_reply` | | Reply to an overuse incident (`incident`, `action`: `killed` \| `finishing` \| `fixed-future` \| `restarting` \| `needs-user`, optional `note`). |
 | `provenance_of` | read-only | Identify which BeagleTerm terminal (project, agent, pane, desktop, and SSH hop chain) started a `pid` or `run_id` on `host`. |
 

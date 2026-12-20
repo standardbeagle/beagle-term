@@ -124,19 +124,45 @@ public sealed class FleetQueueControlTests : IDisposable
     // ---- who may ------------------------------------------------------------------------------------
 
     [Theory]
-    // byWindow, force, mine, project, priority → refusal
-    [InlineData(true, false, true, false, 3, null)]
-    [InlineData(true, false, false, false, 3, "force-required")]
-    [InlineData(true, true, false, false, 3, null)]
-    [InlineData(true, false, false, true, -2, "force-required")]
-    [InlineData(true, true, false, true, 5, null)]
-    [InlineData(false, false, true, false, 9, null)]
-    [InlineData(false, true, false, false, -9, "not-yours")]
-    [InlineData(false, false, false, true, -3, null)]
-    [InlineData(false, false, false, true, 0, null)]
-    [InlineData(false, false, false, true, 1, "not-yours")]
-    public void TheRule_TheUserMayDoAnything_AnAgentItsOwnRun_OrYieldAProject(bool byWindow, bool force, bool mine, bool project, int priority, string? refusal) =>
-        Assert.Equal(refusal, FleetQueueControl.Refusal(byWindow, force, mine, project, priority));
+    // byWindow, force, mine → refusal
+    [InlineData(true, false, true, null)]
+    [InlineData(true, false, false, "force-required")]
+    [InlineData(true, true, false, null)]
+    [InlineData(false, false, true, null)]
+    [InlineData(false, true, false, "not-yours")]
+    public void TheRule_TheUserMayDoAnything_AnAgentItsOwnRun(bool byWindow, bool force, bool mine, string? refusal) =>
+        Assert.Equal(refusal, FleetQueueControl.Refusal(byWindow, force, mine));
+
+    [Theory]
+    // byWindow, force, own, asked, the project now (null: unread), its waiters now ("?": unreported) → refusal
+    [InlineData(true, false, false, -2, null, "", "force-required")]
+    [InlineData(true, true, false, 5, null, "", null)]              // the user: anything, whatever it is now
+    [InlineData(false, true, false, -9, 0, "", "not-your-project")]
+    [InlineData(false, false, true, -3, 0, "0,0", null)]
+    [InlineData(false, false, true, 0, 0, "", null)]
+    [InlineData(false, false, true, 1, 0, "", "not-lower")]
+    [InlineData(false, false, true, 0, -5, "", "not-lower")]        // -5 -> 0 is a raise
+    [InlineData(false, false, true, 0, 5, "5,5", null)]             // the user's +5 -> 0 is lower
+    [InlineData(false, false, true, 0, 5, "5,-2", "not-lower")]     // but not for a run already at -2
+    [InlineData(false, false, true, -9, null, "", "priority-unknown")]
+    [InlineData(false, false, true, -9, 0, "0,?", "priority-unknown")]
+    public void AProject_AnAgentMayOnlyLowerItsOwn(bool byWindow, bool force, bool own, int asked, int? project, string waiting, string? refusal)
+    {
+        var now = project is { } p
+            ? new ProjectPriorities(p, waiting.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(w => w == "?" ? (int?)null : int.Parse(w)).ToList())
+            : null;
+        Assert.Equal(refusal, FleetQueueControl.ProjectRefusal(byWindow, force, own, asked, now));
+    }
+
+    [Theory]
+    [InlineData("priorities-begin\npriorities-end\n", 0)]
+    [InlineData("motd\npriorities-begin\nproj-a -5\nproj-ab 9\n\npriorities-end\n", -5)]
+    [InlineData("priorities-begin\nproj-a 3\nproj-a 12\nproj-a 4\npriorities-end\n", 4)]
+    [InlineData("priorities-begin\nproj-a -5\n", null)]   // cut off, or cat failed
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void TheHubsPriorities_ReadAsFleetRunReadsThem_AndAPartialAnswerIsUnread(string? output, int? priority) =>
+        Assert.Equal(priority, FleetQueueControl.ProjectPriorityIn(output, "proj-a"));
 
     [Fact]
     public void TheCommandLines_AreExact_AndAReasonMustBeSafeOnEveryShell()
@@ -266,13 +292,182 @@ public sealed class FleetQueueControlTests : IDisposable
             Assert.True(reply.GetProperty("future").GetBoolean());
             Assert.Equal("testbox", reply.GetProperty("changed")[0].GetProperty("machine").GetString());
 
-            // An agent may yield a project, never raise one.
-            var agent = Terminal(out _);
-            Assert.Equal("not-yours", Reason(await Call(h, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = 2, callerToken = agent })));
-            await Call(h, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = agent });
-            Assert.Equal(2, programs.Count);
         }
         finally { dir.Delete(recursive: true); }
+    }
+
+    /// <summary>The project's only waiter (w-false) with its priority, and btproc.</summary>
+    private static string QueueAt(int waiting, string btproc = "p-nobody") =>
+        Queue(btproc).Replace("\"waitedSeconds\":600,\"priority\":0", "\"waitedSeconds\":600,\"priority\":" + waiting);
+
+    [Fact]
+    public async Task AnAgent_LowersOnlyItsOwnProject_AsTheDaemonFilesItsTerminal()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        using var rig = await HubRig.New(_live, () => QueueAt(0), () => "", calls);
+        var token = Terminal(out var pid);
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
+
+        // Another project, whatever the request says about the caller; nothing is sent.
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio",
+            new { repo = "proj-b", priority = -3, callerToken = token, callerProject = "proj-b", force = "user" })));
+        var stranger = Terminal(out _);
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -3, callerToken = stranger })));
+        Assert.Equal("not-lower", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = 2, callerToken = token })));
+        Assert.Empty(rig.Sent(calls));
+
+        Assert.True((await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -3, callerToken = token }))
+            .GetProperty("result").GetProperty("future").GetBoolean());
+        Assert.Equal(new[] { "prio --label repo=proj-a -3 --json", "fleet-run prio --project proj-a -3 --json" }, rig.Sent(calls));
+    }
+
+    [Fact]
+    public async Task AnAgentsOwnRun_WithTheRepoLabel_ProvesItsProject()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var token = Terminal(out var pid);
+        using var rig = await HubRig.New(_live, () => QueueAt(0, pid), () => "", calls);
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-b", priority = -9, callerToken = token })));
+        await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = token });
+        Assert.Equal(2, rig.Sent(calls).Count);
+    }
+
+    [Theory]
+    [InlineData("proj-a -5", 0, 0, "not-lower")]         // the user set -5: 0 would raise its future runs
+    [InlineData("", -5, 0, "not-lower")]                 // a waiting run at -5: 0 would raise that run
+    [InlineData("proj-a 5", 5, 0, null)]                 // the user set +5: 0 is lower
+    [InlineData(null, 0, -9, "priority-unknown")]        // the hub's answer could not be read
+    public async Task AnAgentsProjectPriority_IsComparedWithWhatItIsNow(string? hubLine, int waiting, int asked, string? refusal)
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var polled = 0;
+        // What the snapshot was polled with (0) is not what decides: the machine is asked again.
+        using var rig = await HubRig.New(_live, () => QueueAt(polled), () => hubLine, calls);
+        polled = waiting;
+        var token = Terminal(out var pid);
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
+        var reply = await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = asked, callerToken = token });
+        if (refusal is null) Assert.Equal(2, rig.Sent(calls).Count);
+        else
+        {
+            Assert.Equal(refusal, Reason(reply));
+            Assert.Empty(rig.Sent(calls));
+        }
+    }
+
+    [Fact]
+    public async Task AnUnreadableQueue_OrNoHub_RefusesAnAgentRatherThanGuess()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var answer = QueueAt(0);
+        using var rig = await HubRig.New(_live, () => answer, () => "", calls);
+        answer = "{\"schema\":1,\"queu";
+        var token = Terminal(out var pid);
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
+        var reply = await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -3, callerToken = token });
+        Assert.Equal("priority-unknown", Reason(reply));
+        Assert.StartsWith("Cannot check the current priority", reply.GetProperty("error").GetProperty("message").GetString());
+        Assert.Empty(rig.Sent(calls));
+
+        var (h, alloc) = await NewHandler(Queue(), calls);
+        using var _h = h;
+        using var _a = alloc;
+        h.ProjectOf = _ => "proj-a";
+        Assert.Equal("priority-unknown", Reason(await Call(h, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -3, callerToken = token })));
+    }
+
+    [Fact]
+    public async Task ARemoteAgentsProject_IsWhatItsOwnDaemonSays_ThroughTheWindow()
+    {
+        // Its daemon writes the field from its own filing, over anything the caller sent.
+        using (var remote = new FleetAllocations(aggregates: false, inventoryPath: null, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "devbox"))
+        {
+            var feed = new DesktopChangeFeed();
+            using var h = new FleetRpcHandler(null, null, feed, _live.Contains, pid => "name of " + pid, allocations: remote);
+            h.ProjectOf = _ => "proj-a";
+            var window = NewWindow();
+            Assert.True(feed.Subscribe(window.Client.Id, window: true, line => window.Client.WriteLineAsync(line, CancellationToken.None)));
+            var token = Terminal(out _);
+            var asking = Call(h, NewPeer(), "fleet.prio", new { repo = "proj-b", priority = -3, callerToken = token, callerProject = "proj-b" });
+            JsonElement sent = default;
+            var deadline = DateTime.UtcNow + Bound;
+            while (sent.ValueKind == JsonValueKind.Undefined)
+            {
+                sent = window.Frames().FirstOrDefault(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested");
+                if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException("nothing was forwarded");
+                await Task.Delay(10);
+            }
+            var p = sent.GetProperty("params");
+            Assert.Equal("proj-a", p.GetProperty("params").GetProperty("callerProject").GetString());
+            await Call(h, window, "fleet.forwardResult", new { forwardId = p.GetProperty("forwardId").GetString(), ok = false, reason = "not-your-project" });
+            Assert.Equal("not-your-project", Reason(await asking.WaitAsync(Bound)));
+        }
+
+        // The aggregator believes it from the window's onBehalfOf.
+        var calls = new List<IReadOnlyList<string>>();
+        using var rig = await HubRig.New(_live, () => QueueAt(0), () => "", calls);
+        var behalf = new { host = "devbox", processId = "p-remote" };
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewWindow(), "fleet.prio", new { repo = "proj-a", priority = -3, onBehalfOf = behalf })));
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewWindow(), "fleet.prio",
+            new { repo = "proj-a", priority = -3, onBehalfOf = behalf, callerProject = "proj-b" })));
+        Assert.Empty(rig.Sent(calls));
+        await Call(rig.Handler, NewWindow(), "fleet.prio", new { repo = "proj-a", priority = -3, onBehalfOf = behalf, callerProject = "proj-a" });
+        Assert.Equal(2, rig.Sent(calls).Count);
+    }
+
+    /// <summary>One machine, the hub, with a fake tman and fleet-run; <c>priorities</c> is its file's text (null: unreadable).</summary>
+    private sealed class HubRig : IDisposable
+    {
+        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("bt-queue-hub-");
+        private FleetAllocations _alloc = null!;
+        internal FleetRpcHandler Handler { get; private set; } = null!;
+
+        internal static async Task<HubRig> New(HashSet<string> live, Func<string> queue, Func<string?> priorities, List<IReadOnlyList<string>> calls)
+        {
+            var rig = new HubRig();
+            var inv = Path.Combine(rig._dir.FullName, "fleet.kdl");
+            await File.WriteAllTextAsync(inv, "machine \"testbox\" { ssh \"testbox\"; role \"hub\"; host \"testbox\"; os \"linux\"; surface \"native\" }\n");
+            rig._alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+                transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "testbox", isMe: s => s == "testbox");
+            foreach (var p in rig._alloc.Pollers)
+            {
+                p.Run = (_, args, _, _) =>
+                {
+                    lock (calls) calls.Add(args);
+                    return Task.FromResult(new TmanResult(0, args[0] switch
+                    {
+                        "queue" => queue(),
+                        "ls" => "{\"runs\":[],\"holds\":[]}",
+                        _ => "{\"changed\":[]}",
+                    }, "", false, false));
+                };
+                await p.PollOnceAsync(CancellationToken.None);
+            }
+            rig.Handler = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), live.Contains, pid => "name of " + pid, allocations: rig._alloc)
+            {
+                RunProgram = (_, program, args, _, _) =>
+                {
+                    lock (calls) calls.Add([program, .. args]);
+                    return Task.FromResult(new TmanResult(0, "{\"changed\":[]}", "", false, false));
+                },
+                ReadPriorities = (_, _) => Task.FromResult(priorities() is { } text ? $"priorities-begin\n{text}\npriorities-end\n" : null),
+            };
+            return rig;
+        }
+
+        /// <summary>The commands that changed something.</summary>
+        internal List<string> Sent(List<IReadOnlyList<string>> calls)
+        {
+            lock (calls) return calls.Where(c => c[0] is "prio" or "fleet-run").Select(c => string.Join(' ', c)).ToList();
+        }
+
+        public void Dispose()
+        {
+            Handler.Dispose();
+            _alloc.Dispose();
+            _dir.Delete(recursive: true);
+        }
     }
 
     [Fact]

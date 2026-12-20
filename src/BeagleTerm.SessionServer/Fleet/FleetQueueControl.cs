@@ -5,10 +5,13 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <summary>One run tman changed (<c>tman start-now</c> / <c>tman prio</c> <c>--json</c>: <c>{"changed":[…]}</c>).</summary>
 internal sealed record FleetQueueChange(string Id, string? Name, string? Queue, int? Priority, long? StartNowAt, string Machine);
 
+/// <summary>A project's priority as the hub keeps it for its future runs, and each of its waiting runs' (null: not reported).</summary>
+internal sealed record ProjectPriorities(int Project, IReadOnlyList<int?> Waiting);
+
 /// <summary>
 /// The queue controls of tman 0.24 — start a waiting run now, change a run's or a project's place in line — as the
 /// daemon performs them (FleetRpcHandler.QueueControl). The rules live here, once, for the window, bctl and MCP alike:
-/// who may do what (<see cref="Refusal"/>), the exact tman and fleet-run command lines, and how their answers are read.
+/// who may do what (<see cref="Refusal"/>, <see cref="ProjectRefusal"/>), the exact tman and fleet-run command lines, and how their answers are read.
 /// Nothing here starts a run past the machine's limits: <c>tman start-now</c> checks the room the machine really has
 /// (memory in use, what admitted work may still add, a margin) and its pressure guard, and says so in <c>waitingOn</c>.
 /// </summary>
@@ -25,18 +28,62 @@ internal static class FleetQueueControl
     /// <summary>
     /// Why the asker may not do this, or null when it may.
     /// <list type="bullet">
-    /// <item>The user's window may do anything; on a run that is not its own (or a whole project) it must say
-    /// <c>force: "user"</c> — the panel asked first — exactly as a cancel.</item>
-    /// <item>An agent may start, raise or lower its OWN run (the terminal that started it, or its agent session).</item>
-    /// <item>An agent may lower (priority ≤ 0) a whole project's queue — yielding is the "scale back" the state review asks
-    /// for, and takes nothing from anyone — but never raise one, and never touch another agent's run.</item>
+    /// <item>The user's window may do anything; on a run that is not its own it must say <c>force: "user"</c> — the panel
+    /// asked first — exactly as a cancel.</item>
+    /// <item>An agent may start, raise or lower its OWN run (the terminal that started it, or its agent session), never
+    /// another agent's.</item>
+    /// </list>
+    /// A whole project is <see cref="ProjectRefusal"/>.
+    /// </summary>
+    internal static string? Refusal(bool byWindow, bool force, bool mine) =>
+        byWindow ? mine || force ? null : "force-required"
+        : mine ? null : "not-yours";
+
+    /// <summary>
+    /// Why the asker may not give a whole project this priority, or null when it may. The window may, with
+    /// <c>force: "user"</c>. An agent may only lower its OWN project — yielding is the "scale back" the state review asks for:
+    /// <list type="bullet">
+    /// <item><paramref name="own"/>: the daemon proved the caller belongs to it (never the request's word);</item>
+    /// <item><paramref name="now"/>: what the project and each of its waiting runs have now. The new value may be above none of
+    /// them: "0 or less" is not lower for a project the user set to -5. Null, or any run's priority unknown, is a refusal:
+    /// a raise is never risked on a guess.</item>
     /// </list>
     /// </summary>
-    internal static string? Refusal(bool byWindow, bool force, bool mine, bool project, int? priority)
+    internal static string? ProjectRefusal(bool byWindow, bool force, bool own, int priority, ProjectPriorities? now)
     {
-        if (byWindow) return mine && !project || force ? null : "force-required";
-        if (project) return priority is <= 0 ? null : "not-yours";
-        return mine ? null : "not-yours";
+        if (byWindow) return force ? null : "force-required";
+        if (!own) return "not-your-project";
+        if (now is null || now.Waiting.Any(p => p is null)) return "priority-unknown";
+        return priority <= now.Project && now.Waiting.All(p => priority <= p) ? null : "not-lower";
+    }
+
+    /// <summary>
+    /// <c>sh -s</c> on the hub: fleet-run's project priorities (<c>&lt;repo&gt; &lt;n&gt;</c> a line; no file yet means none is
+    /// set), between two marks, so a read that failed or was cut off is never taken for "nothing set".
+    /// </summary>
+    internal const string PrioritiesScript = """
+        f=${FLEET_RUN_PRIORITIES:-$HOME/.config/fleet-run/priorities}
+        echo priorities-begin
+        if [ -e "$f" ]; then cat "$f" || exit 1; echo; fi
+        echo priorities-end
+        """;
+
+    /// <summary>The project's priority in <see cref="PrioritiesScript"/>'s answer, read as fleet-run reads it (its last valid
+    /// line; none is 0); null when the answer is not whole.</summary>
+    internal static int? ProjectPriorityIn(string? output, string repo)
+    {
+        if (output is null) return null;
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var begin = Array.IndexOf(lines, "priorities-begin"); // a login shell may print before it
+        if (begin < 0 || lines[^1] != "priorities-end") return null;
+        var found = 0;
+        foreach (var line in lines[(begin + 1)..^1])
+        {
+            var f = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (f.Length >= 2 && f[0] == repo && int.TryParse(f[1], System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var n) && ValidPriority(n)) found = n;
+        }
+        return found;
     }
 
     internal static bool ValidPriority(int n) => n is >= MinPriority and <= MaxPriority;
