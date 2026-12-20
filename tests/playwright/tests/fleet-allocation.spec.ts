@@ -2,7 +2,7 @@ import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { textarea, addDesktop, tabs, selectSessionsLens } from '../fixtures';
+import { textarea, addDesktop, tabs, selectSessionsLens, resetAppState } from '../fixtures';
 
 /**
  * Fleet allocation, end to end, against a FAKE tman (fixtures/fake-tman), so this runs on any
@@ -97,9 +97,12 @@ async function closePanel(page: Page): Promise<void> {
 test.describe('fleet allocation (fake tman)', () => {
   test.describe.configure({ mode: 'serial' });
 
-  test.beforeAll(() => {
+  test.beforeAll(async ({ localPage }) => {
     test.skip(!fs.existsSync(stateDir),
       `no fake tman state at ${stateDir}: start the backend with -FakeTman (backend-e2e does)`);
+    // The gate is this host's: on a WSL desktop an earlier spec left in front, claude starts at once and nothing waits.
+    test.setTimeout(90_000);
+    await resetAppState(localPage);
     fs.writeFileSync(scenario, JSON.stringify({ agentsFull: true }));
   });
 
