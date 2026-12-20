@@ -2302,6 +2302,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
         await WaitForHandoverRebuildAsync(request);
 
+        // From a terminal whose program is already running and which is not listed yet.
+        await ProcessTokens.WhenStartedAsync(ProcessTokens.ProcessOf(request.GetStringParam(ProcessTokens.Param)), cancellationToken);
+
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);

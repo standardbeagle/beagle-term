@@ -1853,6 +1853,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         _pump.BindInitial(client);
         _readCts = new CancellationTokenSource();
+        // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
+        ProcessTokens.Started(Model.Id);
         _readTask = ReadOutputAsync(_readCts.Token);
 
         if (PendingExitCode is not null)
