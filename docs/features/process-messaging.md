@@ -197,7 +197,7 @@ replies, restarts and live upgrades included, are generated from the models that
 
 - [mailbox-durable](../states/mailbox-durable.md): a message's whole life, over the file;
 - [mailbox](../states/mailbox.md): the unread count and the [idle ping](#idle-ping-mailboxping);
-- [mailbox-handover-race](../states/mailbox-handover-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
+- [handover-requests-race](../states/handover-requests-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
   and [mailbox-ids](../states/mailbox-ids.md): what the freeze, the look at the reader's connection and the ids protect.
 
 **typed**: the daemon writes a single line into the target's PTY:
@@ -384,7 +384,9 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   masked. Reading or dropping a message deletes its text. The newest 4 096 settled rows stay, without text, for
   `msg.status`, `replyTo` and the duplicate check.
 - **Live upgrade**: the old daemon stops taking and handing out mail before it gives up its socket. The new one gives
-  each adopted terminal its mailbox back. If the hand-over fails, the old daemon carries on with the same mail.
+  each adopted terminal its mailbox back. A message sent or acknowledged meanwhile waits and is passed on to the new
+  daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
+  fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
 - **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
   an agent whose conversation is known: then the mail waits for the process that resumes it.

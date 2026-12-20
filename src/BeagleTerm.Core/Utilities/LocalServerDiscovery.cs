@@ -545,9 +545,10 @@ public static class LocalServerDiscovery
         public static readonly ShutdownAck None = new(false, false, TimeSpan.Zero, 0);
     }
 
-    internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace)
+    /// <param name="budget">Test seam: instead of <see cref="ShutdownRpcTimeout"/>, for a test that is not about the budget.</param>
+    internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace, TimeSpan? budget = null)
     {
-        using var cts = new CancellationTokenSource(ShutdownRpcTimeout);
+        using var cts = new CancellationTokenSource(budget ?? ShutdownRpcTimeout);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
 

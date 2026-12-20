@@ -201,6 +201,7 @@ func ConnectHost(raw string) (*Client, error) {
 		silence: silenceFromEnv(os.Getenv),
 	}
 	c.hint = func() string { return strings.TrimSpace(stderr.String()) }
+	c.redial = func() (*Client, error) { return ConnectHost(raw) }
 	return c, nil
 }
 
