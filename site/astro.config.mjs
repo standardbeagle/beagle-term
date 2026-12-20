@@ -161,6 +161,7 @@ export default defineConfig({
             { label: 'Introduction', link: '/docs/' },
             { label: 'Getting started', collapsed: true, items: [{ autogenerate: { directory: '../docs/getting-started' } }] },
             { label: 'Features', collapsed: true, items: [{ autogenerate: { directory: '../docs/features' } }] },
+            { label: 'States', collapsed: true, items: [{ autogenerate: { directory: '../docs/states' } }] },
             { label: 'Guides', collapsed: true, items: [{ autogenerate: { directory: '../docs/guides' } }] },
             { label: 'Plugins', collapsed: true, items: [{ autogenerate: { directory: '../docs/plugins' } }] },
             { label: 'API', collapsed: true, items: [{ autogenerate: { directory: '../docs/api' } }] },

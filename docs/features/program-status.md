@@ -164,6 +164,10 @@ to the Program Question work.
 
 ## Activity mapping and precedence
 
+When a record goes, and when the agent's turn reads as `background`, is in [program-status](../states/program-status.md),
+generated from the model that tests it. [activity-quiet](../states/activity-quiet.md) and
+[activity-hook-order](../states/activity-hook-order.md) are the same for silence and for hooks that arrive out of order.
+
 Records map onto the one activity vocabulary (AGENTS.md, "Activity state is one vocabulary"):
 
 | Record | Activity | Evidence (what the card and inbox say) |

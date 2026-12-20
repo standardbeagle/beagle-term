@@ -64,7 +64,7 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
       the message). needs-user puts it to the user now; any other answer stands the question down unless
-      the run is starving the machine. With no answer in 5 minutes while it stays over, the user is asked.
+      the machine is running out of memory. With no answer in 5 minutes while it harms other work, the user is asked.
   bctl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
       only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`
 

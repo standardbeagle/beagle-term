@@ -297,6 +297,11 @@ file or directory in a test goes through those two, never `Path.GetTempPath()` /
 Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
 files a day on a Windows box.
 
+**State models are the tests and the state documentation.** A lifecycle (a lease, a message, an answer, a hand-over) gets
+a statewalk model in `tests/Statewalk/models`, driven against the daemon's own handlers (`fleet-run -- testwalk --tier
+models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. Never
+edit a page or describe the same states by hand elsewhere: link the page. `StateDocsTests` (gate) fails when they differ.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
@@ -527,6 +532,8 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+`test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
+(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`

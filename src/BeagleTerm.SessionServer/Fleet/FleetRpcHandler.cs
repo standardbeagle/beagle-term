@@ -58,7 +58,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["unknown"] = "No fleet resource has that name or kind (bctl fleet resources list)",
         ["busy"] = "Too many leases are held or waiting",
         ["not-found"] = "No such lease: it was released, it expired, or the daemon that held the table restarted",
-        ["not-yours"] = "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
+        ["not-yours"] = "Refused: that belongs to another terminal; only it, or the user from the window, may do this",
         ["in-use"] = "That resource is leased or waited for; release it first",
         ["invalid"] = "That resource is not valid",
         ["not-saved"] = "The resource list could not be saved",
@@ -257,8 +257,21 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         });
     }
 
+    /// <summary>A refusal's text: <c>not-yours</c> says what was refused and who may do it, everything else is <see cref="Reasons"/>.</summary>
+    internal static string RefusalText(string method, string reason) => (reason, method) switch
+    {
+        ("not-yours", "fleet.release") => "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
+        ("not-yours", "fleet.renew") => "Refused: that lease belongs to another terminal; only its holder may renew it",
+        ("not-yours", "fleet.unreserve") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may end it",
+        ("not-yours", "fleet.cancel") => "Refused: another terminal started that run; only it, or the user from the window, may cancel it",
+        ("not-yours", "fleet.retry") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may retry it",
+        ("not-yours", "fleet.startNow") => "Refused: another terminal queued that run; only it, or the user from the window, may start it now",
+        ("not-yours", "fleet.prio") => "Refused: that run or project is another terminal's; only it, or the user from the window, may change its priority",
+        _ => Reasons[reason],
+    };
+
     private static Task FailAsync(ServerClient client, JsonRpcRequest request, string reason, CancellationToken ct) =>
-        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons[reason], new { reason }, ct);
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, RefusalText(request.Method, reason), new { reason }, ct);
 
     /// <summary>One of the caller's leases, as an <c>ambiguous</c> refusal lists it.</summary>
     internal sealed record HeldLease(string Id, string? Resource, string? Target, string? State, string? Reason);

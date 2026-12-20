@@ -309,8 +309,8 @@ export interface FleetOveruse {
   measured: number;
   /**
    * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
-   * `escalated` says why) | left | raised (its booking was raised) | watching (nobody to tell, not severe: left
-   * running) | cancelling
+   * `escalated` says why) | left | raised (its booking was raised) | watching (over its booking and harming
+   * nothing: nobody is messaged) | cancelling
    */
   stage: string;
   owner?: string;
@@ -320,16 +320,21 @@ export interface FleetOveruse {
   reasons?: string[];
   bookedMemMb?: number;
   memMb?: number;
-  /** Starving the machine or risking an OOM: the user is asked without waiting for the agent. */
+  /**
+   * Why somebody has to step in, absent while the run harms nothing: `waiting` (other work waits because of it) |
+   * `slowed` (the machine loses time) | `oom-risk` (it is running out of memory).
+   */
+  need?: string;
+  /** `oom-risk`: the user is asked a minute after the agent was told, whatever it answered. */
   severe?: boolean;
   /** The agent's answer: killed | finishing | fixed-future | restarting | needs-user. */
   reply?: string;
   replyNote?: string;
-  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | starving | oom-risk. */
+  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | oom-risk. */
   escalated?: string;
   /** The told agent's message address on another host (`<hostKey>/<processId>`). */
   ownerAddress?: string;
-  /** BeagleTerm handled it without asking (nobody to tell, not severe): `raised` its booking, or `watching` it. */
+  /** Nobody was messaged, because it harms nothing: its booking was `raised`, or it is being `watching`ed. */
   auto?: boolean;
 }
 

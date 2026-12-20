@@ -151,14 +151,14 @@ public sealed partial class FleetOveruseTests
     }
 
     [Fact]
-    public async Task AnAutomaticRaiseThatTurnsSevere_IsPutToTheUser_AndTheBookingStays()
+    public async Task AnAutomaticRaise_OnAMachineThatIsThenSlowed_IsPutToTheUser_AndTheBookingStays()
     {
         var rig = await UnmeasuredHoldAsync(waiting: 0, nestedCores: 9);
         Assert.Single(rig.Raised);
-        rig.Waiting = 1;                                     // 9 of 12 cores, and now a run waits: starving
-        await rig.PollForAsync(Poll * 2);
+        await rig.SlowedAsync();
+        await rig.PollAsync();
         var q = Assert.Single(rig.Asked);
-        Assert.Equal("starving", rig.Check.Episodes[0].Escalated);
+        Assert.Equal(("no-agent", "slowed"), (rig.Check.Episodes[0].Escalated, rig.Check.Episodes[0].Need));
         Assert.Single(rig.Check.Bookings);
         Assert.True(rig.Check.TryAnswer(q.OwnerProcessId, q.Id, FleetOveruse.LeaveChoice));
         await rig.PollForAsync(Poll * 4);
@@ -193,13 +193,15 @@ public sealed partial class FleetOveruseTests
 
     /// <summary>statewalk (tests/Statewalk/models/overuse.kdl): reset → detectOrphan → replyKilled → fiveMinutes.</summary>
     [Fact]
-    public async Task AWatchedIncident_AnsweredKilled_ButStillOver_IsPutToTheUserAfterTheWindow()
+    public async Task AWatchedIncident_AnsweredKilled_ButStillOver_IsPutToTheUserOnceItHarmsSomething()
     {
         var (rig, ep) = await WatchedAsync();
         Assert.True(rig.Check.Reply(ep.Incident, FleetOveruse.Killed, null, null).Ok);
-        await rig.PollForAsync(FleetOveruse.EscalateAfter - Poll);
-        Assert.Empty(rig.Asked);
-        await rig.PollForAsync(Poll * 2);
+        await rig.PollForAsync(FleetOveruse.EscalateAfter * 2);
+        Assert.Empty(rig.Asked);                                  // still over, and it harms nothing
+        await rig.SlowedAsync();
+        Assert.Empty(rig.Asked);                                  // news to whoever said so: their 5 minutes start now
+        await rig.PollForAsync(FleetOveruse.EscalateAfter);
         Assert.Single(rig.Asked);
         Assert.Equal(("asked", "not-killed"), (ep.Stage, ep.Escalated));
     }
