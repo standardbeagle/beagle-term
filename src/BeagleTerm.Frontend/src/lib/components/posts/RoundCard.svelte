@@ -47,7 +47,12 @@
     draftsFor = round;
     fingerprint = fp;
     armedAt = Date.now() + ARMING_MS;
-    const t = setTimeout(() => { now = Date.now(); }, ARMING_MS + 20);
+  });
+
+  // Apart from the effect above, which runs on every update of the post: one that changes nothing in the round (its
+  // agent ended) must not take this timer with it, or Send stays disarmed for good.
+  $effect(() => {
+    const t = setTimeout(() => { now = Date.now(); }, Math.max(0, armedAt - Date.now()) + 20);
     return () => clearTimeout(t);
   });
 
