@@ -1827,8 +1827,9 @@ needs a fleet hook, build the generic extension point instead.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
-  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
-  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` (and the daemon's
+  `BEAGLE_SERVER_LOG`) into a directory of each host's own under its run temp root (`TestTemp`) from a
+  module initializer, so hosts running side by side never prune or share each other's logs. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
   Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
