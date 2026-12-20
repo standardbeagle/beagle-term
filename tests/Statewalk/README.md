@@ -44,6 +44,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`

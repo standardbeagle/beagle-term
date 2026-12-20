@@ -400,6 +400,9 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <param name="Why">For a refusal, how the wait ended (the hold's end: <c>cancelled-by-user</c>, <c>expired</c>, …).</param>
     internal sealed record GateOutcome(bool Start, FleetHold? Hold, string? Note, string? Refusal, string? Why = null);
 
+    /// <summary>The gate's note for a user-started terminal: it started without waiting for its booked slot.</summary>
+    internal const string UserStartsAtOnce = "user-starts-at-once";
+
     /// <summary>
     /// The agent-slot gate (contract: Enforcement inside BeagleTerm). Takes a hold in this host's
     /// <c>agents</c> queue BEFORE the agent program starts and waits for tman's admission, telling
@@ -416,8 +419,13 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <c>room</c>, <c>retry</c>), so the window can say what happened.
     /// </para>
     /// </summary>
+    /// <param name="waits">False for a terminal the user started from the window (<see cref="SpawnAdmission"/>): its hold
+    /// is booked all the same, so the queue counts it, but the program starts at once — the cap is for agent-launched
+    /// work, never between the user and their own terminal. The hold stays in tman's line until a slot frees.</param>
+    /// <param name="origin">The <c>host/processId</c> the terminal was started from, put on the hold as its
+    /// <c>origin</c> label.</param>
     public async Task<GateOutcome> AdmitAgentAsync(string program, string? agentLabel, string? parent, FleetHolder? holder,
-        Func<FleetHold, string?, Task>? onWaiting, CancellationToken ct)
+        Func<FleetHold, string?, Task>? onWaiting, CancellationToken ct, bool waits = true, string? origin = null)
     {
         if (!GateEnabled) return new GateOutcome(true, null, null, null);
         var poller = Poller(LocalMachine);
@@ -431,12 +439,17 @@ internal sealed partial class FleetAllocations : IDisposable
             return new GateOutcome(true, null, "no-tman", null);
         }
         var spec = new ReserveSpec(LocalMachine, AgentsQueue, "agent", Slots: 1, Holder: holder, Program: program,
-            AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal");
+            AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal", Origin: origin);
         var (hold, error) = Holds.Start(spec);
         if (hold is null)
         {
             ServerLog.Log($"fleet: agent slot for {program} not taken ({error}); starting without one");
             return new GateOutcome(true, null, error, null);
+        }
+        if (!waits)
+        {
+            ServerLog.Log($"fleet: {program} started by the user starts now; its agent slot {hold.Id} is booked and admitted when one frees");
+            return new GateOutcome(true, hold, UserStartsAtOnce, null);
         }
         // Wait for admission, reporting the place in line as it moves (from tman's JSON, else its queue report).
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

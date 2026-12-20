@@ -1,0 +1,110 @@
+// Spawn admission (ProcessRpcHandler.AdmitThroughFleetAsync, SpawnAdmission, FleetAllocations.AdmitAgentAsync): an agent
+// CLI asks for a slot in its host's tman `agents` queue before it starts. Who asked decides whether it waits for one.
+// The user's own spawn from the window starts at once: the cap is for agent-launched work, never between the user and
+// their own terminal. Every other spawn waits for tman to admit its hold.
+//
+// Two spawns, one slot. u1 is a command the user typed in a window tab (the window's connection, no terminal's token,
+// for nobody, no launcher). a1 is an agent's `bctl` call for another claude (its token proves its terminal). Each
+// spawn books a hold (h-u1, h-a1); tman admits a hold when the queue has a free slot, which the environment decides,
+// and frees it when the hold is released. A hold bound to a terminal is released when that terminal exits
+// (FleetHolds.OnProcessGone).
+//
+// Safety:
+// - `the-user-never-waits`: u1 never waits for a slot, full queue or not.
+// - `an-agent-runs-only-when-admitted`: a1 runs only on an admitted hold.
+// - `a-running-terminal-is-counted`: a running terminal's hold is booked (in line or admitted), so tman counts it and
+//   the work agents launch waits behind it.
+// - `an-exited-terminal-books-nothing`: once a terminal has exited, its hold is released.
+// Unprotected, the user's spawn waits like any other (the rule before), and statewalk check finds: fill, u1 asks,
+// u1 waits.
+//
+// Check and TLC only: .NET tests drive the rule (SpawnAdmissionTests) and the gate
+// (FleetAllocationRpcTests.AUserStartedAgent_StartsAtOnce_*, AnAgentLaunchedTerminal_StillWaitsForItsSlot).
+model "spawn-admission"
+
+actor "daemon" role="daemon"
+
+machine "Queue" {
+    state "Free" initial=#true observe="tman queue agents: a slot is free"
+    state "Full" observe="tman queue agents: every slot is held"
+    instance "agents"
+
+    action "fill" environment=#true description="other agents take the last slot" {
+        move from="Free" to="Full"
+        roles "daemon"
+    }
+    action "drain" environment=#true description="another agent exits and gives its slot back" {
+        move from="Full" to="Free"
+        roles "daemon"
+    }
+}
+
+machine "Hold" {
+    state "None" initial=#true observe="no hold of this spawn's in tman"
+    state "Queued" observe="tman queue agents: waiting, bthold label of this spawn"
+    state "Admitted" observe="tman queue agents: held"
+    state "Released" terminal=#true observe="gone from tman's queue"
+    instance "h-u1"
+    instance "h-a1"
+
+    action "admit" environment=#true description="tman admits a waiting hold into a free slot" {
+        move from="Queued" to="Admitted"
+        roles "daemon"
+        requires "agents is Free" bound=#true
+    }
+}
+
+machine "UserSpawn" {
+    state "Typed" initial=#true observe="the user typed claude in a window tab"
+    state "Waiting" observe="the block shows the waiting-for-a-slot strip"
+    state "Running" observe="the block runs claude"
+    state "Exited" terminal=#true observe="the block shows claude exited"
+    instance "u1"
+
+    action "userAsks" environment=#true description="process.spawn from the window: its hold is booked and claude starts at once" {
+        move from="Typed" to="Running"
+        roles "daemon"
+        effect instance="h-u1" from="None" to="Queued"
+    }
+    action "userExits" environment=#true description="claude exits while its hold is still in line: OnProcessGone releases it" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        requires "h-u1 is Queued" bound=#true
+        effect instance="h-u1" from="Queued" to="Released"
+    }
+    action "userExitsHeld" environment=#true description="claude exits after its hold was admitted: the hold is released" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        requires "h-u1 is Admitted" bound=#true
+        effect instance="h-u1" from="Admitted" to="Released"
+    }
+}
+
+machine "AgentSpawn" {
+    state "Asked" initial=#true observe="an agent's bctl asks for another claude"
+    state "Waiting" observe="process.slotWaiting to the agent's connection"
+    state "Running" observe="the new terminal runs claude"
+    state "Exited" terminal=#true observe="the terminal exited"
+    instance "a1"
+
+    action "agentAsks" environment=#true description="process.spawn with the agent's token: its hold is booked and the spawn waits" {
+        move from="Asked" to="Waiting"
+        roles "daemon"
+        effect instance="h-a1" from="None" to="Queued"
+    }
+    action "agentStarts" environment=#true description="tman admitted the hold: claude starts" {
+        move from="Waiting" to="Running"
+        roles "daemon"
+        requires "h-a1 is Admitted" bound=#true
+    }
+    action "agentExits" environment=#true description="claude exits: OnProcessGone releases its hold" {
+        move from="Running" to="Exited"
+        roles "daemon"
+        effect instance="h-a1" from="Admitted" to="Released"
+    }
+}
+
+invariant "the-user-never-waits" "not (u1 is Waiting)"
+invariant "an-agent-runs-only-when-admitted" "a1 is Running => h-a1 is Admitted"
+invariant "a-running-terminal-is-counted" "(u1 is Running => h-u1 in (Queued, Admitted)) and (a1 is Running => h-a1 in (Queued, Admitted))"
+invariant "an-exited-terminal-books-nothing" "(u1 is Exited => h-u1 is Released) and (a1 is Exited => h-a1 is Released)"
