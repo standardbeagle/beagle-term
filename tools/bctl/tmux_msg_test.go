@@ -106,6 +106,15 @@ func TestReadMessagesFormatsEachMessage(t *testing.T) {
 	}
 }
 
+func TestReadMessagesAcksWhatItPrinted(t *testing.T) {
+	f := newMsgFake()
+	f.recv = msgRecvReply{Messages: []msgMessage{{MessageID: "m2", Text: "found it"}}}
+	code, _, _ := runTmuxMsg(t, f, "read-messages")
+	if ids, _ := json.Marshal(f.last("msg.ack")["ids"]); code != 0 || f.last("msg.recv")["willAck"] != true || string(ids) != `["m2"]` {
+		t.Fatalf("code %d recv %v ack %v", code, f.last("msg.recv"), f.last("msg.ack"))
+	}
+}
+
 func TestWaitForMapsTmuxFlagsAndReissuesAPastTheCapWait(t *testing.T) {
 	for flag, method := range map[string]string{"-S": "msg.signal", "-L": "msg.lock", "-U": "msg.unlock"} {
 		f := newMsgFake()

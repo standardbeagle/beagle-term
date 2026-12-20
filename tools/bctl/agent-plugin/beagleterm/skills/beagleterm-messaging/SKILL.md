@@ -9,7 +9,8 @@ Every BeagleTerm terminal is a process the session server knows by its `processI
 a tmux pane, by its `%N` pane id), and you are one of them (`BEAGLE_PROCESS_ID`, `TMUX_PANE`).
 Processes can leave each other messages through the daemon. A message waits in the recipient's
 mailbox until it is read, so it survives the recipient being busy, the window closing and the GUI
-reconnecting. It does not survive a restart of the session server: mailboxes live in its memory.
+reconnecting, and the session server being upgraded under a running terminal: it is on disk before the
+sender is told it was delivered. If it could not be saved the send is refused (`not-saved`): send it again.
 Until you read yours, the user sees an envelope with the unread count on your terminal in every view,
 and can open the messages; their looking never takes one from you.
 
@@ -116,7 +117,7 @@ next idle or waiting on input and the user has no unsent line there:
   not submitted (do not resend it), or not typed because `timed-out`, `exited` (the target ended
   first), `draft-present` (the user's unsent line was there the whole time), `held`, `user-held`,
   `user-declined`, `user-no-answer`, `no-terminal`.
-- It lives in the session server's memory, like a mailbox: a restart of the server drops it.
+- It lives in the session server's memory, unlike a mailbox message: a restart of the server drops it.
 
 ## The idle ping: "[beagleterm] N unread messages"
 
