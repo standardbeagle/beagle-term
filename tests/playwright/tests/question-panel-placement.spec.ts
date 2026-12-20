@@ -245,6 +245,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(async () => (await terminalNow(term)).text.replace(/\n/g, ''), { timeout: 20_000, message: 'the answer given beside never reached the terminal' })
       .toMatch(new RegExp(`answer-${token}=b\\|because of speed.*answer-${token}=b(?!\\|because)`));
     await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible();
+    // Nothing left: it goes by itself (question-panel-close).
+    await expect(panel).toHaveCount(0, { timeout: 10_000 });
 
     // ---- the terminal is the one from the start, and takes typing -------------------------------------------------------
     expect((await terminalNow(term)).resizes, 'the terminal was remounted').toBeGreaterThan(0);
