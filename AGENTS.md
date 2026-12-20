@@ -675,7 +675,11 @@ needed them, and each set of copies had drifted:
   for an unregistered id is load-bearing — the registry is in memory and the local daemon is not,
   so after a backend restart a page's local managers are unregistered here and alive there — but
   it cannot speak for a remote host, so an answer that would be read as proof (`process:attach`'s
-  `not-found`) is only given when the route `IsKnown`.
+  `not-found`) is only given when the route `IsKnown`. Nor may it RUN anything for one: `sm:exec`
+  naming an id it does not know is refused `session-manager-gone` before any bridge is asked (the
+  page reconnects the tab on its own host and sends the command again), as spawn, input and resize
+  already were — an SSH tab whose manager had been retired ran `cd /tmp; Get-Location` on this
+  computer and printed `C:\tmp` under the host's badge (`command-host` model).
 - *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
   `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by
   connection key; a manager that does not own a key does nothing. So `EventBridge` has one
