@@ -531,14 +531,14 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
-    public void ClearHistoryRidesItsSessionsChain()
+    public void MarkClearedRidesItsSessionsChain()
     {
-        // It rewrites the timeline execs append to and history reads snapshot, so it must be
+        // It appends to the timeline execs append to and history reads snapshot, so it must be
         // ordered against both — and must not hold up another session.
-        var clear = DispatchOrdering.KeyFor(Request("sm.clearHistory", """{"sessionId":"sm-1"}"""), true);
+        var clear = DispatchOrdering.KeyFor(Request("sm.markCleared", """{"sessionId":"sm-1"}"""), true);
         var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-1"}"""), true);
         var read = DispatchOrdering.KeyFor(Request("sm.getHistory", """{"sessionId":"sm-1"}"""), true);
-        var other = DispatchOrdering.KeyFor(Request("sm.clearHistory", """{"sessionId":"sm-2"}"""), true);
+        var other = DispatchOrdering.KeyFor(Request("sm.markCleared", """{"sessionId":"sm-2"}"""), true);
 
         Assert.NotNull(clear);
         Assert.Equal(exec, clear);

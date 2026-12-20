@@ -8,6 +8,7 @@
  * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
+import { clearedCount } from '$lib/utils/console-clear';
 import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
@@ -2372,6 +2373,8 @@ function createDesktopStore() {
     get executions() { return executions; },
     executionsForDesktop,
     renderableExecutionsForDesktop,
+    /** How many of a process's blocks a clear folded away (utils/console-clear.ts); `showCleared` brings them back. */
+    clearedCountOf: (processId: string) => clearedCount(processStates.get(processId)?.executions ?? []),
     splitWith,
     tileProcess,
     foldShellIntoCli,
@@ -2614,6 +2617,7 @@ function createDesktopStore() {
     registerLocalStop: exec.registerLocalStop,
     navigateHistory: hist.navigateHistory,
     clear: exec.clear,
+    showCleared: exec.showCleared,
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,

@@ -72,7 +72,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "sm:completions:error")]
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "sm:children:error")]
     [InlineData("sm:command-help", """{ "sessionManagerId": "sm-1", "input": "Get-Item ", "cursorPosition": 9, "correlationId": "c1" }""", "sm:command-help:error")]
-    [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:clear-history:error")]
+    [InlineData("sm:mark-cleared", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:mark-cleared:error")]
     public async Task NullResult_AnswersOnTheRoutesOwnErrorChannel(
         string route, string payloadJson, string expectedType)
     {
@@ -184,7 +184,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "executionId": "e1" }""", "sm:children:error")]
     [InlineData("sm:command-help", """{ "sessionManagerId": "sm-1", "input": "Get-Item", "executionId": "e1" }""", "sm:command-help:error")]
     [InlineData("sm:disconnect", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
-    [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:clear-history:error")]
+    [InlineData("sm:mark-cleared", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:mark-cleared:error")]
     public async Task DeadBridge_AnswersOnTheRoutesOwnErrorChannel(
         string route, string payloadJson, string expectedType)
     {
@@ -292,22 +292,36 @@ public sealed class SmHandlerNoResultTests : IDisposable
         var (type, payload) = SingleMessage();
         Assert.Equal("sm:history", type);
         Assert.Equal(0, payload.GetProperty("entries").GetArrayLength());
+        // An older daemon sends no line: read as no clear.
+        Assert.Equal(0, payload.GetProperty("clearedThroughSeq").GetInt64());
+    }
+
+    /// <summary>The user's last clear (<c>sm.markCleared</c>) reaches the page, so a reload opens folded there.</summary>
+    [Fact]
+    public async Task GetHistory_ForwardsTheClearLine()
+    {
+        _bridge.NextResult = """{ "entries": [], "clearedThroughSeq": 17 }""";
+
+        await Dispatch("sm:get-history", """{ "sessionManagerId": "sm-1" }""");
+
+        var (_, payload) = SingleMessage();
+        Assert.Equal(17, payload.GetProperty("clearedThroughSeq").GetInt64());
     }
 
     /// <summary>
-    /// The frontend's clear waits on <c>sm:clear-history:result</c> for the cut it may apply; the
-    /// daemon is addressed by <c>sessionId</c>, which is what it calls a session-manager id.
+    /// The frontend's clear tells the daemon where the line is (<c>sm:mark-cleared</c>); the daemon
+    /// is addressed by <c>sessionId</c>, which is what it calls a session-manager id.
     /// </summary>
     [Fact]
-    public async Task ClearHistory_ForwardsToTheDaemon_AndRepliesWithTheCut()
+    public async Task MarkCleared_ForwardsToTheDaemon_AndRepliesWithTheLine()
     {
-        _bridge.NextResult = """{ "throughSeq": 42, "cleared": 7 }""";
+        _bridge.NextResult = """{ "throughSeq": 42 }""";
 
-        await Dispatch("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+        await Dispatch("sm:mark-cleared", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
 
-        Assert.Equal(new[] { "sm.clearHistory" }, _bridge.Sent);
+        Assert.Equal(new[] { "sm.markCleared" }, _bridge.Sent);
         var (type, payload) = SingleMessage();
-        Assert.Equal("sm:clear-history:result", type);
+        Assert.Equal("sm:mark-cleared:result", type);
         Assert.Equal(42, payload.GetProperty("throughSeq").GetInt64());
         Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
@@ -316,10 +330,10 @@ public sealed class SmHandlerNoResultTests : IDisposable
     /// <summary>
     /// The page says only WHICH process asks for the clear (<c>ending</c>); the backend names what
     /// that owns from the layout record by the stop rule's DesktopStopNames, and the daemon decides.
-    /// A PowerShell tab names its own shell, so the daemon may clear the shell's timeline.
+    /// A PowerShell tab names its own shell, so the daemon may mark the shell's timeline.
     /// </summary>
     [Fact]
-    public async Task ClearHistory_NamesWhatTheEndingOwns_FromTheLayoutRecord()
+    public async Task MarkCleared_NamesWhatTheEndingOwns_FromTheLayoutRecord()
     {
         _handler.FindDesktop = id => Task.FromResult<DesktopSnapshot?>(id == "d1"
             ? new DesktopSnapshot("d1", "D", 0, true, null, DateTime.UtcNow,
@@ -327,7 +341,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
             : null);
         _bridge.NextResult = """{ "throughSeq": 3 }""";
 
-        await Dispatch("sm:clear-history",
+        await Dispatch("sm:mark-cleared",
             """{ "sessionManagerId": "sm-1", "correlationId": "c1", "ending": { "desktopId": "d1", "processId": "tab", "type": "powershell" } }""");
 
         var sent = Assert.Single(_bridge.SentParams);
@@ -338,17 +352,17 @@ public sealed class SmHandlerNoResultTests : IDisposable
     /// <summary>
     /// A tile riding another tab's manager (a tmux pane, a PTY tile with no shell of its own) names
     /// no shell, so the clear goes out naming nothing and the daemon refuses it — the shared
-    /// timeline is not one pane's to wipe. And a request with no ending names nothing either.
+    /// timeline is not one pane's to fold. And a request with no ending names nothing either.
     /// </summary>
     [Theory]
     [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1" }""")]
     [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1", "ending": { "desktopId": "nowhere", "processId": "pane", "type": "pty", "sessionKey": "leader" } }""")]
-    public async Task ClearHistory_ForACallerThatOwnsNoShell_NamesNoShell(string payloadJson)
+    public async Task MarkCleared_ForACallerThatOwnsNoShell_NamesNoShell(string payloadJson)
     {
         _handler.FindDesktop = _ => Task.FromResult<DesktopSnapshot?>(null);
         _bridge.NextResult = """{ "throughSeq": 3 }""";
 
-        await Dispatch("sm:clear-history", payloadJson);
+        await Dispatch("sm:mark-cleared", payloadJson);
 
         var sent = Assert.Single(_bridge.SentParams);
         var named = sent.TryGetProperty("processIds", out var ids)
@@ -358,16 +372,16 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.DoesNotContain("sm-1", named);
     }
 
-    /// <summary>A reply that does not name the cut is not a success the caller can act on.</summary>
+    /// <summary>A reply that does not name the line is not a success the caller can act on.</summary>
     [Fact]
-    public async Task ClearHistory_ResultWithoutThroughSeq_IsAnError()
+    public async Task MarkCleared_ResultWithoutThroughSeq_IsAnError()
     {
-        _bridge.NextResult = """{ "cleared": 7 }""";
+        _bridge.NextResult = """{ }""";
 
-        await Dispatch("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+        await Dispatch("sm:mark-cleared", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
 
         var (type, payload) = SingleMessage();
-        Assert.Equal("sm:clear-history:error", type);
+        Assert.Equal("sm:mark-cleared:error", type);
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 

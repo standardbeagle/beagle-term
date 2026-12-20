@@ -117,7 +117,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(ExecRoutedMethod, RpcWork.Plumbing, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
-        Register("sm.clearHistory", RpcWork.Plumbing, HandleSmClearHistory);
+        Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
         Register("sm.get-env", RpcWork.Plumbing, HandleSmGetEnv);
         Register("sm.disconnect", RpcWork.Plumbing, HandleSmDisconnect);
@@ -1547,6 +1547,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // oldest entries are gone from here; seqs are never reused, so a client keeps what it
             // already has below this and only fills gaps above it.
             evictedThroughSeq = sm.Console.EvictedThroughSeq,
+            // Additive: the seq of the user's last "clear" (sm.markCleared), 0 for none. Entries
+            // before it are kept; the window folds the executions they make away, except one still
+            // running, and the user can open them again.
+            clearedThroughSeq = ConsoleProcess.ViewClearedThroughSeq(history),
             recovered = recovery is null ? null : new
             {
                 previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
@@ -1633,18 +1637,25 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>sm.clearHistory { sessionId, processIds }</c> — the server half of the terminal's "clear". The view
-    /// is rebuilt from this timeline on every reload (<c>sm.getHistory</c>), so a clear that only
-    /// emptied the view came back whole. Drops completed executions and every entry outside one;
-    /// keeps a running execution's entries. Answers <c>{ throughSeq, cleared }</c>.
+    /// <c>sm.markCleared { sessionId, processIds }</c> — the server half of the terminal's "clear", which
+    /// clears the VIEW, as a shell's does. Draws a line under the console timeline
+    /// (<see cref="ConsoleProcess.MarkViewCleared"/>) that <c>sm.getHistory</c> reports as
+    /// <c>clearedThroughSeq</c>, so a reload opens folded where the user cleared instead of showing
+    /// everything again. Nothing is deleted: every entry stays in the timeline and the transcript, and
+    /// the window can open what lies above the line. Answers <c>{ throughSeq }</c>, the marker's seq.
     ///
     /// <para>
     /// Ordering: an <c>sm.*</c> request naming a session rides that session's chain
-    /// (<c>DispatchOrdering.KeyFor</c>), so a clear is ordered against the execs and history reads
-    /// submitted around it. Ownership: the rule <c>sm.exec</c> applies — it mutates the session.
+    /// (<c>DispatchOrdering.KeyFor</c>), so the line falls between the execs submitted around it.
+    /// Ownership: the rule <c>sm.exec</c> applies — it writes to the session's timeline.
+    /// </para>
+    /// <para>
+    /// This replaced <c>sm.clearHistory</c>, which rewrote the transcript to the running executions
+    /// alone: a reflex Ctrl+L deleted the record of everything that had run. A transcript is deleted
+    /// only by the user's own end of a session (<c>sm.disconnect</c>, <c>process.kill</c>).
     /// </para>
     /// </summary>
-    private async Task HandleSmClearHistory(ServerClient client, JsonRpcRequest request,
+    private async Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
@@ -1659,43 +1670,21 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
 
         // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
-        // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in,
-        // so several desktops can show processes of a manager whose timeline belongs to one tab. The
-        // caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying the
-        // shell's session key, or `allProcesses`), and a clear that does not name the shell is
-        // REFUSED rather than scoped: nothing in the timeline belongs to a pane (its output is its
-        // own process's screen), so there is no smaller part of it to clear, and wiping another tab's
-        // history is the one outcome that cannot be undone. Nothing is cleared; the caller is told why.
+        // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in.
+        // The caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying
+        // the shell's session key, or `allProcesses`). A line drawn under another tab's timeline would
+        // fold that tab's view on its next reload, so a request that does not name the shell is
+        // refused and nothing is marked.
         if (!StopRequest.From(request).NamesShell(sm))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "This history belongs to a shell the request did not name; nothing was cleared",
+                "This history belongs to a shell the request did not name; nothing was marked",
                 new { reason = "shell-not-named", sessionManagerId = sm.Id }, cancellationToken);
             return;
         }
 
-        long throughSeq;
-        int cleared;
-        try
-        {
-            // An execution is in _runningExecutions from before its Command entry until after
-            // its Complete, queued ones included — exactly "must still restore as running".
-            (throughSeq, cleared) = await sm.Console.ClearHistoryAsync(
-                executionId => _runningExecutions.TryGetValue(executionId, out var record)
-                    && string.Equals(record.SessionId, sessionId, StringComparison.Ordinal),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // The transcript store refused the rewrite (nothing was cleared) or failed it on disk
-            // (cleared here, not durably). Either way the caller is told, and may retry.
-            RpcErrorScrub.LogFault("sm.clearHistory", ex);
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
-                "The history could not be cleared durably; try again", cancellationToken);
-            return;
-        }
-
-        await client.ReplyAsync(request, new { throughSeq, cleared }, cancellationToken);
+        var marker = sm.Console.MarkViewCleared();
+        await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
     }
 
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,

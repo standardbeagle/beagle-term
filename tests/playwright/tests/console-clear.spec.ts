@@ -91,6 +91,12 @@ async function consoleWithATileAheadOfIt(page: Page): Promise<{ consoleId: strin
   }, ids.consoleId), { timeout: 15_000 }).toBe(true);
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
+  // The split's block has ended. A clear folds the view and ends nothing (utils/console-clear.ts), so
+  // a terminal block still running at a clear stays on screen — and one that ended just after a clear
+  // would be back in view for the next. The old clear killed it, which hid the race.
+  await expect(page.locator(`${active} .execution-block .inline-pty:not(.exited)`),
+    'the tmux split block never ended').toHaveCount(0, { timeout: 30_000 });
+
   // The precondition of the bug: iterating desktops finds the tile before the console.
   const firstHolder = await page.evaluate(async (manager) => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };

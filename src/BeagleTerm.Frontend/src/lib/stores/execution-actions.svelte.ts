@@ -37,6 +37,7 @@ import type { SmXrayPayload } from '$lib/types/xray';
 import type { PlaceDelivery } from '$lib/types/session-models';
 import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
+import { foldForClear, unfoldCleared } from '$lib/utils/console-clear';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -161,9 +162,9 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.getLiveInlinePtySession(executionId) !== undefined || recordedInlinePty(executionId) !== undefined;
 
   /**
-   * THE way executions leave a process's transcript. Every path that empties or trims the list
-   * — `clear()` (Ctrl+L), the `terminal:clear` reply to `cls` / `Clear-Host`, or anything added
-   * later — goes through here, because removing a block is not free: an inline PTY still running
+   * THE way executions leave a process's transcript. Every path that removes a block — closing or
+   * ending one terminal block, or anything added later — goes through here (a clear does NOT: it
+   * folds the view and ends nothing, see clearTranscript), because removing a block is not free: an inline PTY still running
    * inside one has nothing left to re-attach to once the block is gone, so the process must end
    * with it or it runs on unseen, still recorded against the desktop for the next restore to
    * resurrect. The unmount that follows the removal never kills (InlinePtyTerminal treats it as a
@@ -257,30 +258,51 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
 
   /**
-   * The user cleared one process's transcript: empty it here AND in the daemon. The daemon's
-   * console timeline is what `sm:get-history` refills an empty transcript from on reload, so a
-   * clear that only emptied the page came straight back. `sm:clear-history` drops the completed
-   * executions and keeps any still running.
+   * The user cleared one process's console: `clear`, `cls`, `Clear-Host` or Ctrl+L. That clears the
+   * VIEW, as a shell's clear does (utils/console-clear.ts): the blocks fold away behind the "earlier"
+   * fold and nothing is removed or ended. A command still running and a block whose inline terminal
+   * is still live stay where they are — a reflex Ctrl+L must never kill a running claude, which the
+   * old remove-everything clear did.
    *
-   * Addressed to THAT process's session manager, read off the process — never the active one,
-   * since `cls` may be answered for a tab the user has since left. A process with no session
-   * manager yet has no daemon history to clear. The visible clear never waits on, or is undone
-   * by, the request: a failure is logged, and costs only that the history returns on reload.
+   * The daemon is told where the line is (`sm:mark-cleared`), because a reload rebuilds the view
+   * from its console timeline (`sm:get-history`) and would otherwise unfold everything. It deletes
+   * nothing: the transcript keeps every entry, and `sm:get-history` reports the line as
+   * `clearedThroughSeq`. Addressed to THAT process's session manager, read off the process — never
+   * the active one, since `cls` may be answered for a tab the user has since left. The visible
+   * clear never waits on, or is undone by, the request: a failure is logged, and costs only that
+   * the fold opens again on reload.
    */
-  function clearTranscript(processId: string) {
-    removeExecutions(processId, () => false);
+  function clearTranscript(processId: string, clearBlockId?: string) {
+    const state = ctx.getProcessState(processId);
+    if (!state) return;
+    let folded = 0;
+    // Mutated directly, flushed after (flush-sync rule): the callers are a WS handler and a key
+    // handler, and without the flush `cls` looked like it did nothing.
+    ctx.updateProcessState(processId, (s) => {
+      folded = foldForClear(s.executions, holdsLiveInlinePty, clearBlockId);
+    });
+    flushSync();
+    if (folded === 0) return;
+
     const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
     const proc = desktop?.processes.find((p) => p.id === processId);
     const sessionManagerId = proc?.sessionManagerId;
     if (!proc || !sessionManagerId) return;
-    // The timeline is the SHELL's; the daemon clears it only for a caller that names the shell as
+    // The timeline is the SHELL's; the daemon marks it only for a caller that names the shell as
     // its own. The page sends only which process asks (`ending` facts); the backend names what that
     // owns by the stop rule's DesktopStopNames, and a tile riding another tab's manager is refused.
-    void tryRequest('sm:clear-history', { sessionManagerId, ending: endingOf(desktop?.id, proc) }).then((outcome) => {
+    void tryRequest('sm:mark-cleared', { sessionManagerId, ending: endingOf(desktop?.id, proc) }).then((outcome) => {
       if (!outcome.ok) {
-        console.warn(`[execution-actions] sm:clear-history failed for ${processId}: ${outcome.error.message}`);
+        console.warn(`[execution-actions] sm:mark-cleared failed for ${processId}: ${outcome.error.message}`);
       }
     });
+  }
+
+  /** Opens a process's clear fold: the blocks a clear folded away are shown again. */
+  function showCleared(processId: string) {
+    if (!ctx.getProcessState(processId)) return;
+    ctx.updateProcessState(processId, (s) => { unfoldCleared(s.executions); });
+    flushSync();
   }
 
   /**
@@ -1118,9 +1140,9 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalClearPayload>('terminal:clear', (payload) => {
-        // Through removeExecutions, which owns the flushSync (see .claude/rules/flush-sync.md —
-        // without it `cls` looked like it did nothing) and ends any inline PTY the cleared
-        // blocks were running.
+        // Through clearTranscript, which owns the flushSync (see .claude/rules/flush-sync.md —
+        // without it `cls` looked like it did nothing). It folds the view and ends nothing: the
+        // `cls` block itself (named by executionId) folds with the rest.
         //
         // `sessionId` here is a SESSION-MANAGER id: SmHandler answers `cls` with the manager the
         // `sm:exec` named. Looking it up only as a terminal session id never matched, so every
@@ -1130,7 +1152,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         // than silently do nothing, so an unmapped or absent id falls back to the foreground.
         const processId = processForClear(payload);
         if (!processId) return;
-        clearTranscript(processId);
+        clearTranscript(processId, payload?.executionId);
       })
     );
 
@@ -1590,6 +1612,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     registerLocalStop: stops.registerLocalStop,
     isDismissed: stops.isDismissed,
     clear,
+    showCleared,
     removeExecutions,
     setInput,
     markBackgrounded,

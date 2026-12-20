@@ -149,7 +149,7 @@ public class RequestCancellationTests
 
         // A state change the client stops waiting for still happens: only reads are abandonable.
         using var abandon = new CancellationTokenSource();
-        var clear = h.Bridge.SendRequestAsync("sm.clearHistory", new { sessionId = sm }, abandon.Token);
+        var clear = h.Bridge.SendRequestAsync("sm.markCleared", new { sessionId = sm }, abandon.Token);
         Assert.False((await h.Bridge.SendRequestAsync("health").WaitAsync(TestTimeouts.Hang)).IsError);
         abandon.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => clear.WaitAsync(TestTimeouts.Hang));
@@ -158,7 +158,7 @@ public class RequestCancellationTests
         release.SetResult();
         await next.WaitAsync(TestTimeouts.Hang);
 
-        Assert.Equal(["sm.status", "sm.clearHistory", "sm.listProcesses"], dispatched.Where(m => m != "health").ToArray());
+        Assert.Equal(["sm.status", "sm.markCleared", "sm.listProcesses"], dispatched.Where(m => m != "health").ToArray());
     }
 
     [Theory]
@@ -166,7 +166,7 @@ public class RequestCancellationTests
     [InlineData("ps.getCompletions", true)]
     [InlineData("sm.commandHelp", true)]
     [InlineData("sm.exec", false)]
-    [InlineData("sm.clearHistory", false)]
+    [InlineData("sm.markCleared", false)]
     [InlineData("ps.resolveCommand", false)]
     public void OnlySideEffectFreeReadsAreCancellable(string method, bool cancellable)
     {
