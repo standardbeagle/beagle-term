@@ -25,9 +25,13 @@ public partial class MessageRpcTests
     private sealed class Host : IDisposable
     {
         private readonly MailDir _dir = new();
-        public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        public FakeTimeProvider Time { get; }
         public Rig Rig { get; private set; }
-        public Host() => Rig = Open();
+        public Host(FakeTimeProvider? time = null)
+        {
+            Time = time ?? new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            Rig = Open();
+        }
         public DeliveryStore Store => Rig.Handler.Deliveries!;
         public string Id => Store.HostId()!;
         private Rig Open() => NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(_dir.Db), Time));
@@ -38,6 +42,23 @@ public partial class MessageRpcTests
             Restart();
         }
         public void Dispose() => _dir.Dispose();
+    }
+
+    /// <summary>A host's clock that holds whoever saves which hosts a window reaches: the file is open, in a transaction.</summary>
+    private sealed class HoldingClock() : FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero))
+    {
+        private readonly ManualResetEventSlim _go = new();
+        public TaskCompletionSource Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release() => _go.Set();
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (!_go.IsSet && new System.Diagnostics.StackTrace().GetFrames().Any(f => f.GetMethod() is { Name: var n } && n.Contains("<" + nameof(DeliveryStore.Seen) + ">")))
+            {
+                Held.TrySetResult();
+                _go.Wait(Bound);
+            }
+            return base.GetUtcNow();
+        }
     }
 
     /// <summary>The window's bridge to a host's daemon, in memory.</summary>
@@ -249,6 +270,25 @@ public partial class MessageRpcTests
         await Eventually(() => near.Store.Pending(far.Id).Items.Count == 0, "everything delivered");
         Assert.Equal(["one", "two"], await MateReadsAsync(far));
         Assert.Equal("delivered", near.Store.Get(IdOf(one))!.State);
+    }
+
+    /// <summary>A pass is in a host's database as the window closes: nothing of the courier's runs once it is disposed.</summary>
+    [Fact]
+    public async Task ACourierIsDisposed_OnceItsPassHasEnded()
+    {
+        var clock = new HoldingClock();
+        using Host near = new(clock), far = new();
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        try
+        {
+            Join(courier, null, new Link(near));
+            Join(courier, Far, new Link(far));
+            await clock.Held.Task.WaitAsync(Bound);
+
+            courier.Dispose();
+            near.Dispose(); // on Windows: posts.db is being used by another process
+        }
+        finally { clock.Release(); }
     }
 
     [Fact]
