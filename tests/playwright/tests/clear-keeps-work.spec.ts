@@ -30,15 +30,18 @@ type DesktopStore = {
   getLiveInlinePtySession(executionId: string): string | undefined;
 };
 
-/** The live session the inline terminal's block is bound to, read from the store (what a kill would retire). */
-async function liveSessionOf(page: Page, command: string): Promise<string | null> {
+/**
+ * The live session the inline terminal's block is bound to, read from the store (what a kill would retire). By its
+ * program: typed as `/x pwsh …`, the block is titled `pwsh …` once it has been to the dock and back.
+ */
+async function liveSessionOf(page: Page, program: string): Promise<string | null> {
   return page.evaluate(async (cmd) => {
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: DesktopStore };
     const id = desktopStore.activeDesktopId;
     if (!id) return null;
-    const exec = desktopStore.executionsForDesktop(id).find((e) => e.command === cmd);
+    const exec = desktopStore.executionsForDesktop(id).filter((e) => e.command.endsWith(cmd)).find((e) => desktopStore.getLiveInlinePtySession(e.id));
     return exec ? desktopStore.getLiveInlinePtySession(exec.id) ?? null : null;
-  }, command);
+  }, program);
 }
 
 test.describe('clear keeps running work and history', () => {
@@ -67,15 +70,15 @@ test.describe('clear keeps running work and history', () => {
       await expect(blocks(page).filter({ hasText: `cleared-${stamp}` })).toHaveCount(1, { timeout: 30_000 });
 
       // A long-running inline program on a terminal of its own.
-      const inline = '/x pwsh -NoLogo -NoProfile';
-      await textarea(page).fill(inline);
+      const program = 'pwsh -NoLogo -NoProfile';
+      await textarea(page).fill(`/x ${program}`);
       await textarea(page).press('Enter');
       await expect(liveTerminalBlock(page)).toHaveCount(1, { timeout: 30_000 });
       const terminal = liveTerminalBlock(page).first();
       await expect.poll(() => readXtermContentIn(terminal), { timeout: 30_000, message: 'the inline pwsh never drew its prompt' })
         .toContain('PS');
-      await expect.poll(() => liveSessionOf(page, inline), { timeout: 15_000 }).not.toBeNull();
-      const sessionBefore = await liveSessionOf(page, inline);
+      await expect.poll(() => liveSessionOf(page, program), { timeout: 15_000 }).not.toBeNull();
+      const sessionBefore = await liveSessionOf(page, program);
 
       // Ctrl+L from the command bar, as a user would.
       await textarea(page).click();
@@ -94,7 +97,7 @@ test.describe('clear keeps running work and history', () => {
       await page.keyboard.press('Enter');
       await expect(dockCards(page)).toHaveCount(0, { timeout: 10_000 });
       await expect(liveTerminalBlock(page)).toHaveCount(1, { timeout: 15_000 });
-      await expect.poll(() => liveSessionOf(page, inline), { timeout: 15_000 }).toBe(sessionBefore);
+      await expect.poll(() => liveSessionOf(page, program), { timeout: 15_000 }).toBe(sessionBefore);
       await typeInXtermIn(page, liveTerminalBlock(page).first(), `Write-Output ("still-" + "alive-${stamp}")`);
       await expect.poll(() => readXtermContentIn(liveTerminalBlock(page).first()), { timeout: 20_000 })
         .toContain(`still-alive-${stamp}`);
