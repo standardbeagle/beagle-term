@@ -202,12 +202,17 @@ jobs:
       # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
       # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
       # Slowest of ~55 runs: gate 20m, the rest 14m. --blame-hang-timeout names a hung test long before these.
+      # -p:SkipSessionServer=true: no linux-x64 SC/FD payload publish here (two `dotnet publish` runs, 4m of
+      # every Windows job, measured 2026-12-20). Only EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset
+      # reads those payloads; it skips here and runs, named, in test-linux-integration, which builds them natively.
+      # The local daemon the integration tests spawn comes from "Build session server" above.
       - name: Run fast gate
         timeout-minutes: 30
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
+          -p:SkipSessionServer=true
           --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=gate-results.trx"
@@ -280,14 +285,15 @@ jobs:
         timeout-minutes: 10
         run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
 
-      # The filter is `test`'s "Run the rest of the suite": change both together.
+      # The filter is `test`'s "Run the rest of the suite" (change both together), plus the one test that reads the
+      # published linux-x64 payloads: this build publishes them (the Windows job no longer does) and they are Linux's.
       - name: Run the rest of the suite
         timeout-minutes: 20
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
-          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
+          --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=linux-integration-results.trx"
           --results-directory ${{ github.workspace }}/test-results
