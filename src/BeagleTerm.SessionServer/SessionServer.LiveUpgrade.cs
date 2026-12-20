@@ -374,6 +374,7 @@ public sealed partial class SessionServer
         IHandoverWire? channel = null;
         var frozen = new List<Func<Task>>();
         var temporaryFds = new List<int>();
+        Stopwatch? frozenFor = null;
         try
         {
             string adoptArg;
@@ -444,6 +445,7 @@ public sealed partial class SessionServer
             IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
 
             // Freeze: after this nothing reads the terminals until the adopter does (or a thaw).
+            frozenFor = Stopwatch.StartNew();
             var freezes = processes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync))
                 .Concat(sessions.Select(async s => (Ok: await s.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)s.ThawAsync)))
                 .Concat(pipes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync)));
@@ -591,6 +593,8 @@ public sealed partial class SessionServer
                 try { await thaw().ConfigureAwait(false); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: a thaw failed: {ex.GetType().Name}"); }
             }
+            // Until the successor said it serves, which is a little after it started reading them; or until the thaw.
+            if (frozenFor is not null) ServerLog.Log($"live-upgrade: terminals paused for {frozenFor.ElapsedMilliseconds} ms");
             channel?.Dispose();
             pipeServer?.Dispose();
             listener?.Dispose();
