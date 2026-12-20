@@ -178,7 +178,8 @@ for (const position of ['bottom', 'top'] as const) {
     try {
       const ta = textarea(page);
       await ta.click();
-      await ta.pressSequentially('Get-ChildItem -Pat', { delay: 20 });
+      // A line no spec runs: one found in the history would be a second suggestion, and an open list hides the help.
+      await ta.pressSequentially('Get-Culture -NoUserO', { delay: 20 });
       const popup = page.locator('.desktop-content:not(.hidden) [data-testid="command-help"]');
       await expect(popup).toBeVisible({ timeout: 15_000 });
 
