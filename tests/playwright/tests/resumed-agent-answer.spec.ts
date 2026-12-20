@@ -29,10 +29,26 @@ const screens = (page: Page) => page.evaluate((selector) => [...document.querySe
   return Array.from({ length: b.length }, (_, i) => b.getLine(i)?.translateToString(true) ?? '').join('\n');
 }).join('\n'), `${active} .inline-pty .xterm`);
 
+/**
+ * A daemon running elevated keeps no resume records unless the user opted in (ResumePolicy), so it knows no
+ * conversation and the question ends with its terminal. The Windows E2E boxes run elevated.
+ */
+function runsElevated(): boolean {
+  if (!isWindows) return process.getuid?.() === 0;
+  try {
+    execFileSync('net', ['session'], { stdio: 'ignore', timeout: 10_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const elevated = runsElevated() && process.env.BEAGLE_RESUME_ALLOW_ELEVATED !== '1';
+
 let dir = '';
 const program = (name: string) => join(dir, isWindows ? `${name}.exe` : name);
 
 test.beforeAll(() => {
+  if (elevated) return;
   test.setTimeout(240_000);
   dir = mkdtempSync(join(e2eTmpdir(), 'beagle-resumed-'));
   const build = (name: string, cwd: string, what: string) =>
@@ -70,6 +86,7 @@ async function showQuestion(page: Page, title: string): Promise<void> {
 }
 
 test('an answer given after the agent ended reaches the terminal that resumes its conversation, once', async ({ page }) => {
+  test.skip(elevated, 'an elevated daemon keeps no resume records (BEAGLE_RESUME_ALLOW_ELEVATED)');
   test.setTimeout(240_000);
   const conversation = randomUUID();
   const title = `Ship build ${conversation.slice(0, 6)}?`;
