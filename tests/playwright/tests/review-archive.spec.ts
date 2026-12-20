@@ -146,7 +146,8 @@ test.describe('review panels', () => {
 
     // ---- a reload reads the archive back from the daemon -----------------------------------------
     await page.reload();
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    // The terminal the user went to is in front again.
+    await expect(textarea(page)).toHaveAttribute('placeholder', /A terminal is in front/, { timeout: 30_000 });
     await lens(page, 'projects');
     await openArchive(page);
     await expect(archivedRow(page)).toHaveAttribute('data-outcome', 'submitted');
