@@ -95,6 +95,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             current.Tracker.Dispose();
             _live.Remove(key);
         }
+        _courier?.Detach(key == LocalKey ? null : key, bridge);
     }
 
     private async Task SubscribeAsync(string? host, ISessionBridge bridge)
@@ -113,6 +114,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                 rev = r.Result is { ValueKind: JsonValueKind.Object } o2 && o2.TryGetProperty("rev", out var v) && v.TryGetInt64(out var n) ? n : 0,
             });
             ScheduleDirectory();
+            lock (_liveGate)
+                if (!_disposed && _live.TryGetValue(host ?? LocalKey, out var live) && ReferenceEquals(live.Bridge, bridge))
+                    Courier?.Attach(host == LocalKey ? null : host, bridge);
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
         }
@@ -188,6 +192,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
                     break;
                 case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformWindowCallAsync(host, bridge, p.Clone());
+                    break;
+                case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
+                    _courier?.Changed(host == LocalKey ? null : host, p);
                     break;
                 case "msg.forwardRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformMessageForwardAsync(host, bridge, p.Clone());
@@ -587,5 +594,6 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
             foreach (var (_, live) in _live) live.Tracker.Dispose();
             _live.Clear();
         }
+        _courier?.Dispose();
     }
 }

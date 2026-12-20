@@ -80,6 +80,7 @@ internal sealed class ConversationFollow : IDisposable
             NameOf = pid => processes.NameOf(pid) ?? AgentChatCallers.Of(pid)?.Name,
             ProjectOf = cwd => posts.ProjectFor(cwd, null),
             MailArrived = messages.OnMailFollowed,
+            Resumed = messages.OnConversationResumed,
         };
         posts.Delivery.AwaitsResume = follow.AwaitsResume;
         // An answer for an agent nobody has resumed yet: what the Inbox says waits has changed.
@@ -102,6 +103,10 @@ internal sealed class ConversationFollow : IDisposable
     /// <summary>This daemon has settled which processes run: none may still be on its way from another daemon.</summary>
     internal Func<bool> Settled { get; set; } = () => true;
 
+    /// <summary>Called once, the first time a pass finds it <see cref="Settled"/>.</summary>
+    internal Action? OnSettled { set => _onSettled = value; }
+    private Action? _onSettled;
+
     /// <summary>A live process whose agent started under another daemon runs no agent any more (a shell at its prompt).</summary>
     internal Func<string, bool> RunsNoAgent { get; set; } = _ => false;
 
@@ -116,6 +121,9 @@ internal sealed class ConversationFollow : IDisposable
 
     /// <summary>Mail landed in a live process's mailbox: its agent is told, as for any message.</summary>
     internal Action<string>? MailArrived { get; set; }
+
+    /// <summary>An ended process's conversation went on in another: what still arrives for the one is the other's.</summary>
+    internal Action<string, string>? Resumed { get; set; }
 
     /// <summary>Questions of a process nobody will resume any more (<see cref="MaxAge"/>).</summary>
     internal Action<string>? LetGo { get; set; }
@@ -247,6 +255,7 @@ internal sealed class ConversationFollow : IDisposable
             // The evidence is on disk before anything moves on the strength of it.
             if (!_rows.Save()) { LookAgain(RetryAfter); return; }
             if (!Settled()) return;
+            if (Interlocked.Exchange(ref _onSettled, null) is { } once) once();
             foreach (var r in _rows.All())
             {
                 if (!IsLive(r.Process))
@@ -282,7 +291,10 @@ internal sealed class ConversationFollow : IDisposable
             if (holder is not null)
             {
                 // A live shell's mailbox goes on; an ended process is let go in one step with whoever still mails it.
-                if (!Move(from, holder) || !(IsLive(from.Process) ? Forget(from) : _mail.LetGo(from.Process, () => Forget(from)))) LookAgain(RetryAfter);
+                if (!Move(from, holder)) { LookAgain(RetryAfter); continue; }
+                // Mail on its way from another host still names the one that ended. Before it is forgotten here: until then the mail is kept.
+                if (!IsLive(from.Process)) Resumed?.Invoke(from.Process, holder.Process);
+                if (!(IsLive(from.Process) ? Forget(from) : _mail.LetGo(from.Process, () => Forget(from)))) LookAgain(RetryAfter);
             }
             else if (IsLive(from.Process)) continue; // its shell still runs: the mail is in its mailbox
             else if (_posts.WaitingOf(from.Process) is { Any: false } && _mail.LetGo(from.Process, () => Forget(from))) continue;
