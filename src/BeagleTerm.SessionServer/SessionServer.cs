@@ -276,6 +276,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly TranscriptStore? _transcripts;
     private readonly string? _isolatedStateRoot;
+    private readonly bool _hubForTests;
     private readonly string _socketPath;
     /// <summary>
     /// Whether this instance actually bound <see cref="_socketPath"/>. False when startup refused
@@ -532,9 +533,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    internal static SessionServer CreateIsolatedForTests() =>
+    /// <param name="hub">As the daemon of the machine that keeps the turns others take.</param>
+    internal static SessionServer CreateIsolatedForTests(bool hub = false) =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
+            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"), hub);
 
     /// <summary>
     /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
@@ -567,11 +569,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal bool KeepStateRootOnDisposeForTests { get; set; }
 
     internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
-        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"));
+        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests);
 
-    private SessionServer(string? isolatedStateRoot)
+    private SessionServer(string? isolatedStateRoot, bool hubForTests = false)
     {
         _isolatedStateRoot = isolatedStateRoot;
+        _hubForTests = hubForTests;
         _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(isolatedStateRoot is null
             ? "session-server"
             : $"session-server-{Path.GetFileName(isolatedStateRoot)}");
@@ -1194,7 +1197,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireFleet()
     {
-        var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode);
+        var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubForTests);
         Fleet.FleetLeaseTable? table = null;
         Fleet.FleetResourceFile? file = null;
         if (home.MayOwn)
