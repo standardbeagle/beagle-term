@@ -38,6 +38,17 @@ export interface FleetQueue {
   exclusiveHeld?: boolean;
   admittedCount?: number;
   waitingCount?: number;
+  /** Its tman's trust switch and the guard's reason it is closed (tman 0.24's `measured`); absent from an older tman. */
+  measured?: FleetQueueMeasured;
+}
+
+/**
+ * tman's measured view of a queue: real free room, what is in use and still to come, the margin it keeps, the trust
+ * switch (`mode`: on | observe | off) and `closed` — the pressure guard's reason it admits nothing now, or null.
+ */
+export interface FleetQueueMeasured {
+  mode?: string | null;
+  closed?: string | null;
 }
 
 export interface FleetMachineLease {
@@ -97,6 +108,8 @@ export interface FleetMachine {
   volumes?: HostVolume[] | null;
   /** The daemon's verdict on it: a `disk` alert when that volume is under the floor; absent when none. */
   alerts?: HostAlert[] | null;
+  /** Its tman's "trust real use" switch (on | observe | off), as its queues report it; absent from an older tman. */
+  trustMode?: string | null;
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */
@@ -183,7 +196,8 @@ export interface FleetOwner {
   name?: string;
 }
 
-export type FleetAction = 'cancel' | 'unreserve';
+/** `start-now` and `prio`: tman 0.24's queue controls, offered on a waiting tman run. */
+export type FleetAction = 'cancel' | 'unreserve' | 'start-now' | 'prio';
 
 export interface FleetAllocation {
   id: string;
@@ -240,6 +254,35 @@ export interface FleetAllocation {
   /** When the daemon expects it to end (running) or start (waiting), from that history; absent without one. */
   estimatedEndAt?: number;
   estimatedStartAt?: number;
+  /** A waiter's priority, -9..9 (`tman prio`): each step places it 5 minutes earlier or later in line. */
+  priority?: number;
+  /** Since when it fits the room the machine really has but waits on bookings (a false bottleneck). */
+  measuredSince?: number;
+  /** A start-now request: when, by whom, and the guard's reason it cannot start yet (`waitingOn`). */
+  startNowAt?: number;
+  startNowBy?: string;
+  waitingOn?: string;
+  /** tman's predicted cost of this work, from its history. */
+  predictedMemMb?: number;
+  predictedCores?: number;
+  /** A running job: memory it may still add, and the rest of its usual peak. */
+  toComeMb?: number;
+  restPeakMb?: number;
+  /**
+   * The daemon's verdict on a waiter: `false` — a false bottleneck (it fits by measure, only bookings hold it);
+   * `shortage` — the room is really not there. Absent otherwise.
+   */
+  bottleneck?: 'false' | 'shortage';
+}
+
+/** What `fleet:startNow` / `fleet:prio` answer: the runs tman changed, and for a project whether future runs follow. */
+export interface FleetQueueChange {
+  id: string;
+  name?: string;
+  queue?: string;
+  priority?: number;
+  startNowAt?: number;
+  machine: string;
 }
 
 /** Where a run or hold came from: the terminal that started it and how that was found. */
@@ -266,8 +309,8 @@ export interface FleetOveruse {
   measured: number;
   /**
    * started | told (its agent was messaged) | replied (its agent answered: `reply`) | asked (escalated to the user:
-   * `escalated` says why) | left | raised (its booking was raised) | watching (nobody to tell, not severe: left
-   * running) | cancelling
+   * `escalated` says why) | left | raised (its booking was raised) | watching (over its booking and harming
+   * nothing: nobody is messaged) | cancelling
    */
   stage: string;
   owner?: string;
@@ -277,16 +320,21 @@ export interface FleetOveruse {
   reasons?: string[];
   bookedMemMb?: number;
   memMb?: number;
-  /** Starving the machine or risking an OOM: the user is asked without waiting for the agent. */
+  /**
+   * Why somebody has to step in, absent while the run harms nothing: `waiting` (other work waits because of it) |
+   * `slowed` (the machine loses time) | `oom-risk` (it is running out of memory).
+   */
+  need?: string;
+  /** `oom-risk`: the user is asked a minute after the agent was told, whatever it answered. */
   severe?: boolean;
   /** The agent's answer: killed | finishing | fixed-future | restarting | needs-user. */
   reply?: string;
   replyNote?: string;
-  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | starving | oom-risk. */
+  /** Why the user was asked: no-agent | needs-user | no-reply | not-killed | oom-risk. */
   escalated?: string;
   /** The told agent's message address on another host (`<hostKey>/<processId>`). */
   ownerAddress?: string;
-  /** BeagleTerm handled it without asking (nobody to tell, not severe): `raised` its booking, or `watching` it. */
+  /** Nobody was messaged, because it harms nothing: its booking was `raised`, or it is being `watching`ed. */
   auto?: boolean;
 }
 

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const fleetUsage = `Usage: bctl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel|overuse> ...
+const fleetUsage = `Usage: bctl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel|start-now|prio|overuse> ...
 
 Take turns on shared machines (the Windows E2E boxes, a mac, ...). The lease table lives in the
 session server beside the BeagleTerm window; from a WSL/SSH terminal the request goes through the
@@ -51,10 +51,20 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet unreserve [allocation-id]       End this terminal's reservations (or one)
   bctl fleet cancel <allocation-id> [--machine m]
       End an allocation this terminal (or its agent session) owns: a hold, a tman run, a lease.
+  bctl fleet start-now <allocation-id> [--machine m] [--reason r] [--json]
+      Start a waiting tman run of yours now, past the line and the bookings - for a false bottleneck
+      (fleet top marks it: it fits the room the machine really has). tman still checks the real free
+      memory and cores with its pressure guard; if they do not fit yet it keeps waiting and says on what.
+  bctl fleet prio <allocation-id> <n> [--machine m] [--json]
+  bctl fleet prio --project <repo> <n> [--json]
+      Move a waiting run of yours up (n > 0) or down the line, -9..9 (each step is 5 minutes). --project
+      moves every waiting run of the project on every machine, and its runs from now on where the hub
+      keeps project priorities; an agent may only lower its own project
+      (yield): never above what the project or any waiting run of it has now. Anything else is the user's.
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
       the message). needs-user puts it to the user now; any other answer stands the question down unless
-      the run is starving the machine. With no answer in 5 minutes while it stays over, the user is asked.
+      the machine is running out of memory. With no answer in 5 minutes while it harms other work, the user is asked.
   bctl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
       only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`
 
@@ -315,6 +325,10 @@ func (f *fleetCLI) run(args []string) int {
 		return f.unreserve(rest)
 	case "cancel":
 		return f.cancel(rest)
+	case "start-now":
+		return f.startNow(rest)
+	case "prio":
+		return f.prio(rest)
 	case "overuse":
 		return f.overuse(rest)
 	default:

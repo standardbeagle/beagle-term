@@ -18,7 +18,11 @@ import { tryRequest } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
-import { FLEET_OVERUSE_OWNER, type FleetAllocation, type FleetAllocationChanged, type FleetReserveParams, type FleetSnapshot } from '$lib/types/fleet';
+import {
+  FLEET_OVERUSE_OWNER, type FleetAgent, type FleetAllocation, type FleetAllocationChanged, type FleetHost, type FleetMachine,
+  type FleetQueueChange, type FleetReserveParams, type FleetSnapshot
+} from '$lib/types/fleet';
+import { toMs } from '$lib/utils/fleet-view';
 import { registerReviewHome } from '$lib/utils/review-homes';
 import { pinnedHosts, type PinnedHostSpec } from './pinned-hosts.svelte';
 
@@ -31,15 +35,36 @@ function isSnapshot(v: unknown): v is FleetSnapshot {
     && Array.isArray(s.machines);
 }
 
-/** Missing arrays become empty ones, so the views never guard each field. */
+/** The entries that are objects, one per key: a keyed list throws on a duplicate, and one bad entry must not blank the panel. */
+function entries<T>(list: unknown, key: (e: T) => string | undefined): T[] {
+  const seen = new Set<string>();
+  return (Array.isArray(list) ? (list as T[]) : []).filter((e) => {
+    const k = e && typeof e === 'object' ? key(e) : undefined;
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Missing arrays become empty ones, entries without an identity are left out, so the views never guard each field. */
 function normalize(s: FleetSnapshot): FleetSnapshot {
   return {
     ...s,
-    machines: s.machines ?? [],
-    allocations: Array.isArray(s.allocations) ? s.allocations : [],
-    agents: Array.isArray(s.agents) ? s.agents : [],
-    hosts: Array.isArray(s.hosts) ? s.hosts : []
+    machines: entries<FleetMachine>(s.machines, (m) => m.name),
+    allocations: entries<FleetAllocation>(s.allocations, (a) => (a.id && a.machine ? `${a.machine}/${a.id}` : undefined)),
+    agents: entries<FleetAgent>(s.agents, (a) => a.id),
+    hosts: entries<FleetHost>(s.hosts, (h) => h.name)
   };
+}
+
+/**
+ * The held snapshot with a same-`rev` answer's clock: the daemon's `rev` leaves the poll and reading times out, so on a quiet fleet
+ * only these say it was read again ("as of 10s ago", not "as of 3h ago"). Every other part keeps its identity, so
+ * nothing drawn from it is worked out again.
+ */
+function reread(held: FleetSnapshot, next: FleetSnapshot): FleetSnapshot {
+  const polled = new Map(next.machines.filter((m) => !!m).map((m) => [m.name, m.polledAt]));
+  return { ...held, at: next.at, usage: next.usage ?? held.usage, machines: held.machines.map((m) => ({ ...m, polledAt: polled.get(m.name) ?? m.polledAt })) };
 }
 
 function createFleetAllocationStore() {
@@ -62,7 +87,10 @@ function createFleetAllocationStore() {
   function apply(next: FleetSnapshot): boolean {
     if (!isSnapshot(next)) return false;
     const held = snapshot;
-    if (held && held.instanceId === next.instanceId && next.rev <= held.rev) return false;
+    if (held && held.instanceId === next.instanceId && next.rev <= held.rev) {
+      if (next.rev === held.rev && toMs(next.at) !== undefined && toMs(next.at)! > (toMs(held.at) ?? 0)) snapshot = reread(held, next);
+      return false;
+    }
     snapshot = normalize(next);
     error = null;
     flushSync();
@@ -144,6 +172,38 @@ function createFleetAllocationStore() {
     return { allocation: outcome.value?.allocation ?? null, error: null };
   }
 
+  /**
+   * Starts a waiting run now, as the user (the caller explained and asked first). tman checks the room the machine really
+   * has and its pressure guard; `waitingOn` is what the run still waits on, when the daemon knew. Returns the refusal, or null.
+   */
+  async function startNow(a: FleetAllocation, reason?: string): Promise<{ error: string | null; waitingOn: string | null }> {
+    const payload: Record<string, unknown> = { machine: a.machine, allocationId: a.id };
+    if (reason) payload.reason = reason;
+    const outcome = await tryRequest<{ changed?: FleetQueueChange[]; waitingOn?: string | null }>('fleet:startNow', payload);
+    if (!outcome.ok) return { error: outcome.error.message, waitingOn: null };
+    void refresh();
+    return { error: null, waitingOn: outcome.value?.waitingOn ?? null };
+  }
+
+  /** Sets one waiting run's priority (-9..9) as the user. Returns the daemon's refusal, or null. */
+  async function setPriority(a: FleetAllocation, priority: number): Promise<string | null> {
+    const outcome = await tryRequest('fleet:prio', { machine: a.machine, allocationId: a.id, priority });
+    if (!outcome.ok) return outcome.error.message;
+    void refresh();
+    return null;
+  }
+
+  /**
+   * Sets a project's priority as the user: every waiting run of it on every machine, and — `future`, when the daemon could
+   * reach fleet-run on the hub — its runs from now on.
+   */
+  async function setProjectPriority(repo: string, priority: number): Promise<{ error: string | null; future: boolean }> {
+    const outcome = await tryRequest<{ future?: boolean }>('fleet:prio', { repo, priority });
+    if (!outcome.ok) return { error: outcome.error.message, future: false };
+    void refresh();
+    return { error: null, future: outcome.value?.future === true };
+  }
+
   async function unreserve(allocationId: string): Promise<string | null> {
     const outcome = await tryRequest('fleet:unreserve', { allocationId });
     if (!outcome.ok) return outcome.error.message;
@@ -165,6 +225,9 @@ function createFleetAllocationStore() {
     cancel,
     reserve,
     unreserve,
+    startNow,
+    setPriority,
+    setProjectPriority,
     /** Test reset. */
     reset() {
       snapshot = null;
@@ -183,13 +246,25 @@ export const fleetAllocationStore = createFleetAllocationStore();
 let panelOpen = $state(false);
 /** The host the panel was opened at (a dock line), for it to bring into view; null for the whole fleet. */
 let panelHost = $state<string | null>(null);
+/** Opened at the queue (a queue notice's "open the queue"), and the project to bring into view there; null for none. */
+let panelQueue = $state(false);
+let panelProject = $state<string | null>(null);
 
 export const fleetPanel = {
   get isOpen() { return panelOpen; },
   get host() { return panelHost; },
-  open(host?: string) { panelHost = host ?? null; panelOpen = true; },
-  close() { panelOpen = false; panelHost = null; },
-  toggle() { panelOpen = !panelOpen; if (!panelOpen) panelHost = null; }
+  get queue() { return panelQueue; },
+  get project() { return panelProject; },
+  open(host?: string) { panelHost = host ?? null; panelQueue = false; panelProject = null; panelOpen = true; },
+  /** Opens the panel at its queue view, at a project when one is named (a project with work waiting on `host`). */
+  openQueue(host?: string | null, project?: string | null) {
+    panelHost = host ?? null;
+    panelQueue = true;
+    panelProject = project ?? null;
+    panelOpen = true;
+  },
+  close() { panelOpen = false; panelHost = null; panelQueue = false; panelProject = null; },
+  toggle() { panelOpen = !panelOpen; if (!panelOpen) { panelHost = null; panelQueue = false; panelProject = null; } }
 };
 
 // The over-use question for a run no terminal here started is owned by the Fleet panel: the Inbox opens it there.
@@ -211,6 +286,12 @@ export function inventoryHosts(snapshot: FleetSnapshot | null): PinnedHostSpec[]
 pinnedHosts.register('inventory', () => inventoryHosts(fleetAllocationStore.snapshot), {
   start: () => fleetAllocationStore.start()
 });
+
+// The state review's queue notices (false bottleneck, shortage) get their one-click acts in the post card: registered
+// from fleet's own code with core's generic post-extras seam. Loaded apart, as the relay below.
+if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
+  void import('$lib/components/fleet/fleet-queue-notices').then((m) => m.registerQueueNoticeExtra()).catch(() => {});
+}
 
 // Each terminal's fleet runs, handed to its daemon for its why-line while this store is fed (fleet-waits-relay).
 // Loaded apart: the relay reads this store, and the store must not wait on it.

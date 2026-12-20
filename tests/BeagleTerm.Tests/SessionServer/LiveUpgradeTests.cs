@@ -244,6 +244,7 @@ public sealed class LiveUpgradeTests
         {
             const string sessionKey = "live-upgrade-two-hops";
             var (processId, pid, smId) = await StartTickingTerminalAsync(first, sessionKey);
+            Assert.True(first.ProcessHandlerForTests.TryGetLiveProcess(processId, out var handedOn));
 
             second = Daemon.CreateSuccessorForTests(first);
             second.RebuildGateForTests = neverRebuilt.Task; // its donor has not exited yet
@@ -251,7 +252,10 @@ public sealed class LiveUpgradeTests
             var outcome = await first.UpgradeAsync(path => { adoption = AdoptAsync(second, path); return 0; }, CancellationToken.None);
             Assert.True(outcome.Upgraded, $"first upgrade refused at {outcome.Stage}: {outcome.Reason}");
             await adoption!.WaitAsync(TestTimeouts.Hang);
+            // A donor's own rebuild that finishes after the handover owns the terminal it handed on, and ends with the donor.
+            handedOn.Dispose();
             await first.DisposeAsync();
+            Assert.True(IsAlive(pid), $"child {pid} outlives what its donor still held of it");
 
             third = Daemon.CreateSuccessorForTests(second);
             outcome = await second.UpgradeAsync(path => { adoption = AdoptAsync(third, path); return 0; }, CancellationToken.None);
@@ -320,6 +324,84 @@ public sealed class LiveUpgradeTests
         {
             await donor.DisposeAsync();
             if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>Unread mail moves with the terminal it was sent to: in order, once, and still there if the hand-over fails.</summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task Upgrade_KeepsUnreadMail_WhicheverDaemonEndsUpWithTheTerminal(string? fault)
+    {
+        SkipUnlessLinux();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(donor);
+            var token = ProcessTokens.TokenOf(processId);
+            successor = Daemon.CreateSuccessorForTests(donor); // opens the file before the mail is sent
+            await using (var sender = await DaemonWireClient.ConnectAsync(donor))
+                foreach (var text in new[] { "one", "two" })
+                    Assert.Contains("\"delivered\":true", Result(await sender.RequestAsync("msg.send",
+                        new { to = processId, text, callerToken = token }), "msg.send").GetRawText().Replace(" ", ""));
+
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = fault;
+            try { outcome = await donor.UpgradeAsync(path => { adoption = AdoptAsync(successor, path); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.Equal(fault is null, outcome.Upgraded);
+            if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+
+            var owner = fault is null ? successor : donor;
+            if (fault is null) await donor.DisposeAsync(); // ends nothing, the mail included
+            await using var client = await DaemonWireClient.ConnectAsync(owner);
+            async Task<string[]> ReadAsync() => Result(await client.RequestAsync("msg.recv", new { callerToken = token }), "msg.recv")
+                .GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!).ToArray();
+            Assert.Equal(["one", "two"], await ReadAsync());
+            Assert.Empty(await ReadAsync());
+            Result(await client.RequestAsync("msg.send", new { to = processId, text = "three", callerToken = token }), "msg.send");
+            Assert.Equal(["three"], await ReadAsync());
+
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A plain restart takes the terminal down with the daemon. Its mail is not dropped as "exited": the next daemon
+    /// holds it, unread, for a process whose fate it cannot know.
+    /// </summary>
+    [SkippableFact]
+    public async Task Restart_KeepsTheMailOfATerminalTheDaemonTookDown()
+    {
+        SkipUnlessLinux();
+        var first = Daemon.CreateIsolatedForTests();
+        first.KeepStateRootOnDisposeForTests = true;
+        await first.StartAsync();
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(first);
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+                Result(await client.RequestAsync("msg.send", new { to = processId, text = "unread", callerToken = ProcessTokens.TokenOf(processId) }), "msg.send");
+            await first.DisposeAsync();
+
+            next = Daemon.CreateSuccessorForTests(first);
+            Assert.Equal(1, next.MailboxesForTests.HeldCount);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+            else if (first.IsolatedStateRootForTests is { } root && Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 

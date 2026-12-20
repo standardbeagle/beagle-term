@@ -31,23 +31,11 @@ internal static class RepoIdentityResolver
     /// </summary>
     public static RepoIdentity Resolve(string? cwd)
     {
-        if (string.IsNullOrWhiteSpace(cwd)) return RepoIdentity.NoRepo;
-        var start = RepoPaths.StripProviderPrefix(cwd);
-        if (!Path.IsPathFullyQualified(start)) return RepoIdentity.NoRepo;
-
         try
         {
-            if (!Directory.Exists(start)) return RepoIdentity.NoRepo;
-
-            var dir = start;
-            for (var depth = 0; dir is not null && depth < MaxDepth; depth++)
-            {
-                var dotGit = Path.Combine(dir, ".git");
-                if (Directory.Exists(dotGit)) return FromGitDir(dir, dotGit);
-                if (File.Exists(dotGit)) return FromGitFile(dir, dotGit);
-                dir = Path.GetDirectoryName(dir);
-            }
-            return RepoIdentity.NoRepo;
+            return Locate(cwd) is not { } found ? RepoIdentity.NoRepo
+                : found.GitDir is { } gitDir ? FromGitDir(found.Root, gitDir)
+                : RepoIdentity.Failed;
         }
         catch (Exception)
         {
@@ -55,11 +43,33 @@ internal static class RepoIdentityResolver
         }
     }
 
-    /// <summary>A <c>.git</c> FILE: <c>gitdir: &lt;path&gt;</c>, relative to the file's directory.</summary>
-    private static RepoIdentity FromGitFile(string root, string dotGitFile)
+    /// <summary>
+    /// The checkout holding <paramref name="cwd"/> and its git directory — its own, for a linked worktree
+    /// or a submodule, where <c>.git</c> is a file. Null when there is no <c>.git</c> above it; a null
+    /// <c>GitDir</c> when the <c>.git</c> file found names none. An unreadable one throws.
+    /// </summary>
+    internal static (string Root, string? GitDir)? Locate(string? cwd)
+    {
+        if (string.IsNullOrWhiteSpace(cwd)) return null;
+        var start = RepoPaths.StripProviderPrefix(cwd);
+        if (!Path.IsPathFullyQualified(start) || !Directory.Exists(start)) return null;
+
+        var dir = start;
+        for (var depth = 0; dir is not null && depth < MaxDepth; depth++)
+        {
+            var dotGit = Path.Combine(dir, ".git");
+            if (Directory.Exists(dotGit)) return (dir, dotGit);
+            if (File.Exists(dotGit)) return (dir, GitDirNamedBy(dotGit));
+            dir = Path.GetDirectoryName(dir);
+        }
+        return null;
+    }
+
+    /// <summary>The directory a <c>.git</c> FILE names: <c>gitdir: &lt;path&gt;</c>, relative to the file's directory. Null when it names none that exists.</summary>
+    internal static string? GitDirNamedBy(string dotGitFile)
     {
         var text = ReadCapped(dotGitFile, MaxSmallFileBytes);
-        if (text is null) return RepoIdentity.Failed;
+        if (text is null) return null;
         string? target = null;
         foreach (var raw in text.Split('\n'))
         {
@@ -70,10 +80,9 @@ internal static class RepoIdentityResolver
                 break;
             }
         }
-        if (string.IsNullOrEmpty(target)) return RepoIdentity.Failed;
-        var gitDir = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(root, target));
-        if (!Directory.Exists(gitDir)) return RepoIdentity.Failed;
-        return FromGitDir(root, gitDir);
+        if (string.IsNullOrEmpty(target)) return null;
+        var gitDir = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(Path.GetDirectoryName(dotGitFile)!, target));
+        return Directory.Exists(gitDir) ? gitDir : null;
     }
 
     private static RepoIdentity FromGitDir(string root, string gitDir)

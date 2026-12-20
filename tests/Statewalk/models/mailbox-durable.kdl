@@ -1,0 +1,173 @@
+// A terminal's mailbox on disk (docs/features/process-messaging.md, "Delivery"; MailboxStore, ProcessMailboxes). The lead
+// mails the mate. "Queued" is said only once the message is in the file, and a read does not remove it: a reader that says
+// it will acknowledge (msg.recv {willAck: true}, today's bctl) is offered it, and it leaves when it is acknowledged; for a
+// reader that does not, when the reply was written. mailbox.kdl models the same mailbox's unread count and the idle ping.
+//
+// What must hold:
+//   - a message its sender was told is queued is never lost: not by a reply that was not written, a reader whose
+//     connection ended, a daemon that died, or a live upgrade (Queued and Offered are only observed with its row in the
+//     file);
+//   - an acknowledged message is never handed over again, and a message on offer to one reader is not handed to another;
+//   - a retry of a send under the same id is answered delivered, and stored once.
+//
+// `daemonCrash` and `liveUpgrade` start a second store over the same file, which then has the mate's process again; the
+// upgrade freezes the first daemon's mailboxes before that, as the hand-over does. The disk is refused by the file
+// itself: while it is Full, every insert into and update of the inbox table fails in SQLite.
+//
+// One gap is in the model because it is in the daemon: a message read while the file could not be written is still
+// queued there (ReadUnsaved) until the daemon's next write to the mailboxes, and a daemon that ends before that hands it
+// over once more. The message is never lost, but it can be read twice.
+//
+// Observed over the wire: msg.status {ids} as the lead; msg.recv {peek: true} as the mate, which lists what nobody has
+// been offered; msg.directory for the mate; and the row in the file. Not modelled: the bounds, mail for a
+// process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host.
+model "mailbox-durable"
+fixture "lead-and-mate-over-a-file"
+
+actor "lead" role="sender"
+actor "mate-agent" role="reader"
+actor "other" role="stranger"
+actor "host" role="host"
+
+machine "Disk" {
+    state "Writable" initial=#true observe="the inbox table takes writes"
+    state "Full" observe="every insert into it, and every update of it, fails"
+    instance "disk"
+
+    action "fills" environment=#true description="the disk fills up" {
+        move from="Writable" to="Full"
+        roles "host"
+        requires "mate is Running" bound=#true
+    }
+    action "frees" environment=#true description="there is room again; what was read meanwhile is recorded with the next write" {
+        move from="Full" to="Writable"
+        roles "host"
+    }
+}
+
+machine "Daemon" {
+    state "Serving" initial=#true observe="the daemon answers"
+    instance "daemon"
+
+    action "daemonCrash" environment=#true description="the daemon dies and starts again over its files, and takes the mate back: what was on offer is anyone's again" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Message" from="Offered" to="Queued"
+        effect machine="Message" from="ReadUnsaved" to="Queued"
+    }
+    action "liveUpgrade" environment=#true description="a newer daemon takes over: the old one freezes its mailboxes, the new one reads the file" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Message" from="Offered" to="Queued"
+        effect machine="Message" from="ReadUnsaved" to="Queued"
+    }
+}
+
+machine "Mate" {
+    state "Running" initial=#true observe="msg.directory lists it"
+    state "Exited" terminal=#true observe="it is not listed"
+    instance "mate"
+
+    action "offer" description="msg.recv {willAck: true}: every waiting message, offered: it stays in the mailbox until acknowledged" {
+        move from="Running" to="Running"
+        roles "reader"
+        effect machine="Message" from="Queued" to="Offered"
+        refusal "no-identity" from="Exited" reason="state" text="its token ended with it"
+        refusal "not-you" reason="role" role="stranger" text="You can only act as your own process"
+        no-route "sender" "host"
+    }
+    action "read" description="msg.recv from a reader that does not acknowledge: the written reply is the delivery. What nobody else is being offered" {
+        move from="Running" to="Running"
+        roles "reader"
+        requires "disk is Writable and count(Message, Queued) >= 1" bound=#true
+        effect machine="Message" from="Queued" to="Read"
+        effect machine="Message" from="ReadUnsaved" to="Read"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "sender" "host"
+    }
+    action "readWhileFull" description="the same while the file cannot be written: read, and recorded later" {
+        move from="Running" to="Running"
+        roles "reader"
+        requires "disk is Full and count(Message, Queued) >= 1" bound=#true
+        effect machine="Message" from="Queued" to="ReadUnsaved"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "sender" "host"
+    }
+    action "replyLost" environment=#true description="msg.recv {willAck: true} on a connection that dies before the reply is written: unread again" {
+        move from="Running" to="Running"
+        roles "host"
+    }
+    action "oldReadersReplyLost" environment=#true description="the same from a reader that does not acknowledge" {
+        move from="Running" to="Running"
+        roles "host"
+    }
+    action "readerGoes" environment=#true description="the connection that was offered messages ends: what it did not acknowledge is unread again" {
+        move from="Running" to="Running"
+        roles "host"
+        effect machine="Message" from="Offered" to="Queued"
+    }
+    action "exits" environment=#true description="the mate ends: its unread mail is dropped, and recorded so" {
+        move from="Running" to="Exited"
+        roles "host"
+        requires "disk is Writable and count(Message, ReadUnsaved) == 0" bound=#true
+        effect machine="Message" from="Absent" to="Unsendable"
+        effect machine="Message" from="Queued" to="Dropped"
+        effect machine="Message" from="Offered" to="Dropped"
+    }
+}
+
+machine "Message" {
+    state "Absent" unborn=#true observe="msg.status: unknown"
+    state "Queued" observe="msg.status: queued; msg.recv {peek} lists it; queued in the file"
+    state "Offered" observe="msg.status: queued; msg.recv {peek} does not list it: a reader has it and has not said so; queued in the file"
+    state "Read" observe="msg.status: read; not listed; read in the file, without its text"
+    state "ReadUnsaved" observe="msg.status: read; not listed; still queued in the file, which could not be written"
+    state "Dropped" observe="msg.status: dropped; dropped in the file"
+    state "Unsendable" observe="msg.status: unknown: the mate ended before it was sent"
+
+    instance "m1" initial="Absent"
+    instance "m2" initial="Absent"
+
+    action "send" creates=#true description="msg.send {to: mate}: answered delivered once the message is in the file" {
+        move from="Absent" to="Queued"
+        roles "sender"
+        requires "disk is Writable"
+        effect machine="Message" from="ReadUnsaved" to="Read"
+        refusal "not-saved" reason="guard" text="this host's session server could not save the message"
+        refusal "no-recipient" from="Unsendable" reason="state" text="No such live process"
+        no-route "reader" "stranger" "host"
+    }
+    action "sendAgain" description="msg.send {retryOf: the id}: answered delivered, as a duplicate, and not stored again" {
+        move from="Queued" to="Queued"
+        move from="Offered" to="Offered"
+        move from="Read" to="Read"
+        move from="ReadUnsaved" to="ReadUnsaved"
+        roles "sender"
+        requires "mate is Running" bound=#true
+        no-route "reader" "stranger" "host"
+    }
+    action "acknowledge" description="msg.ack {ids: [m]}: read. Again, it answers acked: 0 (the driver's word for that is not-queued) and changes nothing" {
+        move from="Offered" to="Read" {
+            effect machine="Message" from="ReadUnsaved" to="Read"
+        }
+        move from="Queued" to="Read" {
+            effect machine="Message" from="ReadUnsaved" to="Read"
+        }
+        roles "reader"
+        requires "mate is Running and disk is Writable" bound=#true
+        refusal "not-queued" from="ReadUnsaved" reason="state"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "sender" "host"
+    }
+    action "acknowledgeWhileFull" description="the same while the file cannot be written: read here, and recorded later" {
+        move from="Offered" to="ReadUnsaved"
+        move from="Queued" to="ReadUnsaved"
+        roles "reader"
+        requires "disk is Full" bound=#true
+        refusal "not-queued" from="ReadUnsaved" reason="state"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "sender" "host"
+    }
+}
+
+invariant "no-mail-for-a-gone-mate" "mate is Exited => count(Message, Queued, Offered) == 0"

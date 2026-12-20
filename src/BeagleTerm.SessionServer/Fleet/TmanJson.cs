@@ -35,7 +35,43 @@ internal sealed record TmanEntry(
     string? ProjectRoot = null,    // its project root, else its cwd, on its machine: the daemon's own (the over-use
                                    // incident's fleet-caps scan), never on the wire
     double? PredictedWallSeconds = null, // tman's prediction from this work's history (`predicted.wallSeconds`, p90 × factor)
-    int? PredictedRuns = null);    // how many past runs that prediction is made from
+    int? PredictedRuns = null,     // how many past runs that prediction is made from
+    TmanQueueing? Queueing = null); // a waiter's place and its controls, a running job's remaining need (tman 0.24+)
+
+/// <summary>
+/// What tman 0.24+ says about a run's place in line and what the user may do about it — read as reported, decided
+/// nowhere here. A waiter: how long it has waited, its priority (-9..9, <c>tman prio</c>), <see cref="MeasuredSince"/>
+/// (it fits the room the machine really has but waits on bookings: a false bottleneck), a start-now request
+/// (<c>tman start-now</c>: when, by whom, and <see cref="WaitingOn"/> — the guard's reason it cannot start yet), and
+/// tman's predicted cost and start. A running job: when it is expected to end and what memory it may still add.
+/// </summary>
+internal sealed record TmanQueueing(
+    double? WaitedSeconds = null,
+    int? Priority = null,
+    DateTimeOffset? MeasuredSince = null,
+    DateTimeOffset? StartNowAt = null,
+    string? StartNowBy = null,
+    string? WaitingOn = null,
+    long? PredictedMemMb = null,
+    double? PredictedCores = null,
+    DateTimeOffset? PredictedStartAt = null,
+    DateTimeOffset? PredictedEndAt = null,
+    long? ToComeMb = null,
+    long? RestPeakMb = null)
+{
+    public bool IsEmpty => this == new TmanQueueing();
+}
+
+/// <summary>
+/// A queue's <c>measured</c> (tman 0.24+): what the machine really has free, in use and still to come, the margin kept,
+/// the trust switch (<see cref="Mode"/>: <c>on</c> | <c>observe</c> | <c>off</c>) and <see cref="Closed"/> — the
+/// pressure guard's reason it admits nothing now, or null. Plus its <c>probe</c>: whether a default-sized run would
+/// be admitted now by bookings, by measure, and in fact.
+/// </summary>
+internal sealed record TmanQueueMeasured(
+    string? Mode, double? FreeCores, long? FreeMemMb, long? InUseMb, double? BusyCores, long? ToComeMb, double? ToComeCores,
+    long? MarginMb, double? Margin, string? Closed,
+    bool? BookedAdmitsNow = null, bool? MeasuredAdmitsNow = null, bool? AdmitsNow = null);
 
 internal sealed record TmanQueue(
     string Name,
@@ -47,7 +83,8 @@ internal sealed record TmanQueue(
     bool ExclusiveHeld,
     int AdmittedCount,
     int WaitingCount,
-    IReadOnlyList<TmanEntry> Entries);
+    IReadOnlyList<TmanEntry> Entries,
+    TmanQueueMeasured? Measured = null);
 
 /// <summary>
 /// <c>host.physical</c> of <c>tman queue --json</c> (tman 0.10+): the physical machine this surface shares
@@ -72,6 +109,13 @@ internal sealed record TmanPeerMeasured(string? Os, double? HostCores, long? Hos
 internal sealed record TmanPeer(bool Reachable, TmanCost? Booked, long? VmMemMb, TmanCost? Outside, DateTimeOffset? LoadAt, string? Error,
     string? Reading = null, TmanPeerMeasured? Measured = null);
 
+/// <summary>
+/// <c>host.pressure</c> (tman 0.24+): whether jobs on the machine are losing time NOW, by tman's own judge — memory: some
+/// task waited on memory for over 10% of 30 s; cpu: over two threads queued per CPU and three times the usual switching.
+/// Each stays on until a quiet minute has passed. High use alone sets neither.
+/// </summary>
+internal sealed record TmanPressure(bool Memory, bool Cpu);
+
 /// <summary><c>tman queue --json</c>, read tolerantly: every field added since schema 1 is optional.</summary>
 internal sealed record TmanQueueReport(
     int Schema,
@@ -79,7 +123,8 @@ internal sealed record TmanQueueReport(
     long? HostMemMb,
     TmanCost? UserReserve,
     IReadOnlyList<TmanQueue> Queues,
-    TmanPhysical? Physical = null)
+    TmanPhysical? Physical = null,
+    TmanPressure? Pressure = null)
 {
     /// <summary>Whether this tman budgets admissions by count (<c>slots</c>) anywhere.</summary>
     public bool HasSlots => Queues.Any(q => q.Budget.Slots is not null);
@@ -102,16 +147,22 @@ internal static class TmanJson
         using var doc = TryParse(json);
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return null;
         var root = doc.RootElement;
+        // Every tman's report lists its queues. An object without them is something else (an error, a half answer),
+        // and reading it as "no queues" would blank a machine that is busy.
+        if (Prop(root, "queues") is not { ValueKind: JsonValueKind.Array }) return null;
         var schema = Int(root, "schema") ?? 1;
         double? hostCores = null;
         long? hostMem = null;
         TmanCost? reserve = null;
         TmanPhysical? physical = null;
+        TmanPressure? pressure = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
         {
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            if (Prop(host, "pressure") is { ValueKind: JsonValueKind.Object } pr)
+                pressure = new TmanPressure(Bool(pr, "memory"), Bool(pr, "cpu"));
             if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
             {
                 TmanPeer? peer = Prop(ph, "peer") is { ValueKind: JsonValueKind.Object } pe
@@ -150,7 +201,7 @@ internal static class TmanJson
                 AddAll(Prop(q, "holds"), "admitted");
                 if (topHolds is { } holds)
                     foreach (var e in holds.EnumerateArray())
-                        if (Str(e, "queue") == name && entries.Count < MaxEntries && Entry(e, "admitted", name) is { } he)
+                        if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && entries.Count < MaxEntries && Entry(e, "admitted", name) is { } he)
                             entries.TryAdd(he.Id, he);
                 queues.Add(new TmanQueue(name,
                     Cost(q, "budget") ?? new TmanCost(0, 0),
@@ -161,10 +212,11 @@ internal static class TmanJson
                     Bool(q, "exclusiveHeld"),
                     Int(q, "admittedCount") ?? entries.Values.Count(e => e.State != "waiting"),
                     Int(q, "waitingCount") ?? entries.Values.Count(e => e.State == "waiting"),
-                    entries.Values.ToList()));
+                    entries.Values.ToList(),
+                    MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical);
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure);
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
@@ -257,8 +309,60 @@ internal static class TmanJson
             Long(e, "currentMemMb") is long cm and >= 0 ? cm : null,
             Bound(Str(e, "parentId"), 128) is { Length: > 0 } parent ? parent : null,
             (Str(e, "projectRoot") ?? Str(e, "cwd")) is { Length: > 0 and <= 1024 } root ? root : null,
-            Predicted(e) is { } pr ? pr.Wall : null,
-            Predicted(e) is { } pr2 ? pr2.Runs : null);
+            Predicted(e) is { } pr ? pr.Wall : Num(e, "predictedWallSeconds") is { } pw and > 0 and <= 7 * 86400 ? pw : null,
+            Predicted(e) is { } pr2 ? pr2.Runs : null,
+            QueueingOf(e));
+    }
+
+    /// <summary>tman 0.24's per-run queueing fields, or null when it reports none (an older tman).</summary>
+    internal static TmanQueueing? QueueingOf(JsonElement e)
+    {
+        var predicted = Prop(e, "predicted") is { ValueKind: JsonValueKind.Object } p ? p : (JsonElement?)null;
+        var q = new TmanQueueing(
+            WaitedSeconds: Num(e, "waitedSeconds") is { } w and >= 0 ? w : null,
+            Priority: Int(e, "priority") is int prio and >= -9 and <= 9 ? prio : null,
+            MeasuredSince: When(e, "measuredSince"),
+            StartNowAt: When(e, "startNowAt"),
+            StartNowBy: Bound(Str(e, "startNowBy"), 128),
+            WaitingOn: Bound(Str(e, "waitingOn"), 200),
+            PredictedMemMb: predicted is { } pm && Long(pm, "memMb") is long mm and > 0 ? mm : null,
+            PredictedCores: predicted is { } pc && Num(pc, "cores") is { } cc and > 0 ? cc : null,
+            PredictedStartAt: When(e, "predictedStartAt"),
+            PredictedEndAt: When(e, "predictedEndAt"),
+            ToComeMb: Long(e, "toComeMb") is long tc and >= 0 ? tc : null,
+            RestPeakMb: Long(e, "restPeakMb") is long rp and >= 0 ? rp : null);
+        return q.IsEmpty ? null : q;
+    }
+
+    /// <summary>A queue's <c>measured</c> and <c>probe</c> (tman 0.24+), or null when it reports neither.</summary>
+    internal static TmanQueueMeasured? MeasuredOf(JsonElement q)
+    {
+        var m = Prop(q, "measured") is { ValueKind: JsonValueKind.Object } mv ? mv : (JsonElement?)null;
+        var probe = Prop(q, "probe") is { ValueKind: JsonValueKind.Object } pv ? pv : (JsonElement?)null;
+        if (m is null && probe is null) return null;
+        bool? B(JsonElement? o, string n) => o is { } x && x.TryGetProperty(n, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? v.ValueKind == JsonValueKind.True : null;
+        return new TmanQueueMeasured(
+            m is { } a && Str(a, "mode") is { Length: > 0 and <= 32 } mode ? mode : null,
+            m is { } b ? Num(b, "freeCores") : null,
+            m is { } c ? Long(c, "freeMemMb") : null,
+            m is { } d ? Long(d, "inUseMb") : null,
+            m is { } f ? Num(f, "busyCores") : null,
+            m is { } g ? Long(g, "toComeMb") : null,
+            m is { } h ? Num(h, "toComeCores") : null,
+            m is { } i ? Long(i, "marginMb") : null,
+            m is { } j ? Num(j, "margin") : null,
+            m is { } k ? Bound(Str(k, "closed"), 200) : null,
+            B(probe, "bookedAdmitsNow"), B(probe, "measuredAdmitsNow"), B(probe, "admitsNow"));
+    }
+
+    /// <summary>A time tman writes as ISO 8601 (or, tolerated, epoch seconds or milliseconds).</summary>
+    private static DateTimeOffset? When(JsonElement o, string n)
+    {
+        if (Time(o, n) is { } t) return t;
+        if (Num(o, n) is not { } d || d <= 0) return null;
+        try { return d < 1e11 ? DateTimeOffset.FromUnixTimeMilliseconds((long)(d * 1000)) : DateTimeOffset.FromUnixTimeMilliseconds((long)d); }
+        catch (ArgumentOutOfRangeException) { return null; }
     }
 
     /// <summary>

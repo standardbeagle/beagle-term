@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -627,8 +628,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             string? gitRepo = null;
             try
             {
-                var gitDir = FindGitDirectory(info.Cwd);
-                if (gitDir != null)
+                if (RepoIdentityResolver.Locate(info.Cwd) is (var root, { } gitDir))
                 {
                     var headFile = Path.Combine(gitDir, "HEAD");
                     if (File.Exists(headFile))
@@ -638,7 +638,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                             ? headContent["ref: refs/heads/".Length..]
                             : headContent[..Math.Min(7, headContent.Length)];
                     }
-                    gitRepo = Path.GetFileName(Path.GetDirectoryName(gitDir));
+                    gitRepo = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
                 }
             }
             catch { /* ignore git detection errors */ }
@@ -850,21 +850,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 sm.Dispose();
             }
         }
-    }
-
-    private static string? FindGitDirectory(string path)
-    {
-        var current = path;
-        while (!string.IsNullOrEmpty(current))
-        {
-            var gitDir = Path.Combine(current, ".git");
-            if (Directory.Exists(gitDir))
-                return gitDir;
-            var parent = Directory.GetParent(current);
-            if (parent == null) break;
-            current = parent.FullName;
-        }
-        return null;
     }
 
     private static string? FindExecutable(string name, string? pathEnv = null)

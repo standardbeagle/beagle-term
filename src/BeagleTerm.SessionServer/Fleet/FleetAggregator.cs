@@ -11,7 +11,21 @@ internal sealed record FleetCostWire(double Cores, long MemMb, int? Slots = null
 /// </summary>
 internal sealed record FleetQueueWire(
     string Name, FleetCostWire Budget, FleetCostWire Booked, FleetCostWire Free, FleetCostWire? Unattributed,
-    bool ExclusiveHeld, int AdmittedCount, int WaitingCount);
+    bool ExclusiveHeld, int AdmittedCount, int WaitingCount,
+    // What the machine really has, the part that holds still (tman 0.24's measured): the trust mode and the guard's reason
+    // it is closed. Its free / in-use / to-come figures move on every poll, and what bumps the snapshot's rev must not.
+    FleetQueueMeasuredWire? Measured = null);
+
+internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed,
+    // The over-use check's inputs, not the panel's: they move every poll.
+    [property: System.Text.Json.Serialization.JsonIgnore] double? FreeCores = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? FreeMemMb = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] long? InUseMb = null)
+{
+    internal static FleetQueueMeasuredWire? Of(TmanQueueMeasured? m) =>
+        m is null || (m.Mode is null && m.Closed is null) ? null
+            : new(m.Mode, m.Closed, m.FreeCores, m.FreeMemMb, m.InUseMb);
+}
 
 internal sealed record FleetLeaseResourceWire(string Resource, string Kind, int Capacity, List<string> Held, List<string> Queued);
 
@@ -26,7 +40,11 @@ internal sealed record FleetMachineWire(
     // The filesystem holding its home, with HostHealth's level (FleetDisk); absent when not known — unknown, not fine.
     List<BeagleTerm.Capabilities.HostVolume>? Volumes = null,
     // The daemon's verdict on it: a `disk` alert (warning / error) when that volume is under the floor; absent when none.
-    List<BeagleTerm.Capabilities.HostAlert>? Alerts = null);
+    List<BeagleTerm.Capabilities.HostAlert>? Alerts = null,
+    // Its tman's "trust real use" switch (measured.mode: on | observe | off), as its queues report it; absent from an older tman.
+    string? TrustMode = null,
+    // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
+    [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -61,7 +79,18 @@ internal sealed record FleetAllocationWire(
     string? WaitReason = null,
     // What its history says (tman's prediction, FleetEstimates): how long such a run takes here and from how many runs;
     // when it is expected to end (running) or start (waiting). Absent where there is no history — never invented.
-    double? PredictedWallSeconds = null, int? PredictedRuns = null, long? EstimatedEndAt = null, long? EstimatedStartAt = null);
+    double? PredictedWallSeconds = null, int? PredictedRuns = null, long? EstimatedEndAt = null, long? EstimatedStartAt = null,
+    // A waiter's place and its controls (tman 0.24, TmanQueueing): priority -9..9, since when it fits by measure but waits
+    // on bookings, a start-now request (when, by whom, what it still waits on), tman's predicted cost. (Its wait so far is
+    // queuedAt's age: tman's waitedSeconds moves every poll, and what bumps the snapshot's rev must not.)
+    int? Priority = null, long? MeasuredSince = null,
+    long? StartNowAt = null, string? StartNowBy = null, string? WaitingOn = null,
+    long? PredictedMemMb = null, double? PredictedCores = null,
+    // A running job: the memory it may still add over its booking's use, and the rest of its usual peak.
+    long? ToComeMb = null, long? RestPeakMb = null,
+    // The daemon's verdict on a waiter (BottleneckOf): `false` — it fits the room the machine really has and waits only on
+    // bookings; `shortage` — the room is really not there. Absent on anything else.
+    string? Bottleneck = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -75,13 +104,14 @@ internal sealed record FleetOriginWire(string Method, string? Host = null, strin
 /// its memory against what it booked when that is over too (<c>reasons</c>: <c>cores</c>, <c>memory</c>), and how far
 /// the incident has gone — <c>told</c> (its agent was messaged), <c>replied</c> (the agent answered: <c>reply</c>),
 /// <c>asked</c> (the user was asked: <c>escalated</c> says why), <c>left</c>, <c>raised</c> (its booking was raised),
-/// <c>watching</c> (nobody to tell, not severe: left running), <c>cancelling</c>. <c>auto</c>: BeagleTerm decided it
+/// <c>watching</c> (over its booking and harming nothing, so nobody is messaged), <c>cancelling</c>. <c>auto</c>: BeagleTerm decided it
 /// without asking anyone (FleetOveruse.AutoHandlingOf). <c>owner</c> is the terminal told on this daemon; <c>ownerAddress</c> a message address on
-/// another host. <c>incident</c> is what the agent's reply names.
+/// another host. <c>incident</c> is what the agent's reply names. <c>need</c> is why somebody has to step in now
+/// (<see cref="OveruseRule.NeedOf"/>: <c>waiting</c>, <c>slowed</c>, <c>oom-risk</c>), absent while nobody does.
 /// </summary>
 internal sealed record FleetOveruseWire(long Since, double Booked, double Measured, string Stage, string? Owner = null,
     string? Incident = null, List<string>? Reasons = null, long? BookedMemMb = null, long? MemMb = null, bool Severe = false,
-    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null, bool Auto = false);
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null, string? OwnerAddress = null, bool Auto = false, string? Need = null);
 
 internal sealed record FleetAgentWire(
     string Id, string Host, string? ProcessId, string Name, string? Tool, string? Activity,
@@ -138,7 +168,7 @@ internal static class FleetAggregator
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
                 x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
-                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount)).ToList() ?? [];
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured))).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
                     f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
@@ -150,7 +180,8 @@ internal static class FleetAggregator
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
-                volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null));
+                volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
+                q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
@@ -163,16 +194,29 @@ internal static class FleetAggregator
                 if (e.Labels.TryGetValue("bthold", out var mine) && holdsById.ContainsKey(FleetHolds.ParseLabel(mine).Id)) continue; // ours (any booking of it), below
                 FleetOwnerWire? owner = e.Labels.TryGetValue("btop", out var op) && f.WrappedRuns.TryGetValue(op, out var pid)
                     ? new FleetOwnerWire(f.LocalMachine, pid, null) : null;
+                var queue = q?.Queues.FirstOrDefault(x => x.Name == e.Queue);
+                var waitReason = e.State == "waiting" ? WaitReasonOf(e, queue) : null;
+                var qi = e.Queueing;
                 allocations.Add(new FleetAllocationWire(
                     e.Id, spec.Name, e.Queue, KindOf(e), e.State, e.Name, e.Program, new Dictionary<string, string>(e.Labels),
                     e.AgentSession, e.Labels.GetValueOrDefault("agent"), e.Labels.GetValueOrDefault("parent"), owner,
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
-                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: e.State == "exited" ? null : ["cancel"],
+                    e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e, poll.State),
                     CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
                     TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
-                    WaitReason: e.State == "waiting" ? WaitReasonOf(e, q?.Queues.FirstOrDefault(x => x.Name == e.Queue)) : null,
-                    PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns));
+                    WaitReason: waitReason,
+                    PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns,
+                    // tman's own predictions, when it makes them, are the estimate (FleetEstimates fills in only what is absent).
+                    // Whole minutes, and only while ahead: tman recomputes them every poll, and a moving estimate would move rev.
+                    EstimatedEndAt: e.State != "waiting" && qi?.PredictedEndAt is { } pe && pe > f.At ? ToMinute(pe) : null,
+                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps && ps > f.At ? ToMinute(ps) : null,
+                    Priority: qi?.Priority,
+                    MeasuredSince: e.State == "waiting" ? qi?.MeasuredSince?.ToUnixTimeMilliseconds() : null,
+                    StartNowAt: qi?.StartNowAt?.ToUnixTimeMilliseconds(), StartNowBy: qi?.StartNowBy, WaitingOn: qi?.WaitingOn,
+                    PredictedMemMb: qi?.PredictedMemMb, PredictedCores: qi?.PredictedCores,
+                    ToComeMb: e.State == "waiting" ? null : qi?.ToComeMb, RestPeakMb: e.State == "waiting" ? null : qi?.RestPeakMb,
+                    Bottleneck: BottleneckOf(e, queue, waitReason)));
             }
         }
 
@@ -283,6 +327,39 @@ internal static class FleetAggregator
         return null;
     }
 
+    /// <summary>
+    /// What the window may do to a tman run: cancel anything live; on a waiter also start it now (<c>tman start-now</c>)
+    /// and change its place (<c>tman prio</c>) — the queue controls of tman 0.24, offered only where tman reports a
+    /// priority (an older tman has neither command). A machine whose last poll did not answer (<c>stale</c>,
+    /// <c>unreachable</c>) is shown as it last was, but offers no queue controls: its waiters may have started or gone,
+    /// and the command would only time out.
+    /// </summary>
+    internal static List<string>? ActionsOf(TmanEntry e, string pollState = "ok") => e.State switch
+    {
+        "exited" => null,
+        "waiting" when e.Queueing?.Priority is not null && pollState == "ok" => ["cancel", "start-now", "prio"],
+        _ => ["cancel"],
+    };
+
+    private static long ToMinute(DateTimeOffset t) => t.ToUnixTimeMilliseconds() / 60_000 * 60_000;
+
+    /// <summary>
+    /// Why a waiter waits, as one word: <c>false</c> (a false bottleneck — tman says it fits the room the machine really
+    /// has since <c>measuredSince</c>, so only the bookings hold it), <c>shortage</c> (the room is really not there: tman
+    /// measures it and the memory or cores do not fit, or the pressure guard has the queue closed). Null where nobody
+    /// measured — an older tman, or one with trust <c>off</c>, knows only that the bookings are full
+    /// (<c>waitReason</c> says that) — for a wait on a slot or an exclusive run, for a run that waits only behind others,
+    /// and for anything not waiting.
+    /// </summary>
+    internal static string? BottleneckOf(TmanEntry e, TmanQueue? queue, string? waitReason)
+    {
+        if (e.State != "waiting") return null;
+        if (e.Queueing?.MeasuredSince is not null) return "false";
+        if (queue?.Measured?.Closed is not null) return "shortage";
+        if (queue?.Measured?.Mode is null or "off") return null;
+        return waitReason is "memory full" or "cores full" ? "shortage" : null;
+    }
+
     /// <summary>One of this daemon's holds as an allocation; <paramref name="localMachine"/> names this host.</summary>
     internal static FleetAllocationWire HoldWire(FleetHold h, string localMachine)
     {
@@ -344,6 +421,7 @@ internal static class FleetAggregator
         AdmittedAt = fromQueue.AdmittedAt ?? fromLs.AdmittedAt,
         PredictedWallSeconds = fromQueue.PredictedWallSeconds ?? fromLs.PredictedWallSeconds,
         PredictedRuns = fromQueue.PredictedRuns ?? fromLs.PredictedRuns,
+        Queueing = fromQueue.Queueing ?? fromLs.Queueing,
         Labels = fromQueue.Labels.Count > 0 ? fromQueue.Labels : fromLs.Labels,
     };
 

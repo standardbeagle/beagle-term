@@ -92,6 +92,16 @@ describe('FleetAgentRows', () => {
     expect(focused).toEqual(['p-ask']);
   });
 
+  it('counts the runs past the first five, and draws the same run id on two machines', async () => {
+    processActivity.apply({ processId: 'p-many', sessionManagerId: 'sm-hub', state: 'working', agent: 'claude' });
+    const one = (id: string, machine: string) => ({ id, machine, kind: 'test', state: 'waiting', group: 'test', origin: { method: 'label', processId: 'p-many' } });
+    const allocations = [one('r0', 'build-a'), one('r0', 'build-b'), ...Array.from({ length: 98 }, (_, i) => one(`r${i + 1}`, 'build-a'))];
+    const host = render({ rev: 1, instanceId: 'i', machines: [], hosts: [], agents: [], allocations } as unknown as FleetSnapshot);
+    await tick();
+    expect(host.querySelectorAll('[data-testid="agent-row-run"]')).toHaveLength(5);
+    expect(host.querySelector('[data-testid="agent-row-runs-more"]')!.textContent).toBe('and 95 more');
+  });
+
   it('says so when no agent is running', async () => {
     const host = render(null);
     await tick();

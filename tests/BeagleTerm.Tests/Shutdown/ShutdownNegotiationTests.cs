@@ -24,13 +24,37 @@ public sealed class ShutdownNegotiationTests
         }
     }
 
-    private static async Task<bool> Run(Daemon d, FakeTimeProvider time)
+    /// <summary>Fake time that says how many timers were armed, so a test moves it only when a delay is waiting on it.</summary>
+    private sealed class ArmedTime : FakeTimeProvider
     {
-        var task = ShutdownNegotiation.WaitForGoAheadAsync(d.Send, "newer build", TimeSpan.FromSeconds(1), null, CancellationToken.None, time);
-        for (var i = 0; i < 200 && !task.IsCompleted; i++)
+        private int _armed;
+        public int Armed => Volatile.Read(ref _armed);
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            time.Advance(TimeSpan.FromSeconds(1));
-            await Task.Yield();
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Interlocked.Increment(ref _armed);
+            return timer;
+        }
+    }
+
+    /// <summary>
+    /// One second per delay, in step: time moves only once the code has armed its next delay. Advancing freely let a
+    /// loaded machine run the clock past the plan's deadline between two polls, and the last poll never happened.
+    /// </summary>
+    private static async Task<bool> Run(Daemon d)
+    {
+        var time = new ArmedTime();
+        var task = ShutdownNegotiation.WaitForGoAheadAsync(d.Send, "newer build", TimeSpan.FromSeconds(1), null, CancellationToken.None, time);
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        var fired = 0;
+        while (!task.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            if (time.Armed > fired)
+            {
+                fired++;
+                time.Advance(TimeSpan.FromSeconds(1));
+            }
+            else await Task.WhenAny(task, Task.Delay(1));
         }
         return await task.WaitAsync(TestTimeouts.Hang);
     }
@@ -39,7 +63,7 @@ public sealed class ShutdownNegotiationTests
     public async Task AnOlderDaemonThatDoesNotKnowTheMethod_IsReplacedAtOnce()
     {
         var d = new Daemon(Err());
-        Assert.True(await Run(d, new FakeTimeProvider()));
+        Assert.True(await Run(d));
         Assert.Equal(["server.announceShutdown"], d.Methods);
     }
 
@@ -47,7 +71,7 @@ public sealed class ShutdownNegotiationTests
     public async Task APlanThatProceedsImmediately_GoesAheadWithoutPolling()
     {
         var d = new Daemon(Ok("""{"pending":false,"proceeding":true,"remainingMs":0}"""));
-        Assert.True(await Run(d, new FakeTimeProvider()));
+        Assert.True(await Run(d));
         Assert.Single(d.Methods);
     }
 
@@ -58,7 +82,7 @@ public sealed class ShutdownNegotiationTests
             Ok("""{"pending":true,"remainingMs":30000}"""),
             Ok("""{"pending":true,"plan":{"remainingMs":20000}}"""),
             Ok("""{"pending":false,"proceeding":true,"plan":{"state":"proceeding"}}"""));
-        Assert.True(await Run(d, new FakeTimeProvider()));
+        Assert.True(await Run(d));
         Assert.Equal(["server.announceShutdown", "server.shutdownStatus", "server.shutdownStatus"], d.Methods);
     }
 
@@ -69,14 +93,14 @@ public sealed class ShutdownNegotiationTests
             Ok("""{"pending":true,"remainingMs":30000}"""),
             Ok("""{"pending":true,"plan":{"remainingMs":20000}}"""),
             Ok("""{"pending":false,"proceeding":false}"""));
-        Assert.False(await Run(d, new FakeTimeProvider()));
+        Assert.False(await Run(d));
     }
 
     [Fact]
     public async Task ADaemonThatStopsAnswering_DoesNotHoldTheReplacementHostage()
     {
         var d = new Daemon(Ok("""{"pending":true,"remainingMs":30000}"""), Err());
-        Assert.True(await Run(d, new FakeTimeProvider()));
+        Assert.True(await Run(d));
     }
 
     // ---- replace when idle -------------------------------------------------------------------------------

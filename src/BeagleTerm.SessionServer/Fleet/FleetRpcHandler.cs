@@ -58,7 +58,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["unknown"] = "No fleet resource has that name or kind (bctl fleet resources list)",
         ["busy"] = "Too many leases are held or waiting",
         ["not-found"] = "No such lease: it was released, it expired, or the daemon that held the table restarted",
-        ["not-yours"] = "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
+        ["not-yours"] = "Refused: that belongs to another terminal; only it, or the user from the window, may do this",
         ["in-use"] = "That resource is leased or waited for; release it first",
         ["invalid"] = "That resource is not valid",
         ["not-saved"] = "The resource list could not be saved",
@@ -72,13 +72,17 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["not-here"] = "This daemon does not aggregate the fleet; the daemon beside the BeagleTerm window does",
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
+        ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
+        ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
+        ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
+        ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
-        "incident", "action", "note"];
+        "incident", "action", "note", "priority", "repo"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -186,6 +190,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         Register("fleet.retry", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.retry", ct));
         Register("fleet.stats", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.stats", ct));
         Register("fleet.overuseReply", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.overuseReply", ct));
+        Register("fleet.startNow", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.startNow", ct));
+        Register("fleet.prio", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.prio", ct));
     }
 
     public void Dispose()
@@ -251,8 +257,21 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         });
     }
 
+    /// <summary>A refusal's text: <c>not-yours</c> says what was refused and who may do it, everything else is <see cref="Reasons"/>.</summary>
+    internal static string RefusalText(string method, string reason) => (reason, method) switch
+    {
+        ("not-yours", "fleet.release") => "Refused: that lease belongs to another terminal; only its holder, or the user from the window, may release it",
+        ("not-yours", "fleet.renew") => "Refused: that lease belongs to another terminal; only its holder may renew it",
+        ("not-yours", "fleet.unreserve") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may end it",
+        ("not-yours", "fleet.cancel") => "Refused: another terminal started that run; only it, or the user from the window, may cancel it",
+        ("not-yours", "fleet.retry") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may retry it",
+        ("not-yours", "fleet.startNow") => "Refused: another terminal queued that run; only it, or the user from the window, may start it now",
+        ("not-yours", "fleet.prio") => "Refused: that run or project is another terminal's; only it, or the user from the window, may change its priority",
+        _ => Reasons[reason],
+    };
+
     private static Task FailAsync(ServerClient client, JsonRpcRequest request, string reason, CancellationToken ct) =>
-        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons[reason], new { reason }, ct);
+        client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, RefusalText(request.Method, reason), new { reason }, ct);
 
     /// <summary>One of the caller's leases, as an <c>ambiguous</c> refusal lists it.</summary>
     internal sealed record HeldLease(string Id, string? Resource, string? Target, string? State, string? Reason);
@@ -340,6 +359,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         var args = new JsonObject();
         foreach (var f in ForwardFields)
             if (request.GetParam(f) is { } v && v.ValueKind != JsonValueKind.Null) args[f] = JsonNode.Parse(v.GetRawText());
+        // The owner cannot see this host's terminals: which project the caller's is filed under is this daemon's to say.
+        if (method == "fleet.prio" && callerPid is not null && ProjectOf?.Invoke(callerPid) is { } filedUnder) args[CallerProjectParam] = filedUnder;
         var wait = method == "fleet.reserve" ? ReserveWaitOf(request, MaxForwardedReserveWait) : WaitOf(request);
         if (method == "fleet.reserve" && wait is { } w) args["waitMs"] = (long)w.TotalMilliseconds;
         var timeout = ForwardTimeout + (wait ?? TimeSpan.Zero);
@@ -398,6 +419,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// </summary>
     internal static string PlaneOf(string method) =>
         method is "fleet.allocation" or "fleet.reserve" or "fleet.unreserve" or "fleet.cancel" or "fleet.stats" or "fleet.overuseReply"
+            or "fleet.startNow" or "fleet.prio"
             ? "allocation"
             : "lease";
 

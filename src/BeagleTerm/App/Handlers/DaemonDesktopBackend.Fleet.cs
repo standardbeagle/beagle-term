@@ -20,12 +20,13 @@ internal sealed partial class DaemonDesktopBackend
     private static readonly HashSet<string> FleetForwardable =
         ["fleet.lease", "fleet.renew", "fleet.release", "fleet.status", "fleet.resources", "fleet.addResource", "fleet.removeResource",
          "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats",
-         "fleet.overuseReply"];
+         "fleet.overuseReply", "fleet.startNow", "fleet.prio"];
 
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
-         "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident", "ambiguous"];
+         "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident", "ambiguous", "not-waiting",
+         "not-your-project", "not-lower", "priority-unknown"];
 
     internal const string FleetSubscriptionId = "window-fleet";
     private static readonly TimeSpan FleetHomeProbeBudget = TimeSpan.FromSeconds(5);

@@ -280,6 +280,20 @@ func printMessages(w io.Writer, msgs []msgMessage) {
 	}
 }
 
+// ackRead tells the daemon that messages read with willAck were shown: only now do they leave the mailbox.
+// A daemon from before willAck removed them when it replied, and acks none.
+func ackRead(call func(string, any) (json.RawMessage, error), messages []msgMessage, as string) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	ids := make([]string, len(messages))
+	for i, m := range messages {
+		ids[i] = m.MessageID
+	}
+	_, err := call("msg.ack", withClaim(map[string]any{"ids": ids, "via": "recv"}, "as", as))
+	return err
+}
+
 // printDeliveries reports each recipient; false when any was refused.
 func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	ok := true
@@ -310,6 +324,10 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			detail = fmt.Sprintf("typed, but still in its input box after %d Enter presses", d.EnterPresses)
 		case "queue-full":
 			detail = "too many messages already waiting for it; try later or use the mailbox"
+		case "not-saved":
+			detail = "that host's session server could not save it (its disk is full or cannot be written); send it again once that is fixed"
+		case "upgrading":
+			detail = "that host's session server is handing over to a newer one; send it again in a few seconds"
 		case "no-terminal":
 			detail = "has no terminal to type into; send it to the mailbox"
 		case "held":
@@ -504,7 +522,11 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 		if len(rest) > 0 {
 			return fail("unexpected argument %q", rest[0])
 		}
+		// willAck: what is handed over stays in the mailbox until the ack below, after it was printed.
 		params := map[string]any{"peek": peek}
+		if !peek {
+			params["willAck"] = true
+		}
 		if as != "" {
 			params["as"] = as
 		}
@@ -549,6 +571,11 @@ func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (stri
 			printMessages(out, reply.Messages)
 			if len(reply.Messages) == 0 && params["waitMs"] == nil {
 				fmt.Fprintln(errOut, "no messages")
+			}
+		}
+		if !peek {
+			if err := ackRead(c.Call, reply.Messages, as); err != nil {
+				fmt.Fprintf(errOut, "bctl msg recv: these may be shown again: %s\n", msgRefusalText(err))
 			}
 		}
 		if len(reply.Messages) == 0 && params["waitMs"] != nil {

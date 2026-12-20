@@ -244,3 +244,78 @@ func TestFleetHookIdsTakenUnderTheOldNameAreFound(t *testing.T) {
 		t.Fatalf("the slots a session took under the old name were lost: %v", ids)
 	}
 }
+
+func TestFleetStartNow_SendsTheRun_AndSaysWhatItStillWaitsOn(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {`{"changed":[{"id":"w-1","machine":"build-a"}],"waitingOn":"memory pressure"}`}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"start-now", "w-1", "--machine", "build-a", "--reason", "false bottleneck"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	p := f.callsOf("fleet.startNow")[0]
+	if p["allocationId"] != "w-1" || p["machine"] != "build-a" || p["reason"] != "false bottleneck" {
+		t.Fatalf("params %v", p)
+	}
+	if !strings.Contains(out.String(), "waiting on: memory pressure") {
+		t.Fatalf("out %q", out)
+	}
+}
+
+func TestFleetStartNow_SomeoneElses_PrintsTheDaemonsRefusal(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {"!not-yours"}}}
+	cli, _, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"start-now", "w-9"}); code != 1 || !strings.Contains(errOut.String(), "not-yours") {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+}
+
+func TestFleetPrio_ARunOrAProject_AndARangeCheckBeforeAsking(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.prio": {
+		`{"changed":[{"id":"w-1","machine":"build-a","priority":-3}]}`,
+		`{"changed":[{"id":"w-2","machine":"build-b","priority":-2}],"future":true}`,
+	}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"prio", "w-1", "-3"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if code := cli.run([]string{"prio", "--project", "proj-a", "-2"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	calls := f.callsOf("fleet.prio")
+	if calls[0]["allocationId"] != "w-1" || calls[0]["priority"] != float64(-3) || calls[0]["repo"] != nil {
+		t.Fatalf("run params %v", calls[0])
+	}
+	if calls[1]["repo"] != "proj-a" || calls[1]["priority"] != float64(-2) || calls[1]["allocationId"] != nil {
+		t.Fatalf("project params %v", calls[1])
+	}
+	if !strings.Contains(out.String(), "its runs from now on") {
+		t.Fatalf("out %q", out)
+	}
+	for _, bad := range [][]string{{"prio", "w-1", "12"}, {"prio", "w-1"}, {"prio", "--project", "p"}, {"prio", "w-1", "x"}} {
+		if code := cli.run(bad); code != 1 {
+			t.Fatalf("%v: exit %d", bad, code)
+		}
+	}
+	if len(f.callsOf("fleet.prio")) != 2 {
+		t.Fatalf("a bad request reached the daemon: %v", f.calls)
+	}
+}
+
+func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
+	var start, prio *mcpTool
+	tools := fleetMCPTools()
+	for i := range tools {
+		switch tools[i].Name {
+		case "fleet_start_now":
+			start = &tools[i]
+		case "fleet_prio":
+			prio = &tools[i]
+		}
+	}
+	if start == nil || prio == nil {
+		t.Fatal("fleet_start_now and fleet_prio must be listed")
+	}
+	req, _ := prio.InputSchema["required"].([]string)
+	if len(req) != 1 || req[0] != "priority" {
+		t.Fatalf("fleet_prio required = %v", prio.InputSchema["required"])
+	}
+}

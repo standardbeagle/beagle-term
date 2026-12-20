@@ -26,7 +26,8 @@ internal static class FleetEstimates
                 && at + (long)(w * 1000) > nowMs
                 ? at + (long)(w * 1000) : null;
 
-        var withEnds = allocations.Select(a => EndOf(a) is { } end ? a with { EstimatedEndAt = end } : a).ToList();
+        // tman's own prediction (predictedEndAt / predictedStartAt, tman 0.24) is already on an allocation that has one; it stands.
+        var withEnds = allocations.Select(a => a.EstimatedEndAt is null && EndOf(a) is { } end ? a with { EstimatedEndAt = end } : a).ToList();
         // Per machine and queue: the admitted runs' ends, soonest first, when every one of them has one.
         var endsByQueue = new Dictionary<(string, string?), List<long>?>();
         foreach (var g in withEnds.Where(a => a.Source == "tman" && !a.Hold && a.State is "running" or "admitted").GroupBy(a => (a.Machine, a.Queue)))
@@ -34,7 +35,7 @@ internal static class FleetEstimates
 
         return withEnds.Select(a =>
         {
-            if (a.State != "waiting" || a.Position is not { } p || p <= 0) return a;
+            if (a.State != "waiting" || a.EstimatedStartAt is not null || a.Position is not { } p || p <= 0) return a;
             if (!endsByQueue.TryGetValue((a.Machine, a.Queue), out var ends) || ends is null || ends.Count < p) return a;
             return a with { EstimatedStartAt = ends[p - 1] };
         }).ToList();

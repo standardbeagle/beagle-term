@@ -95,6 +95,14 @@ internal sealed partial class FleetRpcHandler
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
 
+            case "fleet.startNow":
+            case "fleet.prio":
+                // The queue controls act on tman runs the aggregator polls; another daemon's agent asks through a window.
+                if (!alloc.Aggregates) await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
+                else if (method == "fleet.startNow") await StartNowAsync(client, request, ct);
+                else await PrioAsync(client, request, ct);
+                return;
+
             case "fleet.retry":
                 // A hold lives on the daemon that took it (the spawn gate's, on its terminal's host):
                 // there is nowhere to forward a retry to.

@@ -79,6 +79,25 @@ survive GUI reloads and reconnects but not a daemon restart.
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
 surface, the owner receives a `dismissed` event.
 
+Events are kept until they are heard. An event is written to `posts.db` (`unheard_answers`), with the answer on its
+post, before the waiting terminal is woken, so a lost reply, a daemon crash or a live upgrade does not lose it. The states
+of an answer are generated from the model that tests them: [answers](../states/answers.md), and
+[answer-ack-race](../states/answer-ack-race.md) for an acknowledgement against a wait. On the wire:
+
+- `surface.waitEvent {…, ack: [eventId…]}` acknowledges the ids it names (an empty list is fine) and marks the client as
+  one that acknowledges. Its reply has `needsAck: true`, and an event is returned again, with the same `eventId` and in
+  the same order, until it is acknowledged. `surface.ack {ids}` acknowledges without waiting.
+- Without `ack`, an event counts as heard once the reply is written to the connection.
+- Two waits that acknowledge, running at once for one terminal, may both receive an event.
+- A wait returns unheard events at once and does not mark the surface as a question again.
+- When the event cannot be written, the user's action is refused (`not-saved`) and can be repeated.
+- Interview upload parts are kept in memory only. The value of a form field with `type: "password"`/`"secret"`, or
+  `secret`, `masked` or `sensitive: true`, reaches the waiting terminal from memory; on disk it is null, and an event read
+  back from disk names the field in `withheld`.
+
+`surface_ask` and `interview_ask` return answers to a previous question that nobody had read in `earlier`; they never count
+as the answer to the new one.
+
 ## Frames
 
 `SurfaceFrame.svelte` writes the page into an `<iframe sandbox="allow-scripts" srcdoc>`, which gives it
@@ -109,6 +128,7 @@ pushed to it.
 | Posts per owner | 5/s, burst 20 | `rate-limited` |
 | Actions per surface | 16 | `bad-actions` |
 | Queued events per owner | 64 | `queue-full` |
+| Unheard events on disk, all owners | 2000, 16 MiB; events of ended terminals go first, logged | `queue-full` |
 | Event values | 16 KiB | `too-large` |
 | `waitMs` | 600 000 | — |
 | Command effect | one line, ≤ 1024 chars | `bad-actions` |
@@ -174,7 +194,7 @@ from the window.
 
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
   Pinned ones and published widgets stay as `state:"closed"` with no actions until the user dismisses them. Queued events
-  are dropped and any waiter is woken.
+  leave the queue and any waiter is woken; the ones on disk stay there until the room is needed.
 - GUIs subscribe per host with `surface.list {subscribe:true}` on every `sm:connected`. A client's
   subscription ends with its connection. On reconnect the GUI re-lists rather than trusting what it held.
 

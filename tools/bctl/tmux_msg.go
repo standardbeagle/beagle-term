@@ -201,6 +201,9 @@ func (r *tmuxRun) sendMessage(o tmuxOpts) int {
 func (r *tmuxRun) readMessages(o tmuxOpts) int {
 	// The mailbox is this pane's terminal's, which the daemon knows from its token; outside one it refuses.
 	params := map[string]any{"peek": o.flags['p']}
+	if !o.flags['p'] {
+		params["willAck"] = true
+	}
 	if w := o.vals['w']; w != "" {
 		secs, err := strconv.ParseFloat(w, 64)
 		if err != nil || secs < 0 {
@@ -229,6 +232,11 @@ func (r *tmuxRun) readMessages(o tmuxOpts) int {
 		}
 	} else {
 		printMessages(r.out, reply.Messages)
+	}
+	if !o.flags['p'] {
+		if err := ackRead(r.call, reply.Messages, ""); err != nil {
+			fmt.Fprintf(r.errOut, "read-messages: these may be shown again: %s\n", msgRefusalText(err))
+		}
 	}
 	return 0
 }

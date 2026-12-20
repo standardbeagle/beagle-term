@@ -38,7 +38,7 @@ internal sealed class PostStore
     internal const int MaxPerProject = 200;
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
-    private const int SchemaVersion = 1;
+    internal const int SchemaVersion = 1;
     private const string ImportedMarker = "imported-legacy";
 
     internal static readonly JsonSerializerOptions Json = new()
@@ -63,6 +63,9 @@ internal sealed class PostStore
     private string _table = "posts";
     private string _column = "post_json";
     private bool _persistent;
+
+    /// <summary>Answers no terminal has acknowledged yet, beside the posts they answer (<see cref="SaveAnswer"/>).</summary>
+    internal UnheardAnswers Answers { get; private set; } = new(null);
     /// <summary>Where an HTML post's page is written for the viewer to open; null in memory mode.</summary>
     private readonly string? _pagesDir;
 
@@ -107,6 +110,7 @@ internal sealed class PostStore
                     CREATE TABLE IF NOT EXISTS pages(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                     """);
+                UnheardAnswers.CreateTable(db);
                 Exec(db, $"PRAGMA user_version = {SchemaVersion}");
                 if (legacy is not null && !HasMarker(db) && !TryImport(db, legacy, importStage))
                 {
@@ -119,6 +123,8 @@ internal sealed class PostStore
             if (_table == "notices") LoadLegacy();
             else Load();
             _persistent = _dbPath is not null;
+            // Always posts.db, also while the rows still go to the old notices.db.
+            Answers = new UnheardAnswers(() => Open(path));
         }
         catch (Exception ex)
         {
@@ -130,6 +136,43 @@ internal sealed class PostStore
         }
     }
 
+    /// <summary>
+    /// Reads the file again after a live upgrade: the server before this one went on recording answers after this one
+    /// had loaded its posts, and a question it took an answer to must not be open here. What the file says wins; a post
+    /// only this daemon has (one it could not save) stays. Posts that differ are announced.
+    /// </summary>
+    internal void Reload()
+    {
+        var changed = new List<Post>();
+        lock (_lock)
+        {
+            if (!_persistent || _table != "posts") return;
+            var before = _posts.ToDictionary(p => p.Id, StringComparer.Ordinal);
+            try
+            {
+                var old = _posts.ToList();
+                _posts.Clear();
+                try { Load(); }
+                catch { _posts.Clear(); _posts.AddRange(old); throw; }
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"post store: not read again after the upgrade ({ex.GetType().Name})");
+                return;
+            }
+            foreach (var p in _posts)
+                if (!before.TryGetValue(p.Id, out var was) || was.State != p.State || was.UpdatedAt != p.UpdatedAt || was.ReadAt != p.ReadAt || was.DismissedAt != p.DismissedAt)
+                    changed.Add(p);
+            var now = _posts.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            _posts.AddRange(before.Values.Where(p => !now.Contains(p.Id) && !_fromDisk.Contains(p.Id)));
+            _posts.Sort((a, b) => a.CreatedAt.CompareTo(b.CreatedAt));
+        }
+        foreach (var p in changed) Changed?.Invoke(p);
+    }
+
+    /// <summary>Ids that were read from the file: gone from it later means removed, not unsaved.</summary>
+    private readonly HashSet<string> _fromDisk = new(StringComparer.Ordinal);
+
     private void Load()
     {
         using var db = Open();
@@ -138,7 +181,11 @@ internal sealed class PostStore
             read.CommandText = "SELECT post_json FROM posts ORDER BY seq";
             using var r = read.ExecuteReader();
             while (r.Read())
-                if (Parse(r.GetString(0)) is { } p) _posts.Add(p);
+                if (Parse(r.GetString(0)) is { } p)
+                {
+                    _posts.Add(p);
+                    _fromDisk.Add(p.Id);
+                }
         }
         using (var pages = db.CreateCommand())
         {
@@ -242,11 +289,13 @@ internal sealed class PostStore
 
     public int Count { get { lock (_lock) return _posts.Count; } }
 
-    private SqliteConnection Open()
+    private SqliteConnection Open() => Open(_dbPath);
+
+    private static SqliteConnection Open(string? path)
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = _dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
+            DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
         }.ToString());
         db.Open();
         Exec(db, "PRAGMA busy_timeout = 5000");
@@ -552,23 +601,61 @@ internal sealed class PostStore
         Post updated;
         lock (_lock)
         {
-            var at = _posts.FindIndex(n => n.Id == id);
-            if (at < 0 || _posts[at].Answer is not null) return null;
-            var now = Now;
-            updated = _posts[at] with
-            {
-                Answer = answer with { At = now },
-                State = Post.Answered,
-                ReadAt = _posts[at].ReadAt ?? now,
-                Resolved = new PostResolved(InboxRule.Answered, now, ActingOn),
-                UpdatedAt = now,
-            };
-            _posts[at] = updated;
+            if (AnsweredLocked(id, answer) is not { } next) return null;
+            updated = next;
+            _posts[_posts.FindIndex(n => n.Id == id)] = updated;
         }
         Persist(updated);
         Changed?.Invoke(updated);
         return updated;
     }
+
+    private Post? AnsweredLocked(string id, PostAnswer answer)
+    {
+        if (_posts.FirstOrDefault(n => n.Id == id) is not { Answer: null } post) return null;
+        var now = Now;
+        return post with
+        {
+            Answer = answer with { At = now },
+            State = Post.Answered,
+            ReadAt = post.ReadAt ?? now,
+            Resolved = new PostResolved(InboxRule.Answered, now, ActingOn),
+            UpdatedAt = now,
+        };
+    }
+
+    /// <summary>
+    /// Records the user's answer before anyone is told of it: the act for <paramref name="owner"/>
+    /// (<see cref="UnheardAnswers"/>) and the answer on post <paramref name="postId"/> (when it is still open) commit
+    /// together, synced to disk, or neither does and the caller refuses the answer. The caller announces
+    /// <paramref name="answered"/> (<see cref="Announce"/>) once the act is queued. Below the disk's free-space floor it
+    /// is still tried: an answer is small, and refusing one to save space would cost more. Over a store that runs in
+    /// memory it is recorded there, as every post is.
+    /// </summary>
+    internal UnheardAnswers.AddResult SaveAnswer(string owner, Surfaces.SurfaceEvent e, string? postId, PostAnswer answer,
+        Func<string, bool> isLive, out Post? answered)
+    {
+        answered = null;
+        lock (_lock)
+        {
+            var next = postId is null ? null : AnsweredLocked(postId, answer);
+            if (Answers.IsDurable)
+            {
+                var result = Answers.Add(owner, e, isLive, (db, tx) =>
+                {
+                    if (next is not null && _persistent && _table == "posts") WriteRow(db, tx, next);
+                });
+                if (result != UnheardAnswers.AddResult.Added) return result;
+            }
+            if (next is not null) _posts[_posts.FindIndex(n => n.Id == next.Id)] = next;
+            answered = next;
+        }
+        if (answered is not null && _table == "notices") Persist(answered);
+        return UnheardAnswers.AddResult.Added;
+    }
+
+    /// <summary>Says a post <see cref="SaveAnswer"/> recorded has changed.</summary>
+    internal void Announce(Post answered) => Changed?.Invoke(answered);
 
     /// <summary>
     /// Marks posts resolved (and read) with <paramref name="reason"/>: what each asked for no longer applies. One
@@ -677,9 +764,19 @@ internal sealed class PostStore
         return false;
     }
 
-    private void Persist(Post n)
+    /// <summary>
+    /// Writes a post as it stands NOW, not as the caller last saw it: two changes at once (a read mark and an answer)
+    /// wrote in either order, and the older copy landing last took the answer off the disk.
+    /// </summary>
+    private void Persist(Post changed)
     {
         if (!_persistent) return;
+        lock (_lock)
+            if (_posts.FirstOrDefault(p => p.Id == changed.Id) is { } current) PersistLocked(current);
+    }
+
+    private void PersistLocked(Post n)
+    {
         // Over the old notices.db (an import that failed), only what an older daemon reads as a live notice is
         // written there: a surface's question or a closed one would come back to it as a notice. The rest is
         // memory-only until the import succeeds.
@@ -689,39 +786,39 @@ internal sealed class PostStore
         {
             using var db = Open();
             using var tx = db.BeginTransaction();
-            string? page = null;
-            if (_table == "posts" && n.Surface?.PageHash is { } hash)
-            {
-                lock (_lock) _pages.TryGetValue(hash, out page);
-                if (page is not null)
-                {
-                    using var p = db.CreateCommand();
-                    p.Transaction = tx;
-                    p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
-                    p.Parameters.AddWithValue("$h", hash);
-                    p.Parameters.AddWithValue("$b", page);
-                    p.ExecuteNonQuery();
-                }
-            }
-            using (var cmd = db.CreateCommand())
-            {
-                cmd.Transaction = tx;
-                cmd.CommandText = _table == "posts"
-                    ? "INSERT INTO posts(id, post_json, page_hash) VALUES ($i, $j, $h) ON CONFLICT(id) DO UPDATE SET post_json = excluded.post_json, page_hash = excluded.page_hash"
-                    : $"INSERT INTO {_table}(id, {_column}) VALUES ($i, $j) ON CONFLICT(id) DO UPDATE SET {_column} = excluded.{_column}";
-                cmd.Parameters.AddWithValue("$i", n.Id);
-                cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(n, Json));
-                if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)n.Surface?.PageHash ?? DBNull.Value);
-                cmd.ExecuteNonQuery();
-            }
-            if (_table == "posts")
-                Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)", tx);
+            WriteRow(db, tx, n);
             tx.Commit();
         }
         catch (Exception ex)
         {
             ServerLog.Log($"post store: {n.Id} not saved ({ex.GetType().Name}); kept in memory");
         }
+    }
+
+    private void WriteRow(SqliteConnection db, SqliteTransaction tx, Post n)
+    {
+        if (_table == "posts" && n.Surface?.PageHash is { } hash && _pages.TryGetValue(hash, out var page))
+        {
+            using var p = db.CreateCommand();
+            p.Transaction = tx;
+            p.CommandText = "INSERT OR IGNORE INTO pages(hash, body) VALUES($h, $b)";
+            p.Parameters.AddWithValue("$h", hash);
+            p.Parameters.AddWithValue("$b", page);
+            p.ExecuteNonQuery();
+        }
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = _table == "posts"
+                ? "INSERT INTO posts(id, post_json, page_hash) VALUES ($i, $j, $h) ON CONFLICT(id) DO UPDATE SET post_json = excluded.post_json, page_hash = excluded.page_hash"
+                : $"INSERT INTO {_table}(id, {_column}) VALUES ($i, $j) ON CONFLICT(id) DO UPDATE SET {_column} = excluded.{_column}";
+            cmd.Parameters.AddWithValue("$i", n.Id);
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(n, Json));
+            if (_table == "posts") cmd.Parameters.AddWithValue("$h", (object?)n.Surface?.PageHash ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+        if (_table == "posts")
+            Exec(db, "DELETE FROM pages WHERE hash NOT IN (SELECT page_hash FROM posts WHERE page_hash IS NOT NULL)", tx);
     }
 
     private void DeleteRow(string id)

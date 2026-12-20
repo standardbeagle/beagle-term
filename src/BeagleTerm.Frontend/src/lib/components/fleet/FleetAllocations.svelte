@@ -41,6 +41,10 @@
   const rows = $derived(
     sortAllocations(filterAllocations(allocations, { kind, machine, agent, state: stateFilter, text }), sortKey, sortDir, now)
   );
+  /** How many rows are drawn before "show all": hundreds of queued runs would be thousands of cells. */
+  const ROWS_SHOWN = 100;
+  let showAll = $state(false);
+  const drawn = $derived(showAll || rows.length <= ROWS_SHOWN ? rows : rows.slice(0, ROWS_SHOWN));
   const filtering = $derived(!!(kind || machine || agent || stateFilter || text.trim()));
 
   const COLUMNS: Array<{ key: AllocationSortKey; label: string; numeric?: boolean }> = [
@@ -135,7 +139,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each rows as a (a.machine + '/' + a.id)}
+        {#each drawn as a (a.machine + '/' + a.id)}
           {@const actions = allocationActions(a)}
           <tr data-testid="fleet-allocation-row" data-allocation-id={a.id} data-state={a.state}>
             <td data-label="Program" class="title">
@@ -180,6 +184,10 @@
         {/each}
       </tbody>
     </table>
+    {#if rows.length > ROWS_SHOWN}
+      <button type="button" class="fleet-btn" data-testid="fleet-allocations-show-all" aria-expanded={showAll}
+        onclick={() => (showAll = !showAll)}>{showAll ? 'Show fewer' : `Show all ${rows.length}`}</button>
+    {/if}
   {/if}
 </div>
 

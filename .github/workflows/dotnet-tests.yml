@@ -241,6 +241,64 @@ jobs:
           name: dotnet-test-results
           path: ${{ github.workspace }}/test-results
 
+  # The tests outside the gate, on Linux. Live upgrade, crash recovery, job control and the PTY host have
+  # tests that only a Linux host can run; on the Windows job above they skip, so two of them failed on main
+  # unseen. It runs when the Windows job does, with that job's "rest of the suite" filter: never the gate's
+  # tests, which prove the same on either system. What needs Windows, WSL or the SSH fixture skips here.
+  # Measured 2026-12-20: 3m45s of tests (939 ran, 79 skipped), after 77 s of build.
+  # buildhost3, for its speed. A pull request must not wait on runners that may be offline (see fast-checks.yml,
+  # `frontend`), so windows-gate (dotnet) does not read this job.
+  test-linux-integration:
+    needs: changes
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, deferred until merge-ready)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    defaults:
+      run:
+        shell: bash
+    # The wait for room on the machine (up to 95m, as for `test`) and the work; the steps bound the work.
+    timeout-minutes: 125
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      # As in `test`: the integration tests spawn the real session server from the GUI output dir.
+      - name: Build session server
+        timeout-minutes: 10
+        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
+
+      # The filter is `test`'s "Run the rest of the suite": change both together.
+      - name: Run the rest of the suite
+        timeout-minutes: 20
+        run: >
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
+          -c Debug
+          -p:SkipFrontend=true
+          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
+          --blame-hang-timeout 4m --blame-hang-dump-type none
+          --logger "trx;LogFileName=linux-integration-results.trx"
+          --results-directory ${{ github.workspace }}/test-results
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-linux-integration-results
+          path: ${{ github.workspace }}/test-results
+
   # What the merge loop reads: success = the Windows job ran on this head and passed, or the change
   # needs no .NET tests; skipped = deferred (not run yet); failure = it failed or timed out;
   # cancelled = the run was superseded by a newer one (a push, or the merge-ready label).

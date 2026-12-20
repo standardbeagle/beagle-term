@@ -34,6 +34,7 @@
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
+  import { postExtrasFor } from '$lib/utils/post-extras';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
   interface Props {
@@ -147,6 +148,11 @@
         <RichBody markdown={post.body} testid="notice-column-body" remoteImages={!post.round} />
       {/if}
     </article>
+
+    {#if live}
+      <!-- What another part of the app adds to this post (post-extras: registered by the feature, never named here). -->
+      {#each postExtrasFor(post) as Extra, i (i)}<Extra {post} />{/each}
+    {/if}
 
     {#if liveSurface && live}
       <!-- The surface itself, drawn in the column (never beside its terminal): answered through it, to its owner. -->

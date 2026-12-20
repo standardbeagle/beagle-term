@@ -1,0 +1,211 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer.Surfaces;
+using Microsoft.Data.Sqlite;
+
+namespace BeagleTerm.SessionServer.Posts;
+
+/// <summary>
+/// What the user answered, pressed or dismissed and the asking terminal has not acknowledged yet, on disk: the table
+/// <c>unheard_answers</c> in <c>posts.db</c>. A row is written before the waiter is woken (with the answered post, in
+/// one transaction: <see cref="PostStore.SaveAnswer"/>) and deleted when the waiter has it, so a lost reply, a crash
+/// or a live upgrade in between costs nothing: the next <c>surface.waitEvent</c> reads it again
+/// (<see cref="SurfaceStore"/>).
+///
+/// <para>
+/// The table is additive and the schema version is not raised, so an older daemon opens the file and ignores it.
+/// Rows are addressed by process id. A row whose process has ended stays (a later link from a resumed agent to the
+/// one it continues can re-address it) until the table is full; then the oldest such rows go, each logged. A row a
+/// live terminal has not heard is never removed for room: the new one is refused instead, logged.
+/// </para>
+/// <para>Every commit is synced to disk (<c>synchronous = FULL</c>): the user is told "answered" on the strength of it.</para>
+/// </summary>
+internal sealed class UnheardAnswers
+{
+    internal const int MaxRows = 2000;
+    internal const long MaxBytes = 16L * 1024 * 1024;
+
+    internal enum AddResult { Added, Full, Failed }
+
+    private readonly Func<SqliteConnection>? _open;
+    private readonly int _maxRows;
+    private readonly long _maxBytes;
+
+    /// <param name="open">Opens <c>posts.db</c>; null when there is no file, and nothing is kept here.</param>
+    internal UnheardAnswers(Func<SqliteConnection>? open, int maxRows = MaxRows, long maxBytes = MaxBytes)
+    {
+        _open = open;
+        _maxRows = maxRows;
+        _maxBytes = maxBytes;
+    }
+
+    /// <summary>Whether answers reach the disk at all. False over a store that runs in memory.</summary>
+    internal bool IsDurable => _open is not null;
+
+    /// <summary>Test seam: called before each write; throwing fails it as a full disk would.</summary>
+    internal Action<string>? Fault { get; set; }
+
+    internal static void CreateTable(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS unheard_answers(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+              owner TEXT NOT NULL, surface TEXT NOT NULL, at TEXT NOT NULL, event_json TEXT NOT NULL, bytes INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS unheard_answers_owner ON unheard_answers(owner, seq);
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Writes one act for <paramref name="owner"/>, with whatever <paramref name="also"/> writes in the same
+    /// transaction. Nothing is kept unless it returns <see cref="AddResult.Added"/>.
+    /// </summary>
+    internal AddResult Add(string owner, SurfaceEvent e, Func<string, bool> isLive, Action<SqliteConnection, SqliteTransaction>? also = null)
+    {
+        if (_open is null) return AddResult.Failed;
+        try
+        {
+            Fault?.Invoke("add");
+            using var db = _open();
+            Run(db, null, "PRAGMA synchronous = FULL");
+            using var tx = db.BeginTransaction();
+            var json = JsonSerializer.Serialize(e, PostStore.Json);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            var pruned = new List<string>();
+            if (!MakeRoom(db, tx, owner, bytes, isLive, pruned))
+            {
+                ServerLog.Log($"unheard answers: refused {e.Type} {owner}/{e.SurfaceId}: the store is full " +
+                    $"({_maxRows} answers or {_maxBytes / 1024} KB waiting for terminals that still run)");
+                return AddResult.Full;
+            }
+            using (var cmd = db.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO unheard_answers(id, owner, surface, at, event_json, bytes) VALUES($i, $o, $s, $a, $j, $b)";
+                cmd.Parameters.AddWithValue("$i", e.EventId);
+                cmd.Parameters.AddWithValue("$o", owner);
+                cmd.Parameters.AddWithValue("$s", e.SurfaceId);
+                cmd.Parameters.AddWithValue("$a", e.At.ToString("O", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$j", json);
+                cmd.Parameters.AddWithValue("$b", bytes);
+                cmd.ExecuteNonQuery();
+            }
+            also?.Invoke(db, tx);
+            tx.Commit();
+            foreach (var line in pruned) ServerLog.Log(line);
+            return AddResult.Added;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"unheard answers: {e.Type} {owner}/{e.SurfaceId} not saved ({ex.GetType().Name})");
+            return AddResult.Failed;
+        }
+    }
+
+    private bool MakeRoom(SqliteConnection db, SqliteTransaction tx, string owner, int adding, Func<string, bool> isLive, List<string> pruned)
+    {
+        long rows, bytes;
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM unheard_answers";
+            using var r = cmd.ExecuteReader();
+            r.Read();
+            (rows, bytes) = (r.GetInt64(0), r.GetInt64(1));
+        }
+        bool Fits() => rows + 1 <= _maxRows && bytes + adding <= _maxBytes;
+        if (Fits()) return true;
+        var held = new List<(long Seq, string Id, string Owner, string Surface, long Bytes)>();
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT seq, id, owner, surface, bytes FROM unheard_answers ORDER BY seq";
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) held.Add((r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4)));
+        }
+        foreach (var h in held)
+        {
+            if (Fits()) return true;
+            if (h.Owner == owner || isLive(h.Owner)) continue;
+            Run(db, tx, "DELETE FROM unheard_answers WHERE seq = $v", h.Seq);
+            rows--;
+            bytes -= h.Bytes;
+            pruned.Add($"unheard answers: over the bound; removed {h.Id} for {h.Owner}/{h.Surface}, whose terminal has ended (its post keeps the answer)");
+        }
+        return Fits();
+    }
+
+    /// <summary>The acts <paramref name="owner"/> has not acknowledged, oldest first; null when they cannot be read now.</summary>
+    internal IReadOnlyList<SurfaceEvent>? Read(string owner)
+    {
+        if (_open is null) return null;
+        try
+        {
+            using var db = _open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT event_json FROM unheard_answers WHERE owner = $o ORDER BY seq";
+            cmd.Parameters.AddWithValue("$o", owner);
+            var list = new List<SurfaceEvent>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                try
+                {
+                    if (JsonSerializer.Deserialize<SurfaceEvent>(r.GetString(0), PostStore.Json) is { EventId.Length: > 0 } e)
+                        list.Add(e with { Saved = true });
+                }
+                catch (JsonException ex) { ServerLog.Log($"unheard answers: skipped an unreadable row ({ex.GetType().Name})"); }
+            }
+            return list;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"unheard answers: {owner} could not be read ({ex.GetType().Name})");
+            return null;
+        }
+    }
+
+    /// <summary>Removes acts <paramref name="owner"/> has heard. False when the file could not be written.</summary>
+    internal bool Remove(string owner, IReadOnlyCollection<string> ids) => Delete(owner, (db, tx) =>
+    {
+        foreach (var id in ids) Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND id = $v", id, owner);
+    });
+
+    /// <summary>Removes every act queued for one surface id of <paramref name="owner"/>.</summary>
+    internal bool RemoveSurface(string owner, string surfaceId) => Delete(owner, (db, tx) =>
+        Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $o AND surface = $v", surfaceId, owner));
+
+    /// <summary>Removes everything kept for <paramref name="owner"/>.</summary>
+    internal bool RemoveOwner(string owner) => Delete(owner, (db, tx) =>
+        Run(db, tx, "DELETE FROM unheard_answers WHERE owner = $v", owner));
+
+    private bool Delete(string owner, Action<SqliteConnection, SqliteTransaction> delete)
+    {
+        if (_open is null) return true;
+        try
+        {
+            Fault?.Invoke("remove");
+            using var db = _open();
+            using var tx = db.BeginTransaction();
+            delete(db, tx);
+            tx.Commit();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"unheard answers: removal for {owner} not saved ({ex.GetType().Name}); tried again later");
+            return false;
+        }
+    }
+
+    private static void Run(SqliteConnection db, SqliteTransaction? tx, string sql, object? value = null, string? owner = null)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        if (value is not null) cmd.Parameters.AddWithValue("$v", value);
+        if (owner is not null) cmd.Parameters.AddWithValue("$o", owner);
+        cmd.ExecuteNonQuery();
+    }
+}

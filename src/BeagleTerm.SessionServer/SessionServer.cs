@@ -405,6 +405,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         return (handler, notices);
     }
 
+    /// <summary>The mailboxes, kept in this daemon's <c>posts.db</c> beside the posts (<see cref="MailboxStore"/>).</summary>
+    private static ProcessMailboxes OpenMailboxes(string? isolatedStateRoot)
+    {
+        var path = Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "posts.db");
+        return new ProcessMailboxes(new MailboxStore(path, new DiskSpaceGuard(path, DiskSpaceGuard.FloorFromEnvironment(), "mailbox writes")));
+    }
+
     /// <summary>
     /// A failed backup or after-backup command is an Inbox notice (one per kind, replaced while it keeps
     /// failing, resolved by the next success) as well as a warning in Settings › Secrets.
@@ -509,6 +516,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
 
+    /// <summary>Test seam: the mailboxes of this daemon.</summary>
+    internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
+
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
@@ -557,13 +567,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
-        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
+        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
+            _messageHandler.OnProcessGone();
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
@@ -686,13 +697,14 @@ public sealed partial class SessionServer : IAsyncDisposable
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
         _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
-        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess);
+        _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(_isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
         _callers = new CallerDirectory(_clients) { Consent = _surfaceHandler.Consent };
         _callers.NameOf = _processHandler.NameOf;
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
+            _messageHandler.OnProcessGone();
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _fleetHandler?.OnProcessGone(pid);
@@ -1161,6 +1173,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
+            ProjectOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? _processHandler.ProjectOf(p)?.Name : null,
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
@@ -1448,8 +1461,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public void SaveState()
     {
-        // From here a child that exits is the daemon taking it down: its resume record is kept.
+        // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
+        _messageHandler.Mailboxes.KeepAll();
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
         if (!HandedOver)
@@ -2502,6 +2516,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
             return;
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
+        // Nothing this teardown ends is mail: not a killed child's exit report, not the mailbox of a process killed here.
+        _messageHandler.Mailboxes.Freeze();
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();

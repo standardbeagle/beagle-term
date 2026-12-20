@@ -489,7 +489,10 @@ public class OscSignalsTests
         var (pub, pty, sink, _) = Rig("bash");
         pty.Feed(Osc("1337;BeagleState=needs-input;Allow edit to x.cs?"));
 
-        var sent = await PollUntil(pub, sink, "process.activity", 1);
+        // A tick can land before the read loop has parsed the sequence, so a first push may still say
+        // "unknown"; the parsed state is pushed next. What is asserted is where the pushes settle.
+        var sent = await PollUntil(pub, sink, "process.activity", 1,
+            e => e.GetProperty("params").GetProperty("state").GetString() == "needs-input");
         var p = sent[^1].GetProperty("params");
         Assert.Equal("needs-input", p.GetProperty("state").GetString());
         Assert.Equal("Allow edit to x.cs?", p.GetProperty("evidence").GetString());

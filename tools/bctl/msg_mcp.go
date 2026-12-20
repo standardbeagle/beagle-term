@@ -143,7 +143,7 @@ func messagingMCPTools() []mcpTool {
 		},
 		{
 			Name: "message_read",
-			Description: "Read your mailbox, oldest first. By default the messages returned are removed (read once). " +
+			Description: "Read your mailbox, oldest first. By default the messages returned are removed once this answer was written (read once). " +
 				"peek=true leaves them; call message_ack after acting on them, so a crash before then leaves them for " +
 				"the next read. wait_seconds blocks until a message arrives (up to 600) — use it instead of polling.",
 			InputSchema: schema(map[string]map[string]any{
@@ -152,7 +152,7 @@ func messagingMCPTools() []mcpTool {
 				"max":          num("At most this many (1-100, default 50)."),
 				"as":           asProp,
 			}),
-			handler: func(s *mcpServer, a map[string]any) (string, error) {
+			handed: func(s *mcpServer, a map[string]any) (string, func(), error) {
 				params := withClaim(map[string]any{"peek": boolArg(a, "peek")}, "as", strArg(a, "as"))
 				if w := numArg(a, "wait_seconds", 0); w > 0 {
 					params["waitMs"] = int(w * 1000)
@@ -160,13 +160,7 @@ func messagingMCPTools() []mcpTool {
 				if m := numArg(a, "max", 0); m > 0 {
 					params["max"] = int(m)
 				}
-				return s.withClient(a, func(c *Client) (string, error) {
-					r, err := c.Call("msg.recv", params)
-					if err != nil {
-						return "", errors.New(msgRefusalText(err))
-					}
-					return string(r), nil
-				})
+				return s.readMail(a, params)
 			},
 		},
 		{

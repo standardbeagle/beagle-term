@@ -16,6 +16,7 @@ tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test p
 tman build                 # supervised solution build
 tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
+tman models                # the daemon's state models (Linux/WSL, on a runner); part of a full test run, and in CI (models.yml)
 tman ls                    # what is running       tman clean    # reap orphans
 
 # Dev servers — always named singletons, so a restart replaces rather than races :5280
@@ -296,6 +297,11 @@ file or directory in a test goes through those two, never `Path.GetTempPath()` /
 Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
 files a day on a Windows box.
 
+**State models are the tests and the state documentation.** A lifecycle (a lease, a message, an answer, a hand-over) gets
+a statewalk model in `tests/Statewalk/models`, driven against the daemon's own handlers (`fleet-run -- testwalk --tier
+models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. Never
+edit a page or describe the same states by hand elsewhere: link the page. `StateDocsTests` (gate) fails when they differ.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
@@ -526,6 +532,8 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+`test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
+(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
@@ -1447,6 +1455,25 @@ window degrades to what it knew. A newer window on an older daemon gets `unsuppo
 falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` once (read-only, one
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
+
+**An answer is on disk before anyone is woken, and is given again until it is acknowledged.**
+`AnswerDelivery.Deliver` commits the act and the answered post in one transaction
+(`PostStore.SaveAnswer`, table `unheard_answers` in `posts.db`), then queues it, then wakes the waiter;
+if that commit fails the user is refused (`not-saved`) and nothing is recorded. A client that sends `ack`
+on `surface.waitEvent` gets an act again until it names its id there or in `surface.ack`; one that does
+not (an older bctl) is taken to have it once the reply was written, and gets it again if that write
+failed. The disk decides what is still unheard, which is what makes a crash and a live upgrade safe: never
+answer "is it heard?" from memory. Add no table column by raising `user_version`: an older daemon then
+runs in memory. Upload parts of an interview stay in memory, and a form field declared masked is written
+as null (`MaskedValues`). In `tools/bctl`, read events only through `waitSurfaceEvents`, and acknowledge
+after the act is handled.
+
+**A mailbox message is on disk before its sender hears "delivered"** (`MailboxStore`, the additive `inbox` table in
+`posts.db`; `ProcessMailboxes` is the view over it). What cannot be saved is refused (`not-saved`), never kept in
+memory only. Rows are keyed by process id, never by pane number. Reading offers; only an ack (or, for an older
+reader, the written reply) removes. "No such process" drops mail only for a process this daemon had: mail read back
+from disk is held until its process arrives. Never bump `user_version` for a new table here: an older daemon would
+refuse the whole file.
 
 **A post never renders among the terminals.** Mixing questions in with agent tiles confused which
 terminal had asked, so a post (question or update) lives only in the post column (the desktop's notice
