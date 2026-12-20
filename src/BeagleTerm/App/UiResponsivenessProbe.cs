@@ -172,20 +172,26 @@ internal sealed class UiResponsivenessProbe : IDisposable
         {
             since = _inFlightSince;
             if (since == 0 || _ongoingChecked) return;
-            if (Stopwatch.GetElapsedTime(since) < _threshold) return;
+            var left = _threshold - Stopwatch.GetElapsedTime(since);
+            if (left > TimeSpan.Zero)
+            {
+                // Timers run on a coarser clock than Stopwatch and may fire a moment early. The watchdog is armed
+                // once per probe, so returning here left the freeze unreported for as long as it lasted.
+                try { _watchdog.Change(left + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan); }
+                catch (ObjectDisposedException) { }
+                return;
+            }
             _ongoingChecked = true;
         }
-        if (Report($"UI thread unresponsive for {Stopwatch.GetElapsedTime(since).TotalMilliseconds:F0}ms so far", force: false))
-        {
-            lock (_gate)
-            {
-                if (_inFlightSince == since) _ongoingLogged = true;
-            }
-        }
+        Report($"UI thread unresponsive for {Stopwatch.GetElapsedTime(since).TotalMilliseconds:F0}ms so far",
+            force: false, ongoingSince: since);
     }
 
-    /// <returns>True when the line was written, false when the rate limit swallowed it.</returns>
-    private bool Report(string what, bool force)
+    /// <param name="ongoingSince">
+    /// The probe in flight an "ongoing" line is about. Noted with the decision to write it, not after the sink returns:
+    /// a freeze ending in between would find nothing noted, and the rate limit would swallow its closing line.
+    /// </param>
+    private void Report(string what, bool force, long ongoingSince = 0)
     {
         int suppressed;
         lock (_gate)
@@ -194,9 +200,10 @@ internal sealed class UiResponsivenessProbe : IDisposable
             if (!force && _lastReportAt != 0 && Stopwatch.GetElapsedTime(_lastReportAt, now) < _reportEvery)
             {
                 _suppressed++;
-                return false;
+                return;
             }
             _lastReportAt = now;
+            if (ongoingSince != 0 && _inFlightSince == ongoingSince) _ongoingLogged = true;
             suppressed = _suppressed;
             _suppressed = 0;
         }
@@ -206,7 +213,6 @@ internal sealed class UiResponsivenessProbe : IDisposable
         catch (Exception ex) { state = $"state unavailable: {ex.Message}"; }
         var tail = suppressed > 0 ? $"; {suppressed} more stall line(s) suppressed since the last" : "";
         _report($"[UiProbe] {what}; {state}{tail}");
-        return true;
     }
 
     /// <summary>The usual suspects: what is queued for the UI thread, and how much memory we hold.</summary>
