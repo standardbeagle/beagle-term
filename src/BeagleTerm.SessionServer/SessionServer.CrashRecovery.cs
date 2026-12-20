@@ -310,7 +310,7 @@ public sealed partial class SessionServer
                 using var budget = new CancellationTokenSource(CrashRecoveryBudget);
                 if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
                 {
-                    if (!PtyHostRouting.HostRuns()) 
+                    if (!PtyHostRouting.HostRuns())
                     {
                         var all = _left.ToArray(); // gone, with all it held
                         _hostUnread = false;
