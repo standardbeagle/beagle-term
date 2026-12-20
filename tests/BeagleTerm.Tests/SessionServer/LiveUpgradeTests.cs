@@ -391,7 +391,7 @@ public sealed class LiveUpgradeTests
         Daemon? successor = null;
         try
         {
-            var (senderId, _, smId) = await StartTickingTerminalAsync(donor);
+            var (senderId, senderPid, smId) = await StartTickingTerminalAsync(donor);
             var sender = ProcessTokens.TokenOf(senderId);
             string question;
             await using (var client = await DaemonWireClient.ConnectAsync(donor))
@@ -436,7 +436,7 @@ public sealed class LiveUpgradeTests
             Assert.Equal(1, heard.GetProperty("events").GetArrayLength());
 
             await after.RequestAsync("process.kill", new { processId = resumed });
-            await after.RequestAsync("process.kill", new { processId = senderId });
+            EndTree(senderPid);
         }
         finally
         {
@@ -454,6 +454,20 @@ public sealed class LiveUpgradeTests
             if (sw.Elapsed > TestTimeouts.Hang) Assert.Fail($"{processId} never ended");
             await Task.Delay(20);
         }
+    }
+
+    /// <summary>
+    /// Ends a ticking terminal for certain. <c>process.kill</c> hangs up its job-control parent, and an interactive bash that
+    /// is running a loop's child at that moment is not in the foreground group the hangup reaches: it loops on.
+    /// </summary>
+    internal static void EndTree(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            process.Kill(entireProcessTree: true);
+        }
+        catch (ArgumentException) { /* already gone */ }
     }
 
     /// <summary>A program called <c>claude</c> that only runs: the daemon judges by the command it starts, not by what it prints.</summary>

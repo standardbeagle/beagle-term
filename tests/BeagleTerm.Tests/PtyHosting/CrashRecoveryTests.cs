@@ -142,7 +142,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (senderId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (senderId, senderPid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
             string old;
             await using (var client = await DaemonWireClient.ConnectAsync(first))
             {
@@ -168,7 +168,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             while ((await PeekAsync(resumed)).Length == 0 && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
             Assert.Equal(["one"], await PeekAsync(resumed));
             await after.RequestAsync("process.kill", new { processId = resumed });
-            await after.RequestAsync("process.kill", new { processId = senderId });
+            LiveUpgradeTests.EndTree(senderPid);
         }
         finally
         {
