@@ -657,6 +657,7 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
                       from_process TEXT NOT NULL UNIQUE, to_process TEXT NOT NULL);
                     CREATE INDEX IF NOT EXISTS inbox_outcomes_id ON inbox_outcomes(id);
                     CREATE TABLE IF NOT EXISTS phone_services(expected TEXT PRIMARY KEY, seen TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS removed_devices(n INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL UNIQUE);
                     CREATE TABLE IF NOT EXISTS save_check(id INTEGER PRIMARY KEY, at TEXT NOT NULL);
                     """);
                 _ready = true;
