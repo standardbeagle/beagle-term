@@ -93,14 +93,47 @@ public partial class SurfaceRpcTests
         Assert.Equal(archiveId, archived.GetProperty("entry").GetProperty("archiveId").GetString());
     }
 
-    [Fact]
-    public async Task ASecondPress_DoesNotFileItTwice()
+    /// <summary>First answer wins. Two at once are in the model (answer-twice-race.kdl), which drives both ways in.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASecondPress_IsRefused_AndTheProgramHearsTheFirstOnly(bool partial)
     {
         var rig = await RigWithAPendingReviewAsync();
-        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
-        var second = Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
-        Assert.False(second.TryGetProperty("archiveId", out var id) && id.ValueKind == JsonValueKind.String);
-        Assert.Single(Archived(rig));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        var second = await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject", partial });
+        Assert.Equal("answered", Reason(second));
+        Assert.StartsWith("Already answered", second.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal("approve", Assert.Single(Archived(rig)).Answer!.ActionId);
+        var heard = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 0 }));
+        Assert.Equal("approve", Assert.Single(heard.GetProperty("events").EnumerateArray()).GetProperty("actionId").GetString());
+    }
+
+    /// <summary>A window that reads slowly holds up no answer: what the answer announces, it announces with the gate open.</summary>
+    [Fact]
+    public async Task AnAnswer_IsAnnounced_OnlyOnceOthersMayAnswerAgain()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        var store = rig.Handler.Store;
+        bool? open = null;
+        store.Changed += r =>
+        {
+            if (r.Review?.State != SurfaceReview.Submitted) return;
+            // Another thread's act passes the gate while this is being said.
+            open = Task.Run(() => store.Raise("p-agent", "other", "action", "x", null, liveOwner: true)).Wait(Bound);
+        };
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.True(open);
+    }
+
+    [Fact]
+    public async Task ASurfaceNobodyWaitsOn_TakesEveryPress()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject" }));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.Equal(2, rig.Handler.Store.EventCount("p-agent"));
     }
 
     [Fact]

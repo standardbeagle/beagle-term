@@ -99,6 +99,9 @@
   });
 
   const closed = $derived(surface.state === 'closed');
+  /** The user answered it, and its emitter has not posted it again: it takes no second answer. */
+  const answered = $derived(surface.review?.state === 'submitted');
+  const actions = $derived(closed || readOnly ? [] : surface.actions.filter((a) => !answered || a.effect.type !== 'event'));
   const md = $derived(typeof surface.data.markdown === 'string' ? surface.data.markdown : '');
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
@@ -284,17 +287,17 @@
             <label>
               <span>{f.label ?? f.name}</span>
               {#if f.type === 'textarea'}
-                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed}></textarea>
+                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered}></textarea>
               {:else if f.type === 'select'}
-                <select bind:value={formValues[f.name]} disabled={closed}>
+                <select bind:value={formValues[f.name]} disabled={closed || answered}>
                   {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
                 </select>
               {:else if f.type === 'checkbox'}
-                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed} />
+                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered} />
               {:else if f.type === 'number'}
-                <input type="number" bind:value={formValues[f.name]} disabled={closed} />
+                <input type="number" bind:value={formValues[f.name]} disabled={closed || answered} />
               {:else}
-                <input type="text" bind:value={formValues[f.name]} disabled={closed} />
+                <input type="text" bind:value={formValues[f.name]} disabled={closed || answered} />
               {/if}
             </label>
           {/each}
@@ -343,9 +346,9 @@
       </div>
     {/if}
 
-    {#if surface.actions.length && !closed && !readOnly}
+    {#if actions.length}
       <div class="actions">
-        {#each surface.actions as a (a.id)}
+        {#each actions as a (a.id)}
           <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
             onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
             {a.label}{#if a.effect.type === 'command'}&hellip;{/if}
