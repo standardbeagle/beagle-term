@@ -20,6 +20,11 @@ namespace BeagleTerm.SessionServer;
 /// in a message is delivered as written from memory but never saved. A row that is read or dropped loses its text at
 /// once and stays, without it, as the receipt and the duplicate check (<see cref="SettledKept"/> of them).
 /// </para>
+/// <para>
+/// A message another host sent (<see cref="Taken"/>) is written together with its id and the answer given for it
+/// (<c>inbox_outcomes</c>), so a courier that hands it over again is given that answer. Its row's <c>origin_host</c> stays
+/// empty: an older daemon reads only those rows, and after a rollback the mail must still be there to read.
+/// </para>
 /// </summary>
 internal sealed class MailboxStore
 {
@@ -33,12 +38,16 @@ internal sealed class MailboxStore
     internal enum SaveResult { Saved, Duplicate, Failed }
 
     private readonly string _path;
+    internal string DbPath => _path;
     private readonly DiskSpaceGuard? _disk;
     private bool _ready;
     private int _settledSinceTrim;
     private string? _loadFailure;
     /// <summary>Settled in memory, but the write failed: tried again with the next write, so they do not come back after a restart.</summary>
     private readonly List<Settlement> _owed = [];
+
+    /// <summary>A message's id on the host that sent it, and the answer its courier is given (<see cref="DeliveryStore"/>).</summary>
+    internal sealed record Taken(string OriginHost, string Id, long Seq, string OutcomeJson);
 
     private sealed record Settlement(string Id, string Process, string State, string? Via, DateTime At);
 
@@ -51,12 +60,20 @@ internal sealed class MailboxStore
     /// <summary>The recipient a row is keyed by.</summary>
     internal static string KeyOf(ProcessMailboxes.Message m) => m.ToProcessId ?? m.To;
 
-    /// <summary>Saves a message, committed and synced. <c>Failed</c> is logged with its reason and leaves nothing behind.</summary>
-    public (SaveResult Result, long Seq) Save(ProcessMailboxes.Message m)
+    /// <summary>Whether the disk is above its free-space floor; below it nothing new is taken.</summary>
+    internal bool HasRoom()
     {
-        if (_disk is not null && !_disk.HasRoom(out var transition))
+        if (_disk is null || _disk.HasRoom(out var transition)) return true;
+        if (transition is not null) ServerLog.Log($"Mailboxes: {transition}");
+        return false;
+    }
+
+    /// <summary>Saves a message, committed and synced. <c>Failed</c> is logged with its reason and leaves nothing behind.</summary>
+    /// <param name="taken">Where it came from, when another host sent it: recorded in the same commit.</param>
+    public (SaveResult Result, long Seq) Save(ProcessMailboxes.Message m, Taken? taken = null)
+    {
+        if (!HasRoom())
         {
-            if (transition is not null) ServerLog.Log($"Mailboxes: {transition}");
             ServerLog.Log($"Mailboxes: {m.Id} to {KeyOf(m)} refused: the disk is below its free-space floor, so it cannot be saved");
             return (SaveResult.Failed, 0);
         }
@@ -64,7 +81,9 @@ internal sealed class MailboxStore
         {
             using var db = Open();
             PayOwed(db);
+            using var tx = db.BeginTransaction();
             using var cmd = db.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = """
                 INSERT INTO inbox(id, to_process, envelope_json, body, received_at, state)
                 VALUES ($i, $p, $e, $b, $t, $s) ON CONFLICT(origin_host, id, to_process) DO NOTHING RETURNING seq
@@ -78,6 +97,8 @@ internal sealed class MailboxStore
             long? seq = null;
             using (var r = cmd.ExecuteReader())
                 while (r.Read()) seq = r.GetInt64(0);
+            if (taken is not null) SaveTaken(db, tx, taken, m.SentAt);
+            tx.Commit();
             return seq is { } s ? (SaveResult.Saved, s) : (SaveResult.Duplicate, 0);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -86,6 +107,23 @@ internal sealed class MailboxStore
             ServerLog.Log($"Mailboxes: {m.Id} to {KeyOf(m)} refused: it could not be saved ({ex.GetType().Name}: {ex.Message})");
             return (SaveResult.Failed, 0);
         }
+    }
+
+    /// <summary>Records that a message from another host was taken (or refused), and the answer given. The first answer stays.</summary>
+    internal static void SaveTaken(SqliteConnection db, SqliteTransaction? tx, Taken taken, DateTime at)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO inbox_outcomes(origin_host, id, seq, received_at, outcome_json) VALUES ($o, $i, $n, $t, $j)
+            ON CONFLICT(origin_host, id) DO NOTHING
+            """;
+        cmd.Parameters.AddWithValue("$o", taken.OriginHost);
+        cmd.Parameters.AddWithValue("$i", taken.Id);
+        cmd.Parameters.AddWithValue("$n", taken.Seq);
+        cmd.Parameters.AddWithValue("$t", at.ToString("O"));
+        cmd.Parameters.AddWithValue("$j", taken.OutcomeJson);
+        cmd.ExecuteNonQuery();
     }
 
     /// <summary>Records messages as read or dropped and deletes their text. A failed write is owed, never lost track of.</summary>
@@ -260,7 +298,8 @@ internal sealed class MailboxStore
         return m with { From = sender, To = KeyOf(m), Text = "" };
     }
 
-    private SqliteConnection Open()
+    /// <summary>Opens the file as the mailboxes do (synced commits, owner-only, the schema checked), for <see cref="DeliveryStore"/>.</summary>
+    internal SqliteConnection Open()
     {
         if (!_ready)
         {
@@ -292,13 +331,16 @@ internal sealed class MailboxStore
                         throw new InvalidOperationException($"posts.db is schema {version}; this daemon reads {Posts.PostStore.SchemaVersion}");
                 }
                 Exec(db, "PRAGMA journal_mode = WAL");
-                // origin_host: '' is this host; a message another host's daemon minted the id of will carry its host id.
+                // origin_host is '' in every row, also for mail from another host (inbox_outcomes has where it came from).
                 Exec(db, """
                     CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY AUTOINCREMENT,
                       origin_host TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, to_process TEXT NOT NULL,
                       envelope_json TEXT NOT NULL, body TEXT, received_at TEXT NOT NULL,
                       state TEXT NOT NULL, via TEXT, settled_at TEXT, pinged INTEGER NOT NULL DEFAULT 0,
                       UNIQUE(origin_host, id, to_process));
+                    CREATE TABLE IF NOT EXISTS inbox_outcomes(n INTEGER PRIMARY KEY AUTOINCREMENT,
+                      origin_host TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, received_at TEXT NOT NULL,
+                      outcome_json TEXT NOT NULL, UNIQUE(origin_host, id));
                     """);
                 Restrict();
                 _ready = true;

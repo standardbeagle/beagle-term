@@ -88,9 +88,12 @@ The hooks hand over the daemon's framing (the same for every route):
 
 ## Across hosts
 
-`host/target` is relayed by the BeagleTerm window. Session servers never talk to each other directly.
-If no window is open, delivery fails with `no-window` and names the host. Messages are queued only on
-the target's host, not held on yours. `bctl msg peers --agents` lists the agents on every
+A BeagleTerm window connected to both hosts carries `host/target`. Session servers never talk to each other
+directly. While the target's host is away, your host keeps the message on disk. The answer is then
+`"status": "queued"` with `"delivered": false` and a `note` in the result, and the message arrives once, when the
+hosts are connected again. `bctl msg status <id>` says `queued`, `delivered`, `read`, `refused`, `expired` (given up
+after 90 days) or `uncertain` (an older BeagleTerm there: it may or may not have arrived, and was not sent again).
+A host that no window has ever connected yours to is refused (`no-host` or `no-window`). `bctl msg peers --agents` lists the agents on every
 connected host with the addresses to use.
 
 ## Experimental: pushing into Claude Code's own inbox (off by default)

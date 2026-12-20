@@ -1,0 +1,152 @@
+// A message behind another one never waits for good (DeliveryStore.Pending, MessageRpcHandler.Delivery). Messages of one terminal
+// to another arrive in order because each is handed over with the id of the one waiting before it, and the receiving daemon
+// refuses one whose predecessor it does not know. The message before may never arrive: it is refused there, it is given up
+// after 90 days, or the receiving daemon lost its file, or had it restored from a backup, and no longer knows an id it had.
+//
+// The protection: the order is the sender's. Its daemon names a predecessor only while that one is still on offer, and
+// works it out each time the list is read; what is settled is never named. When the receiving daemon does not know the
+// predecessor a courier names, the courier reads the list again.
+//
+// What must hold: the second message arrives, whatever becomes of the first (no step in this model can be repeated for
+// ever, so every run ends, and statewalk reports a run that ends with a message still waiting as a deadlock); and it never
+// arrives while the first has not been there (`in-order`). With the predecessor fixed when the message is sent, statewalk
+// check finds the deadlock: gives up, list.
+//
+// A conversation that cannot go on holds up no other, and not itself for good either. The receiving daemon fails on `bad`, the first
+// message of another conversation, every time, and takes others. A pass sets it aside with what comes after it and reads on
+// (DeliveryCourier.CarryAsync), so `m2` arrives while `bad` still fails; after ten failures over an hour the sender's daemon ends it
+// (DeliveryStore.Failed), its sender is told that it may or may not have arrived, and `next`, behind it, goes. Time passes in this
+// model only when nothing that could be handed over waits (`hour`), so a message that waits for another conversation
+// is a deadlock too. With a pass that stops at `bad` statewalk check finds one (unprotected/outbox-drain-held-up.kdl), and
+// with a `bad` that nothing ends another (unprotected/outbox-drain-never-ends.kdl).
+//
+// Driven: delivery.pending, delivery.accept and delivery.settle by hand; "forgets" empties the receiving daemon's record of ids,
+// and `bad` fails inside the receiving daemon's file.
+model "outbox-drain"
+fixture "two-conversations"
+
+actor "daemon" role="daemon"
+
+machine "First" {
+    state "Waiting" initial=#true observe="it is on offer, and the mate never had it"
+    state "Arrived" observe="it is on offer, and the mate has had it"
+    state "Delivered" terminal=#true observe="msg.status: delivered"
+    state "Refused" terminal=#true observe="msg.status: refused; its sender was told"
+    state "GivenUp" terminal=#true observe="msg.status: expired; its sender was told"
+    instance "m1"
+
+    action "hand" environment=#true description="handed over and reported" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "handCut" environment=#true description="handed over, and the courier stops before it reports" {
+        move from="Waiting" to="Arrived"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "handAgain" environment=#true description="the next courier hands it over again and reports" {
+        move from="Arrived" to="Delivered"
+        roles "daemon"
+        effect machine="Memory" from="Forgot" to="Knows"
+    }
+    action "refuse" environment=#true description="there is nobody there by that name; reported" {
+        move from="Waiting" to="Refused"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "giveUp" environment=#true description="90 days have passed" {
+        move from="Waiting" to="GivenUp"
+        move from="Arrived" to="GivenUp"
+        roles "daemon"
+    }
+}
+
+machine "Memory" {
+    state "None" initial=#true terminal=#true observe="the receiving daemon was never handed the first message"
+    state "Knows" terminal=#true observe="it has the first message's id and its answer"
+    state "Forgot" terminal=#true observe="it had them, and its file was lost or restored from before"
+    instance "memory"
+
+    action "forgets" environment=#true {
+        move from="Knows" to="Forgot"
+        roles "daemon"
+    }
+}
+
+machine "Second" {
+    state "Waiting" initial=#true observe="it is on offer"
+    state "ListedAfter" observe="a courier has read it, with the first as the one before it"
+    state "ListedFree" observe="a courier has read it, with nothing before it"
+    state "Delivered" terminal=#true observe="the mate has it, and msg.status says so"
+    instance "m2"
+
+    action "list" environment=#true description="delivery.pending while the first is on offer" {
+        move from="Waiting" to="ListedAfter"
+        roles "daemon"
+        requires "m1 in (Waiting, Arrived)" bound=#true
+    }
+    action "listFree" environment=#true description="delivery.pending once the first is settled" {
+        move from="Waiting" to="ListedFree"
+        roles "daemon"
+        requires "m1 in (Delivered, Refused, GivenUp)" bound=#true
+    }
+    action "handAfter" environment=#true description="delivery.accept {after: the first}" {
+        move from="ListedAfter" to="Delivered"
+        roles "daemon"
+        requires "memory is Knows" bound=#true
+    }
+    action "outOfOrder" environment=#true description="the same, refused as out-of-order: the courier reads the list again" {
+        move from="ListedAfter" to="Waiting"
+        roles "daemon"
+        requires "memory in (None, Forgot) and m1 in (Delivered, Refused, GivenUp)" bound=#true
+    }
+    action "handFree" environment=#true description="delivery.accept with nothing before it" {
+        move from="ListedFree" to="Delivered"
+        roles "daemon"
+    }
+}
+
+machine "Bad" {
+    state "Waiting" initial=#true observe="it is on offer"
+    state "Failing" observe="it is on offer, and the receiving daemon failed on it"
+    state "Ended" terminal=#true observe="msg.status: uncertain; its sender was told"
+    instance "bad"
+
+    action "fails" environment=#true description="delivery.accept fails, the daemon says that it can take others, and the courier reports failed" {
+        move from="Waiting" to="Failing"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="the tenth failure, an hour after the first" {
+        move from="Failing" to="Ended"
+        roles "daemon"
+        requires "time is Later" bound=#true
+    }
+}
+
+machine "Next" {
+    state "Waiting" initial=#true observe="it is on offer behind bad"
+    state "Delivered" terminal=#true observe="the mate has it"
+    instance "next"
+
+    action "handNext" environment=#true description="delivery.pending, with nothing before it, and delivery.accept" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        requires "bad is Ended" bound=#true
+    }
+}
+
+machine "Time" {
+    state "Now" initial=#true observe="what can be handed over is being handed over"
+    state "Later" terminal=#true observe="more than an hour has passed"
+    instance "time"
+
+    action "hour" environment=#true description="nothing that could be handed over waits, and an hour passes" {
+        move from="Now" to="Later"
+        roles "daemon"
+        requires "m2 is Delivered and bad is Failing" bound=#true
+    }
+}
+
+invariant "in-order" "m2 is Delivered => m1 in (Arrived, Delivered, Refused, GivenUp)"
+invariant "behind" "next is Delivered => bad is Ended"

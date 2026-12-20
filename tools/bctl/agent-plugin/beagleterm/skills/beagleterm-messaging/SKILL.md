@@ -58,9 +58,18 @@ short name (`buildhost3`); the target is a pane, processId or name there:
     bctl msg send buildhost3/agnt-34 "can you take the flaky test?"
     bctl msg reply m41 "thanks"                   # a reply finds its way back across hosts by itself
 
-- It goes through the BeagleTerm window: your host's session server hands it to the window, which
-  hands it to the other host's session server. With no window open, the send is refused (`no-window`)
-  and the error names the host. Nothing is lost silently.
+- Your host's session server keeps the message on disk until a BeagleTerm window connected to both hosts
+  has carried it. When the other host is connected you are told at once that it arrived, or why not.
+  When it is away, the answer is `queued` with `delivered: false`: **waiting is not delivered**. The
+  message arrives once, in order, when the hosts are connected again, also after a restart. Do not send
+  it again, and do not act as if it was read. `bctl msg status <id>` says where it is.
+- You get a message when it did not arrive after all: refused there, given up after 90 days, or (an
+  older BeagleTerm there) "may or may not have arrived and was not sent again".
+- A stored secret or a terminal's token in the text is removed before the message is kept. The result says
+  `redacted: true` with a note, and the recipient sees a first line that says something was removed. Do not send secrets:
+  the command that needs one gets it with `bctl secret run` on its own host.
+- `--now` (`now: true`) is for a message that is useless later: it is refused when the host is not
+  connected. A host no window has ever connected yours to is refused too (`no-host`, `no-window`).
 - Mailbox only. Typed delivery is for terminals on your own host (`remote-typed`). One recipient per
   send: no `*` or `@N` across hosts.
 - The receiver sees you as `yourhost/%N`, `verified="token"`, with the host the window saw your

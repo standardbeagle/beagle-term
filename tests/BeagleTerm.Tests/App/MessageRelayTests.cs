@@ -208,4 +208,79 @@ public sealed class MessageRelayTests
         Assert.False(here.GetProperty("self").GetBoolean());
         Assert.Equal("claude", here.GetProperty("processes")[0].GetProperty("agent").GetString());
     }
+
+    /// <summary>
+    /// One SSH host under two spellings (with and without its port): the connection manager answers both with one bridge. It is one host
+    /// in the directory and its address is not ambiguous, and what its daemon asks of the window is done once.
+    /// </summary>
+    [Fact]
+    public async Task AHostReachedByTwoSpellings_IsOneHost_AndIsServedOnce()
+    {
+        const string spelled = "workspace://me@buildhost3", withPort = "workspace://me@buildhost3:22";
+        var status = J("""{"messages":[{"id":"m1","state":"read"}]}""");
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote", (m, _) => m == "msg.status" ? new JsonRpcResponse(1, status, null) : null);
+        var told = new System.Collections.Concurrent.ConcurrentQueue<(string Type, string? Host)>();
+        var backend = new DaemonDesktopBackend((host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (type, args) => told.Enqueue((type, JsonSerializer.SerializeToElement(args).TryGetProperty("host", out var h) ? h.GetString() : null))) { MachineName = "basehub" };
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync(spelled);
+        await backend.GetLayoutAsync(withPort);
+
+        remote.Raise("msg.forwardRequested", """{"forwardId":"f5","op":"directory"}""");
+        await Until(() => remote.Calls.Any(c => c.Method == "msg.forwardResult"));
+        var hosts = ForwardResult(remote).GetProperty("result").GetProperty("hosts").EnumerateArray().ToList();
+        Assert.Equal(["basehub", "me@buildhost3:22"], hosts.Select(h => h.GetProperty("host").GetString()).Order(StringComparer.Ordinal));
+        Assert.True(hosts.Single(h => h.GetProperty("host").GetString() == "me@buildhost3:22").GetProperty("self").GetBoolean());
+
+        local.Raise("msg.forwardRequested", """{"forwardId":"f6","op":"status","host":"me@buildhost3:22","params":{"ids":["m1"]}}""");
+        await Until(() => local.Calls.Any(c => c.Method == "msg.forwardResult"));
+        var answer = ForwardResult(local);
+        Assert.True(answer.GetProperty("ok").GetBoolean(), answer.GetRawText());
+
+        // One subscription, and a split typed there once opens one pane; a change is told under both names, as the page knows the host by either.
+        Assert.Single(remote.Calls, c => c.Method == "desktop.subscribe");
+        remote.Raise("desktop.splitRequested", "{}");
+        Assert.Equal(1, told.Count(t => t.Type == "desktop:splitRequested"));
+        remote.Raise("desktop.changed", """{"daemonInstanceId":"d","rev":2,"op":"rename","desktops":[]}""");
+        Assert.Equal([spelled, withPort], told.Where(t => t.Type == "desktop:changed").Select(t => t.Host));
+        Assert.Equal([spelled, withPort], told.Where(t => t.Type == "desktop:subscribed" && t.Host is not null).Select(t => t.Host));
+    }
+
+    /// <summary>The name that subscribed leads elsewhere now (its profile was changed): the other still uses the connection, which stays subscribed.</summary>
+    [Fact]
+    public async Task WhenOneOfTwoSpellingsGoesAway_TheHostStaysSubscribedForTheOther()
+    {
+        const string spelled = "workspace://me@buildhost3", withPort = "workspace://me@buildhost3:22";
+        var (local, remote, other) = (new FakeDaemon("gui-local"), new FakeDaemon("gui-remote"), new FakeDaemon("gui-other"));
+        var moved = false;
+        var splits = 0;
+        var backend = new DaemonDesktopBackend((host, _) => Task.FromResult<ISessionBridge>(host is null ? local : moved && host == spelled ? other : remote),
+            notify: (type, _) => { if (type == "desktop:splitRequested") Interlocked.Increment(ref splits); }) { MachineName = "basehub" };
+        await backend.GetLayoutAsync(spelled);
+        await backend.GetLayoutAsync(withPort);
+        moved = true;
+        await backend.GetLayoutAsync(spelled);
+        remote.Raise("desktop.splitRequested", "{}");
+        Assert.Equal(1, splits);
+        other.Raise("desktop.splitRequested", "{}");
+        Assert.Equal(2, splits);
+    }
+
+    /// <summary>A desktop on such a host is listed under both spellings and is still one desktop: an edit forwarded for it by name reaches it once.</summary>
+    [Fact]
+    public async Task ADesktopOnAHostWithTwoSpellings_IsNotAmbiguous()
+    {
+        var rows = J("""{"daemonInstanceId":"d","rev":0,"desktops":[{"id":"desk-1","name":"fleet","processes":[]}]}""");
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote", (m, _) => m == "desktop.list" ? new JsonRpcResponse(1, rows, null) : null);
+        var backend = new DaemonDesktopBackend((host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (_, _) => { }) { MachineName = "basehub" };
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost3");
+        await backend.GetLayoutAsync("workspace://me@buildhost3:22");
+        local.Raise("desktop.forwardRequested", """{"forwardId":"f7","method":"desktop.rename","desktop":"fleet","params":{"name":"crew"}}""");
+        await Until(() => local.Calls.Any(c => c.Method == "desktop.forwardResult"));
+        Assert.Single(remote.Calls, c => c.Method == "desktop.rename");
+    }
 }

@@ -11,7 +11,8 @@ namespace BeagleTerm.App.Handlers;
 /// itself to this window as <c>msg.forwardRequested {forwardId, op, host?, params, from?}</c>, and this answers
 /// <c>msg.forwardResult</c> on the bridge it came from:
 /// <list type="bullet">
-/// <item><c>send</c> — resolves <c>host</c> (<see cref="MessageHosts"/>) and has that host's daemon enqueue the
+/// <item><c>send</c> — asked only by a daemon too old to keep a message for another host itself (a newer one's are carried by
+/// <see cref="DeliveryCourier"/>): resolves <c>host</c> (<see cref="MessageHosts"/>) and has that host's daemon enqueue the
 /// message (<c>msg.relay</c>). The sender is what the asking daemon proved (<c>from</c>), with the host set HERE,
 /// from the bridge the request ARRIVED on — never a host the request names.</item>
 /// <item><c>status</c> — asks that host's daemon <c>msg.status</c> for message ids it issued.</item>
@@ -30,14 +31,16 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>This computer's name in message addresses. Test seam.</summary>
     internal string MachineName { get; init; } = Environment.MachineName;
 
-    /// <summary>Every host this window can reach now: this computer, each subscribed bridge, each desktop's owner.</summary>
-    private List<string?> MessageHostCandidates()
-    {
-        var hosts = new HashSet<string?> { null };
-        foreach (var h in _desktopHost.Values) hosts.Add(h);
-        lock (_liveGate) foreach (var k in _live.Keys) hosts.Add(k == LocalKey ? null : k);
-        return [.. hosts];
-    }
+    private DeliveryCourier? _courier;
+
+    /// <summary>
+    /// Carries messages between the connected hosts; null in a remote window, whose daemons do not let it vouch for another host.
+    /// Read under <see cref="_liveGate"/>.
+    /// </summary>
+    private DeliveryCourier? Courier => Window.IsRemote ? null : _courier ??= new DeliveryCourier(Window, MachineName, CourierTime);
+
+    /// <summary>The clock of the courier's retries. Test seam.</summary>
+    internal TimeProvider CourierTime { get; init; } = TimeProvider.System;
 
     private async Task PerformMessageForwardAsync(string? host, ISessionBridge from, JsonElement p)
     {
@@ -79,7 +82,7 @@ internal sealed partial class DaemonDesktopBackend
     private (string? Host, string? Reason) ResolveMessageHost(string? reference) =>
         string.IsNullOrEmpty(reference)
             ? (null, "no-host")
-            : MessageHosts.Resolve(MessageHostCandidates(), reference, MachineName) switch
+            : MessageHosts.Resolve(ReachableHosts(), reference, MachineName) switch
             {
                 (MessageHosts.Match.One, var h) => (h, null),
                 (MessageHosts.Match.Many, _) => (null, "ambiguous-host"),
@@ -161,14 +164,14 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>Every reachable host's processes, labelled; a host that cannot be asked says why instead.</summary>
     private async Task<object> AllDirectoriesAsync(string? arrivedOn)
     {
-        var self = arrivedOn is null || arrivedOn == LocalKey ? null : arrivedOn;
-        var tasks = MessageHostCandidates().Select(async host =>
+        var self = SameHostKey(arrivedOn);
+        var tasks = ReachableHosts().Select(async host =>
         {
             var row = new JsonObject
             {
                 ["host"] = MessageHosts.Label(host, MachineName),
                 ["label"] = host is null ? MachineName : TryHostLabel(host),
-                ["self"] = host == self,
+                ["self"] = SameHostKey(host) == self,
             };
             var (ok, result, reason, _) = await MessageCallAsync(host, "msg.directory", new Dictionary<string, object?>(StringComparer.Ordinal))
                 .ConfigureAwait(false);
