@@ -4,6 +4,10 @@ The window, the phone's page and the pairing page are made of many files. The br
 when the computer's network changes (Wi-Fi moves to another access point, a laptop is docked), even for a server on the
 same computer. One missing module used to leave the page blank until it was reloaded by hand.
 
+The installed window is not exposed to this for its own files: it is served from the app's folder by the window itself
+(`PackagedResourceServer`, a custom scheme answered in the process), so no request leaves the computer. The phone's page,
+the pairing page, a browser on the web host, and the development window served by Vite are.
+
 **Start-up files** are guarded by `public/load-guard.js`, a small plain script that is first in each page:
 
 1. It asks again for what did not arrive: three times, after 0.3, 1 and 3 seconds. Files that did arrive are not
