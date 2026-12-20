@@ -189,6 +189,7 @@ internal static class TmanExec
     internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct,
         int maxOutputChars = MaxOutputChars)
     {
+        if (!FleetToolGate.Allows(file, args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
         var psi = new ProcessStartInfo(file)
         {
             RedirectStandardOutput = true,
