@@ -8,7 +8,7 @@ says so in a `::warning` on the run's summary page.
 | --- | --- | --- |
 | Service | Azure Trusted Signing (the Azure portal may list it under its newer name, Artifact Signing) | Apple Developer Program |
 | Cost (check the current price pages) | Basic plan about USD 10 a month, 5,000 signatures | USD 99 a year |
-| What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `beaglectl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
+| What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
 | Done by | `scripts/azure-signing.ps1` (signtool + the Trusted Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
 | Checked by | `release-windows.ps1` (Setup.exe and the packaged executables must be `Valid`); the installer smoke (`Get-AuthenticodeSignature`) | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
 | Effect | SmartScreen shows the publisher instead of "Unknown publisher"; reputation builds per certificate identity | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |

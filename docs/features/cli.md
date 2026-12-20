@@ -268,7 +268,7 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   later or elsewhere; a connect that lands after a Cancel is ended, not kept. A connect that fails on its own also
   raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). Cancel on
   a profile in the picker cancels the console machine connecting there too. Re-adding a failed machine connects it
-  again. Programmatic paths that name a desktop on a host — `?auto-session=wsl://…`, `beaglectl desktop new --host`,
+  again. Programmatic paths that name a desktop on a host — `?auto-session=wsl://…`, `bctl desktop new --host`,
   a host row's `New desktop on …` — still make that desktop.
 
 A page opened with a local `?auto-session` uses (and connects) the desktop's console when the desktop has one,

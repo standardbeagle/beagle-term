@@ -1,6 +1,6 @@
 # Tmux layout in BeagleTerm's fake tmux
 
-Status: implemented. Code: `tools/beaglectl/tmux.go`, `tmux_layout.go` (the shim);
+Status: implemented. Code: `tools/bctl/tmux.go`, `tmux_layout.go` (the shim);
 `src/BeagleTerm.SessionServer/PaneRegistry.cs`, `ProcessRpcHandler.Panes.cs` (the daemon);
 `src/BeagleTerm.Frontend/src/lib/utils/pane-layout.ts`, `stores/desktop-panes.ts`, `stores/tmux-panes.ts`,
 `components/Terminal.svelte` (the window).

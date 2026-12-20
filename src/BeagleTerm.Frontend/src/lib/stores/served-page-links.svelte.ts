@@ -6,7 +6,7 @@
  * Serve machinery's `static` entry, `python3 -m http.server`), and a browser panel on its page with
  * the host's port forwarded. The server is a docked terminal on the desktop. When THIS opened it, it
  * is the panel's: closing the panel ends it — unless another served panel still shows a page from
- * it. A server that was already running (the user's own, `beaglectl serve run static`) is only
+ * it. A server that was already running (the user's own, `bctl serve run static`) is only
  * borrowed, and never stopped here.
  *
  * The link is recorded on the desktop as an attachment owned by the panel (kind `served-page`), so a

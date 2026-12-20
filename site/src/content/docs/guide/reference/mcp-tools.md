@@ -1,21 +1,21 @@
 ---
 title: BeagleTerm MCP tools for coding agents
-description: Look up every MCP tool the beaglectl mcp server gives a coding agent, grouped by terminals, operations, messages, notices, surfaces, desktops and fleet.
+description: Look up every MCP tool the bctl mcp server gives a coding agent, grouped by terminals, operations, messages, notices, surfaces, desktops and fleet.
 head:
   - tag: title
     content: MCP tools for coding agents - by group | BeagleTerm
 ---
 
-`beaglectl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run operations the session server owns, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources. Tool descriptions call the session server the daemon; they are the same thing.
+`bctl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run operations the session server owns, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources. Tool descriptions call the session server the daemon; they are the same thing.
 
 ## Register the BeagleTerm MCP server
 
-Claude Code inside a BeagleTerm terminal needs no registration: it loads the bundled `beagleterm` agent plugin through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` turns this off). Other agent CLIs need `beaglectl agents setup`, below.
+Claude Code inside a BeagleTerm terminal needs no registration: it loads the bundled `beagleterm` agent plugin through `CLAUDE_CODE_PLUGIN_DIRS` without editing your config (`BEAGLE_AGENT_PLUGIN=off` turns this off). Other agent CLIs need `bctl agents setup`, below.
 
-To register `beaglectl mcp` explicitly with Claude Code:
+To register `bctl mcp` explicitly with Claude Code:
 
 ```bash
-claude mcp add beagleterm -- beaglectl mcp
+claude mcp add beagleterm -- bctl mcp
 ```
 
 For clients that use an `mcpServers` JSON configuration, add this stdio entry:
@@ -24,14 +24,14 @@ For clients that use an `mcpServers` JSON configuration, add this stdio entry:
 {
   "mcpServers": {
     "beagleterm": {
-      "command": "beaglectl",
+      "command": "bctl",
       "args": ["mcp"]
     }
   }
 }
 ```
 
-To install the bundled plugin and skills for Claude Code offline, run `beaglectl plugin install`. To register the MCP server and skills with other agent CLIs (`codex`, `opencode`, `gemini`, `copilot`, or `all`), run `beaglectl agents setup --agent <name>` (add `--dry-run` to preview). See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file and [beaglectl commands](../beaglectl/#mcp) for the flags.
+To install the bundled plugin and skills for Claude Code offline, run `bctl plugin install`. To register the MCP server and skills with other agent CLIs (`codex`, `opencode`, `gemini`, `copilot`, or `all`), run `bctl agents setup --agent <name>` (add `--dry-run` to preview). See [Agent plugin and MCP server](../../agents/plugin/) for each CLI's config file and [bctl commands](../bctl/#mcp) for the flags.
 
 In every table below, the **Hint** column marks tools that are `read-only` or `destructive`; a blank cell means the tool carries neither hint. A tool with no hint can still change state: `terminal_send` types into a terminal and `run_command` starts a process.
 
@@ -196,7 +196,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `shutdown_status` | read-only | Check whether this host's session server has a pending stop or replace countdown and each terminal's state. |
 | `shutdown_announce` | | Operator/user only (refused for terminal agents): warn terminals and start a session-server shutdown or replace countdown. |
 | `shutdown_cancel` | | Operator/user only (refused for terminal agents): cancel a pending shutdown countdown before it proceeds. |
-| `beagleterm_capabilities` | read-only | Report `beaglectl`'s version, verbs, and MCP tools, session-server reachability and features, and whether a window is reachable. |
+| `beagleterm_capabilities` | read-only | Report `bctl`'s version, verbs, and MCP tools, session-server reachability and features, and whether a window is reachable. |
 
 ## When a tool is refused: holding and `force`
 
@@ -207,7 +207,7 @@ The session server enforces ownership on terminals and operations. If another cl
 
 ## The `host` argument
 
-Most daemon-backed tools accept an optional `host` argument (`wsl://[Distro]` or `ssh://[user@]host[:port]`). When `host` is omitted, `beaglectl mcp` uses `BEAGLE_HOST` if set, otherwise the local host's session server.
+Most daemon-backed tools accept an optional `host` argument (`wsl://[Distro]` or `ssh://[user@]host[:port]`). When `host` is omitted, `bctl mcp` uses `BEAGLE_HOST` if set, otherwise the local host's session server.
 
 Exceptions that do not take a daemon `host` argument (or scope it differently):
 

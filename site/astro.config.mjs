@@ -120,7 +120,7 @@ export default defineConfig({
               label: 'Reference',
               collapsed: true,
               items: [
-                'guide/reference/beaglectl',
+                'guide/reference/bctl',
                 'guide/reference/mcp-tools',
                 'guide/reference/auto-update',
                 'guide/reference/environment',

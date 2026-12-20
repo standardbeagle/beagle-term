@@ -17,7 +17,7 @@ terminal, so it survives closing the window and comes back on reattach like any 
 
 - **New session…** lists the shells of every connected WSL host with the Windows computer's name.
 - In a session on that host: `/x windows:pwsh`, or `/tile windows:pwsh`.
-- `beaglectl shells` lists them, `beaglectl op start -- windows:pwsh` starts one. MCP: `shells_list`,
+- `bctl shells` lists them, `bctl op start -- windows:pwsh` starts one. MCP: `shells_list`,
   then `run_command`.
 - On the phone: a project's Terminals tab, beside **New terminal here** (needs Full terminal).
 
@@ -32,7 +32,7 @@ have such a path as its current folder, and for every shell when Windows cannot 
 
 ## When a shell is not offered
 
-The picker and `beaglectl shells` give the reason and the fix:
+The picker and `bctl shells` give the reason and the fix:
 
 | Reason | Meaning |
 | --- | --- |
@@ -78,4 +78,4 @@ PowerShell 5.1 cannot load PsBash, which needs PowerShell 7.4.
 - Ending the terminal ends the shell and the console programs in it. A program started in a window of
   its own (`Start-Process`) keeps running, as in Windows Terminal.
 - Ctrl+Break is not sent; Ctrl+C is.
-- `beaglectl` does not run inside the Windows shell.
+- `bctl` does not run inside the Windows shell.

@@ -52,7 +52,7 @@ true of a panel and of the viewer over the desktop.
 A video or audio panel has a **Copy time** button. It copies the file name and the time now playing,
 for example `take1.mp4 @ 1:23`, so you can paste it into a comment to an agent.
 
-Agents can do the same with `beaglectl viewer open <path> --panel`.
+Agents can do the same with `bctl viewer open <path> --panel`.
 
 ## Download a file
 

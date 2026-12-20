@@ -13,9 +13,9 @@ speak JSON-RPC 2.0, one JSON message per line, and both require an `auth` call f
 | Socket | Scope | Code | Used by |
 |--------|-------|------|---------|
 | Terminal socket | One per local PTY session | `src/BeagleTerm.Core/Terminal/TerminalSocket.cs` | Programs running in that terminal |
-| Control socket | One per BeagleTerm app instance | `src/BeagleTerm.Core/Terminal/ControlSocket.cs` | The `beaglectl` CLI (`tools/beaglectl`) and other tools |
+| Control socket | One per BeagleTerm app instance | `src/BeagleTerm.Core/Terminal/ControlSocket.cs` | The `bctl` CLI (`tools/bctl`) and other tools |
 
-A third endpoint, the session-server daemon, is what `beaglectl op` talks to; it is not part of
+A third endpoint, the session-server daemon, is what `bctl op` talks to; it is not part of
 this protocol.
 
 ## Environment variables
@@ -48,11 +48,11 @@ If the variables are absent, the control socket's address and key are also writt
 `~/.local/state/beagle-term/control.json` (under `$XDG_STATE_HOME` when set; a named instance
 writes `.../beagle-term/instances/<name>/control.json`, so instances never overwrite each other's).
 
-### Session-server daemon (beaglectl only)
+### Session-server daemon (bctl only)
 
-`beaglectl op ...` talks to the daemon directly so it works with the window closed. It reads
+`bctl op ...` talks to the daemon directly so it works with the window closed. It reads
 `BEAGLE_DAEMON_SOCKET` and `BEAGLE_DAEMON_KEY`, and otherwise the daemon's own discovery
-file (`tools/beaglectl/daemon.go`).
+file (`tools/bctl/daemon.go`).
 
 ## Authentication
 

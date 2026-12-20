@@ -54,20 +54,20 @@ cites a file and line.
   The dispatcher already runs every desktop write on one chain, `"desktop:layout"`
   (`src/BeagleTerm.SessionServer/DispatchOrdering.cs:228-232`), so the daemon has a total order to
   number. It just never publishes it.
-- **The CLI cannot reach desktops.** `beaglectl` has `open exec var list status widget report send
+- **The CLI cannot reach desktops.** `bctl` has `open exec var list status widget report send
   wait hooks skill plugin agents activity op term browser mcp tmux msg secret paths surface docs top`
-  (`tools/beaglectl/main.go:38-91`), and no `desktop`. `term list|read|send|key|wait|kill` talk to a
-  daemon, locally or with `--host` through the `--attach` relay (`tools/beaglectl/term.go:13-16`,
+  (`tools/bctl/main.go:38-91`), and no `desktop`. `term list|read|send|key|wait|kill` talk to a
+  daemon, locally or with `--host` through the `--attach` relay (`tools/bctl/term.go:13-16`,
   `operations.go:192-197`, `remote.go:12-15`). `term rename` and `term split` instead send
   `window:command` to the **GUI control socket** (`term.go:33-36, 332-334, 362-376`). That socket is
   found through `BEAGLE_CONTROL_SOCKET` or `~/.local/state/beagle-term/control.json`
-  (`tools/beaglectl/control.go:19-45`), which exist only on the GUI's machine, so these verbs fail
+  (`tools/bctl/control.go:19-45`), which exist only on the GUI's machine, so these verbs fail
   from a WSL or SSH terminal. The window applies them as GUI-local state
   (`src/BeagleTerm.Frontend/src/lib/stores/window-commands.ts:1-5`).
 - **Dock membership is GUI-local.** It is persisted through `ui:pref` and is deliberately not a
   desktop attachment (`src/BeagleTerm.Frontend/src/lib/stores/dock.svelte.ts:20-25`). That means no
   daemon, and so no CLI, can dock or undock anything.
-- **tmux.** `split-window` and `new-window` are the same verb (`tools/beaglectl/tmux.go:203-204`).
+- **tmux.** `split-window` and `new-window` are the same verb (`tools/bctl/tmux.go:203-204`).
   `pane.split` starts a terminal and tells the window holding the source pane with
   `process.paneOpened` (`src/BeagleTerm.SessionServer/ProcessRpcHandler.Panes.cs:11-16, 191-196`).
   With no window attached it runs headless. `TellWindow` writes only to the holder
@@ -168,7 +168,7 @@ bt://<connectionKey>/<processId>          e.g. bt://local/3f2a…, bt://user@bui
   the target daemon), `buildhost2:%3`, `buildhost2:9c1e`. Resolving `buildhost2` to a connection key belongs to
   the backend, the same way profile and URI resolution already does.
 - **Where the code goes:** one `ProcessAddress` type in `BeagleTerm.Core` (parse, format, short-form
-  rules) with a Go mirror in `tools/beaglectl/address.go`, both held to
+  rules) with a Go mirror in `tools/bctl/address.go`, both held to
   `tests/fixtures/process-address-vectors.json`. This copies the `paths-vectors.json` discipline,
   because it is the same three-implementations-must-agree problem.
 
@@ -242,24 +242,24 @@ never claims to know a remote process's state.** The fleet view does the join.
 ### 3.1 Verbs
 
 ```
-beaglectl desktop list [--host H] [--all-hosts]          # desktops with processes and placement
-beaglectl desktop new [<name>] [--host H]                # owner = H's daemon (default: the daemon you're on)
-beaglectl desktop rename <desktop> <name>
-beaglectl desktop close <desktop>                        # detach (keeps work)
-beaglectl desktop shutdown <desktop> --yes               # ends work, then forgets rows (see 3.4)
-beaglectl desktop attach <desktop>                       # = reattach; brings a detached desktop back as a tab
-beaglectl desktop move <proc> <desktop> [--drawer]       # move a process reference between desktops
-beaglectl desktop focus <desktop|proc>                   # ask windows to show it
-beaglectl desktop split <proc> [--beside <proc>] [--dir right|down]
-beaglectl desktop dock <proc>   /  undock <proc>         # placement = drawer | pane
-beaglectl desktop pin <proc> --size 40%  /  unpin <proc> # pinned pane size (live-panes redesign)
+bctl desktop list [--host H] [--all-hosts]          # desktops with processes and placement
+bctl desktop new [<name>] [--host H]                # owner = H's daemon (default: the daemon you're on)
+bctl desktop rename <desktop> <name>
+bctl desktop close <desktop>                        # detach (keeps work)
+bctl desktop shutdown <desktop> --yes               # ends work, then forgets rows (see 3.4)
+bctl desktop attach <desktop>                       # = reattach; brings a detached desktop back as a tab
+bctl desktop move <proc> <desktop> [--drawer]       # move a process reference between desktops
+bctl desktop focus <desktop|proc>                   # ask windows to show it
+bctl desktop split <proc> [--beside <proc>] [--dir right|down]
+bctl desktop dock <proc>   /  undock <proc>         # placement = drawer | pane
+bctl desktop pin <proc> --size 40%  /  unpin <proc> # pinned pane size (live-panes redesign)
 ```
 
 `<desktop>` is an id, a unique id prefix, or a unique name on the target daemon. `<proc>` is any
 Process Address form (§2.2). Output is JSON. The exit status carries the outcome, as `term` already
 does. MCP tools mirror these verbs (`desktop_list`, `desktop_new`, `desktop_move`, `desktop_focus`,
-`desktop_dock`, and so on) in `tools/beaglectl/mcp.go`. Skills are edited only in
-`tools/beaglectl/agent-plugin/` (AGENTS.md says skills have one source).
+`desktop_dock`, and so on) in `tools/bctl/mcp.go`. Skills are edited only in
+`tools/bctl/agent-plugin/` (AGENTS.md says skills have one source).
 
 ### 3.2 Routing: through the daemon of the host you're on
 
@@ -373,7 +373,7 @@ at different desktops.
 
 `desktop:shutdown` stops recorded work **before** forgetting rows, and it is done by the GUI's
 `DesktopShutdown`, which knows the live session ids (`DesktopRpcHandler.cs:21-23`). For the CLI:
-`desktop.shutdown` keeps meaning "forget rows" (unchanged). The new `beaglectl desktop shutdown`
+`desktop.shutdown` keeps meaning "forget rows" (unchanged). The new `bctl desktop shutdown`
 runs the stop on the daemon: for each process on the desktop that **this daemon owns**, it calls
 `process.kill` or `sm.stop` (by persisted key, the same path `DesktopShutdown` uses), waits for each
 to settle, then calls `desktop.shutdown`. Processes owned by another host are reported as
@@ -444,7 +444,7 @@ One schema, versioned, produced by daemons and the GUI backend:
 | `desktop.changed` | op (§3.3) | `DesktopRpcHandler` |
 | `pane.opened` / `pane.closed` | paneId, windowId | `pane.*` |
 | `timer.fired` | timerId | rule engine timers |
-| `custom` | name (≤ 64), payload (≤ 4 KB object) | `beaglectl events emit` |
+| `custom` | name (≤ 64), payload (≤ 4 KB object) | `bctl events emit` |
 | `host.connected` / `host.disconnected` | connectionKey | **GUI backend only** (a daemon cannot report its own unreachability) |
 
 `process.state` reuses the activity vocabulary (`lib/utils/activity-state.ts`, AGENTS.md "Activity
@@ -468,7 +468,7 @@ role:tester@desktop:<id>      a ROLE slot on a desktop: survives restart (new ad
 *                             everything the evaluator can see
 ```
 
-**Tags** are set by `beaglectl tag <proc> team:x role:y`, by `--tag` on `op start` / `term spawn`, or
+**Tags** are set by `bctl tag <proc> team:x role:y`, by `--tag` on `op start` / `term spawn`, or
 by the tmux team spawner. They are stored on the daemon (in memory for the live process, mirrored
 into the desktop row's payload so restart carries them). A tag is a label, never an authorization.
 
@@ -569,7 +569,7 @@ The threat model is AGENTS.md's: **an authenticated client is the threat**, and 
 the user.
 
 - Rules execute **as the user, through the same RPC surface a client has**. They gain no capability
-  a client lacks. `op.start` from a rule is exactly as powerful as `beaglectl op start`. That is the
+  a client lacks. `op.start` from a rule is exactly as powerful as `bctl op start`. That is the
   baseline.
 - **What is new is persistence:** a malicious local process could plant a rule that runs later,
   after the process is gone. Mitigations:
@@ -617,13 +617,13 @@ not in `SessionServer.cs` (god-objects rule).
 **CLI:**
 
 ```
-beaglectl events watch [--host H|--all-hosts] [--type process.state] [--subject desktop:D1] [--json]
-beaglectl events emit <name> [--json-payload '{…}'] [--subject <proc>]
-beaglectl events query --since 1h [--type …]
-beaglectl rule add -f rule.yaml | rule add --when 'role:tester needs-input' --then 'msg role:lead "…"'
-beaglectl rule list | show <id> | rm <id> | enable <id> | disable <id> | test <id> --event e.json
-beaglectl tag <proc> team:x role:y
-beaglectl term wait …   # rewritten on events.subscribe; keeps the 500 ms poll as fallback for older daemons
+bctl events watch [--host H|--all-hosts] [--type process.state] [--subject desktop:D1] [--json]
+bctl events emit <name> [--json-payload '{…}'] [--subject <proc>]
+bctl events query --since 1h [--type …]
+bctl rule add -f rule.yaml | rule add --when 'role:tester needs-input' --then 'msg role:lead "…"'
+bctl rule list | show <id> | rm <id> | enable <id> | disable <id> | test <id> --event e.json
+bctl tag <proc> team:x role:y
+bctl term wait …   # rewritten on events.subscribe; keeps the 500 ms poll as fallback for older daemons
 ```
 
 `--all-hosts` from the GUI machine fans out through the relay to every host in the GUI's connection
@@ -691,12 +691,12 @@ Each phase ships on its own and leaves the system coherent. All tests go through
 - **Build:** `layoutRev` and the `desktop.changed` broadcast in `DesktopRpcHandler`. `desktop.list`
   returns `rev`. New RPCs `desktop.moveProcess`, `desktop.setPlacement`, `desktop.focus`. The
   backend subscribes in `DaemonDesktopBackend` (tracker-wired) and relays `desktop:changed`. The
-  frontend gets `desktop-sync.ts` with the pending/echo logic. `beaglectl desktop
+  frontend gets `desktop-sync.ts` with the pending/echo logic. `bctl desktop
   list|new|rename|close|attach|move|focus|dock|undock` plus MCP mirrors and a skill. Dock membership
   moves to the daemon with a one-time `ui:pref` import. `term rename|split` are rerouted to the
   daemon, with the control socket kept as fallback.
 - **Owners:** `SessionServer/DesktopRpcHandler.cs`, `App/Handlers/DesktopBackend.cs`, `LayoutHandler.cs`,
-  `stores/desktop-sync.ts` (new), `stores/dock.svelte.ts`, `tools/beaglectl/desktop.go` (new).
+  `stores/desktop-sync.ts` (new), `stores/dock.svelte.ts`, `tools/bctl/desktop.go` (new).
 - **Tests:** daemon unit tests (rev monotonic, broadcast to non-originating client, gap re-list on
   instance change). Frontend vitest for echo suppression, foreign-edit apply, and a same-field
   conflict converging to daemon order. Go tests for verb parsing. E2E `desktop-cli.spec.ts`: CLI on
@@ -712,7 +712,7 @@ Each phase ships on its own and leaves the system coherent. All tests go through
 - **Build:** `ProcessAddress` (C# and Go plus vectors), the `address` and `epoch` columns back-filled
   in daemon `desktops.db` (an additive migration), `FleetRegistry` in the GUI backend,
   `fleet:list` / `fleet:changed`, frontend stores reading it (`process-activity`, `dock`, `inbox`),
-  the Unplaced drawer group, and the "every live row is rendered" invariant test. CLI `beaglectl ps
+  the Unplaced drawer group, and the "every live row is rendered" invariant test. CLI `bctl ps
   [--all-hosts]` (name open; `term list --all-hosts` is the alternative).
 - **Tests:** address vectors in three suites, registry seeding and reconnect (stale rows kept),
   ended-process rows retained until dismissal, the invariant property test.
@@ -725,9 +725,9 @@ Each phase ships on its own and leaves the system coherent. All tests go through
 
 - **Build:** `EventBus` (in-memory ring of 4,096 events per daemon), producers wired at the existing
   sites (activity transitions, exit, turn end, message, operation, desktop, pane), `events.subscribe
-  |unsubscribe|emit|query`, the bounded `EventLog` with 7-day / 64 MB retention, `beaglectl events
+  |unsubscribe|emit|query`, the bounded `EventLog` with 7-day / 64 MB retention, `bctl events
   watch|emit|query`, MCP `events_watch|events_emit`, `term wait` on subscribe, and the registry
-  switching from poll to subscribe. Tags (`beaglectl tag`).
+  switching from poll to subscribe. Tags (`bctl tag`).
 - **Tests:** a subscription receives events for non-owned processes. The gap marker appears when
   `sinceId` has been evicted. Log retention prunes by age and by size, and skips appends below the
   free-space floor. Schema validation in C# and Go. test-hygiene R4: every awaited subscription read

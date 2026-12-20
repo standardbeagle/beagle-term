@@ -1,6 +1,6 @@
 {
   "name": "beagleterm",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Drive BeagleTerm from an agent: terminals and panes, agent teams over the built-in tmux, process messaging, surfaces the user answers (notes, approvals, tables, charts, HTML pages), opening pages in the user's browser, long-running operations, activity states, widgets, and running commands with the keys the user stored in Settings > Secrets. Needs bctl on PATH, which every BeagleTerm terminal has.",
   "author": { "name": "standardbeagle" },
   "homepage": "https://github.com/standardbeagle/beagle-term",

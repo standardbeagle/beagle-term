@@ -1,13 +1,13 @@
 # Fleet is a plugin, not core
 
 BeagleTerm is a general-purpose terminal. Fleet (leases, tman allocation, agent slots, the Fleet
-panel, `beaglectl fleet`) is moving out of core into a separately built plugin.
+panel, `bctl fleet`) is moving out of core into a separately built plugin.
 `docs/design/plugin-architecture.md` has the design, the accepted decisions and the phases.
 
 ## Rule
 
 - **Core must not grow fleet.** Do not add fleet code, fleet names or fleet seams to `src/`, the
-  frontend or `tools/beaglectl`.
+  frontend or `tools/bctl`.
 - **Fleet changes go to the fleet code itself** (`SessionServer/Fleet/`, `components/fleet/`,
   `fleet*.go`) until their phase moves them.
 - **If core needs a hook for fleet, build the generic extension point from the design.** Examples:
@@ -23,7 +23,7 @@ panel, `beaglectl fleet`) is moving out of core into a separately built plugin.
 - identifiers that contain `fleet`;
 - string tokens that name a protocol or path (`fleet.lease`, `fleet:status`, `BEAGLE_FLEET`,
   `fleet-resources.json`);
-- `beaglectl fleet`;
+- `bctl fleet`;
 - outside test files, the bare word `fleet` in a string.
 
 A desktop named "fleet" in a test, or prose in a comment, does not count.
