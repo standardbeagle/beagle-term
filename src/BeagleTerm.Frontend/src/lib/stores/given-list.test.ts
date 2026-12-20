@@ -41,6 +41,16 @@ describe('what the user gave for a computer that is away', () => {
     for (const s of ['in-hand', 'maybe', 'delivered', 'refused', 'uncertain', 'expired']) expect(canTakeBack({ state: s } as GivenItem)).toBe(false);
   });
 
+  it('lists what did not arrive for a day, and nothing that did or is under way', () => {
+    const { given } = list();
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    given.apply({ daemonInstanceId: 'a', rev: 1, items: [
+      wire('waits'), wire('there', { state: 'delivered', settledAt: ago(1) }), wire('old', { state: 'refused', settledAt: ago(25) }),
+      wire('late', { state: 'refused', settledAt: ago(2) }), wire('maybe', { state: 'uncertain', settledAt: ago(1) })
+    ] });
+    expect(given.lost.map((i) => i.id)).toEqual(['maybe', 'late']);
+  });
+
   it('takes the whole list each time, and never an older one', () => {
     const { given } = list();
     given.apply({ daemonInstanceId: 'a', rev: 5, items: [wire('1')] });

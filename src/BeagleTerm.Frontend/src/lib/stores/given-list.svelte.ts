@@ -37,6 +37,8 @@ export interface GivenItem {
   /** Why it did not arrive, for the user. */
   note: string | null;
   at: string;
+  /** When it ended; null while it is under way. */
+  endedAt: string | null;
   /** What was answered, in words, or the value that was set. */
   said: string | null;
 }
@@ -71,6 +73,7 @@ export function parseGiven(raw: unknown): GivenItem | null {
     needsUpdate: r.needsUpdate === true,
     note: str(r.note),
     at: str(r.at) ?? '',
+    endedAt: str(r.settledAt),
     said: kind === 'answer'
       ? [str(r.label) ?? (choices.join(', ') || str(r.actionId)), text ? `“${text}”` : null].filter(Boolean).join(' — ') || null
       : str(r.value)
@@ -179,6 +182,12 @@ export function createGivenList(request: Request) {
     /** What has not ended yet, newest first. */
     get underway(): GivenItem[] {
       return items.filter(isUnderway).sort((a, b) => b.at.localeCompare(a.at));
+    },
+    /** What ended in the last day and did not arrive, or may not have, newest first. */
+    get lost(): GivenItem[] {
+      const since = Date.now() - 86_400_000;
+      return items.filter((i) => !isUnderway(i) && i.state !== 'delivered' && Date.parse(i.endedAt ?? '') >= since)
+        .sort((a, b) => b.endedAt!.localeCompare(a.endedAt!));
     },
     /** The latest thing given for this, one under way before one that ended. */
     find(kind: GivenKind, host: string, to: string): GivenItem | undefined {
