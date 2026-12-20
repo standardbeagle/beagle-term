@@ -9,7 +9,7 @@
  */
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, desktopSidebar, isWindows, textarea, waitForSession } from '../fixtures';
@@ -29,10 +29,8 @@ test.beforeAll(() => {
   execFileSync('go', ['build', '-o', bctl, '.'], { cwd: resolve(__dirname, '../../../tools/bctl'), timeout: 180_000, stdio: 'pipe' });
 });
 
-test.afterAll(async () => {
-  await closeAllSessions();
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+// Its folder is the run's own temp, which the runner clears.
+test.afterAll(() => closeAllSessions());
 
 test('two windows answer one question at once: the program hears one, and both windows show it', async ({ page, context }) => {
   test.setTimeout(240_000);
@@ -63,13 +61,9 @@ test('two windows answer one question at once: the program hears one, and both w
   await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
   await textarea(page).press('Enter');
 
-  const other = await context.newPage();
-  await holdAnswers(other);
-  await other.goto('/');
-
   const column = (p: Page) => p.locator(`${active} [data-testid="notice-column"]`);
   const card = (p: Page) => column(p).locator(`[data-testid="surface-${id}"]`);
-  for (const p of [page, other]) {
+  const openQuestion = async (p: Page) => {
     const inbox = desktopSidebar(p).locator('[data-testid="rail-lenses"] [data-lens="inbox"]');
     await expect(inbox).toBeVisible({ timeout: 30_000 });
     if ((await inbox.getAttribute('aria-selected')) !== 'true') await inbox.click();
@@ -77,7 +71,13 @@ test('two windows answer one question at once: the program hears one, and both w
     await expect(row, 'the question never reached this window').toBeVisible({ timeout: 60_000 });
     await row.click();
     await expect(card(p)).toContainText(`Ship the build ${token}?`, { timeout: 15_000 });
-  }
+  };
+  await openQuestion(page);
+  // The user opens another window while the question stands in this one.
+  const other = await context.newPage();
+  await holdAnswers(other);
+  await other.goto('/');
+  await openQuestion(other);
 
   await card(page).getByRole('button', { name: 'Ship it' }).click();
   await expect.poll(() => pressed.length, { message: 'the first window sent no answer' }).toBe(1);
