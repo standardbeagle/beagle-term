@@ -34,6 +34,8 @@ fails when a page and its model are out of step.
 
 - [handover-requests-race](handover-requests-race.md): A request that reaches the old daemon of a live upgrade (HandoverGate, SessionServer.LiveUpgrade).
 
+- [handover-turn-times](handover-turn-times.md): When an agent's turn began, and the ended turn nobody has read, across live upgrades (ActivityPublisher.Describe and Restore, HandoverManifest's HandedTurn).
+
 - [host-connection](host-connection.md): The life of one WSL or SSH host's connection as the window keeps it (RemoteConnectionManagerBase, AwayHostPolicy; AGENTS.md, Transports).
 
 - [host-connection-ssh](host-connection-ssh.md): The life of one SSH host's connection as the window keeps it (WorkspaceConnectionManager over RemoteConnectionManagerBase): host-connection.kdl with SSH's own Reconnect now.
