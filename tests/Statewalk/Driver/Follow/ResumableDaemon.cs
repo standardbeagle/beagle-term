@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.SessionServer.Surfaces;
 using Microsoft.Extensions.Time.Testing;
@@ -27,7 +28,8 @@ sealed class ResumableDaemon : IDisposable
     private bool _settled;
 
     /// <param name="settled">False: it may still take terminals over, as a daemon that starts after a crash or an upgrade.</param>
-    public ResumableDaemon(string directory, FakeTimeProvider time, bool settled = true)
+    /// <param name="pids">The programs that ask and run now, by pid; this machine's processes, as every daemon here sees them.</param>
+    public ResumableDaemon(string directory, FakeTimeProvider time, bool settled = true, IReadOnlyDictionary<int, bool>? pids = null)
     {
         Directory.CreateDirectory(directory);
         var db = Path.Combine(directory, "posts.db");
@@ -52,6 +54,12 @@ sealed class ResumableDaemon : IDisposable
         Follow = ConversationFollow.Over(Processes, Messages, Surfaces, Posts, time);
         Follow.Settled = () => _settled;
         _records.ResumeRecorded = Follow.Seen;
+        Questions = new ProgramQuestionService(Posts, time, () => _settled)
+        {
+            AgentAsking = (_, pid) => pids?.TryGetValue(pid, out var agent) == true && agent ? pid : null,
+            KnowsConversation = Follow.Knows,
+            ProcessStart = pid => pids?.ContainsKey(pid) == true ? 1 : null,
+        };
         Processes.ProcessGone = pid =>
         {
             Messages.OnProcessGone();
@@ -67,6 +75,7 @@ sealed class ResumableDaemon : IDisposable
     public SurfaceRpcHandler Surfaces { get; }
     public PostRpcHandler Posts { get; }
     public ConversationFollow Follow { get; }
+    public ProgramQuestionService Questions { get; }
     public Peer Window { get; }
 
     public Peer NewPeer() => new(_clients);
@@ -109,6 +118,7 @@ sealed class ResumableDaemon : IDisposable
         _settled = true;
         Follow.OnProcessesAdopted();
         await Follow.Schedule();
+        Questions.Sweep();
     }
 
     public bool IsLive(string id) => Processes.TryGetLiveProcess(id, out _);
@@ -129,11 +139,12 @@ sealed class ResumableDaemon : IDisposable
         catch (TimeoutException) { return false; }
         finally { Processes.ProcessGone = told; }
         if (pass) await Follow.Schedule();
+        Questions.Sweep();
         return true;
     }
 
-    /// <summary>What the process <paramref name="id"/> is offered now, left offered: mail texts, and the choices of answers.</summary>
-    public async Task<(List<string> Mail, List<(string EventId, string Choice)> Answers)> OfferedAsync(string id, string token)
+    /// <summary>What the process <paramref name="id"/> is offered now, left offered: mail texts, and the outcomes of questions.</summary>
+    public async Task<(List<string> Mail, List<(string EventId, string Type)> Answers)> OfferedAsync(string id, string token)
     {
         var peer = NewPeer();
         var mail = await Rpc.CallAsync(Messages, peer, "msg.recv", new JsonObject { ["callerToken"] = token, ["peek"] = true });
@@ -144,7 +155,7 @@ sealed class ResumableDaemon : IDisposable
         return (
             [.. mail.GetProperty("result").GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)],
             [.. acts.GetProperty("result").GetProperty("events").EnumerateArray()
-                .Select(e => (e.GetProperty("eventId").GetString()!, e.GetProperty("surfaceId").GetString()!))]);
+                .Select(e => (e.GetProperty("eventId").GetString()!, e.GetProperty("type").GetString()!))]);
     }
 
     /// <summary>What BeagleTerm itself says in the Inbox about the conversation, or null.</summary>
@@ -167,7 +178,35 @@ sealed class ResumableDaemon : IDisposable
             : (frame.GetProperty("result").GetProperty("post").GetProperty("id").GetString(), null);
     }
 
-    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", AnswerOf(post));
+    /// <summary>Asks the same as a round of the open protocol, bound to the program <paramref name="pid"/>. Its post's id, or the refusal.</summary>
+    public async Task<(string? Id, Reply? Refused)> AskRoundAsync(string processId, int pid)
+    {
+        var reply = await RoundAsync(processId, "question.ask", new JsonObject
+        {
+            ["title"] = "Ship it?", ["bind"] = "process", ["pid"] = pid,
+            ["questions"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "answer", ["kind"] = "choice",
+                ["options"] = new JsonArray(
+                    new JsonObject { ["id"] = "yes", ["label"] = "Yes" }, new JsonObject { ["id"] = "no", ["label"] = "No" }),
+            }),
+        });
+        if (reply.TryGetProperty("error", out var error)) return (null, Reply.Refused("ask", error.ToString()));
+        var round = reply.GetProperty("result").GetProperty("id").GetString();
+        return (Posts.Store.List(filter: p => p.Round?.RoundId == round).Single().Id, null);
+    }
+
+    /// <summary>One request of the open protocol from the terminal <paramref name="processId"/>.</summary>
+    public async Task<JsonElement> RoundAsync(string processId, string method, JsonObject args)
+    {
+        args["token"] = ProcessTokens.IssueQuestion(processId);
+        var line = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = method, ["params"] = args }.ToJsonString();
+        return JsonDocument.Parse((await Questions.HandleLineAsync(new PqConnection(), line, CancellationToken.None))!).RootElement.Clone();
+    }
+
+    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", Posts.Store.Get(post)?.Round is null
+        ? AnswerOf(post)
+        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } });
 
     public static JsonObject AnswerOf(string post) => new() { ["id"] = post, ["choices"] = new JsonArray("yes") };
 
@@ -185,6 +224,7 @@ sealed class ResumableDaemon : IDisposable
     public void Dispose()
     {
         Processes.ProcessGone = null;
+        Questions.Dispose();
         Follow.Dispose();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }

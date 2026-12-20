@@ -277,6 +277,25 @@ public sealed class ConversationFollowTests : IDisposable
     }
 
     [Fact]
+    public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old", "First?");
+        await rig.EndAsync(P("old"));
+        Result(await rig.CallAsync(rig.Posts, null, "post.dismiss", new { ids = new[] { post } }));
+        await rig.PassAsync();
+        Assert.Null(Notice(rig));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        var told = Assert.Single(await ReadAllAsync(rig, "new"));
+        Assert.Contains("the user dismissed \"First?\" without an answer", told);
+        Assert.DoesNotContain("the user answered", told);
+        Assert.Equal("dismissed", Reason(await rig.CallAsync(rig.Posts, P("new"), "notice.waitAction", new { id = post, timeoutMs = 1 })));
+        Assert.Empty(await HearAsync(rig, "new"));
+    }
+
+    [Fact]
     public async Task AWindowThatShowsTheQuestion_IsToldItsAgentEnded_AndThatItWasResumed()
     {
         var rig = Daemon();

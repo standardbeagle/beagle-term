@@ -15,6 +15,8 @@ namespace BeagleTerm.SessionServer.ProgramQuestion;
 /// <param name="Key">The program's <c>key</c>: it replaces the SAME OWNER's open round, never another's, so it is not
 /// the post's <see cref="Post.Key"/> (which de-duplicates per project).</param>
 /// <param name="Pid">The OS pid a <c>process</c>-bound round follows, with its start time when the host can tell.</param>
+/// <param name="OfAgent">The terminal's own agent asked it, not a program it ran (<see cref="ProgramQuestionService.AgentAsking"/>):
+/// when that agent can be resumed, the question waits for it as a notice does (<see cref="Post.OfAgent"/>).</param>
 internal sealed record PostRound(
     string Protocol,
     string RoundId,
@@ -34,7 +36,8 @@ internal sealed record PostRound(
     string? AgainstPath = null,
     string? AgainstGit = null,
     bool Inline = false,
-    string? BaseHash = null)
+    string? BaseHash = null,
+    bool OfAgent = false)
 {
     internal const string QuestionKind = "question";
     internal const string EditKind = "edit";

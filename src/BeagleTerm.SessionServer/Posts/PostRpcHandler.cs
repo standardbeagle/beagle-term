@@ -669,6 +669,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         if (!post.InQueue || post.State is Post.Dismissed or Post.Withdrawn)
         {
+            Drain(post);
             await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
             return;
         }
@@ -689,7 +690,11 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 answered = true;
                 await client.ReplyAsync(request, reply, ct);
             }
-            else await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
+            else
+            {
+                Drain(settled);
+                await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
+            }
         }
         catch (TimeoutException)
         {
@@ -725,7 +730,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return null;
     }
 
-    /// <summary>Takes back what is queued under a post's thread, unread: never a surface's, which its emitter reads itself.</summary>
+    /// <summary>Takes back what is queued under a post's thread, unread, once its poster was told the outcome: never a surface's, which its emitter reads itself.</summary>
     private void Drain(Post n)
     {
         if (n.Surface is null && n.From.ProcessId is { } owner) Delivery.Surfaces.Drain(owner, n.AnswerThread);

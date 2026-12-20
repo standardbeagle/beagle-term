@@ -17,7 +17,10 @@ namespace BeagleTerm.Statewalk;
 ///   crashRecovery            the same, which takes the running ones back before it is settled
 ///   liveUpgrade              the same in SessionServer.AdoptHandover's order, the donor frozen first
 ///   send / readMail          msg.send from the peer to the holder; msg.recv as the holder
-///   ask / answer / hear      notice.post {question} as the holder; post.answer from the window; surface.ack as the holder
+///   ask / askRound           notice.post {question} as the holder; question.ask bound to the holder's own pid
+///   answer / dismiss         post.answer and post.dismiss from the window
+///   hear                     notice.waitAction as the holder, or question.wait for a round; "dismissed" is an outcome too
+///   scriptAsks / scriptEnds  question.ask from the holder's terminal, bound to another pid; that pid ends
 ///   claim                    msg.recv and surface.waitEvent naming a1 (`as`) with the stranger's own token
 ///   fork                     the stranger's next command is `claude --resume &lt;id&gt; --fork-session`
 /// The driver's own refusals: <c>not-offered</c> (nothing was there to hear or read), <c>no-agent</c>, <c>unasked</c>.
@@ -36,12 +39,18 @@ sealed class FollowDriver : IScenarioDriver
     private readonly Dictionary<string, string> _messages = new(StringComparer.Ordinal);
     private readonly List<ResumableDaemon> _ended = [];
     private ResumableDaemon _daemon;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> _pids = new();
     private string? _post;
+    private string? _scriptPost;
+    private bool _heard;
+
+    private const int ScriptPid = 900;
+    private static int PidOf(string agent) => 100 + Array.IndexOf(Agents, agent);
 
     public FollowDriver(string directory)
     {
         _directory = directory;
-        _daemon = new ResumableDaemon(directory, _time);
+        _daemon = new ResumableDaemon(directory, _time, pids: _pids);
     }
 
     public async Task<Reply?> StartAsync()
@@ -64,6 +73,7 @@ sealed class FollowDriver : IScenarioDriver
     private async Task StartAgentAsync(string name, string option)
     {
         _started.Add(name);
+        _pids[PidOf(name)] = true;
         await _daemon.SpawnAsync(Id(name), name, "claude", option, ResumableDaemon.Conversation);
         _time.Advance(ConversationFollow.SecondAfter);
         await _daemon.Follow.Schedule();
@@ -86,8 +96,8 @@ sealed class FollowDriver : IScenarioDriver
     public async Task<Reply> PerformAsync(Request r)
     {
         var inst = r.Instance!;
-        if (r.Action is "send" or "ask" or "hear" && Holder is null) return Reply.Refused("no-agent", "no agent runs the conversation");
-        if (r.Action is "answer" && _post is null) return Reply.Refused("unasked", "nothing was asked");
+        if (r.Action is "send" or "ask" or "askRound" or "scriptAsks" or "hear" && Holder is null) return Reply.Refused("no-agent", "no agent runs the conversation");
+        if (r.Action is "answer" or "dismiss" && _post is null) return Reply.Refused("unasked", "nothing was asked");
         switch (r.Action)
         {
             case "coldRestart":
@@ -103,7 +113,10 @@ sealed class FollowDriver : IScenarioDriver
                     before.Stop();
                     before.Messages.Mailboxes.Freeze();
                 }
-                var next = new ResumableDaemon(_directory, _time, settled: false);
+                if (r.Action == "coldRestart") _pids.Clear();
+                var next = new ResumableDaemon(_directory, _time, settled: false, _pids);
+                // Its sweep runs before it knows which terminals it will have: nothing may be closed on that.
+                next.Questions.Sweep();
                 Neighbours(next);
                 if (r.Action != "coldRestart") foreach (var a in running) next.Run(Id(a), a, "claude");
                 if (r.Action == "liveUpgrade") exported.AddRange(running.Select(a => before.Surfaces.Store.ExportOwner(Id(a))).OfType<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>());
@@ -122,6 +135,11 @@ sealed class FollowDriver : IScenarioDriver
             case "exits":
             case "exitsToSecond":
             case "secondExits":
+                _pids.TryRemove(PidOf(inst), out _);
+                // The script ran in the holder's terminal.
+                if (inst == Holder) _pids.TryRemove(ScriptPid, out _);
+                // Its pid is gone a moment before the daemon hears that its terminal is.
+                _daemon.Questions.Sweep();
                 return await _daemon.EndAsync(Id(inst)) ? Reply.Done() : Reply.Fault($"{inst} did not end");
             case "readMail":
             {
@@ -146,6 +164,29 @@ sealed class FollowDriver : IScenarioDriver
                 _post = id;
                 return refused ?? Reply.Done();
             }
+            case "askRound":
+            {
+                var (id, refused) = await _daemon.AskRoundAsync(Id(Holder!), PidOf(Holder!));
+                _post = id;
+                return refused ?? Reply.Done();
+            }
+            case "scriptAsks":
+            {
+                _pids[ScriptPid] = false;
+                var (id, refused) = await _daemon.AskRoundAsync(Id(Holder!), ScriptPid);
+                _scriptPost = id;
+                return refused ?? Reply.Done();
+            }
+            case "scriptEnds":
+                _pids.TryRemove(ScriptPid, out _);
+                _daemon.Questions.Sweep();
+                return Reply.Done();
+            case "dismiss":
+            {
+                var dismissed = Rpc.Refusal(await Rpc.CallAsync(_daemon.Posts, _daemon.Window, "post.dismiss", new JsonObject { ["ids"] = new JsonArray(_post) }));
+                await _daemon.Follow.Schedule();
+                return dismissed ?? Reply.Done();
+            }
             case "answer":
             {
                 var answered = Rpc.Refusal(await _daemon.AnswerAsync(_post!));
@@ -156,8 +197,21 @@ sealed class FollowDriver : IScenarioDriver
             {
                 var offered = (await _daemon.OfferedAsync(Id(Holder!), Token(Holder!))).Answers;
                 if (offered.Count != 1) return Reply.Refused("not-offered", $"{offered.Count} answers on offer");
-                return Rpc.Refusal(await Rpc.CallAsync(_daemon.Surfaces, _daemon.NewPeer(), "surface.ack",
-                    new JsonObject { ["callerToken"] = Token(Holder!), ["ids"] = new JsonArray(offered[0].EventId) })) ?? Reply.Done();
+                var told = offered[0].Type == "dismissed" ? "dismissed" : "answered";
+                string? heard;
+                if (_daemon.Posts.Store.Get(_post!)?.Round is { } round)
+                {
+                    var state = await _daemon.RoundAsync(Id(Holder!), "question.wait", new JsonObject { ["id"] = round.RoundId, ["timeout"] = 0 });
+                    heard = state.TryGetProperty("result", out var s) ? s.GetProperty("state").GetString() : state.ToString();
+                }
+                else
+                {
+                    var frame = await Rpc.CallAsync(_daemon.Posts, _daemon.NewPeer(), "notice.waitAction",
+                        new JsonObject { ["callerToken"] = Token(Holder!), ["id"] = _post, ["timeoutMs"] = 1 });
+                    heard = Rpc.Refusal(frame) is { } refused ? refused.Code : frame.GetProperty("result").TryGetProperty("answer", out _) ? "answered" : "nothing";
+                }
+                _heard = heard == told;
+                return _heard ? Reply.Done() : Reply.Fault($"offered '{told}', heard '{heard}'");
             }
             case "claim":
             {
@@ -180,7 +234,7 @@ sealed class FollowDriver : IScenarioDriver
     {
         if (machine == "Daemon") return Reply.Ok("Serving");
         // Whoever runs and is offered anything, and what.
-        var offers = new Dictionary<string, (List<string> Mail, List<(string EventId, string Choice)> Answers)>(StringComparer.Ordinal);
+        var offers = new Dictionary<string, (List<string> Mail, List<(string EventId, string Type)> Answers)>(StringComparer.Ordinal);
         foreach (var name in Running.Append("stranger")) offers[name] = await _daemon.OfferedAsync(Id(name), Token(name));
         var holder = Holder;
         switch (machine)
@@ -210,6 +264,15 @@ sealed class FollowDriver : IScenarioDriver
                 if (times == 0 && state == "read") return Reply.Ok("Read");
                 return Reply.Ok($"Other({state}, offered to {string.Join(',', takers)}, held by {holder ?? "nobody"}, notice '{_daemon.Notice?.Title}')");
             }
+            case "ScriptQuestion":
+            {
+                if (_scriptPost is null) return Reply.Ok("Unasked");
+                var frame = await Rpc.CallAsync(_daemon.Posts, _daemon.Window, "post.get", new JsonObject { ["id"] = _scriptPost });
+                if (Rpc.Refusal(frame) is { } refused) return Reply.Fault($"post.get refused: {refused.Code}");
+                var post = frame.GetProperty("result").GetProperty("post");
+                var state = post.GetProperty("round").GetProperty("state").GetString();
+                return Reply.Ok(state == "open" && post.GetProperty("answerable").GetBoolean() ? "Asked" : state == "owner-gone" ? "Over" : $"Other({state})");
+            }
             case "Question":
             {
                 if (_post is null) return Reply.Ok("Unasked");
@@ -232,6 +295,11 @@ sealed class FollowDriver : IScenarioDriver
                     if (times == 1 && ours && takers[0] == holder) return Reply.Ok("AnswerOffered");
                     if (times == 0 && holder is null && waits) return Reply.Ok("AnswerKept");
                     if (times == 0 && !waits) return Reply.Ok("Heard");
+                }
+                if (post.GetProperty("state").GetString() == "dismissed" && !waits)
+                {
+                    if (times == 1 && ours && offers[holder!].Answers is [{ Type: "dismissed" }]) return Reply.Ok("DismissalOffered");
+                    if (times == 0) return Reply.Ok(_heard ? "DismissalHeard" : holder is null ? "DismissalKept" : "Other(dismissed, and the holder is not told)");
                 }
                 return Reply.Ok($"Other({post.GetProperty("state").GetString()}, awaits {awaits}, offered {times} to {string.Join(',', takers)}, " +
                     $"posted by {from}, held by {holder ?? "nobody"}, notice '{_daemon.Notice?.Title}')");

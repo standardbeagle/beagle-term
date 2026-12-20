@@ -169,6 +169,12 @@ internal sealed class ConversationFollow : IDisposable
     /// </summary>
     internal bool AwaitsResume(string processId) => _rows.Get(processId) is { Starting: false } && !IsLive(processId);
 
+    /// <summary>
+    /// Whether a conversation is known for the process, whether or not its agent still runs there: what that agent asked waits
+    /// for the conversation, not for the program.
+    /// </summary>
+    internal bool Knows(string processId) => _rows.Get(processId) is not null;
+
     /// <summary>A process started or ended here.</summary>
     internal void Changed(string processId)
     {
@@ -324,7 +330,10 @@ internal sealed class ConversationFollow : IDisposable
         var answers = Unmailed(from.Process, waiting);
         if (answers.Count + waiting.Open.Count == 0) return true;
         var text = new StringBuilder($"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
-        foreach (var e in answers) text.Append($"\n- the user answered: read it with {ReadWith(e.SurfaceId)}");
+        foreach (var e in answers)
+            text.Append(e.Type == Dismissed
+                ? $"\n- the user dismissed {Asked(e.SurfaceId)} without an answer. Do not wait for one."
+                : $"\n- the user answered: read it with {ReadWith(e.SurfaceId)}");
         foreach (var p in waiting.Open)
             text.Append($"\n- still open: \"{TitleOf(p)}\" ({p.Id}). Its answer will come to you; wait for it with {ReadWith(p.AnswerThread)}. Do not ask it again.");
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text.ToString(0, ProcessMailboxes.MaxTextChars) : text.ToString();
@@ -346,8 +355,16 @@ internal sealed class ConversationFollow : IDisposable
         return [.. waiting.Answers.Where(e => !mailed.Contains(e.SurfaceId))];
     }
 
-    private static string ReadWith(string thread) =>
-        PostAsks.IdOfThread(thread) is { } id ? $"`bctl notice wait {id}`" : $"`bctl surface wait {thread}`";
+    /// <summary>What an act is when the user closed the question without an answer: an outcome to tell, not something to read.</summary>
+    private const string Dismissed = "dismissed";
+
+    private string Asked(string thread) =>
+        _posts.List(filter: p => p.AnswerThread == thread).FirstOrDefault() is { } p ? $"\"{TitleOf(p)}\"" : "what it asked";
+
+    /// <summary>A round is waited on by the protocol's id, the one its asker was given.</summary>
+    private string ReadWith(string thread) =>
+        _posts.List(filter: p => p.Round is not null && p.AnswerThread == thread).FirstOrDefault() is { } round ? $"`bctl notice wait {round.Round!.RoundId}`"
+        : PostAsks.IdOfThread(thread) is { } id ? $"`bctl notice wait {id}`" : $"`bctl surface wait {thread}`";
 
     private static string TitleOf(Post p) => p.Title ?? p.Summary ?? "a notice";
 
@@ -387,7 +404,7 @@ internal sealed class ConversationFollow : IDisposable
         else if (holder is null)
         {
             var ended = rows.Where(r => !IsLive(r.Process)).ToList();
-            var counts = ended.Select(r => (Mail: _mail.WaitingFor(r.Process), Answers: _posts.WaitingOf(r.Process) is { } w ? Unmailed(r.Process, w).Count : (int?)null)).ToList();
+            var counts = ended.Select(r => (Mail: _mail.WaitingFor(r.Process), Answers: _posts.WaitingOf(r.Process) is { } w ? Unmailed(r.Process, w).Count(e => e.Type != Dismissed) : (int?)null)).ToList();
             if (counts.Any(c => c.Mail is null || c.Answers is null)) { LookAgain(RetryAfter); return; }
             var mail = counts.Sum(c => c.Mail!.Value);
             var answers = counts.Sum(c => c.Answers!.Value);
