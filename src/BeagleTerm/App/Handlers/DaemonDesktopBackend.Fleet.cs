@@ -76,7 +76,7 @@ internal sealed partial class DaemonDesktopBackend
     {
         List<ISessionBridge> remotes;
         lock (_liveGate) remotes = _live.Where(kv => kv.Key != LocalKey).Select(kv => kv.Value.Bridge)
-            .Where(b => !ReferenceEquals(b, except)).ToList();
+            .Where(b => !ReferenceEquals(b, except)).Distinct().ToList();
         var probes = remotes.Select(async b => (Bridge: b, Role: await FleetRoleOfAsync(b).ConfigureAwait(false))).ToList();
         return [.. (await Task.WhenAll(probes).ConfigureAwait(false)).Where(r => match(r.Role)).Select(r => r.Bridge)];
     }

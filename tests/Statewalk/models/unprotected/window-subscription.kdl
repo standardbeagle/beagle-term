@@ -1,0 +1,70 @@
+// UNPROTECTED VARIANT of ../window-subscription.kdl, for evidence only: the subscription ends with whichever name leaves.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-window-subscription"
+fixture "window-subscription"
+
+actor "window" role="window"
+
+machine "Subscription" {
+    state "None" initial=#true terminal=#true observe="(the window listens to nothing on the connection)" description="The window is not told what happens on this host."
+    state "One" terminal=#true observe="(the window listens to the connection once)" description="The window is told what happens on this host."
+    state "Two" terminal=#true observe="(the window listens to it twice)" description="The window does what the host asks twice."
+    instance "s"
+
+    action "drops" environment=#true description="the connection ends, for every name that uses it" {
+        move from="One" to="None"
+        roles "window"
+        requires "q in (None, Once)" bound=#true
+        effect instance="plain" from="Here" to="Away"
+        effect instance="port" from="Here" to="Away"
+    }
+}
+
+machine "Name" {
+    state "Away" initial=#true terminal=#true observe="(nothing uses the host by this name)" description="Nothing uses the host by this name."
+    state "Here" terminal=#true observe="desktop:subscribed for this name" description="The host is in use by this name."
+    state "Moved" terminal=#true observe="(this name leads to another connection)" description="This name leads to another connection now."
+    instance "plain"
+    instance "port"
+
+    action "first" environment=#true description="the first use of the connection: the window subscribes" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is None" bound=#true
+        effect instance="s" from="None" to="One"
+    }
+    action "joins" environment=#true description="the other name leads to the same connection" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is One" bound=#true
+    }
+    action "moves" environment=#true description="this name is answered by another connection, and the other name still uses this one" {
+        move from="Here" to="Moved"
+        roles "window"
+        requires "count(Name, Here) == 2" bound=#true
+        effect instance="s" from="One" to="None"
+    }
+    action "movesLast" environment=#true description="the same, and nothing else uses this one" {
+        move from="Here" to="Moved"
+        roles "window"
+        requires "count(Name, Here) == 1" bound=#true
+        effect instance="s" from="One" to="None"
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="(the host's daemon has asked nothing)" description="The host has asked nothing of the window."
+    state "Once" terminal=#true observe="(it was done once)" description="The window did what the host asked."
+    state "Twice" terminal=#true observe="(it was done twice)" description="The window did it twice."
+    instance "q"
+
+    action "asks" environment=#true description="desktop.splitRequested from the host's daemon" {
+        move from="None" to="Once"
+        roles "window"
+        requires "s is One" bound=#true
+    }
+}
+
+invariant "a-host-in-use-is-heard" "count(Name, Here) >= 1 => s is One"
+invariant "nothing-is-heard-for-nobody" "count(Name, Here) == 0 => s is None"
+invariant "done-once" "count(Request, Twice) == 0"
