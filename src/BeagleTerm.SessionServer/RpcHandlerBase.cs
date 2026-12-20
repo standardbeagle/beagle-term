@@ -40,6 +40,12 @@ internal abstract class RpcHandlerBase : IRpcHandler
     /// <summary>What each method this handler serves declared at its registration.</summary>
     internal IEnumerable<KeyValuePair<string, RpcWork>> RegisteredWork => _work;
 
+    /// <summary>
+    /// What a live upgrade does with <paramref name="request"/>, when this handler decides it itself; null: the table does
+    /// (<see cref="LiveUpgrade.HandoverPolicy"/>).
+    /// </summary>
+    internal virtual LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) => null;
+
     private readonly HashSet<string> _features = new(StringComparer.Ordinal);
 
     /// <summary>

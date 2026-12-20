@@ -32,6 +32,9 @@ type Client struct {
 	// notes holds server-pushed notifications Call read past while waiting for its reply (an
 	// events.subscribe's catch-up can arrive before the reply itself), for NextNotification. Bounded.
 	notes []Notification
+	// redial reaches this host's daemon again the way this client was connected, for a request that a daemon
+	// which is being upgraded did not do (see Call). Nil: such a refusal is the caller's.
+	redial func() (*Client, error)
 }
 
 // Notification is one server-pushed JSON-RPC notification.
@@ -132,8 +135,45 @@ func (c *Client) Close() error {
 	return c.closer.Close()
 }
 
-// Call sends a JSON-RPC 2.0 request and waits for the response.
+// upgradeWindow is how long Call keeps asking while the daemon is replaced by a newer one.
+const upgradeWindow = 30 * time.Second
+
+// Call sends a JSON-RPC 2.0 request and waits for the response. A daemon that is handing over to a newer one
+// refuses what only the newer one can do, having done nothing: Call asks that one, so nobody sees the upgrade.
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
+	res, err := c.callOnce(method, params)
+	if c.redial == nil || !notDoneForUpgrade(err) {
+		return res, err
+	}
+	deadline := time.Now().Add(upgradeWindow)
+	for pause := 100 * time.Millisecond; notDoneForUpgrade(err) && time.Now().Before(deadline); pause = min(2*pause, 2*time.Second) {
+		time.Sleep(pause)
+		next, dialErr := c.redial()
+		if dialErr != nil {
+			continue // its socket is bound again in a moment
+		}
+		_ = c.closer.Close()
+		c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
+		res, err = c.callOnce(method, params)
+	}
+	return res, err
+}
+
+// notDoneForUpgrade is a refusal by a daemon that is handing over: nothing was done, and the newer daemon can do it.
+func notDoneForUpgrade(err error) bool {
+	var refused *RPCError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	var d struct {
+		Reason    string `json:"reason"`
+		Upgrading bool   `json:"upgrading"`
+	}
+	_ = json.Unmarshal(refused.Data, &d)
+	return d.Upgrading || d.Reason == "upgrading"
+}
+
+func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 
 	req := map[string]any{
