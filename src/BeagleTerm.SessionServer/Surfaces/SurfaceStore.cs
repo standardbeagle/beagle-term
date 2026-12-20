@@ -202,7 +202,7 @@ internal sealed class SurfaceStore
     /// record before and after, or null when there is no such surface or nothing changed.
     /// </summary>
     public (SurfaceRecord Before, SurfaceRecord After)? SetReview(string ownerProcessId, string id,
-        Func<SurfaceRecord, SurfaceReview?> change)
+        Func<SurfaceRecord, SurfaceReview?> change, bool announce = true)
     {
         SurfaceRecord before, after;
         lock (_lock)
@@ -214,9 +214,12 @@ internal sealed class SurfaceStore
             after = before with { Review = next, Seq = NextSeq() };
             owner.Surfaces[id] = after;
         }
-        Changed?.Invoke(after);
+        if (announce) Announce(after);
         return (before, after);
     }
+
+    /// <summary>Tells the windows a surface changed. Never under a lock: it sends.</summary>
+    internal void Announce(SurfaceRecord changed) => Changed?.Invoke(changed);
 
     private PutResult PutLocked(ref SurfaceRecord record, bool byUser, List<SurfaceRecord> expired)
     {

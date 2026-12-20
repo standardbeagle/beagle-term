@@ -95,6 +95,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         var live = IsLive(ownerId);
         Post? post = null;
+        SurfaceRecord? submitted = null;
         string OwnerNow() => ownerId = OwnerOf(postId) ?? ownerId;
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
@@ -110,8 +111,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
                 IsLive, out post, taken);
             if (saved == UnheardAnswers.AddResult.Added)
-                Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
-                    ? rv with { State = SurfaceReview.Submitted } : r.Review);
+                submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
+                    ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
             return saved;
         }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId));
         switch (raised)
@@ -127,6 +128,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         try
         {
             Settle(ownerId, thread);
+            if (submitted is not null) Surfaces.Announce(submitted);
             if (post is not null)
             {
                 Posts.Announce(post);

@@ -109,6 +109,23 @@ public partial class SurfaceRpcTests
         Assert.Equal("approve", Assert.Single(heard.GetProperty("events").EnumerateArray()).GetProperty("actionId").GetString());
     }
 
+    /// <summary>A window that reads slowly holds up no answer: what the answer announces, it announces with the gate open.</summary>
+    [Fact]
+    public async Task AnAnswer_IsAnnounced_OnlyOnceOthersMayAnswerAgain()
+    {
+        var rig = await RigWithAPendingReviewAsync();
+        var store = rig.Handler.Store;
+        bool? open = null;
+        store.Changed += r =>
+        {
+            if (r.Review?.State != SurfaceReview.Submitted) return;
+            // Another thread's act passes the gate while this is being said.
+            open = Task.Run(() => store.Raise("p-agent", "other", "action", "x", null, liveOwner: true)).Wait(Bound);
+        };
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.True(open);
+    }
+
     [Fact]
     public async Task ASurfaceNobodyWaitsOn_TakesEveryPress()
     {
