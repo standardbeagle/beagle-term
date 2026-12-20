@@ -26,7 +26,7 @@ internal static class RunspaceHostTestSetup
     /// </summary>
     internal static readonly string Root = RepoRoot() is { } repo
         ? Path.Combine(repo, "test-results", "pshost")
-        : Path.Combine(Path.GetTempPath(), "bt-pshost-tests");
+        : TestTemp.CreateSubdirectory("pshost-").FullName;
 
     private static string? RepoRoot()
     {

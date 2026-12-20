@@ -386,6 +386,45 @@ public class TestHygieneInvariantTests
             "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
     }
 
+    // `Path.Combine(Path.GetTempPath(), "name", ...)` / `Path.Join(...)`, and the same under
+    // TestTemp.Root (one per run, so shared by every test host of that run).
+    private static readonly Regex TempPathCall = new(
+        @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*(?:(?:System\s*\.\s*IO\s*\.\s*)?Path\s*\.\s*GetTempPath\s*\(\s*\)|TestTemp\s*\.\s*Root)\s*,");
+    private static readonly Regex PlainLiteral = new(@"^\s*@?""[^""]*""\s*$");
+
+    // Test hosts run side by side — two halves of the suite as separate `dotnet test` processes from
+    // one build, two worktrees on one machine, a rerun beside the run it repeats — and they share one
+    // temp directory. A path under it made only of literals is the same path in every one of them: one
+    // host deletes the directory another is writing, or reads the file another just wrote. Every
+    // component a constant is the whole test: a Guid, a pid or a TestTemp helper in any of them makes
+    // the path this host's own.
+    [Fact]
+    public void R9_FixedNameUnderTheTempDirectory()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            foreach (var st in file.Statements)
+            {
+                var code = file.Code.Substring(st.Start, st.End - st.Start);
+                foreach (Match m in TempPathCall.Matches(code))
+                {
+                    var args = CallArgs(code, code.IndexOf('(', m.Index + "Path".Length));
+                    if (args.Count < 2 || !args.Skip(1).All(a => PlainLiteral.IsMatch(a))) continue;
+                    violations.Add(new Violation("R9", file, st.Start, file.KeyText(st),
+                        $"a fixed path under the temp directory ({string.Join(", ", args.Skip(1).Select(a => a.Trim()))}): " +
+                        "every test host running beside this one uses the same path"));
+                    break;
+                }
+            }
+        }
+
+        AssertClean("R9", violations,
+            "Give each use its own path: TestTemp.NewPath(\"prefix-\") (not created) or TestTemp.CreateSubdirectory(\"prefix-\"), " +
+            "removed when the test is done. A path that only has to NOT exist is the same: a fixed one is one another host may create.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

@@ -37,14 +37,14 @@ public class AcpServiceTests
     [Fact]
     public void ResolvePath_RelativeTraversal_EscapingCwd_Throws()
     {
-        var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test");
+        var cwd = TestTemp.NewPath("acp-cwd-");
         Assert.Throws<ArgumentException>(() => ResolveAgentPath(cwd, "../../etc/passwd"));
     }
 
     [Fact]
     public void ResolvePath_RelativeTraversal_StayingUnderCwd_IsAllowed()
     {
-        var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test", "nested");
+        var cwd = Path.Combine(TestTemp.NewPath("acp-cwd-"), "nested");
         // Dips out and back in — never actually escapes the cwd.
         var resolved = ResolveAgentPath(cwd, Path.Combine("..", "nested", "file.txt"));
         var expectedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));

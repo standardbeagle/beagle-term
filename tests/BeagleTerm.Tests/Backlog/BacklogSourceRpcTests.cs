@@ -38,7 +38,7 @@ public sealed class BacklogSourceRpcTests
 
     public BacklogSourceRpcTests()
     {
-        var projects = new ProjectRegistry(null, _time, home: Path.Combine(Path.GetTempPath(), "bt-src-rpc-home"));
+        var projects = new ProjectRegistry(null, _time, home: TestTemp.NewPath("src-rpc-home-"));
         projects.Record("/w/bt", new RepoIdentity(RepoIdentityStates.Repo, "/w/bt", "/w/bt", "main", false, "github.com/acme/beagle-term"), opened: false);
         var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false };
         var sources = new BacklogSources(service, [new OneItemSource()], _time) { PullOnAdd = false };

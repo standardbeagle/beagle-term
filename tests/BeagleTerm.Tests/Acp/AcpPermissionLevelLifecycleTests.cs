@@ -116,7 +116,7 @@ public class AcpPermissionLevelLifecycleTests
 
         // So is a file outside the project: the agent asks, and the question reaches the user.
         watch.ResetIdle();
-        var outside = svc.SendMessageAsync("perm-edits", "/edit " + Path.Combine(Path.GetTempPath(), "bt-outside.txt"));
+        var outside = svc.SendMessageAsync("perm-edits", "/edit " + TestTemp.NewPath("outside-", ".txt"));
         using (var ask = JsonDocument.Parse(await watch.AskedTask.WaitAsync(Timeout)))
             Assert.True(svc.RespondPermission("perm-edits", ask.RootElement.GetProperty("requestId").GetString()!, "reject-once", cancelled: false));
         await outside.WaitAsync(Timeout);

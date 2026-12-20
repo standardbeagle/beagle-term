@@ -56,8 +56,21 @@ public sealed class PtyHostTests : IAsyncLifetime
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>The hosts' logs, kept after the test (they are what explains a failure here): small, one per host.</summary>
-    internal static readonly string LogDir = Path.Combine(Path.GetTempPath(), "bt-ptyhost-test-logs");
+    /// <summary>
+    /// The hosts' logs, kept after the test (they are what explains a failure here): small, one per host, named
+    /// by its pipe. Under the tree's <c>test-results/</c> (gitignored), as <c>RunspaceHostTestSetup</c>
+    /// keeps its hosts', never a fixed name in the shared temp directory; else this test host's own temp root.
+    /// </summary>
+    internal static readonly string LogDir = TestResultsDir() is { } results
+        ? Path.Combine(results, "ptyhost")
+        : TestTemp.CreateSubdirectory("ptyhost-logs-").FullName;
+
+    private static string? TestResultsDir()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) return Path.Combine(dir.FullName, "test-results");
+        return null;
+    }
 
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {

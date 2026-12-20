@@ -50,6 +50,12 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   happen (`Assert.False(...)`, `Assert.ThrowsAsync<TimeoutException/OperationCanceledException>`,
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
+- **R9** No fixed path under the temp directory: `Path.Combine(Path.GetTempPath(), "name", …)` (or
+  `Path.Join`, or under `TestTemp.Root`) where every component is a literal. Test hosts run side by
+  side — the suite split into batches, two worktrees on one machine — and share one temp directory,
+  so a fixed name is one path for all of them: one host deletes the directory another is writing.
+  Use `TestTemp.NewPath("prefix-")` / `TestTemp.CreateSubdirectory("prefix-")`, removed when done. A
+  path that must merely NOT exist is no exception: another host may create it.
 
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
@@ -93,7 +99,7 @@ collection for any new elapsed-time check.
 ## Allowlist
 
 `tools/lint/test-hygiene-allowlist.txt`, one entry per line: `<rule>::<relpath>::<text>  # rationale`.
-`<text>` is `class <Name>` for R1/R2/R5/R6 and the normalized offending statement for R3/R4 — never a
+`<text>` is `class <Name>` for R1/R2/R5/R6 and the normalized offending statement for R3/R4/R8/R9 — never a
 line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
 why it is safe *today* (`debt: ...`). An entry that no longer matches fails its rule — delete it
 when you fix the code, so the list only shrinks. Fix R1/R2 for real; do not allowlist them.

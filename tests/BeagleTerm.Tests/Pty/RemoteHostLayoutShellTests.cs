@@ -78,7 +78,7 @@ public sealed class RemoteHostLayoutShellTests
         }
         try
         {
-            var home = Path.Combine(Path.GetTempPath(), "bt-shell-home-none");
+            var home = TestTemp.NewPath("shell-home-none-");
             var sock = RunPrologue(S("instance")!, new Dictionary<string, string?>
             {
                 ["HOME"] = home,
@@ -126,7 +126,7 @@ public sealed class RemoteHostLayoutShellTests
 
         var sock = RunPrologue(instance, new Dictionary<string, string?>
         {
-            ["HOME"] = Path.Combine(Path.GetTempPath(), "bt-shell-home-none"),
+            ["HOME"] = TestTemp.NewPath("shell-home-none-"),
             ["USER_TAG"] = "e2e",
             ["TMPDIR"] = "/tmp",
             ["XDG_RUNTIME_DIR"] = missing,

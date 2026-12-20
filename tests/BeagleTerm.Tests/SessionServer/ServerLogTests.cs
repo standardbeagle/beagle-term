@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class ServerLogTests
 {
-    private static readonly string Home = Path.Combine(Path.GetTempPath(), "beagle-home");
+    private static readonly string Home = TestTemp.NewPath("home-");
 
     [Fact]
     public void TheDefaultInstanceKeepsTheHistoricalPath()
@@ -106,7 +106,7 @@ public class ServerLogTests
     [Fact]
     public void ResolveLogPath_UsesTheOverrideWhenSet_AndTheInstanceFileOtherwise()
     {
-        var home = Path.Combine(Path.GetTempPath(), "beagle-home");
+        var home = TestTemp.NewPath("home-");
 
         Assert.Equal(
             Path.Combine(home, ".beagle-term", "server.log"),
@@ -115,7 +115,7 @@ public class ServerLogTests
             Path.Combine(home, ".beagle-term-e2e", "server.log"),
             ServerLog.ResolveLogPath("  ", "e2e", home));
 
-        var overridePath = Path.Combine(Path.GetTempPath(), "elsewhere", "daemon.log");
+        var overridePath = Path.Combine(TestTemp.NewPath("elsewhere-"), "daemon.log");
         Assert.Equal(Path.GetFullPath(overridePath), ServerLog.ResolveLogPath(overridePath, "e2e", home));
     }
 

@@ -7,7 +7,7 @@
 # `<rule>::<repo-relative-path>::<normalized-text>` — never a line number, so an unrelated edit
 # cannot shift a key. <normalized-text> is `class <Name>` for class-level rules (R1, R2, R5) and
 # the offending statement (comments stripped, whitespace collapsed, capped at 160 chars) for
-# statement-level rules (R3, R4, R8). Everything before the first `  #` (two spaces + hash) is the key.
+# statement-level rules (R3, R4, R8, R9). Everything before the first `  #` (two spaces + hash) is the key.
 #
 # There is no -Keys mode: a failing rule prints the exact lines to paste. An entry that no longer
 # matches anything FAILS its rule, so this list only shrinks — delete the entry when you fix it.
@@ -97,3 +97,10 @@ R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowDrained
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowGotLast.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+
+# R9 — a fixed path under the temp directory (shared by every test host running beside this one)
+R9::tests/BeagleTerm.Tests/Perf/CreateSessionCostProbe.cs::File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-createSession-probe.txt"), [$"--- {DateTime.Now:O}", .. lines])  # debt: Category=Perf probe, run deliberately and never in a batch; appends a report a person reads, nothing deletes it
+R9::tests/BeagleTerm.Tests/Perf/PtyScreenMemoryProbe.cs::File.WriteAllText(Path.Combine(Path.GetTempPath(), "xterm-memory-probe.txt"), report.ToString())  # debt: Category=Perf probe, run deliberately and never in a batch; writes a report a person reads, nothing deletes it
+R9::tests/BeagleTerm.Tests/Perf/SpareHostProbe.cs::File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-spare-host-probe.txt"), [text])  # debt: Category=Perf probe, run deliberately and never in a batch; appends a report a person reads, nothing deletes it
+R9::tests/BeagleTerm.Tests/TestDebugLogIsolation.cs::Directory = Path.Combine(Path.GetTempPath(), "beagle-test-debug-log")  # owned-by-parallel-fix: the per-process test log directories change removes this; delete the entry when it lands
+R9::tests/BeagleTerm.Tests/TestServerLogIsolation.cs::var dir = Path.Combine(Path.GetTempPath(), "beagle-test-server-log")  # owned-by-parallel-fix: the per-process test log directories change removes this; delete the entry when it lands

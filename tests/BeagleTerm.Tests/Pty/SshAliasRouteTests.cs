@@ -64,7 +64,7 @@ public class SshAliasRouteTests
     public void AHostGivenDirectlyKeepsItsHostKey()
     {
         var config = Assert.IsType<WorkspaceTransportConfig>(
-            TransportConfig.Parse("workspace://me@box.example.com:2200", Path.Combine(Path.GetTempPath(), "no-such-ssh-config")));
+            TransportConfig.Parse("workspace://me@box.example.com:2200", TestTemp.NewPath("no-such-ssh-config-")));
         Assert.Equal("me@box.example.com:2200", config.ConnectionKey);
     }
 

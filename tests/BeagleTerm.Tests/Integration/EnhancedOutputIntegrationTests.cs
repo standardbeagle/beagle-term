@@ -41,10 +41,10 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     public async Task FileSystem_File_ProducesFileInfoKind(string ctx)
     {
         // Write a temp file then Get-Item it — guaranteed to exist as a regular file.
-        var tempFile = Path.Combine(Path.GetTempPath(), "beagle-enhanced-output-test.txt")
-            .Replace('\\', '/');
+        var tempFile = TestTemp.NewPath("enhanced-output-", ".txt").Replace('\\', '/');
         var (objects, errors) = await fixture.RunContextAsync(ctx,
             $"Set-Content '{tempFile}' 'x'; Get-Item '{tempFile}'");
+        try { File.Delete(tempFile); } catch (IOException) { }
 
         Assert.Empty(errors);
         Assert.NotEmpty(objects);

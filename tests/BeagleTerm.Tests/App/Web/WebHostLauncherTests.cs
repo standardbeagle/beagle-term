@@ -6,7 +6,7 @@ namespace BeagleTerm.Tests.App.Web;
 /// <summary>BeagleTerm --serve finds the optional add-on, and says plainly when it or its runtime is missing.</summary>
 public class WebHostLauncherTests
 {
-    private static readonly string Base = Path.Combine(Path.GetTempPath(), "pkg", "src", "BeagleTerm", "bin", "Debug", "net10.0");
+    private static readonly string Base = Path.Combine(TestTemp.NewPath("pkg-"), "src", "BeagleTerm", "bin", "Debug", "net10.0");
 
     [Fact]
     public void Locate_FindsTheAddonBesideTheApp_ApphostFirst()

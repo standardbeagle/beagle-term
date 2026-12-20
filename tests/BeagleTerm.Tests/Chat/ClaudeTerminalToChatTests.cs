@@ -108,7 +108,7 @@ public sealed class ClaudeTerminalToChatTests
     public void TheConfigDir_IsTheProcesssOwn_ElseHomeDotClaude()
     {
         // Absolute in this host's own terms: a rooted "/x" is not fully qualified on Windows.
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "bt-claude-cfg-paths"));
+        var root = Path.GetFullPath(TestTemp.NewPath("claude-cfg-paths-"));
         var cfg = Path.Combine(root, "cfg");
         var home = Path.Combine(root, "home");
         var fallback = Path.Combine(root, "fallback");
