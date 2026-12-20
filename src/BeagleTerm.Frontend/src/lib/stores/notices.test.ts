@@ -265,15 +265,18 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
     // Connected, and with no tab here: no session manager is on it.
     beforeEach(async () => {
       given.apply({ daemonInstanceId: Math.random(), rev: 1, items: [] });
-      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { links: [{ sessionManagerId: ROUTE, connectionKey: HOST, epoch: 1 }] } });
-      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { posts: [
+      const posts = [
         wire('q', { kind: 'action', question, answerable: true }),
         wire('r', { kind: 'action', answerable: true, round: { protocol: 'question', id: 'round-1', state: 'open', questions: [{ id: 'a', kind: 'text', prompt: 'A?' }] } }),
         wire('s', { kind: 'action', answerable: true, surface: { id: 'form', kind: 'form', placement: 'inline', actions: [{ id: 'send', label: 'Send', effect: { type: 'event' } }] } })
-      ] } });
+      ];
+      // By method: other stores list a linked host too, in no order this test may lean on.
+      const replies: Record<string, unknown> = { 'host:links': { links: [{ sessionManagerId: ROUTE, connectionKey: HOST, epoch: 1 }] }, 'post:list': { posts } };
+      mockTryRequest.mockReset();
+      mockTryRequest.mockImplementation(async (m) => ({ ok: true, value: replies[m] ?? {} }));
       hostLinks.start();
       await vi.waitFor(() => expect(notices.find(HOST, 'q')).toBeDefined());
-      mockTryRequest.mockClear();
+      mockTryRequest.mockReset();
       return () => {
         hostLinks.stop();
         hostLinks.reset();
