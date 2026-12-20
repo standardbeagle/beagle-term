@@ -106,6 +106,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     /// Retiring silently left the page's panes naming an id that every later keystroke was refused
     /// under; and the retired id is remembered, so a request still naming it is answered as a
     /// casualty, never as an unknown.
+    /// A daemon from before <c>stillRunning</c> answers like this one, without it: its word is final at once, as before.
     /// </summary>
     [Fact]
     public async Task Connect_ToAReplacedDaemon_AnnouncesTheRetiredManager()
