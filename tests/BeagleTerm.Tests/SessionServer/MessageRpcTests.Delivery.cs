@@ -101,6 +101,8 @@ public partial class MessageRpcTests
         public Action<string, string>? Sending { get; set; }
         /// <summary>The daemon process it says it is: here every daemon is this one.</summary>
         public string? Instance { get; set; }
+        /// <summary>With <see cref="Instance"/>: a daemon from before answers and settings were kept for a host.</summary>
+        public bool BeforeGiven { get; set; }
         /// <summary>Called when the daemon has handled a request, before its answer is seen; throws to lose the answer.</summary>
         public Action<string>? After { get; set; }
 
@@ -130,7 +132,7 @@ public partial class MessageRpcTests
             var r = await answer.Task.WaitAsync(Bound, ct);
             After?.Invoke(method);
             if (Instance is not null && method == "delivery.courier" && !r.IsError)
-                r = r with { Result = JsonSerializer.SerializeToElement(new { hostId = r.Result!.Value.GetProperty("hostId").GetString(), daemonInstanceId = Instance }) };
+                r = r with { Result = JsonSerializer.SerializeToElement(new { hostId = r.Result!.Value.GetProperty("hostId").GetString(), daemonInstanceId = Instance, given = !BeforeGiven }) };
             return r;
         }
 

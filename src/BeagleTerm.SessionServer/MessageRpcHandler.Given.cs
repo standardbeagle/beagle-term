@@ -301,6 +301,7 @@ internal sealed partial class MessageRpcHandler
         {
             id = item.Id, kind = item.Kind, to = item.Body.To, title = item.Body.Text, host = host?.Label ?? item.ToHost, hostNames = host?.Exact ?? [],
             state, reason = item.Outcome?.Reason, now = item.Outcome?.Detail, note = item.IsSettled && item.State != DeliveryStore.Delivered ? WhyNot(item) : null,
+            needsUpdate = state == "waiting" && host is { NeedsUpdate: true },
             on = item.Actor.On, at = item.CreatedAt, settledAt = item.SettledAt,
             choices = answer?.Choices, text = answer?.Text, actionId = answer?.ActionId,
             label = item.Body.Data is { } d ? Str(d, "label") : null,

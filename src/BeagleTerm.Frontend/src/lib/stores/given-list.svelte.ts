@@ -32,6 +32,8 @@ export interface GivenItem {
   /** The connection keys and URIs its host goes by. */
   hostNames: string[];
   state: GivenState;
+  /** It waits, and the BeagleTerm on its host was too old for it when a window last reached that host. */
+  needsUpdate: boolean;
   /** Why it did not arrive, for the user. */
   note: string | null;
   at: string;
@@ -66,6 +68,7 @@ export function parseGiven(raw: unknown): GivenItem | null {
     host: str(r.host) ?? '',
     hostNames: Array.isArray(r.hostNames) ? r.hostNames.filter((h): h is string => typeof h === 'string') : [],
     state: state as GivenState,
+    needsUpdate: r.needsUpdate === true,
     note: str(r.note),
     at: str(r.at) ?? '',
     said: kind === 'answer'
@@ -88,7 +91,7 @@ export function givenWord(i: GivenItem, host: string = hostLabelOf(i.host)): str
   const it = i.kind === 'answer' ? 'Your answer' : 'Your change';
   const why = i.note ? `: ${i.note.charAt(0).toLowerCase()}${i.note.slice(1)}` : '';
   switch (i.state) {
-    case 'waiting': return `${what}. Waiting for ${host} to connect.`;
+    case 'waiting': return `${what}. Waiting for ${i.needsUpdate ? `BeagleTerm on ${host} to be updated` : `${host} to connect`}.`;
     case 'in-hand': return `${what}. It is being handed to ${host} now.`;
     case 'maybe': return `${what}. It was handed to ${host}, which has not confirmed it yet.`;
     case 'delivered': return `Delivered to ${host}.`;

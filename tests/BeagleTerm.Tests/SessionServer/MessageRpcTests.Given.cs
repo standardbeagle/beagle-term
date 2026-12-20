@@ -250,6 +250,33 @@ public partial class MessageRpcTests
         Assert.Equal(["B"], DeliveryStore.Setting.From(near.Store.Get(ItemId(2))!.Body.Data)!.Seen);
     }
 
+    /// <summary>A host whose BeagleTerm is too old for answers and settings is connected: nothing is taken from the list for it, and the user is told what it waits for.</summary>
+    [Fact]
+    public async Task AHostThatIsTooOldForThese_IsWaitedFor_UntilItIsUpdated()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var got = Takes(far);
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1))));
+        async Task<(string?, bool)> StandsAsync()
+        {
+            var item = Assert.Single(await GivenAsync(near));
+            return (item.GetProperty("state").GetString(), item.GetProperty("needsUpdate").GetBoolean());
+        }
+        Assert.Equal(("waiting", false), await StandsAsync());
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        Join(courier, null, new Link(near));
+        var old = Join(courier, Far, new Link(far) { Instance = "i-old", BeforeGiven = true });
+        await Eventually(() => near.Store.PeerOf(far.Id) is { Given: false }, "it is known to be too old");
+        Assert.Equal(("waiting", true), await StandsAsync());
+        Assert.Empty(got);
+        // Updated: it connects anew, and takes what waits.
+        courier.Detach(Far, old);
+        Join(courier, Far, new Link(far) { Instance = "i-new" });
+        await Eventually(() => near.Store.Get(ItemId(1))!.State == "delivered", "it arrived after the update");
+        Assert.Equal(("delivered", false), await StandsAsync());
+    }
+
     /// <summary>A session server that keeps messages and not these says so, and what was given stays here.</summary>
     [Fact]
     public async Task AHostThatCannotSaveIt_LeavesItWaiting()

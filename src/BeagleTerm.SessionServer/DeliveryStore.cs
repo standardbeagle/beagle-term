@@ -102,7 +102,12 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
     /// <param name="Names">Every name it answers to.</param>
     /// <param name="Shared">Another machine has the same id now (a copied disk): which names are its own is only what is said last.</param>
     /// <param name="Takes">Its daemon takes hand-overs (<c>delivery.accept</c>); false: through <c>msg.relay</c> only.</param>
-    internal sealed record Peer(string HostId, string Label, IReadOnlyList<string> Exact, IReadOnlyList<string> Names, bool Takes, bool Shared = false);
+    /// <param name="Given">It also takes answers and settings (<see cref="DeliveryKinds.Given"/>); null: no window has said.</param>
+    internal sealed record Peer(string HostId, string Label, IReadOnlyList<string> Exact, IReadOnlyList<string> Names, bool Takes, bool Shared = false, bool? Given = null)
+    {
+        /// <summary>It was too old for answers and settings when a window last reached it.</summary>
+        [System.Text.Json.Serialization.JsonIgnore] public bool NeedsUpdate => !Takes || Given == false;
+    }
 
     // ---- this host ----------------------------------------------------------------------------
 
@@ -534,20 +539,22 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
     /// <summary>
     /// Records hosts a window is connected to. What is known of a host is added to, never replaced: two windows may call it
     /// by different names. A host that had no id of its own (<see cref="OldHostPrefix"/>) and now has one keeps its mail, and so does one
-    /// of two machines that shared an id.
+    /// of two machines that shared an id. True: what one of them takes has changed.
     /// </summary>
-    internal void Seen(IReadOnlyCollection<Peer> hosts)
+    internal bool Seen(IReadOnlyCollection<Peer> hosts)
     {
-        if (hosts.Count == 0) return;
+        if (hosts.Count == 0) return false;
         lock (_lock)
         {
-            Do("the hosts a window reaches", 0, db =>
+            return Do("the hosts a window reaches", false, db =>
             {
+                var changed = false;
                 using var tx = db.BeginTransaction();
                 foreach (var h in hosts)
                 {
                     var was = Peers(db, tx).FirstOrDefault(p => p.HostId == h.HostId);
-                    var now = h.Shared ? h : h with { Exact = Union(h.Exact, was?.Exact), Names = Union(h.Names, was?.Names) };
+                    var now = (h.Shared ? h : h with { Exact = Union(h.Exact, was?.Exact), Names = Union(h.Names, was?.Names) }) with { Given = h.Given ?? was?.Given };
+                    changed |= now.NeedsUpdate != was?.NeedsUpdate;
                     Run(db, tx, """
                         INSERT INTO peers(host_id, names_json, last_seen, takes) VALUES ($i, $n, $t, $d)
                         ON CONFLICT(host_id) DO UPDATE SET names_json = $n, last_seen = $t, takes = $d
@@ -561,7 +568,7 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
                       AND host_id NOT IN (SELECT to_host FROM outbox WHERE state IN ('{Queued}', '{Sent}'))
                     """);
                 tx.Commit();
-                return 0;
+                return changed;
             });
         }
     }

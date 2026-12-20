@@ -532,7 +532,7 @@ internal sealed partial class MessageRpcHandler
             && id.Length > DeliveryStore.OldHostPrefix.Length && IsCleanToken(id, MaxHostChars));
 
     /// <summary>
-    /// <c>delivery.courier {hosts?: [{hostId, label, exact, names, takes, problem?}], phone?, proof?}</c> → <c>{hostId, daemonInstanceId}</c>: a window
+    /// <c>delivery.courier {hosts?: [{hostId, label, exact, names, takes, given?, problem?}], phone?, proof?}</c> → <c>{hostId, daemonInstanceId, given}</c>: a window
     /// says it carries, and which hosts it is connected to now. Said again whenever that changes; the last one counts. <c>phone</c>: what the phone
     /// service of that window's computer will show as <c>proof</c>; only a window on it can say so.
     /// </summary>
@@ -557,16 +557,17 @@ internal sealed partial class MessageRpcHandler
             {
                 if (Str(h, "hostId") is not { } id || !IsPeerId(id) || Str(h, "label") is not { Length: > 0 } label || !IsCleanToken(label, MaxHostChars)) continue;
                 reaches[id] = Str(h, "problem") is { } p && IsCleanToken(p, 32) ? p : null;
-                peers.Add(new(id, label, Names(h, "exact"), Names(h, "names"), h.TryGetProperty("takes", out var t) && t.ValueKind == JsonValueKind.True, Shared: reaches[id] == "same-id"));
+                peers.Add(new(id, label, Names(h, "exact"), Names(h, "names"), h.TryGetProperty("takes", out var t) && t.ValueKind == JsonValueKind.True, Shared: reaches[id] == "same-id",
+                    Given: h.TryGetProperty("given", out var g) && g.ValueKind is JsonValueKind.True or JsonValueKind.False ? g.ValueKind == JsonValueKind.True : null));
             }
             var phone = !client.IsLocalWindow;
             _couriers[client.Id] = new Courier(client, reaches, phone);
-            store.Seen(peers);
+            if (store.Seen(peers)) TellGiven();
             if (reaches.TryGetValue(hostId, out var clash)) SameIdElsewhere?.Invoke(clash == "same-id" ? peers.First(p => p.HostId == hostId).Label : null);
             if (client.IsFaulted) _couriers.TryRemove(client.Id, out _);
             CouriersChanged();
         }
-        await client.ReplyAsync(request, new { hostId, daemonInstanceId = SessionServer.InstanceId }, ct);
+        await client.ReplyAsync(request, new { hostId, daemonInstanceId = SessionServer.InstanceId, given = true }, ct);
     }
 
     private bool CourierGone(string clientId)

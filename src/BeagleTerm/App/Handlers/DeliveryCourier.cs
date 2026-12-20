@@ -51,6 +51,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         public string? Instance;
         /// <summary>Its daemon keeps messages and takes hand-overs; else it is reached through <c>msg.relay</c>.</summary>
         public bool Keeps;
+        /// <summary>It also takes the answers and settings the user gave while it was away.</summary>
+        public bool TakesGiven;
         public Runner? Introduce;
     }
 
@@ -157,6 +159,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         }
         string? id, instance = null;
         var keeps = !r.IsError;
+        var takesGiven = keeps && r.Result is { ValueKind: JsonValueKind.Object } said2 && said2.TryGetProperty("given", out var g) && g.ValueKind == JsonValueKind.True;
         if (r.Error is { } error)
         {
             // Only a daemon that does not know the call is an older one; any other refusal is asked again.
@@ -175,7 +178,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         lock (_gate)
         {
             isNew = end.Id != id || end.Instance != instance;
-            (end.Id, end.Instance, end.Keeps) = (id, instance, keeps);
+            (end.Id, end.Instance, end.Keeps, end.TakesGiven) = (id, instance, keeps, takesGiven);
             // It has heard of every host: what waits there for one of them, and elsewhere for it, can go.
             if (!isNew && hosts is not null) carry = [.. PairsLocked().Where(x => x.Key.From == end).Select(x => x.Value)];
         }
@@ -198,22 +201,23 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     /// </summary>
     private List<object> HostsLocked(End told)
     {
-        static object Row(string id, string label, IEnumerable<End> named, bool keeps, string? problem) => new
+        static object Row(string id, string label, IEnumerable<End> named, End which, string? problem) => new
         {
             hostId = id,
             label,
             exact = named.SelectMany(e => e.Exact).Distinct().ToArray(),
             names = named.SelectMany(e => e.Names).Distinct().ToArray(),
-            takes = keeps,
+            takes = which.Keeps,
+            given = which.TakesGiven,
             problem,
         };
         var hosts = new List<object>();
         foreach (var g in _ends.Values.Where(e => e.Id is not null).GroupBy(e => e.Id!))
         {
             var first = g.Contains(told) ? told : First(g);
-            if (!Clashes(g)) { hosts.Add(Row(g.Key, First(g).Label, g, first.Keeps, null)); continue; }
-            hosts.Add(Row(g.Key, first.Label, g.Where(e => e == told), first.Keeps, SameId));
-            hosts.AddRange(g.Where(e => e != told).Select(e => Row(OldHost + e.Label, e.Label, [e], e.Keeps, SameId)));
+            if (!Clashes(g)) { hosts.Add(Row(g.Key, First(g).Label, g, first, null)); continue; }
+            hosts.Add(Row(g.Key, first.Label, g.Where(e => e == told), first, SameId));
+            hosts.AddRange(g.Where(e => e != told).Select(e => Row(OldHost + e.Label, e.Label, [e], e, SameId)));
         }
         return hosts;
     }
@@ -259,8 +263,8 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
             var args = window.Params();
             args["toHost"] = to.Id;
             args["afterSeq"] = read;
-            // Answers and settings as well; a daemon from before delivery.* takes none.
-            if (to.Keeps) args["given"] = true;
+            // Answers and settings as well, for a daemon that takes them: one from before them would refuse each, again and again.
+            if (to.TakesGiven) args["given"] = true;
             var r = await CallAsync(from, "delivery.pending", args, ct).ConfigureAwait(false);
             if (r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } list || !list.TryGetProperty("items", out var items)
                 || items.ValueKind != JsonValueKind.Array) return false;

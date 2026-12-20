@@ -649,7 +649,8 @@ only the value that the earlier one chose: if the host has the older value again
 **Where it stands.** Every window and the phone see the list (`delivery.given`, `delivery.givenChanged`): waiting, being handed over, may have arrived,
 and how it ended. A question with an answer under way asks nobody, and a second answer to it is refused (`already-waiting`). If it was answered on two
 computers, the host takes one and the other is told that it was answered elsewhere. What did not arrive is in the Inbox as well, also when no window
-was open. It waits 90 days, as a message does.
+was open. It waits 90 days, as a message does. If the host is connected and its BeagleTerm is too old for answers and settings (`given` in the
+reply to `delivery.courier`), they stay here and the user reads that they wait for an update there (`needsUpdate`).
 
 **Taking it back** (`delivery.takeBack`) works until a courier has had it. A courier claims an item before it hands it over, so the user is never told
 "taken back" of one the host applies; they are told that it is being handed over.

@@ -31,6 +31,8 @@ describe('what the user gave for a computer that is away', () => {
   it('is said as it stands, and a late answer says why', () => {
     const word = (extra: Record<string, unknown>) => givenWord(parseGiven(wire('1', extra))!, 'box');
     expect(word({})).toBe('Answered. Waiting for box to connect.');
+    expect(word({ needsUpdate: true })).toBe('Answered. Waiting for BeagleTerm on box to be updated.');
+    expect(word({ kind: 'setting.desktop-name', value: 'New', needsUpdate: true })).toBe('Saved. Waiting for BeagleTerm on box to be updated.');
     expect(word({ state: 'in-hand' })).toBe('Answered. It is being handed to box now.');
     expect(word({ state: 'delivered' })).toBe('Delivered to box.');
     expect(word({ state: 'refused', note: 'It was answered elsewhere first' })).toBe('Your answer came too late: it was answered elsewhere first.');
