@@ -33,10 +33,16 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
-Four models are checked only, because their cases are driven by .NET tests or need two processes: `mailbox-ids`
-(`MessageRpcTests`, `ProcessMailboxesTests`), `leftover-reaper` (`LeftoverRulesTests`, `LeftoverWatchTests`,
-`LeftoverReapLinuxTests`), `fleet-snapshot-steps` (`FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and
-`fleet-allocation.test.ts`) and `file-stage-race`.
+Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
+alphabetical order with a blank line between, so that branches that add one merge:
+
+- `file-stage-race`
+
+- `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
+
+- `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
+
+- `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
 A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
