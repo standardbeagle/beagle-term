@@ -629,6 +629,21 @@ public partial class MessageRpcTests
         Assert.Equal(["waited"], await MateReadsAsync(far));
     }
 
+    [Fact]
+    public async Task AMessageGivenUp_IsToldToTheUserToo()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var told = new List<MessageRpcHandler.GivenUp>();
+        near.Rig.Handler.GaveUp = told.AddRange;
+        var id = IdOf(await SendFarAsync(near, "never read"));
+        near.Time.Advance(DeliveryStore.OfferedFor + TimeSpan.FromMinutes(1));
+        near.Rig.Handler.StartDeliveries();
+        near.Rig.Handler.StopDeliveries();
+        var one = Assert.Single(told);
+        Assert.Equal((id, FarLabel + "/reviewer", "never read"), (one.Id, one.To, one.Begins));
+    }
+
     // ---- hosts --------------------------------------------------------------------------------
 
     /// <summary>A copied disk: two machines say the same id. Nothing is handed to either, and the sender reads why.</summary>

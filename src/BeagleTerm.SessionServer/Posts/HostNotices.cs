@@ -21,6 +21,7 @@ internal sealed class HostNotices
     internal const string LeftoversReapedKey = "beagleterm.server.leftovers.reaped";
     internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
 
+    internal const string MailGivenUpKey = "beagleterm.server.mail.given-up";
     internal const string ActReapLeftovers = "reap";
     internal const string ActKeepLeftovers = "keep";
 
@@ -236,6 +237,34 @@ internal sealed class HostNotices
         Write(LeftoversFoundKey, "warning", "decide", title, body,
             [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
     }
+
+    private readonly List<string> _givenUp = [];
+
+    /// <summary>
+    /// Messages to other hosts waited for 90 days and will not be sent any more. Their senders get a message, and most of those have ended by
+    /// now, so the user is told as well: one notice, updated in place, with the latest.
+    /// </summary>
+    public void MailGivenUp(IReadOnlyList<MessageRpcHandler.GivenUp> messages)
+    {
+        if (messages.Count == 0) return;
+        string body;
+        int total;
+        lock (_lock)
+        {
+            foreach (var m in messages)
+            {
+                var line = $"- {m.SentAt:yyyy-MM-dd}, {m.From} to {m.To}: {m.Begins}";
+                if (!_givenUp.Contains(line)) _givenUp.Add(line);
+            }
+            total = _givenUp.Count;
+            body = $"Messages sent from {_hostName} to terminals on other hosts waited 90 days, and nobody confirmed that they arrived. They will not be sent any more. Latest:\n"
+                + string.Join("\n", _givenUp.TakeLast(8));
+            if (_givenUp.Count > MaxGivenUp) _givenUp.RemoveRange(0, _givenUp.Count - MaxGivenUp);
+        }
+        Write(MailGivenUpKey, "warning", "outcome", total == 1 ? "A message was never delivered" : $"{total} messages were never delivered", body, []);
+    }
+
+    private const int MaxGivenUp = 500;
 
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)

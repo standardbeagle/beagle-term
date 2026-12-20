@@ -566,7 +566,8 @@ courier's hand, so its report is waited for 40 seconds more, longer than the cou
 After that nobody can say whether it arrived, and it is not handed over again.
 
 **90 days.** The sending daemon stops offering a message 90 days after it was sent, by its own clock. The message stays in the
-file, unlike other settled ones, until 2 000 newer ones have settled. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
+file, unlike other settled ones, until 2 000 newer ones have settled. Most senders have ended by then, so the Inbox says it too, in one
+notice with the latest of them. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
 them longer. Neither makes a message arrive twice, because the receiver counts no days: with each hand-over the sender
 says which is its oldest open message, and the receiver forgets an id only when it is older than that and not among the
 newest 2 000 of that host.

@@ -60,6 +60,11 @@ internal sealed partial class MessageRpcHandler
     /// <summary>What waits for other hosts; null when the mail is in memory (tests), and then nothing is sent to another host.</summary>
     internal DeliveryStore? Deliveries { get; set; }
 
+    /// <summary>Messages of this host were given up after 90 days: the user is told as well. Called before their senders are.</summary>
+    internal Action<IReadOnlyList<GivenUp>>? GaveUp { get; set; }
+
+    internal sealed record GivenUp(string Id, string From, string To, DateTime SentAt, string Begins);
+
     private void RegisterDelivery()
     {
         if (Mailboxes.Store is { } file) Deliveries = new DeliveryStore(file, Mailboxes.Time);
@@ -94,7 +99,18 @@ internal sealed partial class MessageRpcHandler
     private void GiveUpOld()
     {
         lock (_ending)
-            foreach (var item in Deliveries?.GiveUp() ?? []) Ended(item);
+        {
+            var items = Deliveries?.GiveUp() ?? [];
+            TellUser(items);
+            foreach (var item in items) Ended(item);
+        }
+    }
+
+    private void TellUser(IReadOnlyList<DeliveryStore.Item> items)
+    {
+        var lost = items.Where(i => i.State == DeliveryStore.Expired).Select(i => new GivenUp(i.Id, i.Actor.Name ?? i.Actor.Address,
+            $"{Deliveries?.PeerOf(i.ToHost)?.Label ?? i.ToHost}/{i.Body.To}", i.CreatedAt, Shorten(i.Body.Text, 80))).ToList();
+        if (lost.Count > 0) GaveUp?.Invoke(lost);
     }
 
     private static void LogEnd(DeliveryStore.Item item) =>
@@ -340,7 +356,11 @@ internal sealed partial class MessageRpcHandler
     private void TellSenders()
     {
         lock (_ending)
-            foreach (var item in Deliveries?.Untold() ?? []) TellSender(item);
+        {
+            var items = Deliveries?.Untold() ?? [];
+            TellUser(items);
+            foreach (var item in items) TellSender(item);
+        }
     }
 
     /// <summary>
