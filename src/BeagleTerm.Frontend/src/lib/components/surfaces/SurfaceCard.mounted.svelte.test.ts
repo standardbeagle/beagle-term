@@ -183,3 +183,31 @@ describe('SurfaceCard: an open action', () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toBe('Files cannot be opened from here.');
   });
 });
+
+describe('an answered question', () => {
+  const form = (seq: number, review?: 'pending' | 'submitted') => ({
+    id: 'ask', ownerProcessId: 'p1', kind: 'form', placement: 'panel', state: 'fresh', seq, title: 'Ship it?',
+    data: { fields: [{ name: 'why', type: 'text' }] },
+    actions: [
+      { id: 'approve', label: 'Approve', effect: { type: 'event' } },
+      { id: 'plan', label: 'Open the plan', effect: { type: 'open', target: 'https://example.com/' } }
+    ],
+    ...(review ? { review: { state: review, since: '2026-12-01T09:00:00Z' } } : {})
+  });
+  const buttons = (el: HTMLElement) => [...el.querySelectorAll('.actions button')].map((b) => b.textContent?.trim());
+  const field = (el: HTMLElement) => el.querySelector<HTMLInputElement>('.fields input')!;
+
+  it('takes no second answer, and takes one again once its emitter posts it again', async () => {
+    const { el, update } = await render(form(1, 'pending'));
+    expect(buttons(el)).toEqual(['Approve', 'Open the plan']);
+    expect(field(el).disabled).toBe(false);
+
+    await update(form(2, 'submitted'));
+    expect(buttons(el)).toEqual(['Open the plan']);
+    expect(field(el).disabled).toBe(true);
+
+    await update(form(3));
+    expect(buttons(el)).toEqual(['Approve', 'Open the plan']);
+    expect(field(el).disabled).toBe(false);
+  });
+});
