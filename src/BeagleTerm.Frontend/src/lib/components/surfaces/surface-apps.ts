@@ -10,6 +10,7 @@
  * (an unknown app, a question kind this build does not know, a renderer that fails to load) falls
  * back to the page, which every build of bctl still sends.
  */
+import { loadWithRetry } from '$lib/utils/load-retry';
 import type { Component } from 'svelte';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
@@ -26,7 +27,7 @@ export interface SurfaceApp {
 function lazy(importer: () => Promise<{ default: SurfaceAppComponent }>): () => Promise<SurfaceAppComponent> {
   let pending: Promise<SurfaceAppComponent> | null = null;
   return () => {
-    pending ??= importer().then((m) => m.default, (cause: unknown) => {
+    pending ??= loadWithRetry(importer).then((m) => m.default, (cause: unknown) => {
       pending = null; // A failed chunk load may succeed later (a rebuilt dev server, a flaky disk).
       throw cause;
     });

@@ -86,6 +86,8 @@ fails when a page and its model are out of step.
 
 - [overuse-escalation-race](overuse-escalation-race.md): An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply, TryAnswer).
 
+- [page-load](page-load.md): A page whose start-up files did not all arrive (public/load-guard.js in the frontend).
+
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).

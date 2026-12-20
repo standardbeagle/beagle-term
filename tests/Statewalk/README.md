@@ -44,6 +44,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`
