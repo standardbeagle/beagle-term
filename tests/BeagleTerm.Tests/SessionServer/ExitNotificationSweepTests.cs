@@ -63,6 +63,38 @@ public class ExitNotificationSweepTests
     }
 
     /// <summary>
+    /// What a caller waits for before it says a process has ended (a /claude handover): not the exit, which the model has at
+    /// once, but the end of everything the daemon does about it.
+    /// </summary>
+    [Fact]
+    public async Task ExitSettled_WaitsForTheReport_NotForTheExit()
+    {
+        var pty = new OpenReaderPty();
+        ManagedProcess? process = null;
+        bool? settledDuringReport = null;
+        process = new ManagedProcess(NewModel("p-settling"), pty,
+            onExited: (_, _, _) => settledDuringReport = process!.ExitSettled.IsCompleted);
+        process.AttachAndStartReading(null);
+
+        pty.RaiseExited(0);
+        Assert.Equal(ProcessModelState.Exited, process.Model.State);
+        Assert.False(process.ExitSettled.IsCompleted);
+
+        await process.ExitSettled.WaitAsync(TestTimeouts.Hang);
+        Assert.False(settledDuringReport);
+        process.Dispose();
+    }
+
+    [Fact]
+    public void ExitSettled_CompletesForADisposedProcess_WhichReportsNothing()
+    {
+        var process = new ManagedProcess(NewModel("p-let-go"), new OpenReaderPty(), onExited: null);
+        process.AttachAndStartReading(null);
+        process.Dispose();
+        Assert.True(process.ExitSettled.IsCompleted);
+    }
+
+    /// <summary>
     /// Output reached EOF while the child lived on (the read loop then gives up waiting for an
     /// exit), and the child exited later. Only the read loop ever reported an exit, and it had
     /// already ended without a code — so <c>onExited</c> never ran: no <c>process.exited</c>, an

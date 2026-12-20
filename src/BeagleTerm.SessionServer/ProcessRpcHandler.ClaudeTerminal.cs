@@ -30,8 +30,17 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>For tests.</summary>
     internal ClaudeTerminalHandovers TerminalHandoversForTest => _terminalHandovers;
 
+    /// <summary>For tests: the conversation a chat's CLI has announced, which a handover needs.</summary>
+    internal string? ClaudeConversationForTest(string chatId) => _claudeQueue.SessionIdOf(chatId);
+
     /// <summary>How long a confirmed Stop may take before the handover gives up (and changes nothing).</summary>
     internal TimeSpan HandoverStopTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How long the ended chat may take to be finished with: its last output read and kept, its exit reported, its entry
+    /// gone from the index. Usually milliseconds; a reader that sees no end of its stream drains for up to 2s.
+    /// </summary>
+    internal TimeSpan HandoverExitTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>The refusal reasons a window acts on (<c>data.reason</c>).</summary>
     internal static class HandoverRefusals
@@ -158,6 +167,21 @@ internal sealed partial class ProcessRpcHandler
             // The chat's CLI ends; its transcript, resume record and queue stay (an exit, not the user's close).
             var outcome = await managed.TerminateAsync();
             ServerLog.Log($"process.handover: chat {chatId} ended for a terminal ({outcome}) session={sessionId}");
+
+            // Gone is not finished with: until its exit is reported the old process is still in the index, where
+            // process.transcript, process.attach and the process list answer for it as live, and its last output may not
+            // be in the transcript. Nothing says "in a terminal" before that. Past the bound (a CLI that will not die, or
+            // whose exit never arrives) no terminal is opened: two CLIs would run one conversation. The chat's exit, when
+            // it comes, is then an ordinary one, and its queue stays paused until that exit says why.
+            try { await managed.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock, ct); }
+            catch (TimeoutException)
+            {
+                _terminalHandovers.Remove(chatId);
+                ServerLog.Log($"process.handover: chat {chatId} did not finish exiting in {HandoverExitTimeout.TotalSeconds:0.#}s; no terminal opened");
+                await RefuseHandoverAsync(client, request, HandoverRefusals.StopTimedOut,
+                    "Claude did not finish exiting in time, so no terminal was opened.", ct);
+                return;
+            }
         }
         catch
         {
