@@ -171,25 +171,24 @@
     white-space: nowrap;
   }
 
-  .tone-ok .run-dot { background-color: var(--intent-success); }
-  .tone-warn .run-dot { background-color: var(--intent-warning); }
-  .tone-bad .run-dot { background-color: var(--intent-error); }
-  .tone-info .run-dot { background-color: var(--intent-info); }
+  .tone-ok .run-dot { --dot: var(--intent-success); }
+  .tone-warn .run-dot { --dot: var(--intent-warning); }
+  .tone-bad .run-dot { --dot: var(--intent-error); }
+  .tone-info .run-dot { --dot: var(--intent-info); }
   .menu-item.tone-ok { color: var(--fg-secondary); }
-  .run-dot.still { animation: none; }
-
+  /* Still, running or not: the item's own text says what runs, and a pulse in the status bar beside the rings read as
+     "needs you". Running is a ring (hollow), a settled tone a disc, so the two differ without motion or colour. */
   .run-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     flex-shrink: 0;
-    background-color: currentColor;
-    animation: pulse 1s ease-in-out infinite;
+    background-color: var(--dot, currentColor);
   }
 
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
+  .run-dot:not(.still) {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--dot, currentColor);
   }
 
   .overflow {

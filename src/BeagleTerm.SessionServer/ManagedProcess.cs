@@ -753,6 +753,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityQuiet.Decide(verdict, facts, SampleChildCpu(utcNow), utcNow);
     }
 
+    /// <summary>Whether this working terminal's activity is flowing (<see cref="ActivityFlow"/>), given the verdict just read.</summary>
+    internal bool FlowingAt(ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        ActivityQuiet.Facts facts;
+        lock (_activityLock)
+            facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, null, IsSuspended, false);
+        return ActivityFlow.IsFlowing(verdict, facts, utcNow);
+    }
+
     // When a process under this terminal was last seen using CPU (ActivityQuiet): busy holds for ChildBusyHold after
     // it, so a build that pauses on the network for a second does not flip the terminal quiet and back.
     private DateTime? _childBusyAt;

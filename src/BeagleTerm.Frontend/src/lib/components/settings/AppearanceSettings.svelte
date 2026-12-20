@@ -12,6 +12,14 @@
   import SettingRow from './kit/SettingRow.svelte';
   import CollectionEditor from './kit/CollectionEditor.svelte';
   import TileTitleSettings from './TileTitleSettings.svelte';
+  import RadioList from './kit/RadioList.svelte';
+  import { motion, type MotionPreference } from '$lib/stores/motion.svelte';
+
+  const TIER_WORDS = { full: 'full motion', calm: 'calm (lit, nothing moving)', static: 'still icons' } as const;
+  /** What Auto chose right now, and why: the host's answer (MotionTierDecider), never the page's guess. */
+  const autoNow = $derived(motion.tier
+    ? `Now: ${TIER_WORDS[motion.tier]}${motion.reasons.length > 0 ? ` — ${motion.reasons.join(', ')}` : ''}.`
+    : '');
 
   // THEMES is a plain array that import/remove mutate; the pane renders a copy refreshed after each change.
   let themeList = $state<Theme[]>([...THEMES]);
@@ -244,6 +252,34 @@
       Reset all appearance
     </button>
   </div>
+</SettingGroup>
+
+<SettingGroup title="Motion">
+  <SettingRow
+    label="Motion"
+    description="How much the window moves. Auto turns rings only while there is something to see, keeps them lit and still on battery, a remote desktop or a busy machine, and shows still icons in power saver, with reduced motion, on a low battery or a hot machine. Nothing moves while the window is minimized, whatever this says."
+    stacked
+    modified={settingsStore.motionPreference !== 'auto'}
+    onReset={() => settingsStore.setMotionPreference('auto')}
+    defaultText="Auto"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.motionPreference}
+        onChange={(v: MotionPreference) => settingsStore.setMotionPreference(v)}
+        options={[
+          { value: 'auto', label: 'Auto', hint: 'Decided from the machine: power, load, remote desktop and reduced motion' },
+          { value: 'always', label: 'Always animate', hint: 'Full motion whatever the machine is doing' },
+          { value: 'never', label: 'Never animate', hint: 'Still icons, shaped by state; nothing moves' },
+        ]}
+      />
+      {#if settingsStore.motionPreference === 'auto' && autoNow}
+        <div class="sk-hint" data-testid="motion-now">{autoNow}</div>
+      {/if}
+    {/snippet}
+  </SettingRow>
 </SettingGroup>
 
 <TileTitleSettings />

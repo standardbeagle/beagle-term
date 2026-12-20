@@ -134,7 +134,7 @@
   }
 
   .orb.flow .spin {
-    animation: orb-spin 1.1s linear infinite;
+    animation: orb-spin 1.1s var(--orb-turn-timing, linear) infinite;
   }
 
   .breathe {
@@ -177,6 +177,14 @@
     /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
     .orb.flow .still-dot { display: inline; }
   }
+
+  /* Motion tiers (motion.svelte.ts): calm holds the working arc where it is; static stops everything, as reduced motion
+     does — the arc still, with its centre dot, so working and idle differ by shape. */
+  :global(:root[data-motion='calm']) .orb.flow .spin { animation-play-state: paused; }
+  :global(:root[data-motion='static']) .orb.flow .spin,
+  :global(:root[data-motion='static']) .orb.halo,
+  :global(:root[data-motion='static']) .orb[data-s='running'] .breathe { animation: none; }
+  :global(:root[data-motion='static']) .orb.flow .still-dot { display: inline; }
 
   :global(:root[data-dormant]) .orb.flow .spin,
   :global(:root[data-dormant]) .orb.halo,
