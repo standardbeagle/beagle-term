@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { neverSent } from '$lib/stores/late-delivery';
   import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   /**
    * The dock: everything running out of the way, as COLUMNS beside the desktop's tiles. Each column
@@ -210,7 +211,8 @@
     if (!canReach(p, host)) return;
     const where = host.label ?? (host.uri ? host.key : 'this computer');
     if (!confirm(`End "${unplacedLabel(p)}" on ${where}? This stops what it is running.`)) return;
-    send('process:kill', { processId: p.processId, sessionManagerId: p.sessionManagerId });
+    // Not sent (the page's link is down): it still runs, so it stays listed.
+    if (neverSent(send('process:kill', { processId: p.processId, sessionManagerId: p.sessionManagerId }))) return;
     unplacedStore.forget(p.processId);
   }
 

@@ -8,6 +8,7 @@
  * written from the bus, and a component is the wrong owner for them — they could not be tested
  * without mounting the whole app, and the credential state lived in a component local.
  */
+import { neverSent } from '$lib/stores/late-delivery';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -116,11 +117,12 @@ function createAuthPromptStore() {
       const asked = queue.find((c) => c.requestId === requestId);
       if (!asked) return;
       // "Remember" is only ever sent for a question that offered it.
-      send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) });
+      // Not sent (the page's link is down): the question stays, or the user could not answer it again.
+      if (neverSent(send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) }))) return;
       remove(requestId);
     },
     cancel(requestId: string) {
-      send('auth:cancel', { requestId });
+      if (neverSent(send('auth:cancel', { requestId }))) return;
       remove(requestId);
     },
     /**

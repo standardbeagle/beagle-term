@@ -1,5 +1,6 @@
 <script lang="ts">
   import { send } from '$lib/stores/messages';
+  import { neverSent } from '$lib/stores/late-delivery';
   import { extractPromptData, canSubmit, buildInputPayload, getDisplayPrompt } from '$lib/utils/stdin-prompt';
 
   interface Props {
@@ -16,7 +17,8 @@
 
   function handleSubmit() {
     if (!canSubmit(processId, inputValue)) return;
-    send('pty:input', buildInputPayload(processId, inputValue));
+    // Not sent (the page's link is down): what was typed stays in the box.
+    if (neverSent(send('pty:input', buildInputPayload(processId, inputValue)))) return;
     inputValue = '';
   }
 </script>
