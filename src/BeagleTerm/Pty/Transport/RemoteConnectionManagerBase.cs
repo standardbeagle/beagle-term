@@ -53,7 +53,7 @@ public sealed class ConnectionPolicyConflictException : Exception
 /// </summary>
 /// <typeparam name="TConn">The transport's connection type.</typeparam>
 /// <typeparam name="TConfig">The transport's config record.</typeparam>
-public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBridgeManager, IDisposable
+public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBridgeManager, IDisposable
     where TConn : RemoteConnectionBase
     where TConfig : TransportConfig
 {
@@ -61,8 +61,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     protected const int MaxBackoffMs = 30_000;
 
     /// <summary>
-    /// Bound reconnect so a dead host/distro eventually surfaces a terminal failure instead of
-    /// retrying forever. Generous for a VPN-first product: ~31s ramp + 25×30s ≈ 13min.
+    /// The reconnect ramp: attempts that may do everything a first connect may. Generous for a VPN-first
+    /// product: ~31s ramp + 25×30s ≈ 13min. After it the host is AWAY, and is probed attach-only with no
+    /// end while something needs it (<see cref="HostNeeded"/>); with nothing to say so, the loop fails.
     /// </summary>
     protected const int MaxReconnectAttempts = 30;
 
@@ -159,7 +160,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         SetupWatch.Stop(key); // this connect asks the same question, and answers it
         _configs[key] = config;
         var connection = CreateConnection(key, config);
-        connection.ConnectPolicy = ConnectPolicy;
+        connection.ConnectPolicy = PolicyFor(key);
         return connection;
     }
 
@@ -707,13 +708,14 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// owns the key and has restarted the connection itself, so the caller must not acquire a
     /// bridge. The default restarts nothing: it cancels an in-progress bootstrap — which holds the
     /// per-key connect lock a retry would otherwise wait behind — and returns false, leaving the
-    /// caller to acquire the bridge afresh.
+    /// caller to acquire the bridge afresh. An AWAY host is the exception: that connect would join a loop
+    /// that may only attach, so the loop starts over with its full attempts, which a person asked for.
     /// </summary>
     public virtual bool TriggerReconnect(string connectionKey)
     {
         ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
-        return false;
+        return AskedFor(connectionKey);
     }
 
     /// <summary>
@@ -754,7 +756,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     ///
     /// <para>
     /// This was SSH-only, on the grounds that WSL is the lean transport — and the lean default
-    /// was a no-op, so a WSL reconnect loop (30 attempts, about 13 minutes) could not be stopped
+    /// was a no-op, so a WSL reconnect loop (minutes then, no end now) could not be stopped
     /// by anything short of quitting the app. Anything that can run that long must be
     /// cancellable by the person waiting on it; that outranks leanness for this one control. The
     /// rest of WSL's lean behaviour (no per-attempt events, its verify budgets) is untouched.
@@ -894,8 +896,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // a posted report can be delivered after the Connected that ends the attempt.
                 var progress = new SyncProgress<ConnectionProgress>(report =>
                 {
-                    // A cancelled loop has stopped speaking for this key (see onState below).
-                    if (token.IsCancellationRequested) return;
+                    // A cancelled loop has stopped speaking for this key (see onState below), and an
+                    // away host's probe is not news until it connects.
+                    if (token.IsCancellationRequested || IsAway(key)) return;
                     RaiseConnectionStateChanged(
                         new ConnectionStateChangedEventArgs(
                             key, ConnectionStateKind.Reconnecting,
@@ -915,7 +918,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                         // deliberate disconnect's Disconnected that left the host showing
                         // "reconnecting" with nothing reconnecting it. Whoever cancelled owns the
                         // key's state now.
-                        if (token.IsCancellationRequested) return;
+                        if (token.IsCancellationRequested || IsAway(key)) return;
                         var forwarded = MapReconnectAttemptState(e, key, attempt);
                         if (forwarded is not null) RaiseConnectionStateChanged(forwarded);
                     },
@@ -1360,7 +1363,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         CancellationToken ct)
     {
         var connection = NewConnection(key, config);
-        ApplyReplaceApproval(key, connection);
+        // An approval is for the connect the user asked for, never for an unattended probe.
+        if (connection.ConnectPolicy == RemoteConnectPolicy.Full) ApplyReplaceApproval(key, connection);
         TConn? published = null;
 
         using var deadline = new ConnectDeadline(ConnectTimeout);
@@ -1591,6 +1595,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             }
         }
 
+        if (disconnectedKey is not null) _lastSeen[disconnectedKey] = BackoffTime.GetUtcNow();
         OnConnectionDropped(disconnectedKey, connection);
 
         if (disconnectedKey is null || IsDisposed) return;
@@ -1733,8 +1738,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>
     /// The reconnect loop. Owns the backoff schedule, the attempt ceiling, the cancellation
     /// checks, and — critically — the event ordering on both exits, so neither transport can
-    /// drift: success is always Connected → transport extra → BridgeReconnected, and exhaustion
-    /// is always Failed → transport extra → BridgeReconnectFailed. A loop that was superseded
+    /// drift: success is always Connected → transport extra → BridgeReconnected, and giving up
+    /// is always Failed → transport extra → BridgeReconnectFailed. The ramp running out is not giving up
+    /// while the host is needed: the loop goes on probing it as away, silently for whoever waits on it, and
+    /// only a failure that needs a person (<see cref="AwayHostPolicy.NeedsUser"/>) or a cancel ends it. A loop that was superseded
     /// (<see cref="IsReconnectSuperseded"/>) or cut short by disposal raises neither; one ended by
     /// a deliberate disconnect (<see cref="IsReconnectAbandoned"/>) raises BridgeReconnectFailed
     /// alone, to release its waiters without reporting a failure nobody had.
@@ -1752,9 +1759,20 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         try
         {
-            for (var attempt = 1; attempt <= MaxReconnectAttempts; attempt++)
+            for (var attempt = 1; ; attempt++)
             {
                 if (ct.IsCancellationRequested) break;
+
+                var awayProbe = attempt - MaxReconnectAttempts; // from 1; not positive during the ramp
+                var away = awayProbe > 0;
+                if (away)
+                {
+                    if (HostNeeded is null) break;
+                    if (!HostNeeded(key)) { ReleaseUnneeded(key); return; }
+                    if (awayProbe == 1)
+                        Console.Error.WriteLine($"[{LogPrefix}] {key} is away; probing it until it is back");
+                    _away[key] = cts;
+                }
 
                 SettleAttempt(null);
                 next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1762,24 +1780,26 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
                 OnReconnectAttemptStarting(key, attempt);
 
-                RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                    key, ConnectionStateKind.Reconnecting,
-                    attempt: attempt, maxAttempts: MaxReconnectAttempts));
+                RaiseConnectionStateChanged(away
+                    ? AwayState(key, lastException)
+                    : new ConnectionStateChangedEventArgs(
+                        key, ConnectionStateKind.Reconnecting,
+                        attempt: attempt, maxAttempts: MaxReconnectAttempts));
 
-                var delayMs = BackoffDelayMs(attempt);
-                Console.Error.WriteLine(
-                    $"[{LogPrefix}] Reconnect attempt {attempt} for {key} in {delayMs}ms");
-
-                // One wake per loop (TryJoinReconnectAsync): armed until a joiner uses it.
+                // One wake per ramp (TryJoinReconnectAsync): armed until a joiner uses it. Away probes are
+                // not counted, so each can be woken.
                 var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (!wokenOnce) _backoffWake[key] = armedWake = wake;
-                using (var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                if (!wokenOnce || away) _backoffWake[key] = armedWake = wake;
+                if (away)
                 {
-                    var delay = Task.Delay(TimeSpan.FromMilliseconds(delayMs), BackoffTime, delayCts.Token);
-                    await Task.WhenAny(delay, wake.Task).ConfigureAwait(false);
-                    delayCts.Cancel();
-                    // Observe the delay so a cancelled one is never an unobserved fault.
-                    try { await delay.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                    await WaitForAwayProbeAsync(awayProbe, wake.Task, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    var delayMs = BackoffDelayMs(attempt);
+                    Console.Error.WriteLine(
+                        $"[{LogPrefix}] Reconnect attempt {attempt} for {key} in {delayMs}ms");
+                    await DelayUnlessAsync(TimeSpan.FromMilliseconds(delayMs), wake.Task, ct).ConfigureAwait(false);
                 }
                 ((ICollection<KeyValuePair<string, TaskCompletionSource>>)_backoffWake)
                     .Remove(new KeyValuePair<string, TaskCompletionSource>(key, wake));
@@ -1803,10 +1823,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 {
                     var recorded = ClassifyAttemptFailure(key, attempt, ex);
                     SettleAttempt(recorded ?? ex);
-                    if (recorded is null) break;
-                    lastException = recorded;
-                    // The host answered and cannot run the server: trying again in seconds changes nothing.
-                    if (recorded is ConnectionFailedException { Reason: ConnectionFailureReason.HostSetupNeeded })
+                    if (recorded is null && !away) break;
+                    lastException = recorded ?? ex;
+                    // Trying again changes nothing until a person acts: stop, and say what is wrong.
+                    if (recorded is ConnectionFailedException classified && AwayHostPolicy.NeedsUser(classified.Reason))
                     {
                         WatchSetup(key, recorded);
                         break;
@@ -1891,7 +1911,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 return;
             }
 
-            // Exhausted MaxReconnectAttempts, or cancelled with nothing taking over (a user's
+            // Stopped at a failure only a person can fix, out of attempts with nobody having said the
+            // host is needed, or cancelled with nothing taking over (a user's
             // "cancel reconnect") — terminal either way, so consumers waiting on this key's
             // reconnect are told rather than left waiting. Fire Failed.
             Console.Error.WriteLine(
@@ -1911,6 +1932,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         }
         finally
         {
+            LeaveAway(key, cts);
             TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
             // successor loop may already have registered its own.
@@ -1925,6 +1947,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     .Remove(new KeyValuePair<string, TaskCompletionSource>(key, armedWake));
             OnReconnectLoopEnded(key, cts);
         }
+    }
+
+    /// <summary>Ends an away host's loop because nothing uses the host any more: not a failure, so none is reported.</summary>
+    private void ReleaseUnneeded(string key)
+    {
+        Console.Error.WriteLine($"[{LogPrefix}] {key} is away and nothing needs it any more; no longer probing it");
+        RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Disconnected));
+        BridgeReconnectFailed?.Invoke(this,
+            new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
     }
 
     // --- Disposal -----------------------------------------------------------

@@ -282,6 +282,16 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return response.Result ?? default;
     }
 
+    /// <summary>
+    /// Whether a desktop this window knows of lives on the host of <paramref name="connectionKey"/>, or has a
+    /// process that runs there. Closed (detached) desktops count: they keep their processes.
+    /// </summary>
+    public bool UsesHost(string connectionKey, Func<string, string?> keyOf)
+    {
+        bool On(string? uri) => uri is not null && keyOf(uri) == connectionKey;
+        return _rows.Values.Any(row => On(row.Host) || row.Row.Processes.Any(p => On(p.SourceUri)));
+    }
+
     private string? OwnerOfDesktop(string id) => _desktopHost.TryGetValue(id, out var h) ? h : null;
 
     private static string? Normalize(string? host) =>

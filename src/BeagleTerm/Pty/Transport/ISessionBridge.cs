@@ -128,6 +128,20 @@ public interface ISessionBridgeManager
     /// </summary>
     bool TriggerReconnect(string connectionKey) => false;
 
+    /// <summary>
+    /// A person is connecting to the key (opening a tab, not a background request). A host that is away is
+    /// otherwise only probed, and a connect joining that probe could never start its session server: this
+    /// restarts the key's reconnect with full attempts, which the connect then joins. False when there was
+    /// nothing to restart.
+    /// </summary>
+    bool AskedFor(string connectionKey) => false;
+
+    /// <summary>
+    /// Whether a desktop or terminal still uses the host of a connection key: how long a manager goes on
+    /// probing a host that is away. Assigned once, by the composition root.
+    /// </summary>
+    Func<string, bool>? HostNeeded { get => null; set { } }
+
     /// <summary>Gives up on a reconnect loop for the key, if this manager runs one.</summary>
     void CancelReconnect(string connectionKey) { }
 
