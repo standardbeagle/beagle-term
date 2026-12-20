@@ -276,6 +276,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly TranscriptStore? _transcripts;
     private readonly string? _isolatedStateRoot;
+    private readonly bool _hubForTests;
     private readonly string _socketPath;
     /// <summary>
     /// Whether this instance actually bound <see cref="_socketPath"/>. False when startup refused
@@ -532,9 +533,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
     }
 
-    internal static SessionServer CreateIsolatedForTests() =>
+    /// <param name="hub">As the daemon of the machine that keeps the turns others take.</param>
+    internal static SessionServer CreateIsolatedForTests(bool hub = false) =>
         new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
+            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"), hub);
 
     /// <summary>
     /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
@@ -567,11 +569,12 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal bool KeepStateRootOnDisposeForTests { get; set; }
 
     internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
-        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"));
+        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests);
 
-    private SessionServer(string? isolatedStateRoot)
+    private SessionServer(string? isolatedStateRoot, bool hubForTests = false)
     {
         _isolatedStateRoot = isolatedStateRoot;
+        _hubForTests = hubForTests;
         _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(isolatedStateRoot is null
             ? "session-server"
             : $"session-server-{Path.GetFileName(isolatedStateRoot)}");
@@ -1194,7 +1197,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireFleet()
     {
-        var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode);
+        var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubForTests);
         Fleet.FleetLeaseTable? table = null;
         Fleet.FleetResourceFile? file = null;
         if (home.MayOwn)
@@ -2323,44 +2326,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
-            switch (request.Method)
-            {
-                case "health":
-                    await HandleHealth(client, request, cancellationToken);
-                    break;
-                case "auth":
-                    await HandleAuth(client, request, cancellationToken);
-                    break;
-                case "server.shutdown":
-                    await HandleServerShutdown(client, request, cancellationToken);
-                    break;
-                case UpgradeMethod:
-                    await HandleServerUpgrade(client, request, cancellationToken);
-                    break;
-                case ClientSupersedeMethod:
-                    await HandleClientSupersede(client, request, cancellationToken);
-                    break;
-                case ServerCapabilities.Method:
-                    if (!request.IsNotification)
-                        await client.WriteResponseAsync(request.Id,
-                            ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
-                                _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
-                    break;
-                case var m when HandlerFor(m) is { } owner:
-                    // Every handler method is routed by the table it registered into (RouteByMethod), never by a
-                    // prefix: project.summary sat behind the "project." prefix's handler and turn.report behind no
-                    // prefix at all, so both answered "method not found" on every daemon while their handler was
-                    // registered, advertised by server.capabilities and green in its own tests.
-                    await owner.HandleAsync(m, client, request, cancellationToken);
-                    break;
-                default:
-                    if (!request.IsNotification)
-                    {
-                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
-                            $"Method '{request.Method}' not found", cancellationToken);
-                    }
-                    break;
-            }
+            // While this daemon hands over, a request that changes what it hands over is served by whichever daemon serves next.
+            var rule = HandoverRuleOf(request);
+            await _handoverGate.RunAsync(rule, request.Method,
+                () => ServeAsync(client, request, cancellationToken),
+                () => PassOnAsync(client, request, rule, cancellationToken));
             // A remote window (the phone client) is counted once per connection, after it declared itself.
             _telemetryHandler.NoteClient(client);
         }
@@ -2383,6 +2353,49 @@ public sealed partial class SessionServer : IAsyncDisposable
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                     RpcErrorScrub.PublicInternalError, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>The request itself, by the method that names it.</summary>
+    private async Task ServeAsync(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        switch (request.Method)
+        {
+            case "health":
+                await HandleHealth(client, request, cancellationToken);
+                break;
+            case "auth":
+                await HandleAuth(client, request, cancellationToken);
+                break;
+            case "server.shutdown":
+                await HandleServerShutdown(client, request, cancellationToken);
+                break;
+            case UpgradeMethod:
+                await HandleServerUpgrade(client, request, cancellationToken);
+                break;
+            case ClientSupersedeMethod:
+                await HandleClientSupersede(client, request, cancellationToken);
+                break;
+            case ServerCapabilities.Method:
+                if (!request.IsNotification)
+                    await client.WriteResponseAsync(request.Id,
+                        ServerCapabilities.Build(RegisteredMethods(), RegisteredFeatures(),
+                            _desktopHandler.Feed.HasWindow, InstanceId), cancellationToken);
+                break;
+            case var m when HandlerFor(m) is { } owner:
+                // Every handler method is routed by the table it registered into (RouteByMethod), never by a
+                // prefix: project.summary sat behind the "project." prefix's handler and turn.report behind no
+                // prefix at all, so both answered "method not found" on every daemon while their handler was
+                // registered, advertised by server.capabilities and green in its own tests.
+                await owner.HandleAsync(m, client, request, cancellationToken);
+                break;
+            default:
+                if (!request.IsNotification)
+                {
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
+                        $"Method '{request.Method}' not found", cancellationToken);
+                }
+                break;
         }
     }
 
