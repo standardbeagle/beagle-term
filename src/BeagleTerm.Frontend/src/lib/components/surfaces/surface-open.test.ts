@@ -108,21 +108,23 @@ describe('pickViewerOwner', () => {
   ];
   const wsl = (sm: string) => sm.startsWith('sm-wsl');
 
-  it('prefers the process holding the surface\'s own session manager', () => {
-    expect(pickViewerOwner(desktops, 'sm-wsl-2', ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps' });
+  it('a tile on the posting host serves only when the window has no shell there', () => {
+    const tile = (sm: string) => sm === 'sm-tile';
+    expect(pickViewerOwner(desktops, ['showing'], tile)).toEqual({ desktopId: 'poster', processId: 'tile' });
+    expect(pickViewerOwner(desktops, ['poster'], (sm) => tile(sm) || sm === 'sm-wsl')).toEqual({ desktopId: 'showing', processId: 'show-ps' });
   });
 
   it('stays on the posting terminal\'s desktop when a session there is on the same host', () => {
-    expect(pickViewerOwner(desktops, 'sm-wsl', ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps-a' });
-    expect(pickViewerOwner(desktops, 'sm-wsl', ['showing', 'poster'], wsl)).toEqual({ desktopId: 'showing', processId: 'show-ps' });
+    expect(pickViewerOwner(desktops, ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps-a' });
+    expect(pickViewerOwner(desktops, ['showing', 'poster'], wsl)).toEqual({ desktopId: 'showing', processId: 'show-ps' });
   });
 
   it('on the posting desktop, a PowerShell session on the same host serves, never the PTY tile or another host', () => {
-    expect(pickViewerOwner(desktops, 'sm-wsl-9', ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps-a' });
+    expect(pickViewerOwner(desktops, ['poster', 'showing'], wsl)).toEqual({ desktopId: 'poster', processId: 'wsl-ps-a' });
   });
 
   it('falls back to any desktop, and to nothing when no session is on that host', () => {
-    expect(pickViewerOwner(desktops, 'sm-wsl-9', [undefined, null], wsl)).toEqual({ desktopId: 'other', processId: 'other-ps' });
-    expect(pickViewerOwner(desktops, 'sm-ssh', ['poster'], (sm) => sm.startsWith('sm-ssh'))).toBeUndefined();
+    expect(pickViewerOwner(desktops, [undefined, null], wsl)).toEqual({ desktopId: 'other', processId: 'other-ps' });
+    expect(pickViewerOwner(desktops, ['poster'], (sm) => sm.startsWith('sm-ssh'))).toBeUndefined();
   });
 });

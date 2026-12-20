@@ -98,6 +98,26 @@ public sealed class PortForwardEnsureTests
         Assert.Equal("c-3", reply.GetProperty("payload").GetProperty("correlationId").GetString());
     }
 
+    /// <summary>A host the window hears but has no session on: never answered as if its port were this computer's.</summary>
+    [Theory]
+    [InlineData("workspace://me@devbox:22", true)]
+    [InlineData("workspace://me@devbox:22", false)]
+    [InlineData("local", true)]
+    public async Task AHostLink_SharesLocalhostOnlyWhenItsHostDoes(string uri, bool linked)
+    {
+        var registry = new SessionTransportRegistry();
+        TransportConfig config = uri == "local" ? new LocalTransportConfig() : TransportConfig.Parse(uri)!;
+        var id = "host:" + config.ConnectionKey;
+        using var connection = new WorkspaceConnection(new WorkspaceTransportConfig { Hostname = "devbox" });
+        if (linked) registry.SetHostLink(new HostLink(id, config, connection, 1));
+        var (handler, routes, transport) = Rig(registry, new WorkspaceConnectionManager());
+        using var _ = handler;
+
+        var reply = await EnsureAsync(routes, transport, new { sessionManagerId = id, remotePort = 5173, correlationId = "c-6" });
+
+        Assert.Equal(uri == "local" ? "forward:ensure:result" : "forward:ensure:error", reply.GetProperty("type").GetString());
+    }
+
     [Fact]
     public async Task AnSshHost_IsForwarded_AndAskingAgainReusesTheForward()
     {

@@ -13,22 +13,28 @@
     type AcpElicitation, type ElicitationValue
   } from '$lib/utils/acp-elicitation';
   import { openLink } from '$lib/stores/link-open.svelte';
+  import { notDeliveredWord } from '$lib/stores/given-list.svelte';
 
   interface Props {
     elicitation: AcpElicitation;
     /** Set when the last answer was not delivered. */
     failure?: string;
+    /** What the user had filled in, when that answer was not delivered. */
+    draft?: Record<string, unknown>;
     onAnswer: (action: 'accept' | 'decline', content?: Record<string, unknown>) => void;
     onCancel: () => void;
     onDismiss?: () => void;
   }
 
-  let { elicitation, failure, onAnswer, onCancel, onDismiss }: Props = $props();
+  let { elicitation, failure, draft, onAnswer, onCancel, onDismiss }: Props = $props();
 
   const fields = $derived(elicitation.mode === 'form' ? elicitationFields(elicitation.requestedSchema) : []);
   // The card is keyed by its request in the parent, so the values start once per question.
   // svelte-ignore state_referenced_locally
-  let values = $state<Record<string, ElicitationValue>>(initialValues(elicitationFields(elicitation.requestedSchema)));
+  let values = $state<Record<string, ElicitationValue>>({
+    ...initialValues(elicitationFields(elicitation.requestedSchema)),
+    ...(draft as Record<string, ElicitationValue> | undefined)
+  });
   let triedSubmit = $state(false);
   const problem = $derived(firstProblem(fields, values));
 
@@ -52,7 +58,7 @@
 <form class="acp-question" data-testid="acp-question" onsubmit={submit} aria-label="The agent is asking">
   <div class="acp-question-title">{elicitation.message}</div>
   {#if failure}
-    <div class="acp-question-failure" role="alert">Your answer was not delivered: {failure}</div>
+    <div class="acp-question-failure" role="alert">{notDeliveredWord(failure)}</div>
   {/if}
 
   {#if elicitation.mode === 'url'}

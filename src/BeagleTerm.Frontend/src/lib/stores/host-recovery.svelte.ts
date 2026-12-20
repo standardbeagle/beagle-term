@@ -23,7 +23,7 @@
  */
 import { hostLabelOf } from '$lib/utils/host-name';
 import { on, onConnectionChange } from '$lib/stores/messages';
-import { managerConnectionKey } from '$lib/utils/connection';
+import { hostKeyOfRouteId, managerConnectionKey } from '$lib/utils/connection';
 
 /** What this store needs to know about a session manager. */
 export interface ManagerFacts {
@@ -89,8 +89,7 @@ function phaseOf(state: string): Phase {
 export function hostKeyOfSessionManager(sessionManagerId: string | undefined | null): string | undefined {
   if (!sessionManagerId) return undefined;
   const sm = lookupManager(sessionManagerId);
-  if (!sm) return undefined;
-  return managerConnectionKey(sm);
+  return sm ? managerConnectionKey(sm) : hostKeyOfRouteId(sessionManagerId);
 }
 
 /** A human name for the host a session manager lives on, when this page knows one. */

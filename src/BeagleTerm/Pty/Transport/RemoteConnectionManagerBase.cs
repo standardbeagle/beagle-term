@@ -647,6 +647,16 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
+    /// <inheritdoc cref="ISessionBridgeManager.BridgeConnected"/>
+    public event EventHandler<SessionBridgeConnectedEventArgs>? BridgeConnected;
+
+    // A listener's fault is not the connection's: the connect it was told of has succeeded.
+    private void RaiseBridgeConnected(TConfig config, TConn connection)
+    {
+        try { BridgeConnected?.Invoke(this, new SessionBridgeConnectedEventArgs(config, connection)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] A BridgeConnected listener failed: {ex.GetType().Name}"); }
+    }
+
     /// <summary>
     /// Fired when a reconnect loop ends with no bridge and no successor: its attempts are
     /// exhausted, it was cancelled with nothing taking over, or the user disconnected the host
@@ -1351,6 +1361,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     case PublishOutcome.Published:
                         published = true;
                         OnConnectionEstablished(key, config, connection);
+                        RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
                         return connection;
 
@@ -1988,6 +1999,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     break;
                 }
                 ReportOlderServer(key, reconnected);
+                RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).
                 Flows.Continue(key);

@@ -16,7 +16,8 @@
  * Every host the web host is attached to is read the same way (W3-contract.md §3.3): this computer by naming
  * no host, each remote WSL/SSH host by naming its route id (`hosts:list` / `hosts:changed`) as `sessionManagerId`.
  * A push from a remote host carries that id as `sessionId`; its rows carry the host, and answers go back to it.
- * A host that goes offline takes its rows with it and shows as a banner instead — the phone never connects one.
+ * A host that goes offline takes its rows with it and shows as a banner instead — the phone never connects one. Only its
+ * open questions stay: an answer to one waits on the user's computer until the host is back (`given`).
  *
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
@@ -24,6 +25,7 @@ import { flushSync } from 'svelte';
 import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
+import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
@@ -44,10 +46,12 @@ import {
   dismissible,
   type InboxRow,
   parseConsent,
+  postHeadline,
   type ConsentCard,
   LOCAL_HOST,
   parseActivity,
   hasPlaceFacts,
+  isRemoteRoute,
   THIS_COMPUTER,
   type InboxHost,
   type MobileInbox,
@@ -174,8 +178,6 @@ interface Stamped {
 }
 
 const LOCAL = LOCAL_HOST;
-/** Every remote host's route id starts with this (`RemoteHostWatch.RoutePrefix`). */
-const ROUTE_PREFIX = 'host:';
 
 export interface MobileInboxOptions {
   now?: () => number;
@@ -190,6 +192,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const visible = options.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
 
   let posts = $state<Record<string, Post>>({});
+  /** Answers on the user's computer, waiting for hosts that are away. */
+  const given = createGivenList((method, payload) => transport.request(method, payload));
   /** Open consent questions, by `consentKey`. */
   let consents = $state<Record<string, ConsentCard>>({});
   let activity = $state<Record<string, TerminalActivity>>({});
@@ -241,7 +245,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const stampOf = (p: Stamped): string | null => rowHostOf(p).via ?? p.sessionManagerId ?? p.sessionId ?? null;
   /** A frame naming a remote route this page does not show (offline, forgotten, raced its drop): not a row. */
   const fromHiddenHost = (p: Stamped): boolean =>
-    [p.sessionId, p.sessionManagerId].some((id) => typeof id === 'string' && id.startsWith(ROUTE_PREFIX) && !isListed(id));
+    [p.sessionId, p.sessionManagerId].some((id) => isRemoteRoute(id) && !isListed(id));
   const isListed = (routeId: string): boolean => {
     const known = hosts.get(routeId);
     return !!known && listVia.get(known.key) === routeId;
@@ -469,6 +473,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   async function refresh(): Promise<void> {
+    void given.refresh();
     void listDesktops();
     void listRemoteHosts();
     for (const routing of listVia.values()) void listActivity(routing);
@@ -493,10 +498,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     void listActivity(routing);
   }
 
-  /** A host that is not online any more: what it last said is not shown as if it were current. */
-  function dropHost(key: string): void {
+  const isOffline = (hostKey: string): boolean => remote.some((h) => h.connectionKey === hostKey && h.state !== 'online');
+
+  /**
+   * A host that is not online any more: what it last said is not shown as if it were current. Its open questions stay when it
+   * is only `away`: an answer to one waits on the user's computer for it (`given`).
+   */
+  function dropHost(key: string, away = false): void {
     const keptPosts: Record<string, Post> = {};
-    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== key) keptPosts[id] = p;
+    const stays = (p: Post) => away && asks(p) && p.answerable && p.state === 'open' && keepsAnswerTo(p);
+    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== key || stays(p)) keptPosts[id] = p;
     const keptActivity: Record<string, TerminalActivity> = {};
     for (const [id, a] of Object.entries(activity)) if (a.hostKey !== key) keptActivity[id] = a;
     const keptPreviews: Record<string, string[]> = {};
@@ -537,7 +548,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         toList.push(h.sessionManagerId);
       } else if (!online && listedNow) {
         listVia.delete(h.connectionKey);
-        dropHost(h.connectionKey);
+        dropHost(h.connectionKey, true);
       }
     }
     remote = next;
@@ -649,16 +660,26 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
-  async function act(p: Post, method: string, payload: Record<string, unknown>): Promise<string | null> {
+  async function act(p: Post, method: string, payload: Record<string, unknown>, answer?: { id: string; input: PostAnswerInput }): Promise<string | null> {
     const key = `post:${p.id}`;
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
+    // Kept on the user's computer while the host is away, under the id the live answer has: one that arrived all the same is given once.
+    const keep = async (): Promise<string | null> => {
+      const refused = answer && keepsAnswerTo(p)
+        ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p)))
+        : notSentAway(hostLabelOf(p.hostKey));
+      return settleInput(key, refused);
+    };
+    if (isOffline(p.hostKey)) return keep();
     const outcome = await transport.request<{ post?: unknown; notice?: unknown }>(method, {
       ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
       ...payload
     });
     if (stoppedStore) return null;
     if (!outcome.ok) {
+      // Not its host's word: the host did not answer, or it went meanwhile and the computer's own daemon spoke for it.
+      if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep();
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
       if (typeof p2?.code === 'string' && SETTLED_ELSEWHERE.has(p2.code)) {
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
@@ -730,6 +751,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     await Promise.all([
       ...[...byHost].map(async ([sessionManagerId, group]) => {
         const ids = group.map((r) => r.post.id);
+        if (isOffline(group[0].post.hostKey)) return settleRows(group, notSentAway(hostLabelOf(group[0].post.hostKey)));
         const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', {
           ...(sessionManagerId ? { sessionManagerId } : {}),
           ids
@@ -776,7 +798,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (link === 'disconnected') {
       hostList.push({ sessionManagerId: null, hostKey: null, label: null, reachable: false, reason: 'The connection dropped. Reconnecting…' });
     }
-    const built = buildMobileInbox({ posts: Object.values(posts), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
+    const built = buildMobileInbox({ posts: Object.values(posts).map((p) => withGiven(p, given)), activity: Object.values(activity), hosts: hostList, now, consents: Object.values(consents) });
     if (!pending.length) return built;
     // A swiped-away row is gone from view while its Undo is offered.
     const hidden = new Set(pending.map((p) => p.key));
@@ -833,6 +855,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     get inbox(): MobileInbox {
       return project();
     },
+    /** Answers that wait on the user's computer for hosts that are away, and what became of them. */
+    given,
     get link(): LinkStatus {
       return link;
     },
@@ -873,14 +897,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** Answer a question: its options, its text, or one of its surface's actions. Resolves to a refusal, or null. */
     answer(p: Post, input: PostAnswerInput): Promise<string | null> {
+      const id = mintGivenId();
       return act(p, 'post:answer', {
         id: p.id,
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
-        ...(p.updatedAt && !p.round ? { seen: p.updatedAt } : {})
-      });
+        ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
+      }, { id, input });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
     get canApprove(): boolean {
@@ -951,7 +976,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (rowStatus[key]?.busy) return null;
       setRow(key, { busy: true, error: null });
       flushSync();
-      const via = p.sessionManagerId?.startsWith(ROUTE_PREFIX) ? p.sessionManagerId : null;
+      const via = isRemoteRoute(p.sessionManagerId) ? p.sessionManagerId : null;
       let error: string | null = null;
       let code: string | null = null;
       if (answer !== 'cancel' && prompt.sensitive) {
@@ -1173,6 +1198,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           posts = rest;
           flushSync();
         }),
+        transport.on<Parameters<typeof given.apply>[0]>('delivery:givenChanged', given.apply),
         transport.on('process:activity', onActivity),
         transport.on<Stamped & { project?: unknown }>('project:changed', (p) => {
           if (fromHiddenHost(p)) return;

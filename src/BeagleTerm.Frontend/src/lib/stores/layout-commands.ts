@@ -18,6 +18,7 @@
  */
 
 import { tryRequest } from './rpc';
+import { hostDidNotAnswer } from './given-list.svelte';
 import { notificationStore } from './notifications.svelte';
 
 export type LayoutCommand =
@@ -48,12 +49,17 @@ export function resetOwnEdits(): void {
   ownEdits.length = 0;
 }
 
-export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, unknown>): void {
+/**
+ * @param away Called instead of the toast when the desktop's own host did not answer, with that host: the caller may keep the change for it.
+ */
+export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, unknown>, away?: (host: string) => void): void {
   const originRequestId = crypto.randomUUID();
   ownEdits.push(originRequestId);
   if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
   void tryRequest(type, { ...payload, originRequestId }).then((outcome) => {
     if (outcome.ok || outcome.error.code !== 'backend') return;
+    const host = (outcome.error.payload as { host?: unknown } | undefined)?.host;
+    if (away && typeof host === 'string' && hostDidNotAnswer(outcome.error)) return away(host);
     notificationStore.showToast(
       'Desktop layout not saved',
       `${outcome.error.message}. This change may be gone after a reload.`,
