@@ -518,7 +518,7 @@ each other and do not trust each other: a window is the only component that reac
 **courier**. The owners are `MessageRpcHandler.Delivery` and `DeliveryStore` in the daemon, and `DeliveryCourier` with
 `MessageHosts` in the GUI backend. The states are in [outbox-courier](../states/outbox-courier.md),
 [outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md),
-[outbox-now](../states/outbox-now.md),
+[outbox-now](../states/outbox-now.md), [outbox-phone](../states/outbox-phone.md),
 [outbox-same-id](../states/outbox-same-id.md) and
 [outbox-old-receiver](../states/outbox-old-receiver.md).
 
@@ -577,11 +577,29 @@ newest 2 000 of that host.
 and then sends it through `msg.relay`. If the window or the daemon goes before the answer is recorded, the message is
 `uncertain`: the sender is told that it may or may not have arrived and was not sent again.
 
+**The phone service.** While no BeagleTerm window is open, the phone service (`bctl web`) is the courier: it stays attached to the user's hosts
+(`RemoteHostWatch`) and runs the same `DeliveryCourier` (`PhoneCourier`). The daemon decides at every call. It refuses the phone service the list,
+a claim and a hand-over while a window is open (`window-open`), always takes an answer it brings back, and tells it when the last window closed
+(`delivery.windowGone`). It carries messages only, and not to or from a host whose BeagleTerm is too old for `delivery.*`.
+
+It proves itself. "I am a remote window" is only a claim, so it opens nothing here. The window on the user's computer makes a random key
+(`courier-key` in its data directory, readable by the user only). It tells each host it connects to the hash of a proof made from that key for that
+host's id (`delivery.courier {phone}`), which a daemon takes from the window only. The phone service runs on the same computer, reads the same file and
+shows each host its proof (`CourierProof`). So:
+
+- a remote window without the proof, or with one for another host, is refused, and so is any connection that has shown a terminal's token, with the proof or without;
+- a host never sees the key, and cannot use the proof it was shown on another host;
+- the proof gives the `delivery.*` calls and nothing else: no `msg.relay`, and none of what only the window may do;
+- no paired phone can make these calls: its messages pass the device gate, which knows none of them;
+- a phone service on a computer whose window never connected to a host carries nothing there.
+
+The limit is the one the window has: a program of the same user on that computer can read the key file.
+
 **A copied disk.** A cloned machine has the same host id. A window connected to both sees two daemons with one id and carries nothing to or from
 either. Both put a question in the Inbox, with a button that gives that machine an id of its own. What waits there is then sent
 under the new id. A message sent to one of the two meanwhile is kept under that machine's name, and goes to that machine whichever of them gets the new id. Both disks may hold the same waiting message, so a receiver knows a message by its own random id, whichever host brings it.
 
-**Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer. The sending host's
+**Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer, and `delivery.*` also from the phone service. The sending host's
 id and the sender's name are the courier's word, so a connection that shows a terminal's token is refused (`not-window`), even
 when its first request also declares itself a window. The text stays another agent's message and has no authority from the user.
 

@@ -82,7 +82,7 @@ daemon process has no test clock a client can move. The model's fixture picks th
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
   connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
 - `two-hosts-and-a-courier`, `an-old-host-and-two-couriers`, `two-couriers-one-message`, `two-conversations`,
-  `a-note-about-now` and `a-copied-disk` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
+  `a-note-about-now`, `a-window-and-the-phone-service` and `a-copied-disk` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
   (`Durable/OutboxHosts`). Each courier step is one `delivery.*` call, so no pause point is needed. The window's own courier
   (`DeliveryCourier`) is tested in `MessageRpcTests.Delivery`.
 - `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is

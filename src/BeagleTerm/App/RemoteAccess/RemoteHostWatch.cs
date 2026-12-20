@@ -79,7 +79,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     private readonly Func<TransportConfig, ISessionBridgeManager?> _managerFor;
     private readonly SessionTransportRegistry _registry;
     private readonly Action<ISessionBridge, string> _wire;
-    private readonly Func<ISessionBridge, Task> _announce;
+    private readonly Func<ISessionBridge, TransportConfig, Task> _announce;
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
@@ -111,7 +111,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
     /// <param name="announce">Declares the web host a (remote) window on a bridge and subscribes it (surfaces, posts, projects).</param>
     public RemoteHostWatch(MessageSender sender, Func<CancellationToken, Task<HostCandidates>> hosts,
         Func<TransportConfig, ISessionBridgeManager?> managerFor, SessionTransportRegistry registry,
-        Action<ISessionBridge, string> wire, Func<ISessionBridge, Task> announce, TimeProvider? time = null)
+        Action<ISessionBridge, string> wire, Func<ISessionBridge, TransportConfig, Task> announce, TimeProvider? time = null)
     {
         _sender = sender;
         _hosts = hosts;
@@ -447,7 +447,7 @@ internal sealed class RemoteHostWatch : IMessageHandler, IDisposable
 
         _registry.Register(host.RouteId, host.Config);
         _wire(bridge, host.RouteId);
-        await _announce(bridge).ConfigureAwait(false);
+        await _announce(bridge, host.Config).ConfigureAwait(false);
         return bridge;
     }
 

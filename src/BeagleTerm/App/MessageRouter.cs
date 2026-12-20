@@ -205,7 +205,7 @@ public sealed class MessageRouter : IDisposable
             _smHandler.WireIfNeeded(bridge);
             _processHandler.WireIfNeeded(bridge);
             _webDevices?.WireIfNeeded(bridge);
-            if (_options.RemoteWindow) await AnnounceRemoteWindowAsync(bridge);
+            if (_options.RemoteWindow) await AnnounceRemoteWindowAsync(bridge, null);
         }
         catch (Exception ex)
         {
@@ -214,14 +214,21 @@ public sealed class MessageRouter : IDisposable
     }
 
     /// <summary>
+    /// The web host is connected to this computer's session server (again): while no window is open it carries the messages that wait
+    /// between it and the hosts it is attached to.
+    /// </summary>
+    internal void CarryMessagesOn(ISessionBridge home) => _phoneCourier?.Attach(null, home);
+
+    /// <summary>
     /// The web host's router (a remote window) makes itself a window on the local daemon as soon as its bridge is
     /// up — and on each remote host <see cref="RemoteAccess.RemoteHostWatch"/> attaches to — and subscribes to what needs the user: the daemon then replays every terminal's current activity to it
     /// (an audience member that has not heard a state yet is sent it on the next tick) and pushes surface, post and
     /// project changes — before any phone has asked (docs/design/web-client/W3-contract.md §3.4-3.5). The replies
     /// are not needed here; a phone's own <c>*:list</c> returns the same state to it.
     /// </summary>
-    private async Task AnnounceRemoteWindowAsync(ISessionBridge bridge)
+    private async Task AnnounceRemoteWindowAsync(ISessionBridge bridge, TransportConfig? host)
     {
+        if (host?.Uri is { } uri) _phoneCourier?.Attach(uri, bridge);
         foreach (var method in new[] { "surface.list", "post.list", "project.list" })
         {
             try
@@ -269,6 +276,8 @@ public sealed class MessageRouter : IDisposable
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
+        if (_options.RemoteWindow)
+            _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, () => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath));
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
         {
             TransportConfig config = new LocalTransportConfig();
@@ -294,6 +303,7 @@ public sealed class MessageRouter : IDisposable
         // control socket's browser / window methods use.
         windows: _browserHub.Windows)
         {
+            CourierKey = _options.RemoteWindow ? null : () => Messaging.CourierProof.ReadOrMake(BeagleTermPaths.CourierKeyPath),
             // The smart cd names another host as this window's console would target it (DaemonDesktopBackend.SmartCd).
             DescribeHost = host => DaemonDesktopBackend.IdentityOf(host is null
                 ? new LocalTransportConfig()
@@ -660,6 +670,7 @@ public sealed class MessageRouter : IDisposable
         _lifetime.Cancel();
 
         _remoteHosts?.Dispose();
+        _phoneCourier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
         _browserHub?.Dispose();
@@ -695,6 +706,8 @@ public sealed class MessageRouter : IDisposable
     private TerminalExecutionHandler _terminalHandler = null!;
     private DaemonDesktopBackend? _desktopBackend;
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
+    /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
+    private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;
 
     /// <summary>

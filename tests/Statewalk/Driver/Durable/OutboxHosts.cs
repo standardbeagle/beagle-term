@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using BeagleTerm.Messaging;
 using BeagleTerm.SessionServer;
 using Microsoft.Extensions.Time.Testing;
 
@@ -82,6 +83,37 @@ sealed class OutboxHosts : IDisposable
         return daemon;
     }
 
+    // ---- the phone service ----
+
+    private static readonly string Key = new('7', 64);
+
+    /// <summary>What a window on the user's computer says to each host of its phone service.</summary>
+    public void ExpectPhone()
+    {
+        foreach (var d in new[] { Near, Far })
+            d.Messages.Deliveries!.ExpectPhoneService(CourierProof.Expected(CourierProof.For(Key, d.Messages.Deliveries.HostId()!)));
+    }
+
+    private static JsonObject AsPhone(JsonObject args, string hostId)
+    {
+        args["remote"] = true;
+        args["proof"] = CourierProof.For(Key, hostId);
+        return args;
+    }
+
+    public async Task<(JsonElement? Item, Reply? Refused)> PhoneListAsync(Peer phone, string id)
+    {
+        var frame = await Rpc.CallAsync(Near.Messages, phone, "delivery.pending", AsPhone(new JsonObject { ["window"] = true, ["toHost"] = FarId }, NearId));
+        if (Rpc.Refusal(frame) is { } refused) return (null, refused);
+        foreach (var item in frame.GetProperty("result").GetProperty("items").EnumerateArray())
+            if (item.GetProperty("id").GetString() == id) return (item.Clone(), null);
+        return (null, null);
+    }
+
+    /// <summary>A window says to the receiving daemon that it carries.</summary>
+    public async Task<Reply?> IntroduceFarAsync(Peer window) =>
+        Rpc.Refusal(await Rpc.CallAsync(Far.Messages, window, "delivery.courier", new JsonObject { ["window"] = true, ["hosts"] = new JsonArray() }));
+
     // ---- a copied disk ----
 
     private DaemonOverFiles? _copy;
@@ -104,13 +136,14 @@ sealed class OutboxHosts : IDisposable
         Rpc.Refusal(await Rpc.CallAsync(Far.Messages, Far.NewPeer(), "msg.recv", new JsonObject { ["callerToken"] = _mateToken })) ?? Reply.Done();
 
     /// <summary>A window tells the sending daemon that it reaches the other host.</summary>
-    public async Task<Reply?> IntroduceAsync(Peer window)
+    public async Task<Reply?> IntroduceAsync(Peer window, bool phone = false)
     {
         var row = new JsonObject
         {
             ["hostId"] = FarId, ["label"] = FarLabel, ["exact"] = new JsonArray(FarLabel), ["names"] = new JsonArray(FarLabel), ["takes"] = FarId != OldFar,
         };
-        return Rpc.Refusal(await Rpc.CallAsync(Near.Messages, window, "delivery.courier", new JsonObject { ["window"] = true, ["hosts"] = new JsonArray(row) }));
+        var args = new JsonObject { ["window"] = true, ["hosts"] = new JsonArray(row) };
+        return Rpc.Refusal(await Rpc.CallAsync(Near.Messages, window, "delivery.courier", phone ? AsPhone(args, NearId) : args));
     }
 
     /// <summary>The sending daemon's own note to the mate, which it waits for (<c>SendFromDaemonToHostAsync</c>).</summary>
@@ -149,21 +182,21 @@ sealed class OutboxHosts : IDisposable
         Rpc.Refusal(await Rpc.CallAsync(Near.Messages, Near.NewPeer(), "delivery.pending", new JsonObject { ["toHost"] = FarId })) ?? Reply.Done();
 
     /// <summary><c>delivery.accept</c>: the receiver's answer, or why it gave none.</summary>
-    public async Task<(JsonElement Outcome, Reply? Refused)> HandAsync(JsonElement item, string? originId = null)
+    public async Task<(JsonElement Outcome, Reply? Refused)> HandAsync(JsonElement item, Peer? phone = null, string? originId = null)
     {
         var args = new JsonObject
         {
             ["window"] = true, ["toHost"] = FarId, ["floor"] = 0,
             ["from"] = new JsonObject { ["hostId"] = originId ?? NearId, ["label"] = "near" }, ["item"] = JsonNode.Parse(item.GetRawText()),
         };
-        var frame = await Rpc.CallAsync(Far.Messages, Far.NewPeer(), "delivery.accept", args);
+        var frame = await Rpc.CallAsync(Far.Messages, phone ?? Far.NewPeer(), "delivery.accept", phone is null ? args : AsPhone(args, FarId));
         return Rpc.Refusal(frame) is { } refused ? (default, refused) : (frame.GetProperty("result").GetProperty("outcome").Clone(), null);
     }
 
-    public async Task<Reply?> ReportAsync(Peer window, string id, JsonElement outcome, DaemonOverFiles? daemon = null)
+    public async Task<Reply?> ReportAsync(Peer window, string id, JsonElement outcome, bool phone = false, DaemonOverFiles? daemon = null)
     {
         var args = new JsonObject { ["window"] = true, ["id"] = id, ["outcome"] = JsonNode.Parse(outcome.GetRawText()) };
-        return Rpc.Refusal(await Rpc.CallAsync((daemon ?? Near).Messages, window, "delivery.settle", args));
+        return Rpc.Refusal(await Rpc.CallAsync((daemon ?? Near).Messages, window, "delivery.settle", phone ? AsPhone(args, NearId) : args));
     }
 
     /// <summary>The message through <c>msg.relay</c>, the only way an older daemon takes one.</summary>

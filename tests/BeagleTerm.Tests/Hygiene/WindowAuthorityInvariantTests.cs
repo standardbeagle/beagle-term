@@ -74,7 +74,16 @@ public class WindowAuthorityInvariantTests
         [Ss + "MessageRpcHandler.Bridge.cs::var mine = ids.Where(id => Mailboxes.Recall(id) is { } s && (client.IsLocalWindow || s.From.ProcessId is null || s.From.ProcessId == caller.ProcessId))"] =
             (Needs.Local, "msg.status for another host's ids: the same sender rule, before it is relayed"),
         [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsLocalWindow) return true;"] =
-            (Needs.Local, "delivery.*: which host a message comes from and who sent it are the courier's word, so only the desktop window carries"),
+            (Needs.Local, "delivery.*: which host a message comes from and who sent it are the courier's word, so only the desktop window carries, or the phone service with its proof (the IsWindow site below)"),
+        [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsWindow && Deliveries is { } store)"] =
+            (Needs.Any, "delivery.*: a remote window that proves it holds this computer's courier key, and carries only while no desktop window is open; " +
+                        "any other is refused"),
+        [Ss + "MessageRpcHandler.Delivery.cs::new { reason = \"not-window\", hostId = client.IsWindow ? Deliveries?.HostId() : null }), ct);"] =
+            (Needs.Any, "delivery.*: only the refusal's words, the id a proof is made for, which is no secret"),
+        [Ss + "MessageRpcHandler.Delivery.cs::if (client.IsLocalWindow && request.GetStringParam(\"phone\") is { } expected && Messaging.CourierProof.IsWellFormed(expected)) store.ExpectPhoneService(expected);"] =
+            (Needs.Local, "delivery.courier: which phone service a host trusts is the desktop window's to say, never a phone service's own"),
+        [Ss + "MessageRpcHandler.Delivery.cs::var phone = !client.IsLocalWindow;"] =
+            (Needs.Local, "delivery.courier: whether this courier steps back while a window is open"),
         [Ss + "MessageRpcHandler.Delivery.cs::if (!client.IsLocalWindow && item.Actor.ProcessId is { } owner && caller.ProcessId != owner) return new { messageId = id, state = \"not-yours\" };"] =
             (Needs.Local, "msg.status for a message to another host: the same sender rule"),
         [Ss + "AcpRpcHandler.cs::if (client.IsLocalWindow) return false;"] =

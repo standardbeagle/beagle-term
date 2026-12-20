@@ -37,6 +37,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
     internal const int MaxPeers = 256;
     internal const int MaxNames = 16;
     internal const int MaxSuccessors = 4096;
+    internal const int MaxPhoneServices = 16;
     /// <summary>
     /// An item the other daemon fails on, while it can take others, ends after this many tries over at least <see cref="FailingFor"/>:
     /// what comes after it in its conversation does not wait for the 90 days.
@@ -490,6 +491,24 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     // ---- other hosts --------------------------------------------------------------------------
 
+    /// <summary>What a window on the user's computer said its phone service will show (<see cref="Messaging.CourierProof"/>). The newest are kept.</summary>
+    internal void ExpectPhoneService(string expected)
+    {
+        lock (_lock)
+            Do("the phone service", 0, db =>
+            {
+                Run(db, null, "INSERT INTO phone_services(expected, seen) VALUES ($e, $t) ON CONFLICT(expected) DO UPDATE SET seen = $t", ("$e", expected), ("$t", Stamp(Now)));
+                return Run(db, null, $"DELETE FROM phone_services WHERE expected NOT IN (SELECT expected FROM phone_services ORDER BY seen DESC LIMIT {MaxPhoneServices})");
+            });
+    }
+
+    internal bool IsPhoneService(string proof)
+    {
+        lock (_lock)
+            return Do("the phone service", false, db =>
+                Scalar(db, null, "SELECT 1 FROM phone_services WHERE expected = $e", ("$e", Messaging.CourierProof.Expected(proof))) is not null);
+    }
+
     /// <summary>
     /// Records hosts a window is connected to. What is known of a host is added to, never replaced: two windows may call it
     /// by different names. A host that had no id of its own (<see cref="OldHostPrefix"/>) and now has one keeps its mail, and so does one
@@ -607,6 +626,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                     CREATE TABLE IF NOT EXISTS process_successors(n INTEGER PRIMARY KEY AUTOINCREMENT,
                       from_process TEXT NOT NULL UNIQUE, to_process TEXT NOT NULL);
                     CREATE INDEX IF NOT EXISTS inbox_outcomes_id ON inbox_outcomes(id);
+                    CREATE TABLE IF NOT EXISTS phone_services(expected TEXT PRIMARY KEY, seen TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS save_check(id INTEGER PRIMARY KEY, at TEXT NOT NULL);
                     """);
                 _ready = true;

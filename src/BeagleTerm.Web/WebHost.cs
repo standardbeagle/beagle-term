@@ -368,7 +368,11 @@ internal sealed class WebHost : IAsyncDisposable
             // Registered with home, the window that home serves can ask this host for a pairing code — the way a
             // window on another computer pairs a phone with it (webhost.*).
             registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor(options.AllowedHosts, host.Port));
-            home.Connected = registration.OnConnectedAsync;
+            home.Connected = (bridge, token) =>
+            {
+                router.CarryMessagesOn(bridge);
+                return registration.OnConnectedAsync(bridge, token);
+            };
             homeLoop = home.RunAsync(homeStop.Token);
 
             hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);

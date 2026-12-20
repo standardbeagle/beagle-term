@@ -14,8 +14,15 @@ namespace BeagleTerm.App.Handlers;
 /// host. One pass at a time runs from one host to another; a pass that could not finish is tried again after
 /// <see cref="FirstRetry"/>, doubling to <see cref="LastRetry"/>, and at once when a daemon says something new waits.
 /// </para>
+///
+/// <para>
+/// The phone service uses it as well, while no window is open (<see cref="RemoteAccess.PhoneCourier"/>): each daemon decides that. It shows each
+/// host a proof made from <paramref name="key"/>, which the window has told that host to expect (<see cref="Messaging.CourierProof"/>). It does
+/// not carry to or from a daemon from before <c>delivery.*</c>, which takes messages from a window only.
+/// </para>
 /// </summary>
-internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null) : IDisposable
+/// <param name="key">This computer's courier key: the window makes it, the phone service reads it.</param>
+internal sealed class DeliveryCourier(WindowDeclaration window, string machineName, TimeProvider? time = null, Func<string?>? key = null) : IDisposable
 {
     internal static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(5);
@@ -94,6 +101,18 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         foreach (var runner in kick) runner.Kick();
     }
 
+    /// <summary><c>delivery.windowGone</c>: the daemon on <paramref name="host"/> let only a window carry, and the last one closed.</summary>
+    public void WindowGone(string? host)
+    {
+        List<Runner> kick;
+        lock (_gate)
+        {
+            if (!_ends.TryGetValue(host ?? "", out var end) || end.Id is null) return;
+            kick = [.. PairsLocked().Where(x => x.Key.From.Id == end.Id || x.Key.To.Id == end.Id).Select(x => x.Value)];
+        }
+        foreach (var runner in kick) runner.Kick();
+    }
+
     /// <summary><c>delivery.hostChanged</c>: the daemon on <paramref name="host"/> has a new id.</summary>
     public void HostChanged(string? host)
     {
@@ -117,16 +136,32 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
     private async Task<bool> IntroduceAsync(End end, CancellationToken ct)
     {
         List<object>? hosts;
-        lock (_gate) hosts = end.Id is null ? null : HostsLocked(end);
-        var args = window.Params();
-        if (hosts is not null) args["hosts"] = hosts;
-        var r = await CallAsync(end, "delivery.courier", args, ct).ConfigureAwait(false);
+        string? known;
+        lock (_gate) (known, hosts) = (end.Id, end.Id is null ? null : HostsLocked(end));
+        JsonRpcResponse r;
+        for (var again = false; ; again = true)
+        {
+            var args = window.Params();
+            if (hosts is not null) args["hosts"] = hosts;
+            if (known is not null && key?.Invoke() is { } k)
+            {
+                var proof = Messaging.CourierProof.For(k, known);
+                if (window.IsRemote) args["proof"] = proof;
+                else args["phone"] = Messaging.CourierProof.Expected(proof);
+            }
+            r = await CallAsync(end, "delivery.courier", args, ct).ConfigureAwait(false);
+            // The phone service's proof is made for one host: the refusal says which one this is (now).
+            if (!window.IsRemote || again || Reason(r) != "not-window" || r.Error!.Data is not { ValueKind: JsonValueKind.Object } d
+                || Text(d, "hostId") is not { } said || said == known) break;
+            known = said;
+        }
         string? id, instance = null;
         var keeps = !r.IsError;
         if (r.Error is { } error)
         {
             // Only a daemon that does not know the call is an older one; any other refusal is asked again.
             if (error.Code != -32601) return false;
+            if (window.IsRemote) return true;
             id = OldHost + end.Label;
         }
         else
@@ -305,7 +340,7 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         if (why == "wrong-host") to.Introduce!.Kick();
         return (null, why switch
         {
-            "wrong-host" or "upgrading" => Fault.Host,
+            "wrong-host" or "upgrading" or "window-open" => Fault.Host,
             "out-of-order" or "starting" or "unsupported" => Fault.None,
             _ => Fault.Unknown,
         });

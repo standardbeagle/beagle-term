@@ -94,6 +94,7 @@ static class Program
                                 OutboxTwoCouriersDriver.Fixture => new OutboxTwoCouriersDriver(Path.Combine(scratch, "ot" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxDrainDriver.Fixture => new OutboxDrainDriver(Path.Combine(scratch, "od" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxNowDriver.Fixture => new OutboxNowDriver(Path.Combine(scratch, "on" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxPhoneDriver.Fixture => new OutboxPhoneDriver(Path.Combine(scratch, "op" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };

@@ -413,6 +413,13 @@ public sealed class DeviceGateTests
     [InlineData("connection:replaceServer")]
     [InlineData("webdevice:answer")]
     [InlineData("remote:pairCode")]
+    [InlineData("delivery:accept")]
+    [InlineData("delivery.courier")]
+    [InlineData("delivery.pending")]
+    [InlineData("delivery.accept")]
+    [InlineData("delivery.claim")]
+    [InlineData("delivery.settle")]
+    [InlineData("msg.relay")]
     public void TheNeverList_IsRefused_EvenForEveryScope(string type)
     {
         string[] all = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents];
