@@ -38,17 +38,39 @@ async function connectWorkspace(
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext();
   const page = await context.newPage();
+  // A connect that needs a credential the fixture's keys cannot give (the direct-IP group: no key for 127.0.0.1) asks
+  // for a password and waits for an answer, for the prompt's full three minutes. Closing this page does not end that
+  // connect: the backend re-asks the question of the next page that mounts (auth:resync, so a reload never loses one),
+  // and the next group's page got an "Authentication required" dialog over everything it clicked. So a question is
+  // answered here, with Cancel, which ends the connect — and it ends the wait at once instead of after 45s.
+  const authDialog = page.locator('.overlay[aria-label="Authentication required"]');
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('workspace connection timeout')), 45_000)
-      ),
+      authDialog.waitFor({ state: 'visible', timeout: 0 }).then(() => {
+        throw new Error('workspace connection asked for a credential');
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('workspace connection timeout')), 45_000);
+      }),
     ]);
     return { context, page };
   } catch (err) {
+    await cancelCredentialPrompts(page);
     await context.close();
     throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Answers every credential question on the page with Cancel, so no connect is left waiting on one. */
+async function cancelCredentialPrompts(page: Page): Promise<void> {
+  const authDialog = page.locator('.overlay[aria-label="Authentication required"]');
+  for (let i = 0; i < 3 && (await authDialog.isVisible().catch(() => false)); i++) {
+    await authDialog.locator('.cancel-btn').first().click({ timeout: 2_000 }).catch(() => {});
+    await expect(authDialog).toBeHidden({ timeout: 2_000 }).catch(() => {});
   }
 }
 
