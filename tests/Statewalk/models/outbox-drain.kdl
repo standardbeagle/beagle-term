@@ -1,0 +1,101 @@
+// A message behind another one never waits for good (DeliveryStore.Pending, MessageRpcHandler.Delivery). Messages of one terminal
+// to another arrive in order because each is handed over with the id of the one waiting before it, and the receiving daemon
+// refuses one whose predecessor it does not know. The message before may never arrive: it is refused there, it is given up
+// after 90 days, or the receiving daemon lost its file, or had it restored from a backup, and no longer knows an id it had.
+//
+// The protection: the order is the sender's. Its daemon names a predecessor only while that one is still on offer, and
+// works it out each time the list is read; what is settled is never named. When the receiving daemon does not know the
+// predecessor a courier names, the courier reads the list again.
+//
+// What must hold: the second message arrives, whatever becomes of the first (no step in this model can be repeated for
+// ever, so every run ends, and statewalk reports a run that ends with a message still waiting as a deadlock); and it never
+// arrives while the first has not been there (`in-order`). With the predecessor fixed when the message is sent, statewalk
+// check finds the deadlock: gives up, list.
+//
+// Driven: delivery.pending, delivery.accept and delivery.settle by hand; "forgets" empties the receiving daemon's record of ids.
+model "outbox-drain"
+fixture "two-messages-in-line"
+
+actor "daemon" role="daemon"
+
+machine "First" {
+    state "Waiting" initial=#true observe="it is on offer, and the mate never had it"
+    state "Arrived" observe="it is on offer, and the mate has had it"
+    state "Delivered" terminal=#true observe="msg.status: delivered"
+    state "Refused" terminal=#true observe="msg.status: refused; its sender was told"
+    state "GivenUp" terminal=#true observe="msg.status: expired; its sender was told"
+    instance "m1"
+
+    action "hand" environment=#true description="handed over and reported" {
+        move from="Waiting" to="Delivered"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "handCut" environment=#true description="handed over, and the courier stops before it reports" {
+        move from="Waiting" to="Arrived"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "handAgain" environment=#true description="the next courier hands it over again and reports" {
+        move from="Arrived" to="Delivered"
+        roles "daemon"
+        effect machine="Memory" from="Forgot" to="Knows"
+    }
+    action "refuse" environment=#true description="there is nobody there by that name; reported" {
+        move from="Waiting" to="Refused"
+        roles "daemon"
+        effect machine="Memory" from="None" to="Knows"
+    }
+    action "giveUp" environment=#true description="90 days have passed" {
+        move from="Waiting" to="GivenUp"
+        move from="Arrived" to="GivenUp"
+        roles "daemon"
+    }
+}
+
+machine "Memory" {
+    state "None" initial=#true terminal=#true observe="the receiving daemon was never handed the first message"
+    state "Knows" terminal=#true observe="it has the first message's id and its answer"
+    state "Forgot" terminal=#true observe="it had them, and its file was lost or restored from before"
+    instance "memory"
+
+    action "forgets" environment=#true {
+        move from="Knows" to="Forgot"
+        roles "daemon"
+    }
+}
+
+machine "Second" {
+    state "Waiting" initial=#true observe="it is on offer"
+    state "ListedAfter" observe="a courier has read it, with the first as the one before it"
+    state "ListedFree" observe="a courier has read it, with nothing before it"
+    state "Delivered" terminal=#true observe="the mate has it, and msg.status says so"
+    instance "m2"
+
+    action "list" environment=#true description="delivery.pending while the first is on offer" {
+        move from="Waiting" to="ListedAfter"
+        roles "daemon"
+        requires "m1 in (Waiting, Arrived)" bound=#true
+    }
+    action "listFree" environment=#true description="delivery.pending once the first is settled" {
+        move from="Waiting" to="ListedFree"
+        roles "daemon"
+        requires "m1 in (Delivered, Refused, GivenUp)" bound=#true
+    }
+    action "handAfter" environment=#true description="delivery.accept {after: the first}" {
+        move from="ListedAfter" to="Delivered"
+        roles "daemon"
+        requires "memory is Knows" bound=#true
+    }
+    action "outOfOrder" environment=#true description="the same, refused as out-of-order: the courier reads the list again" {
+        move from="ListedAfter" to="Waiting"
+        roles "daemon"
+        requires "memory in (None, Forgot) and m1 in (Delivered, Refused, GivenUp)" bound=#true
+    }
+    action "handFree" environment=#true description="delivery.accept with nothing before it" {
+        move from="ListedFree" to="Delivered"
+        roles "daemon"
+    }
+}
+
+invariant "in-order" "m2 is Delivered => m1 in (Arrived, Delivered, Refused, GivenUp)"

@@ -23,12 +23,12 @@ sealed class DaemonOverFiles : IDisposable
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly Dictionary<string, (ManagedProcess Process, FeedPty Pty)> _terminals = new(StringComparer.Ordinal);
 
-    public DaemonOverFiles(string db)
+    public DaemonOverFiles(string db, TimeProvider? time = null)
     {
         // The mailboxes after the posts, as SessionServer opens them: the post store makes the file.
         var posts = new PostStore(db);
         Processes = new ProcessRpcHandler(new(), _clients);
-        Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db)));
+        Messages = new MessageRpcHandler(Processes, mailboxes: new ProcessMailboxes(new MailboxStore(db), time));
         Surfaces = new SurfaceRpcHandler(Messages.Resolve);
         Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
         {

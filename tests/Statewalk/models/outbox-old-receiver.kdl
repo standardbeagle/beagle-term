@@ -1,0 +1,88 @@
+// A message for a host whose daemon is older than the outbox (DeliveryStore.Claim, DeliveryCourier). That daemon takes a message only
+// through msg.relay, gives it an id of its own each time, and so cannot tell a message it was handed before from a new one.
+// Two windows may be connected to both hosts, and either may stop at any step.
+//
+// The protection: before a window hands such a message over it claims it (delivery.claim), which the sender's daemon
+// grants once and writes down. Nobody hands a claimed message over again. When the window that claimed it goes, or the
+// sender's daemon restarts, before the answer is known, the message is `uncertain`: it may or may not have arrived, its
+// sender is told so, and it is never sent again by itself.
+//
+// Safety: such a message arrives at most once (`at-most-once`), and one the sender was told was delivered did arrive
+// (`delivered-is-true`). Without the claim being granted once, statewalk check finds: both windows read the list, both relay.
+//
+// Driven: two couriers over one sending daemon and a counting receiver; the order of the calls is the interleaving, so no
+// pause point is needed.
+model "outbox-old-receiver"
+fixture "an-old-host-and-two-couriers"
+
+actor "daemon" role="daemon"
+
+machine "Courier" {
+    state "Idle" initial=#true terminal=#true observe="it has not read the list"
+    state "Listed" observe="it has read that the message waits"
+    state "Claimed" observe="it was granted the message and has not handed it over"
+    state "Relayed" observe="it handed the message over and has not reported"
+    state "Done" terminal=#true observe="it reported"
+    state "Denied" terminal=#true observe="its claim was refused: not-waiting"
+    state "Gone" terminal=#true observe="it stopped while the message was its"
+    instance "a"
+    instance "b"
+
+    action "list" environment=#true description="delivery.pending" {
+        move from="Idle" to="Listed"
+        roles "daemon"
+        requires "m is Waiting" bound=#true
+    }
+    action "claim" environment=#true description="delivery.claim: granted, and on disk" {
+        move from="Listed" to="Claimed"
+        roles "daemon"
+        requires "m is Waiting" bound=#true
+        effect machine="Message" from="Waiting" to="Sent"
+    }
+    action "claimLate" environment=#true description="delivery.claim of a message somebody claimed" {
+        move from="Listed" to="Denied"
+        roles "daemon"
+        requires "m in (Sent, Delivered, Uncertain)" bound=#true
+    }
+    action "relay" environment=#true description="msg.relay on the old daemon" {
+        move from="Claimed" to="Relayed"
+        roles "daemon"
+        effect machine="Mate" from="One" to="Two"
+        effect machine="Mate" from="None" to="One"
+    }
+    action "report" environment=#true description="delivery.settle: delivered" {
+        move from="Relayed" to="Done"
+        roles "daemon"
+        effect machine="Message" from="Sent" to="Delivered"
+        effect machine="Message" from="Uncertain" to="Delivered"
+    }
+    action "goes" environment=#true description="its connection to the sender's daemon ends" {
+        move from="Claimed" to="Gone"
+        move from="Relayed" to="Gone"
+        roles "daemon"
+        effect machine="Message" from="Sent" to="Uncertain"
+    }
+}
+
+machine "Message" {
+    state "Waiting" initial=#true terminal=#true observe="msg.status: queued, waiting for the host"
+    state "Sent" observe="msg.status: queued, being handed over"
+    state "Delivered" terminal=#true observe="msg.status: delivered"
+    state "Uncertain" terminal=#true observe="msg.status: uncertain"
+    instance "m"
+
+    action "senderRestarts" environment=#true description="the sender's daemon starts again over its file while the message is claimed" {
+        move from="Sent" to="Uncertain"
+        roles "daemon"
+    }
+}
+
+machine "Mate" {
+    state "None" initial=#true terminal=#true observe="the mate has no message"
+    state "One" terminal=#true observe="one"
+    state "Two" terminal=#true observe="the same message twice"
+    instance "mate"
+}
+
+invariant "at-most-once" "count(Mate, Two) == 0"
+invariant "delivered-is-true" "m is Delivered => mate is One"
