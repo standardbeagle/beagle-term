@@ -16,6 +16,7 @@ tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test p
 tman build                 # supervised solution build
 tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
+tman models                # the daemon's state models (Linux/WSL, on a runner); part of a full test run, and in CI (models.yml)
 tman ls                    # what is running       tman clean    # reap orphans
 
 # Dev servers — always named singletons, so a restart replaces rather than races :5280
