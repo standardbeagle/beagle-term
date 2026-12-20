@@ -1,0 +1,137 @@
+// UNPROTECTED VARIANT of ../question-panel-placement.kdl, for evidence only: the panel follows the room during a drag.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags
+// its resize handle (NoticeFrame, notice-placement.ts). The room is what the panel and the tiles share: the window, less
+// the rail, the file tree, the ports drawer and the dock, so it can change during a drag (a dock column opens, the window
+// is moved to another screen).
+//
+// The room is wide (the panel belongs at the side), narrow (it belongs on top), or between the two: within the margin of
+// a boundary, where the panel stays wherever it is. That is what keeps a window resting on a boundary from flickering.
+//
+// The protection is in two rules. While the handle is held the panel does not move: the handle would jump to another edge
+// under the pointer, and the drag would go on along the wrong axis. And letting go decides again, for a room that changed
+// meanwhile: no further change of size may ever come to correct it. Closing the panel ends the drag with it.
+//
+// Safety: a held handle stays on the edge it was taken on (`no-jump-under-the-pointer`), and a panel whose handle is free
+// is where the room puts it (`wide-means-side`, `narrow-means-top`).
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven against
+// the real reducer and the mounted panel by notice-placement.test.ts and NoticeFrame.mounted.test.ts.
+model "unprotected-question-panel-placement-moves-while-held"
+
+actor "user" role="user"
+
+machine "Room" {
+    state "Wide" initial=#true terminal=#true observe="the tiles keep a usable width beside the panel"
+    state "Between" terminal=#true observe="within the margin of a boundary"
+    state "Narrow" terminal=#true observe="narrow or taller than wide"
+    instance "r"
+
+    action "widens" environment=#true description="the room becomes wide" {
+        move from="Between" to="Wide"
+        move from="Narrow" to="Wide"
+        roles "user"
+        requires "h is Free" bound=#true
+        effect instance="p" from="Top" to="Side"
+    }
+    action "narrows" environment=#true description="the room becomes narrow" {
+        move from="Between" to="Narrow"
+        move from="Wide" to="Narrow"
+        roles "user"
+        requires "h is Free" bound=#true
+        effect instance="p" from="Side" to="Top"
+    }
+    action "nearsABoundary" environment=#true description="the room comes within the margin of a boundary" {
+        move from="Wide" to="Between"
+        move from="Narrow" to="Between"
+        roles "user"
+        requires "h is Free" bound=#true
+    }
+    action "widensWhileHeld" environment=#true description="the room becomes wide during a drag" {
+        move from="Between" to="Wide"
+        move from="Narrow" to="Wide"
+        roles "user"
+        requires "not (h is Free)" bound=#true
+        effect instance="p" from="Top" to="Side"
+    }
+    action "narrowsWhileHeld" environment=#true description="the room becomes narrow during a drag" {
+        move from="Between" to="Narrow"
+        move from="Wide" to="Narrow"
+        roles "user"
+        requires "not (h is Free)" bound=#true
+        effect instance="p" from="Side" to="Top"
+    }
+    action "nearsABoundaryWhileHeld" environment=#true description="the room comes within the margin of a boundary during a drag" {
+        move from="Wide" to="Between"
+        move from="Narrow" to="Between"
+        roles "user"
+        requires "not (h is Free)" bound=#true
+    }
+}
+
+machine "Panel" {
+    state "Closed" initial=#true terminal=#true observe="no panel"
+    state "Side" terminal=#true observe="on the right of the tiles, resized from its left edge"
+    state "Top" terminal=#true observe="above the tiles at full width, resized from its bottom edge"
+    instance "p"
+
+    action "opensAtTheSide" description="a question is opened in a room that is not narrow" {
+        move from="Closed" to="Side"
+        roles "user"
+        requires "not (r is Narrow)" bound=#true
+    }
+    action "opensOnTop" description="a question is opened in a room that is not wide" {
+        move from="Closed" to="Top"
+        roles "user"
+        requires "not (r is Wide)" bound=#true
+    }
+    action "closes" description="the panel is closed, by the user or because its question went; a drag ends with it" {
+        move from="Side" to="Closed"
+        move from="Top" to="Closed"
+        roles "user"
+        effect instance="h" from="OnTheSideEdge" to="Free"
+        effect instance="h" from="OnTheBottomEdge" to="Free"
+    }
+}
+
+machine "Handle" {
+    state "Free" initial=#true terminal=#true observe="nobody drags"
+    state "OnTheSideEdge" observe="the pointer drags the panel's left edge"
+    state "OnTheBottomEdge" observe="the pointer drags the panel's bottom edge"
+    instance "h"
+
+    action "takesTheSideEdge" description="a press on the handle of a panel at the side" {
+        move from="Free" to="OnTheSideEdge"
+        roles "user"
+        requires "p is Side" bound=#true
+    }
+    action "takesTheBottomEdge" description="a press on the handle of a panel on top" {
+        move from="Free" to="OnTheBottomEdge"
+        roles "user"
+        requires "p is Top" bound=#true
+    }
+    action "letsGoInAWideRoom" description="the pointer is released (or Esc abandons the drag) in a wide room" {
+        move from="OnTheSideEdge" to="Free"
+        move from="OnTheBottomEdge" to="Free"
+        roles "user"
+        requires "r is Wide" bound=#true
+        effect instance="p" from="Top" to="Side"
+    }
+    action "letsGoInANarrowRoom" description="the pointer is released (or Esc abandons the drag) in a narrow room" {
+        move from="OnTheSideEdge" to="Free"
+        move from="OnTheBottomEdge" to="Free"
+        roles "user"
+        requires "r is Narrow" bound=#true
+        effect instance="p" from="Side" to="Top"
+    }
+    action "letsGoNearABoundary" description="the pointer is released (or Esc abandons the drag) in an undecided room" {
+        move from="OnTheSideEdge" to="Free"
+        move from="OnTheBottomEdge" to="Free"
+        roles "user"
+        requires "r is Between" bound=#true
+    }
+}
+
+invariant "no-jump-under-the-pointer" "(h is OnTheSideEdge => p is Side) and (h is OnTheBottomEdge => p is Top)"
+invariant "wide-means-side" "(h is Free and r is Wide) => not (p is Top)"
+invariant "narrow-means-top" "(h is Free and r is Narrow) => not (p is Side)"

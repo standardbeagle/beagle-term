@@ -145,6 +145,7 @@
     "pty-xterm-edge-cases.spec.ts": "windows: drives WSL",
     "pty.spec.ts": "windows: local shell or ConPTY terminal",
     "question-advance.spec.ts": "linux",
+    "question-panel-placement.spec.ts": "linux",
     "rail-card-stability.spec.ts": "windows: drives WSL",
     "rail-cli-scroll-bottom.spec.ts": "linux",
     "rail-connections.spec.ts": "windows: drives WSL",
