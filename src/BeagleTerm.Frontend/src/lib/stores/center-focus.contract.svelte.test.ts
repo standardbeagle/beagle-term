@@ -104,6 +104,13 @@ describe('typing targets and lost focus', () => {
     d.input.blur();
     expect(focusIsLost(document.activeElement)).toBe(true);
   });
+
+  it('a field disabled under the keyboard is as lost as nothing: it takes no key', () => {
+    const d = desktop('d1');
+    expect(focusIsLost(d.input)).toBe(false);
+    d.input.disabled = true;
+    expect(focusIsLost(d.input)).toBe(true);
+  });
 });
 
 describe('rule a: switching desktops returns to where focus last was', () => {
@@ -643,6 +650,19 @@ describe('rule h: what was typed first reaches the program first', () => {
     t.mount().helper.focus();
     t.got.push('4');
     expect(t.got.join('')).toBe('1234');
+  });
+
+  it('a key pressed into the command input as it is disabled for the new program is held, not lost', () => {
+    const t = tileOnItsWay();
+    t.typeIntoInput('1');
+    // The new program has no session yet: the input is disabled, and still holds focus for a moment.
+    const input = document.querySelector<HTMLTextAreaElement>('.command-input')!;
+    input.disabled = true;
+    expect(key('2').defaultPrevented).toBe(true);
+    t.toTile();
+    t.mount().helper.focus();
+    t.got.push('3');
+    expect(t.got.join('')).toBe('123');
   });
 
   it('focus somewhere else in the center is not the terminal: the held keys stay for it', () => {
