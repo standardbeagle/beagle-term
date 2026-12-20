@@ -39,11 +39,22 @@ func ask(dir string) {
 		fail(err)
 	}
 	// A summary makes it a notice of the agent's; a bare title and choices is a round of the program's own, which ends with it.
-	if out, err := bctl(dir, "notice", "post", "--kind", "action", "--title", string(title), "--summary", string(title),
-		"--option", "ship=Ship it", "--option", "hold=Hold it"); err != nil {
-		fail(fmt.Errorf("%v: %s", err, out))
+	// This program asks within milliseconds of its start, when the daemon may not have listed its terminal yet and
+	// refuses the terminal's own token. Only that refusal is tried again, and how often is printed: no real agent is so
+	// quick, and the refusal is the daemon's to end, not this spec's subject.
+	refused := 0
+	for {
+		out, err := bctl(dir, "notice", "post", "--kind", "action", "--title", string(title), "--summary", string(title),
+			"--option", "ship=Ship it", "--option", "hold=Hold it")
+		if err == nil {
+			break
+		}
+		if refused++; refused > 50 || !strings.Contains(out, "not a BeagleTerm terminal") {
+			fail(fmt.Errorf("%v (refused %d times): %s", err, refused, out))
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	fmt.Println("asked")
+	fmt.Printf("asked (refused %d times first)\n", refused)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "end")); err == nil {
 			return

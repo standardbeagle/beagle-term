@@ -98,6 +98,7 @@ test('an answer given after the agent ended reaches the terminal that resumes it
 
   await startAgent(page, '--session-id', conversation);
   await expect.poll(() => screens(page), { timeout: 60_000, message: 'the agent never asked' }).toContain('asked');
+  console.log(`the agent ${(await screens(page)).match(/asked \(refused \d+ times first\)/)?.[0]}`);
   await showQuestion(page, title);
   await expect(card(page).getByTestId('post-awaits'), 'its agent still runs').toHaveCount(0);
 
