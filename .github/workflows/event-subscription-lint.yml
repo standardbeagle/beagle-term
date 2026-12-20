@@ -20,7 +20,9 @@ jobs:
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   changes:
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
-    timeout-minutes: 5
+    # 5m for the work, 10m for the queue: GitHub starts a job's clock before the runner's job-started hook, which
+    # waits up to 5m for room on the machine. At 5m for both, a job that only waited was cancelled.
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
