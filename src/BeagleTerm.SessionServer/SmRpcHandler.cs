@@ -292,6 +292,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
+                stillRunning = StillRunningWire(), // before the lineage: one taken over in between is in that
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
@@ -525,6 +526,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             },
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
+            stillRunning = StillRunningWire(), // before the lineage: one taken over in between is in that
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
             runspaceHost,
