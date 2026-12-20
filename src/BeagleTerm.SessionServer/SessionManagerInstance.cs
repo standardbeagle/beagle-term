@@ -120,6 +120,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <see cref="ExecuteAsync"/> and its read of <see cref="LastExitCode"/> / <see cref="Cwd"/>.
     /// </summary>
     internal ExecQueue ExecQueue { get; } = new();
+
+    /// <summary>
+    /// Whether the next program started from this session's bar is asked about first: its latest command was a folder
+    /// change that left the shell where it was (<see cref="LaunchAfterFailedCd"/>, the one rule).
+    /// </summary>
+    internal LaunchAfterFailedCd LaunchGuard { get; } = new();
     private string _cwd;
     // 0 = live, 1 = disposed. Interlocked so the abandoned-session sweep timer and the shutdown
     // path (SessionServer.DisposeAsync) can't both pass the guard and double-dispose the runspace/
@@ -2875,13 +2881,49 @@ internal sealed class ConsoleProcess
         return through;
     }
 
-    private static bool IsViewClearedMarker(object? data) => data switch
+    private static bool IsViewClearedMarker(object? data) => IsMarker(data, ViewClearedEvent);
+
+    private static bool IsMarker(object? data, string markerEvent) => data switch
     {
-        IReadOnlyDictionary<string, object?> d => d.TryGetValue("event", out var v) && v as string == ViewClearedEvent,
+        IReadOnlyDictionary<string, object?> d => d.TryGetValue("event", out var v) && v as string == markerEvent,
         JsonElement { ValueKind: JsonValueKind.Object } j => j.TryGetProperty("event", out var ev)
-            && ev.ValueKind == JsonValueKind.String && ev.GetString() == ViewClearedEvent,
+            && ev.ValueKind == JsonValueKind.String && ev.GetString() == markerEvent,
         _ => false,
     };
+
+    /// <summary>The <c>event</c> of the System entry that records outputs cleared one by one (<see cref="MarkExecutionsCleared"/>).</summary>
+    internal const string ExecutionsClearedEvent = "executions-cleared";
+
+    /// <summary>
+    /// Single outputs the user cleared from the view. Like <see cref="MarkViewCleared"/> it deletes nothing, but a
+    /// console mixes finished output with running work, so one block among others cannot be a line across the timeline:
+    /// the entry names the executions, and <c>sm.getHistory</c> reports them (<see cref="ClearedExecutionIds"/>).
+    /// </summary>
+    public HistoryEntryModel MarkExecutionsCleared(IReadOnlyList<string> executionIds)
+        => Append(HistoryEntryKind.System, new Dictionary<string, object?>
+        {
+            ["event"] = ExecutionsClearedEvent,
+            ["executionIds"] = executionIds,
+            ["at"] = DateTime.UtcNow,
+        });
+
+    /// <summary>Every execution a <see cref="MarkExecutionsCleared"/> entry in <paramref name="entries"/> names, live or seeded from a file.</summary>
+    public static IReadOnlyCollection<string> ClearedExecutionIds(IEnumerable<HistoryEntryModel> entries)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var e in entries)
+        {
+            if (e.Kind != HistoryEntryKind.System || !IsMarker(e.Data, ExecutionsClearedEvent)) continue;
+            if (e.Data is IReadOnlyDictionary<string, object?> d
+                && d.TryGetValue("executionIds", out var live) && live is IEnumerable<string> named)
+                ids.UnionWith(named);
+            else if (e.Data is JsonElement j
+                && j.TryGetProperty("executionIds", out var seeded) && seeded.ValueKind == JsonValueKind.Array)
+                foreach (var id in seeded.EnumerateArray())
+                    if (id.ValueKind == JsonValueKind.String) ids.Add(id.GetString()!);
+        }
+        return ids;
+    }
 
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null,
         (long? Seq, string? AcceptId)? consoleOrder = null)

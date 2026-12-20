@@ -119,6 +119,13 @@ internal sealed class ActivityPublisher : IDisposable
 
     private readonly object _turnsLock = new();
     private readonly Dictionary<string, Turn> _turns = new();
+    // The terminals whose activity flowed at the last tick (ActivityFlow), and the windows that have been told so.
+    private readonly HashSet<string> _flowing = new();
+    private readonly HashSet<string> _flowWindows = new();
+
+    /// <summary>The flow notification: <c>{flowing: [ids], stopped: [ids]}</c>, the changes since the last tick.</summary>
+    internal const string FlowMethod = "process.flow";
+
     private Timer? _timer;
     private int _polling;
 
@@ -229,6 +236,7 @@ internal sealed class ActivityPublisher : IDisposable
         try
         {
             var seen = new HashSet<string>();
+            var flowingNow = new HashSet<string>();
             // Every window hears every terminal: listed once a tick, not once per terminal.
             var windows = _processes.WindowClients().ToList();
             foreach (var process in _processes.LiveProcesses())
@@ -252,6 +260,7 @@ internal sealed class ActivityPublisher : IDisposable
 
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
+                if (process.FlowingAt(verdict, now)) flowingNow.Add(id);
                 var surface = process.CurrentSurface();
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
@@ -400,6 +409,8 @@ internal sealed class ActivityPublisher : IDisposable
                 }
             }
 
+            PublishFlow(flowingNow, windows);
+
             // A process that is gone must not keep an entry for the daemon's lifetime, and a window that
             // heard it is told so (the owner hears process.exited; this covers everyone else).
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
@@ -426,6 +437,34 @@ internal sealed class ActivityPublisher : IDisposable
         finally
         {
             Volatile.Write(ref _polling, 0);
+        }
+    }
+
+    /// <summary>
+    /// <c>process.flow</c> to every window (ActivityFlow): the terminals that started and stopped flowing since the last
+    /// tick, in one frame per tick and none when nothing changed. A window that has not heard from this daemon yet is told
+    /// what flows now, even nothing (so it knows this daemon speaks of flow); its listing (<c>process.listActivity {flowing}</c>) covers the moment before its first tick.
+    /// </summary>
+    private void PublishFlow(HashSet<string> flowingNow, List<ServerClient> windows)
+    {
+        var started = flowingNow.Where(id => !_flowing.Contains(id)).ToList();
+        var stopped = _flowing.Where(id => !flowingNow.Contains(id)).ToList();
+        _flowing.Clear();
+        _flowing.UnionWith(flowingNow);
+        string? delta = started.Count + stopped.Count > 0
+            ? JsonRpcProtocol.SerializeNotification(FlowMethod, new { flowing = started, stopped })
+            : null;
+        string? current = null;
+        _flowWindows.IntersectWith(windows.Select(w => w.Id));
+        foreach (var w in windows)
+        {
+            if (_flowWindows.Add(w.Id))
+            {
+                current ??= JsonRpcProtocol.SerializeNotification(FlowMethod, new { flowing = flowingNow.ToList(), stopped = Array.Empty<string>() });
+                _ = w.WriteLineAsync(current, CancellationToken.None);
+            }
+            else if (delta is not null)
+                _ = w.WriteLineAsync(delta, CancellationToken.None);
         }
     }
 

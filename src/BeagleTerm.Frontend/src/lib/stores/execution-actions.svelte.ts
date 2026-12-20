@@ -37,7 +37,8 @@ import type { SmXrayPayload } from '$lib/types/xray';
 import type { PlaceDelivery } from '$lib/types/session-models';
 import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
-import { foldForClear, unfoldCleared } from '$lib/utils/console-clear';
+import { foldForClear, keepsThroughClear, unfoldCleared } from '$lib/utils/console-clear';
+import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -170,7 +171,12 @@ const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
 // existing importers.
 export { STOP_ESCALATION_MS } from './execution-stops.svelte';
 
-export function createExecutionActions(ctx: DesktopContext) {
+export interface ExecutionActionDeps {
+  /** Docks the live terminal a block runs (inline-pty-dock.ts), its process untouched; false when it cannot yet. */
+  dockTerminal?(executionId: string): boolean;
+}
+
+export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActionDeps = {}) {
 
   /**
    * Retention must not evict a block whose inline PTY is still running — see appendExecution. A
@@ -194,6 +200,9 @@ export function createExecutionActions(ctx: DesktopContext) {
   function removeExecutions(processId: string, keep: (execution: Execution) => boolean) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
+
+    // A launch the bar is still asking about started nothing: clearing its block is its Cancel.
+    for (const e of state.executions.filter((x) => !keep(x) && launchConfirms.has(x.id))) cancelLaunch(e.id);
 
     const removed = state.executions.filter((e) => !keep(e));
     for (const execution of removed) {
@@ -278,9 +287,10 @@ export function createExecutionActions(ctx: DesktopContext) {
   /**
    * The user cleared one process's console: `clear`, `cls`, `Clear-Host` or Ctrl+L. That clears the
    * VIEW, as a shell's clear does (utils/console-clear.ts): the blocks fold away behind the "earlier"
-   * fold and nothing is removed or ended. A command still running and a block whose inline terminal
-   * is still live stay where they are — a reflex Ctrl+L must never kill a running claude, which the
-   * old remove-everything clear did.
+   * fold and nothing is removed or ended. A live inline terminal goes to the dock, exactly as
+   * Ctrl+Shift+D sends it there, still running — a reflex Ctrl+L must never kill a running claude,
+   * which the old remove-everything clear did. What cannot be docked stays where it is: a command
+   * running on the shell itself, and a terminal that has not started yet.
    *
    * The daemon is told where the line is (`sm:mark-cleared`), because a reload rebuilds the view
    * from its console timeline (`sm:get-history`) and would otherwise unfold everything. It deletes
@@ -293,6 +303,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function clearTranscript(processId: string, clearBlockId?: string) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
+    dockLiveTerminals(processId);
     let folded = 0;
     // Mutated directly, flushed after (flush-sync rule): the callers are a WS handler and a key
     // handler, and without the flush `cls` looked like it did nothing.
@@ -300,8 +311,45 @@ export function createExecutionActions(ctx: DesktopContext) {
       folded = foldForClear(s.executions, holdsLiveInlinePty, clearBlockId);
     });
     flushSync();
-    if (folded === 0) return;
+    if (folded > 0) markCleared(processId, 'sm:mark-cleared');
+  }
 
+  /** A shell's live inline terminals go to the dock. A terminal tile's own terminal is the tile: left alone. */
+  function dockLiveTerminals(processId: string) {
+    if (!deps.dockTerminal || ctx.ownerOf(processId)?.process.type === 'pty') return;
+    // Copied: docking takes the block out of the list.
+    const live = (ctx.getProcessState(processId)?.executions ?? [])
+      .filter((e) => !e.endTime && ctx.getLiveInlinePtySession(e.id) !== undefined)
+      .map((e) => e.id);
+    for (const id of live) deps.dockTerminal(id);
+  }
+
+  /**
+   * Clears finished output in shell `processId` and nothing else: the one ended block named (its Clear
+   * button, or the dock chord on it), else every ended block (the chord at the prompt, dock-chord.ts).
+   * Whatever is still going stays where it is. False, and nothing changed, when that shell has no such
+   * block on screen. The daemon is told which blocks (`sm:mark-executions-cleared`), so a reload opens
+   * with them folded; they come back from the fold like any cleared block.
+   */
+  function clearFinishedOutput(processId: string, executionId: string | null): boolean {
+    if (ctx.ownerOf(processId)?.process.type !== 'powershell') return false;
+    const cleared: string[] = [];
+    ctx.updateProcessState(processId, (s) => {
+      for (const e of s.executions) {
+        if (e.clearedFromView || (executionId && e.id !== executionId)) continue;
+        if (keepsThroughClear(e, { holdsLiveInlinePty: holdsLiveInlinePty(e.id) })) continue;
+        e.clearedFromView = true;
+        cleared.push(e.id);
+      }
+    });
+    if (cleared.length === 0) return false;
+    flushSync();
+    markCleared(processId, 'sm:mark-executions-cleared', { executionIds: cleared });
+    return true;
+  }
+
+  /** Tells the daemon what a clear folded, so a reload opens the same way. A failure is logged and costs only that. */
+  function markCleared(processId: string, route: string, what: Record<string, unknown> = {}) {
     const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
     const proc = desktop?.processes.find((p) => p.id === processId);
     const sessionManagerId = proc?.sessionManagerId;
@@ -309,9 +357,9 @@ export function createExecutionActions(ctx: DesktopContext) {
     // The timeline is the SHELL's; the daemon marks it only for a caller that names the shell as
     // its own. The page sends only which process asks (`ending` facts); the backend names what that
     // owns by the stop rule's DesktopStopNames, and a tile riding another tab's manager is refused.
-    void tryRequest('sm:mark-cleared', { sessionManagerId, ending: endingOf(desktop?.id, proc) }).then((outcome) => {
+    void tryRequest(route, { sessionManagerId, ending: endingOf(desktop?.id, proc), ...what }).then((outcome) => {
       if (!outcome.ok) {
-        console.warn(`[execution-actions] sm:mark-cleared failed for ${processId}: ${outcome.error.message}`);
+        console.warn(`[execution-actions] ${route} failed for ${processId}: ${outcome.error.message}`);
       }
     });
   }
@@ -540,12 +588,62 @@ export function createExecutionActions(ctx: DesktopContext) {
   const earlyEvents = createEarlyExecutionEvents();
   /** Stop / Dismiss for every running block — see execution-stops.svelte.ts. */
   const stops = createExecutionStops(ctx, {
+    cancelLaunch: (executionId) => cancelLaunch(executionId),
     forget: (executionId) => {
       pendingExecRequests.delete(executionId);
       earlyEvents.disown(executionId);
       endInlinePty(executionId);
     }
   });
+
+  /**
+   * Start, on the bar's "Last cd failed. Start … anyway?" (sm:exec:confirm): the same exec is sent again with
+   * `launchConfirmed`, and the daemon routes it to a terminal as it would have — `sm:exec:routed` then spawns it in the
+   * pending block's place. Returns false when there is no such question open (or nothing left to resend).
+   */
+  function confirmLaunch(executionId: string): boolean {
+    const confirm = launchConfirms.close(executionId);
+    if (confirm?.start) {
+      confirm.start();
+      return true;
+    }
+    const request = pendingExecRequests.get(executionId);
+    if (!confirm || !request) return false;
+    const processId = ctx.getExecutionProcess(executionId);
+    const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+    send('sm:exec', {
+      sessionManagerId: execution?.sessionManagerId ?? confirm.sessionManagerId,
+      command: request.command,
+      bashMode: request.bashMode,
+      executionId,
+      routePty: true,
+      launchConfirmed: true,
+      ...(request.rerunOf ? { rerunOf: request.rerunOf } : {})
+    });
+    return true;
+  }
+
+  /**
+   * Cancel (or Escape) on that question: nothing was started and nothing will be — the pending block goes, as a route
+   * with nothing spawned leaves it. The session's failed `cd` stays the latest command, so the bar keeps its warning.
+   */
+  function cancelLaunch(executionId: string): void {
+    launchConfirms.close(executionId);
+    ptyRouteHandlers.delete(executionId);
+    pendingExecRequests.delete(executionId);
+    clearedPending.delete(executionId);
+    stops.onSettled(executionId);
+    const processId = ctx.getExecutionProcess(executionId);
+    turnIndex.dropped(executionId);
+    if (!processId) return;
+    ctx.updateProcessState(processId, (state) => {
+      state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
+      const index = state.executions.findIndex((e) => e.id === executionId);
+      if (index >= 0) state.executions.splice(index, 1);
+    });
+    ctx.deleteExecutionProcess(executionId);
+    flushSync();
+  }
 
   /**
    * The daemon answered "Session manager not found": it restarted while this page stayed up, so
@@ -1344,6 +1442,34 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
 
+    /**
+     * `sm:exec:confirm` — the daemon routed the line to a terminal but asks first (`LaunchAfterFailedCd`: the
+     * session's latest command was a folder change that left the shell where it was). Nothing started; the pending
+     * block stays, and the bar asks — Start resends the exec confirmed, Cancel drops the block.
+     */
+    unsubs.push(
+      on<unknown>('sm:exec:confirm', (payload) => {
+        const pendingId = (payload as { clientExecutionId?: string; executionId?: string })?.clientExecutionId
+          ?? (payload as { executionId?: string })?.executionId;
+        if (!pendingId) return;
+        if (stops.isDismissed(pendingId)) return;
+        const processId = ctx.getExecutionProcess(pendingId);
+        const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === pendingId) : undefined;
+        const parsed = parseLaunchConfirm(payload, execution?.command ?? pendingExecRequests.get(pendingId)?.command);
+        const sessionManagerId = parsed?.sessionManagerId ?? execution?.sessionManagerId;
+        if (!parsed || !processId || !sessionManagerId) {
+          // Nothing to ask on: the launch cannot go ahead unseen, so it is dropped like a cancel.
+          cancelLaunch(pendingId);
+          return;
+        }
+        if (execution?.stopRequested) {
+          cancelLaunch(pendingId);
+          return;
+        }
+        launchConfirms.open({ ...parsed, sessionManagerId, drop: () => cancelLaunch(pendingId) });
+      })
+    );
+
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
       on<SmOutputPayload>('sm:output', function onSmOutput(payload) {
@@ -1638,6 +1764,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     registerLocalStop: stops.registerLocalStop,
     isDismissed: stops.isDismissed,
     clear,
+    clearFinishedOutput,
     showCleared,
     removeExecutions,
     setInput,
@@ -1662,8 +1789,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     restorePrompts,
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,
+    /** The bar's "Last cd failed. Start … anyway?" answered: Start (see confirmLaunch) or Cancel (cancelLaunch). */
+    confirmLaunch,
+    cancelLaunch,
     /** A re-initialize: nothing this module holds per execution survives it. */
     reset() {
+      launchConfirms.reset();
       pendingExecRequests.clear();
       ptyRouteHandlers.clear();
       clearedPending.clear();

@@ -26,9 +26,11 @@
      * shows no directory): a click then opens the card instead of copying a path nobody sees.
      */
     label?: string;
+    /** Say it as a phrase — "in ~/work/core/agnt" — where a launch's header says where it runs. */
+    inWords?: boolean;
   }
 
-  let { place, desktopId = null, ownerProcessId = null, hostLine = null, testId = 'pty-cwd', label }: Props = $props();
+  let { place, desktopId = null, ownerProcessId = null, hostLine = null, testId = 'pty-cwd', label, inWords = false }: Props = $props();
 
   let el: HTMLElement | undefined = $state();
   /** The room the slot has (it takes what the row leaves); only the text itself is the press target. */
@@ -37,7 +39,7 @@
   /** Opened by a tap, Enter or a menu: stays until dismissed (a hover card closes when the pointer leaves). */
   let pinned = $state(false);
   const hover = createHoverCard(() => el, 'place-card');
-  const slot = $derived(cwdSlot(place, maxCh));
+  const slot = $derived(cwdSlot(place, maxCh, { inWords }));
   const open = $derived(pinned || hover.open);
 
   onMount(() => {

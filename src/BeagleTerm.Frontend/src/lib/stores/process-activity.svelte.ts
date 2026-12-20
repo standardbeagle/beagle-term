@@ -17,6 +17,7 @@ import { readProgramStatus, sameProgramStatus, type ProgramStatusRecord } from '
 import type { PlaceDelivery } from '$lib/types/session-models';
 import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
+import { activityFlow } from './activity-flow.svelte';
 import { readWhy, sameWhy, type ActivityWhy } from '$lib/utils/activity-why';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
@@ -386,6 +387,8 @@ function createProcessActivityStore() {
         const id = row?.processId;
         // Its unread messages, for every terminal: a count can have moved while nothing else about it did.
         processMessages.listed(row, sessionManagerId, mailAsked);
+        // Whether its working ring turns now (ActivityFlow): the listing is as of the reply, newer than any push before it.
+        activityFlow.listed(id, (row as { flowing?: unknown }).flowing);
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);

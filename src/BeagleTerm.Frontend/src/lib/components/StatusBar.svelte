@@ -18,6 +18,7 @@
   import { portal } from '$lib/actions/portal';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import StatusItems from './StatusItems.svelte';
+  import ConnectionMark from './ConnectionMark.svelte';
 
   interface Props {
     rightSlot?: Snippet;
@@ -63,7 +64,7 @@
           ? 'Reconnecting to the BeagleTerm backend — commands cannot run until the link is restored.'
           : 'Disconnected from the BeagleTerm backend — commands cannot run until the link is restored.'}
       >
-        <span aria-hidden="true">⊘</span>
+        <ConnectionMark kind={bridgeStatus === 'connecting' ? 'reconnecting' : 'down'} />
         {bridgeStatus === 'connecting' ? 'Backend reconnecting…' : 'Backend disconnected'}
       </span>
     {/if}
@@ -71,11 +72,11 @@
       {#if item.key === '*'}
         <button type="button" class="item health" class:down={true} data-testid="status-health-fold" bind:this={foldButton}
           aria-haspopup="menu" aria-expanded={foldMenu !== null} onclick={() => (foldMenu ? closeFold() : openFold())}>
-          <span aria-hidden="true">{item.glyph}</span> {item.text}
+          <ConnectionMark kind="down" /> {item.text}
         </button>
       {:else}
         <span class="item health" class:down={item.glyph === '⊘'} data-testid="status-health-host" data-key={item.key}>
-          <span aria-hidden="true">{item.glyph}</span> {item.text}
+          <ConnectionMark kind={item.glyph === '⊘' ? 'down' : 'reconnecting'} /> {item.text}
         </span>
         {#if item.act}
           {@const act = item.act}

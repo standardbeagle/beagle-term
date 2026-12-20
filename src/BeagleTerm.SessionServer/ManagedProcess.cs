@@ -753,6 +753,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityQuiet.Decide(verdict, facts, SampleChildCpu(utcNow), utcNow);
     }
 
+    /// <summary>Whether this working terminal's activity is flowing (<see cref="ActivityFlow"/>), given the verdict just read.</summary>
+    internal bool FlowingAt(ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        ActivityQuiet.Facts facts;
+        lock (_activityLock)
+            facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, null, IsSuspended, false);
+        return ActivityFlow.IsFlowing(verdict, facts, utcNow);
+    }
+
     /// <summary>
     /// What the why-line reads of this terminal beyond its verdict and quiet (<see cref="ActivityWhy.Facts"/>): the
     /// newest sign of life (output, a hook of its agent's, the report behind its verdict), what its hooks say runs,

@@ -571,17 +571,19 @@
    * Ctrl+Shift+D, and the prefix then D: the terminal with the keyboard goes to the dock, else the one
    * in front (dock-chord.ts), and the keyboard goes to whatever is in front now (its input, terminal
    * or chat) — the docked one just left the screen, and focus must not be left on nothing. Nothing to
-   * dock is said, never answered by moving something else.
+   * dock is said, never answered by moving something else. On finished output it clears instead.
    */
   function sendFrontToDock() {
     const focused = document.activeElement;
     const block = focused?.closest?.('.execution-block');
-    const focusedTerminal = block?.querySelector('.inline-pty:not(.exited)') ? block.getAttribute('data-execution-id') : null;
+    const blockId = block?.getAttribute('data-execution-id') ?? null;
+    const focusedTerminal = block?.querySelector('.inline-pty:not(.exited)') ? blockId : null;
     const outcome = desktopStore.sendToDock({
       cardProcessId: focused?.closest?.<HTMLElement>('.dock-card')?.dataset.processId ?? null,
-      executionId: focusedTerminal ?? terminalRef?.frontTerminal?.() ?? null
+      executionId: focusedTerminal ?? terminalRef?.frontTerminal?.() ?? null,
+      blockId: focusedTerminal ? null : blockId
     });
-    if (outcome.docked) centerFocus.request(outcome.desktopId);
+    if (outcome.docked || outcome.cleared) centerFocus.request(outcome.desktopId);
     else notificationStore.showToast(outcome.title, outcome.detail, 'info', { groupKey: 'dock:send' });
   }
 

@@ -17,14 +17,15 @@ export interface CwdSlot {
 }
 
 /** The text for the cwd slot at `maxCh` characters (`formatPlacePath`'s rule), prefixed for an ended or start place. */
-export function cwdSlot(place: PlaceView, maxCh?: number): CwdSlot {
+export function cwdSlot(place: PlaceView, maxCh?: number, opts: { inWords?: boolean } = {}): CwdSlot {
   if (!place.cwd) {
     if (place.source === 'unknown') {
       return { text: 'location unknown', faint: true, hasPath: false, title: 'The remote shell does not report its directory' };
     }
     return { text: '—', faint: true, hasPath: false, title: 'This program has not reported its directory' };
   }
-  const prefix = place.source === 'last' ? 'last in ' : '';
+  // `inWords`: a launch's header says where it runs as a phrase — "in ~/work/core/agnt" — not a bare path.
+  const prefix = place.source === 'last' ? 'last in ' : opts.inWords ? 'in ' : '';
   const room = maxCh === undefined ? undefined : Math.max(8, maxCh - prefix.length);
   return { text: prefix + formatPlacePath(place.cwd, place.home, place.platform, room), faint: false, hasPath: true };
 }

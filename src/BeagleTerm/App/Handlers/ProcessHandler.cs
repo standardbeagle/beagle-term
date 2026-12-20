@@ -67,6 +67,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // The daemon's classification of an ordinary terminal (needs-input / working / idle), pushed
             // when it changes. Absent from older daemons; the frontend reads absence as "unknown".
             ["process.activity"] = "process:activity",
+            // Which working terminals' activity is flowing now (ActivityFlow): the changes since the daemon's last tick,
+            // {flowing: [ids], stopped: [ids]}. The working ring turns for these and holds still for the rest.
+            ["process.flow"] = "process:flow",
             // A program's own notification (OSC 9 / 777, or process.reportActivity {notify}); one-shot.
             ["process.notify"] = "process:notify",
             // A program on the host asked to open a web page (bctl as $BROWSER → process.openUrl).
@@ -1323,6 +1326,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          "held", "holderClientId",
          // Gone quiet while working, as the daemon decided it (ActivityQuiet): the window never decides it from lastOutputAt.
          "quiet",
+         // Its activity is flowing (ActivityFlow): the working ring turns. process:flow carries the changes after this.
+         "flowing",
          // Is it stuck, and on what (the daemon's ActivityWhy), and the newest sign of life it is measured from.
          "why", "lastActivityAt"];
 

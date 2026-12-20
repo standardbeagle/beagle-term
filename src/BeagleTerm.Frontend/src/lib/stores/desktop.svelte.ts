@@ -865,7 +865,10 @@ function createDesktopStore() {
   const sessions = createProcessSessions({ ctx, rebindProcess: (id) => restore.rebindProcess(id) });
   const core = createDesktopCore(ctx);
   ctx.persistDesktops = core.persistDesktops;
-  const exec = createExecutionActions(ctx);
+  const exec = createExecutionActions(ctx, {
+    // A clear only ever docks: nothing that follows from it may take another process off the dock.
+    dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok)
+  });
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
@@ -2581,7 +2584,8 @@ function createDesktopStore() {
       isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
       ownerOfExecution: (executionId) => ctx.getExecutionProcess(executionId),
       dockTerminal: ptyDock.dockTerminal,
-      dockProcess: proc.dockProcess
+      dockProcess: proc.dockProcess,
+      clearFinishedOutput: exec.clearFinishedOutput
     }, at)),
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
@@ -2606,6 +2610,9 @@ function createDesktopStore() {
     },
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
+    /** The bar's "Last cd failed. Start … anyway?" (launch-confirm.svelte.ts): Start, or Cancel. */
+    confirmLaunch: exec.confirmLaunch,
+    cancelLaunch: exec.cancelLaunch,
     /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
     stopExecution: exec.stopExecution,
     /** Ends a block locally, without the server — see execution-actions `dismissExecution`. */
@@ -2619,6 +2626,8 @@ function createDesktopStore() {
     resetHistoryNavigation: hist.resetHistoryNavigation,
     clear: exec.clear,
     showCleared: exec.showCleared,
+    /** Clears one finished block from a shell's view (its Clear button), or every finished one. */
+    clearFinishedOutput: exec.clearFinishedOutput,
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,

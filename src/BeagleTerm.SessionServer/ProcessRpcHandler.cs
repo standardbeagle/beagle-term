@@ -876,6 +876,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // Gone quiet while working, as the daemon decides it (ActivityQuiet): when the last sign of life was and what
             // was checked. Null when it is not quiet. A window never decides this from lastOutputAt.
             quiet = ActivityQuiet.Wire(quiet),
+            // Its activity is flowing (ActivityFlow): the working ring turns. Pushed on change as process.flow.
+            flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
             lastActivityAt = whyFacts.LastActivityAt is { } act

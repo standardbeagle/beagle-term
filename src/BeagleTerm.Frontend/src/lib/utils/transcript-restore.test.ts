@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, type HistoryEntryWire } from './transcript-restore';
+import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, clearedExecutionsOf, type HistoryEntryWire } from './transcript-restore';
 
 /**
  * Rebuilding a PowerShell tab's transcript from the daemon's console history. The daemon
@@ -294,6 +294,17 @@ describe('rebuildExecutionsFromHistory with the user\'s last clear', () => {
       entry('complete', 0, 'x1')
     ], 'sm-1', 'sm-1');
     expect(rebuilt[0].clearedFromView).toBeUndefined();
+  });
+
+  it('folds the outputs cleared one by one, and no other', () => {
+    const at = '2026-12-19T10:00:00Z';
+    const entries: HistoryEntryWire[] = ['a', 'b'].flatMap((id, i) => [
+      { id: `c${id}`, seq: i * 2 + 1, timestamp: at, kind: 'command', data: id, executionId: id },
+      { id: `e${id}`, seq: i * 2 + 2, timestamp: at, kind: 'complete', data: 0, executionId: id }
+    ]);
+    const rebuilt = rebuildExecutionsFromHistory(entries, 's', 's', null, 0, clearedExecutionsOf({ clearedExecutionIds: ['b', 7] }));
+    expect(rebuilt.map((e) => [e.id, !!e.clearedFromView])).toEqual([['a', false], ['b', true]]);
+    expect(clearedExecutionsOf({}).size).toBe(0);
   });
 
   it('clearedThroughOf reads only a positive number', () => {

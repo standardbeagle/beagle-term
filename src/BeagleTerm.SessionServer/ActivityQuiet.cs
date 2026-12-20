@@ -71,7 +71,7 @@ internal static class ActivityQuiet
     }
 
     /// <summary>The newest sign of life: output, a hook, or the report that made it working.</summary>
-    private static DateTime? LastSign(ActivityClassifier.Verdict? verdict, Facts f)
+    internal static DateTime? LastSign(ActivityClassifier.Verdict? verdict, Facts f)
     {
         DateTime? last = null;
         static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;

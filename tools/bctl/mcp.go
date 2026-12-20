@@ -103,7 +103,8 @@ type rpcRequest struct {
 // map from situation to tool, preferring the window's questions, notices and panels over terminal text.
 const mcpInstructions = "You run inside BeagleTerm; the user often is not watching your terminal. Pick the window surface, not terminal text: " +
 	"a decision -> notice_post with question.options (one; recommended first, a one-line why) or interview_ask (several, one card each), " +
-	"never a question buried in prose; finished, blocked or needs-you -> notice_post (shows in the Inbox, on the phone, as attention); " +
+	"never a question left in your reply, whether \"shall I?\", \"which one?\" or a list of open questions (a card has buttons, is counted and reaches the phone; " +
+	"prefer it to AskUserQuestion, which only this terminal shows); finished, blocked or needs-you -> notice_post (shows in the Inbox, on the phone, as attention); " +
 	"a report, plan, table, test results, chart or progress -> surface_post / surface_update, note_pin, surface_ask to get it approved; " +
 	"a dev server, page or OAuth flow -> ui {domain:\"browser\"} (ports forwarded); a file or diff to look at -> ui {domain:\"editor\"} " +
 	"(ui {domain:\"help\"} lists editors, viewers, panels, chats, dock); long work -> run_command, then events_watch (pass back lastId as " +
