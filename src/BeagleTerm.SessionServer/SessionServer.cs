@@ -499,6 +499,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
+        _messageHandler.Settled = follow.Settled;
+        follow.OnSettled = _messageHandler.StartDeliveries;
         follow.LetGo = pid =>
         {
             _noticeHandler.Delivery.OwnerGone(pid);
@@ -2555,6 +2557,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _follow.Freeze();
         _follow.Dispose();
         _messageHandler.Mailboxes.Freeze();
+        _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();

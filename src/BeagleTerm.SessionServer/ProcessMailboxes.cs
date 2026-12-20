@@ -59,7 +59,7 @@ internal sealed class ProcessMailboxes
     /// client outside every terminal, whose address is only its connection.
     /// </param>
     internal sealed record Sender(string Address, string? ProcessId, string? PaneId, string? Name, string ClientId,
-        string? Host = null, string? Label = null, bool Verified = false, bool AsUser = false);
+        string? Host = null, string? Label = null, bool Verified = false, bool AsUser = false, string? HostId = null);
 
     /// <summary>
     /// What became of one message for one recipient, for <c>msg.status</c>: <c>queued</c> (in the mailbox),
@@ -122,6 +122,9 @@ internal sealed class ProcessMailboxes
     private long _order;
 
     private readonly MailboxStore? _store;
+    /// <summary>The file the mail is in, for what is kept beside it (<see cref="DeliveryStore"/>); null in memory.</summary>
+    internal MailboxStore? Store => _store;
+    internal TimeProvider Time => _time;
     private readonly TimeProvider _time;
     /// <summary>Mail from disk by process id, oldest first, for processes this daemon has not got (yet).</summary>
     private readonly Dictionary<string, List<Item>> _held = new(StringComparer.Ordinal);
@@ -199,14 +202,15 @@ internal sealed class ProcessMailboxes
     /// <summary>Raised, outside the lock, when held mail that was on its way to a reader is nobody's again.</summary>
     internal Action? HeldReleased { get; set; }
 
-    public EnqueueResult Enqueue(Message message)
+    /// <param name="taken">Where it came from, when another host sent it: saved in the same commit as the message.</param>
+    public EnqueueResult Enqueue(Message message, MailboxStore.Taken? taken = null)
     {
-        var result = EnqueueCore(message);
+        var result = EnqueueCore(message, taken);
         if (result == EnqueueResult.Ok) Changed?.Invoke();
         return result;
     }
 
-    private EnqueueResult EnqueueCore(Message message)
+    private EnqueueResult EnqueueCore(Message message, MailboxStore.Taken? taken)
     {
         lock (_lock)
         {
@@ -219,7 +223,7 @@ internal sealed class ProcessMailboxes
             var seq = ++_order;
             if (_store is not null)
             {
-                var saved = _store.Save(message);
+                var saved = _store.Save(message, taken);
                 if (saved.Result == MailboxStore.SaveResult.Failed) return EnqueueResult.NotSaved;
                 if (saved.Result == MailboxStore.SaveResult.Duplicate) return EnqueueResult.Duplicate;
                 seq = saved.Seq;
@@ -556,7 +560,7 @@ internal sealed class ProcessMailboxes
     /// Mail for a process that has ended, when it is <see cref="Keeps">kept</see>: saved and held for whoever resumes its
     /// agent. Null when nobody will (the caller says the process ended), judged in the same step as <see cref="LetGo"/>.
     /// </summary>
-    internal EnqueueResult? EnqueueKept(Message message)
+    internal EnqueueResult? EnqueueKept(Message message, MailboxStore.Taken? taken = null)
     {
         EnqueueResult result;
         lock (_lock)
@@ -569,7 +573,7 @@ internal sealed class ProcessMailboxes
             var seq = ++_order;
             if (_store is not null)
             {
-                var saved = _store.Save(message);
+                var saved = _store.Save(message, taken);
                 if (saved.Result == MailboxStore.SaveResult.Failed) return EnqueueResult.NotSaved;
                 if (saved.Result == MailboxStore.SaveResult.Duplicate) return EnqueueResult.Duplicate;
                 seq = saved.Seq;

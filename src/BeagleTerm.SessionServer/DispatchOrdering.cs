@@ -353,6 +353,9 @@ internal static class DispatchOrdering
         // pending forward (it must never queue behind the window's other requests), a status read and an inbox
         // registration touch only thread-safe stores.
         Add(Unordered, "msg.relay", "msg.forwardResult", "msg.status", "msg.registerInbox");
+        // Messages between hosts (MessageRpcHandler.Delivery): the store and the accept lock order them; the receiver checks the
+        // order of a conversation itself. A courier's settle must never queue behind its other requests.
+        Add(Unordered, "delivery.courier", "delivery.pending", "delivery.accept", "delivery.claim", "delivery.settle");
         // Provenance (Provenance/ProvenanceRpcHandler): reads of /proc and lookups relayed through the window; a forward
         // result settles a pending lookup and must never queue behind the window's other requests. No stream.
         Add(Unordered, "provenance.of", "provenance.describe", "provenance.bySocket", "provenance.forwardResult");

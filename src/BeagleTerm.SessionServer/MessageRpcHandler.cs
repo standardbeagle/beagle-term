@@ -423,11 +423,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         thread ??= explicitThread ?? recalled?.Thread ?? replyTo;
 
         var targets = Targets(request);
-        if (targets.Count == 0 && recalled is { } original) targets = [original.From.Address];
-        // Another host's process (`host/target`, or a reply to a message relayed from one): through the window.
+        ProcessMailboxes.Sender? replyTarget = null;
+        if (targets.Count == 0 && recalled is { } original)
+        {
+            replyTarget = original.From;
+            targets = [original.From.Address];
+        }
+        else if (targets.Count == 1 && IsRemoteAddress(targets[0]) && OnThisHost(targets[0]) is { } here) targets = [here];
+        // Another host's process (`host/target`, or a reply to a message from one): kept here until a window carries it.
         if (targets.Count == 1 && IsRemoteAddress(targets[0]))
         {
-            await SendRemoteAsync(client, request, sender, targets[0], text, mode, explicitThread ?? recalled?.Thread, replyTo, ct);
+            await SendRemoteAsync(client, request, sender, targets[0], replyTarget, text, mode, explicitThread ?? recalled?.Thread, replyTo, ct);
             return;
         }
         if (targets.Count == 0)
