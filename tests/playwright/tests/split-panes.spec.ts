@@ -169,11 +169,16 @@ test('a pane dragged by its title onto another pane\'s bottom band goes below it
   const right = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') });
   const leftId = await left.getAttribute('data-process-id');
   const rightId = await right.getAttribute('data-process-id');
-  const title = (await left.getByTestId('pane-title').boundingBox())!;
+  // Grab the pane by its name, as a person does. Not the header row's middle: the left pane is a glance here, and a
+  // header under 440 px wraps to two lines (name, then the controls), so the row's middle is the top of its buttons
+  // and a press on a button starts no drag.
+  const name = (await left.getByTestId('tile-title').boundingBox())!;
+  const grabX = name.x + Math.min(10, name.width / 2);
+  const grabY = name.y + name.height / 2;
 
-  await page.mouse.move(title.x + 20, title.y + title.height / 2);
+  await page.mouse.move(grabX, grabY);
   await page.mouse.down();
-  await page.mouse.move(title.x + 50, title.y + title.height / 2 + 10, { steps: 5 });
+  await page.mouse.move(grabX + 30, grabY + 10, { steps: 5 });
   await expect(page.getByTestId('process-drag-ghost')).toBeVisible();
   // Measured once the drag is under way: a put-away dock comes out as its strip while a process is in
   // hand (DockSidebar `dropOnly`), beside the panes, so the right pane is narrower than before the
