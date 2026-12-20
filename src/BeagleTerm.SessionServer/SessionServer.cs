@@ -2900,6 +2900,8 @@ internal sealed class ServerClient : IAsyncDisposable
     internal bool TryDeclareWindow(JsonRpcRequest request)
     {
         if (request.GetParam("window") is not { ValueKind: System.Text.Json.JsonValueKind.True }) return false;
+        // A terminal's token in this very request counts: its program cannot say it is the window in its first call.
+        if (ProcessTokens.ProcessOf(request.GetStringParam(ProcessTokens.Param)) is not null) MarkProcessCaller();
         var remote = request.GetParam("remote") is { ValueKind: System.Text.Json.JsonValueKind.True };
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }

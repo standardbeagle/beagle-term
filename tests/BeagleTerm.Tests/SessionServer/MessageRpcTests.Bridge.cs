@@ -321,6 +321,18 @@ public partial class MessageRpcTests
         Assert.Equal("not-window", Reason(reply));
     }
 
+    /// <summary>A terminal's first call says both who it is and that it is the window: it is the terminal.</summary>
+    [Fact]
+    public async Task Relay_WithATerminalsToken_IsRefused_WhateverTheRequestDeclares()
+    {
+        var rig = NewRig();
+        Assert.Equal("not-window", Reason(await CallAsync(rig, "msg.relay", new
+        {
+            window = true, callerToken = ProcessTokens.Issue("p-lead"), to = rig.MatePane, text = "x", from = new { address = "%1", host = "far", verified = true },
+        })));
+        Assert.Empty(Texts(await CallAsync(rig, rig.Other, "msg.recv", new { @as = rig.MatePane })));
+    }
+
     [Fact]
     public async Task Relay_FromAWindow_RecordsTheSenderAsHostSlashAddress_AndAReplyRoutesBackThroughTheWindow()
     {
