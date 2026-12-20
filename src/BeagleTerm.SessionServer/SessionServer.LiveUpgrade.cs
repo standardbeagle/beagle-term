@@ -293,7 +293,7 @@ public sealed partial class SessionServer
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
         try
         {
-            return await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
+            return await HandOverAsync(startAdopter, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -449,10 +449,10 @@ public sealed partial class SessionServer
             // From here no request changes what is described below: what is under way is finished, what arrives waits for
             // whoever serves next. Before the freeze, so a slow request costs the terminals nothing.
             var closing = Stopwatch.StartNew();
-            if (await _handoverGate.CloseAsync(RequestDrainTimeout).ConfigureAwait(false) is { Count: > 0 } busy)
+            if (await _handoverGate.CloseAsync(RequestDrainTimeoutForTests ?? RequestDrainTimeout).ConfigureAwait(false) is { Count: > 0 } busy)
             {
                 ServerLog.Log($"live-upgrade: still under way after {RequestDrainTimeout.TotalSeconds:0}s: {string.Join(", ", busy)}");
-                return new UpgradeOutcome(false, "requests", "a request to this session server did not finish in time");
+                return new UpgradeOutcome(false, RequestsStage, "a request to this session server did not finish in time");
             }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);

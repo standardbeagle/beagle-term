@@ -24,6 +24,7 @@ internal sealed class HandoverGate
 
     private readonly object _gate = new();
     private readonly Dictionary<long, (HandoverRule Rule, string Name)> _running = [];
+    private long[] _overdue = [];
     private State _state = State.Open;
     private long _next;
     private int _unsettled;
@@ -120,8 +121,19 @@ internal sealed class HandoverGate
         }
         // A spawn is waited for too, so that its terminal moves; one that takes longer is cut off, as it always was.
         await WaitAsync(() => !_running.Values.Any(r => r.Rule is HandoverRule.PassOn or HandoverRule.StartThere), bound).ConfigureAwait(false);
-        lock (_gate) return _running.Values.Where(r => r.Rule == HandoverRule.PassOn).Select(r => r.Name).Order(StringComparer.Ordinal).ToList();
+        lock (_gate)
+        {
+            var late = _running.Where(r => r.Value.Rule == HandoverRule.PassOn).ToList();
+            _overdue = [.. late.Select(r => r.Key)];
+            return late.Select(r => r.Value.Name).Order(StringComparer.Ordinal).ToList();
+        }
     }
+
+    /// <summary>
+    /// Waits, at most <paramref name="bound"/>, until the requests the last <see cref="CloseAsync"/> named have ended; others that
+    /// came since do not count. True: closing again will not find them.
+    /// </summary>
+    public Task<bool> OverdueDoneAsync(TimeSpan bound) => WaitAsync(() => !_overdue.Any(_running.ContainsKey), bound);
 
     /// <summary>The hand-over did not happen: what waited is served here.</summary>
     public void Reopen() => Decide(State.Open);

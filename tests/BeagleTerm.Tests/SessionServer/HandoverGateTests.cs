@@ -78,6 +78,22 @@ public sealed class HandoverGateTests
         await Within(running);
     }
 
+    /// <summary>What the next try waits for is what stopped this one, however busy the daemon is meanwhile.</summary>
+    [Fact]
+    public async Task TheOverdueRequests_AreWaitedFor_AndNoOthers()
+    {
+        TaskCompletionSource late = new(), other = new();
+        var running = Run(HandoverRule.PassOn, () => late.Task);
+        Assert.Equal(["m"], await _gate.CloseAsync(TimeSpan.FromMilliseconds(20)));
+        _gate.Reopen();
+        var since = Run(HandoverRule.PassOn, () => other.Task);
+        Assert.False(await _gate.OverdueDoneAsync(TimeSpan.FromMilliseconds(20)));
+        late.SetResult();
+        Assert.True(await _gate.OverdueDoneAsync(TestTimeouts.Hang));
+        other.SetResult();
+        await Within(Task.WhenAll(running, since));
+    }
+
     [Fact]
     public async Task AFailedRequest_DoesNotHoldTheNextHandOver()
     {
@@ -115,6 +131,14 @@ public sealed class HandoverGateTests
     [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
     [InlineData("process.transcript", "{}", (int)HandoverRule.Here)]
     [InlineData("process.transcript", """{"forget":true}""", (int)HandoverRule.PassOn)]
+    [InlineData("delivery.give", "{}", (int)HandoverRule.PassOn)]
+    [InlineData("delivery.settle", "{}", (int)HandoverRule.PassOn)]
+    [InlineData("delivery.given", "{}", (int)HandoverRule.Here)]
+    [InlineData("secret.backup.configure", "{}", (int)HandoverRule.PassOnUnwaited)]
+    [InlineData("process.kill", "{}", (int)HandoverRule.PassOn)]
+    [InlineData("process.kill", """{"force":"client-1"}""", (int)HandoverRule.PassOn)]
+    [InlineData("process.kill", """{"force":"user"}""", (int)HandoverRule.AskAgain)]
+    [InlineData("msg.send", """{"mode":"typed","force":["client-1","user"]}""", (int)HandoverRule.AskAgain)]
     [InlineData("nobody.saidWhat", "{}", (int)HandoverRule.PassOn)]
     public void TheRuleOfARequest(string method, string parameters, int rule)
     {

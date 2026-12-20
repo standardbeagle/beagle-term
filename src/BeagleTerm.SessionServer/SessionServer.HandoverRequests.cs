@@ -14,17 +14,53 @@ public sealed partial class SessionServer
     /// <summary>How long the requests under way get to finish before the upgrade is called off. The terminals still run meanwhile.</summary>
     internal static readonly TimeSpan RequestDrainTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How often one upgrade is tried when a request under way calls it off, and how long it waits in all for such requests to end. Kept
+    /// well under what a deploy gives its swap. After that the refusal goes to whoever asked for the upgrade, and the window asks the user.
+    /// </summary>
+    internal const int MaxRequestTries = 3;
+
+    /// <inheritdoc cref="MaxRequestTries"/>
+    internal TimeSpan RequestRetryWait { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>How long the successor gets to answer a request passed on to it, and this daemon waits for those answers before it stops.</summary>
     internal static readonly TimeSpan PassOnTimeout = TimeSpan.FromSeconds(10);
 
     internal const string UpgradingReason = "upgrading";
+    private const string RequestsStage = "requests";
     private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
 
+    /// <summary>Test seam: a shorter <see cref="RequestDrainTimeout"/>, for a test whose request overruns it.</summary>
+    internal TimeSpan? RequestDrainTimeoutForTests { get; set; }
+
     /// <summary>Test seam: runs while requests wait, before anything is described.</summary>
     internal Func<Task>? WhileRequestsWaitForTests { get; set; }
+
+    /// <summary>
+    /// Runs the hand-over, and again when a request that did not finish in time called it off and has finished since. Here and not at
+    /// whoever asked (the window, a deploy, an installer, a command line), so that all of them have it. Between two tries the gate is
+    /// open and everything is served.
+    /// </summary>
+    private async Task<UpgradeOutcome> HandOverAsync(Func<string, int> startAdopter, CancellationToken ct)
+    {
+        var left = RequestRetryWait;
+        for (var attempt = 1; ; attempt++)
+        {
+            var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
+            if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            if (!await _handoverGate.OverdueDoneAsync(left).WaitAsync(ct).ConfigureAwait(false))
+            {
+                ServerLog.Log($"live-upgrade: called off, the request did not end within {RequestRetryWait.TotalSeconds:0}s more");
+                return outcome;
+            }
+            left = waiting.Elapsed < left ? left - waiting.Elapsed : TimeSpan.Zero;
+            ServerLog.Log($"live-upgrade: the request has ended; trying again ({attempt + 1} of {MaxRequestTries})");
+        }
+    }
 
     private HandoverRule HandoverRuleOf(JsonRpcRequest request) =>
         HandoverPolicy.RuleFor(request, WorkOf(request.Method), HandlerFor(request.Method)?.HandoverRuleOf(request));
