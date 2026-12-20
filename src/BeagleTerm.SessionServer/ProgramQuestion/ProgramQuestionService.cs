@@ -64,6 +64,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var previous = posts.RoundChanged;
         posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
         posts.AnswerRound = AnswerFromWindow;
+        posts.RoundWaited = IsWaitedOn;
         posts.RoundDiff = DiffForWindow;
         _settled = settled ?? (static () => true);
         CloseUnconnected();
@@ -321,6 +322,13 @@ internal sealed class ProgramQuestionService : IDisposable
     }
 
     /// <summary>The round's state when it closes, or when <paramref name="seconds"/> run out (null: until it closes).</summary>
+    /// <summary>Whether a <c>question.wait</c> (or an asking call that waits) is open on round post <paramref name="id"/>.</summary>
+    private bool IsWaitedOn(string id)
+    {
+        if (!_waiters.TryGetValue(id, out var list)) return false;
+        lock (list) return list.Count > 0;
+    }
+
     private async Task<object> WaitAsync(Post post, int? seconds, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<Post>(TaskCreationOptions.RunContinuationsAsynchronously);

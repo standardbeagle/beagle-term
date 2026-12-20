@@ -128,6 +128,8 @@ internal sealed class SurfaceStore
         /// <summary>Events in a reply now being written to a client that does not acknowledge; nobody else gets them.</summary>
         public readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
         public TaskCompletionSource Arrived = NewSignal();
+        /// <summary>Waits now open, by the surface they wait on ("" for any): an act one of them will take is not mailed.</summary>
+        public readonly Dictionary<string, int> WaitingOn = new(StringComparer.Ordinal);
         public double Tokens = RateBurst;
         public DateTime Refilled = DateTime.UtcNow;
         public bool Gone;
@@ -503,6 +505,10 @@ internal sealed class SurfaceStore
     {
         var deadline = DateTime.UtcNow + wait;
         lock (_unheardGate) SyncLocked(ownerProcessId);
+        var on = surfaceId ?? "";
+        Owner? counted = null;
+        try
+        {
         while (true)
         {
             Task arrived;
@@ -515,6 +521,11 @@ internal sealed class SurfaceStore
                     _owners[ownerProcessId] = owner;
                 }
                 if (owner.Gone) return [];
+                if (counted is null && wait > TimeSpan.Zero)
+                {
+                    counted = owner;
+                    owner.WaitingOn[on] = owner.WaitingOn.GetValueOrDefault(on) + 1;
+                }
                 var offered = owner.Events.Where(e => (surfaceId is null || e.SurfaceId == surfaceId) && !owner.Claimed.Contains(e.EventId)).ToList();
                 if (offered.Count > 0)
                 {
@@ -528,17 +539,57 @@ internal sealed class SurfaceStore
             try { await arrived.WaitAsync(remaining, ct).ConfigureAwait(false); }
             catch (TimeoutException) { }
         }
+        }
+        finally
+        {
+            if (counted is not null)
+                lock (_lock)
+                    if (counted.WaitingOn.GetValueOrDefault(on) <= 1) counted.WaitingOn.Remove(on);
+                    else counted.WaitingOn[on]--;
+        }
+    }
+
+    /// <summary>Whether a wait is open now that will take an act on <paramref name="surfaceId"/> of <paramref name="ownerProcessId"/>.</summary>
+    internal bool IsWaitedOn(string ownerProcessId, string surfaceId)
+    {
+        lock (_lock)
+            return _owners.TryGetValue(ownerProcessId, out var o) && (o.WaitingOn.ContainsKey(surfaceId) || o.WaitingOn.ContainsKey(""));
+    }
+
+    /// <summary>Raised, outside the lock, with acts whose reply was lost (<see cref="Release"/>): nobody is waiting for them now.</summary>
+    internal Action<string, IReadOnlyList<SurfaceEvent>>? ReleasedActs { get; set; }
+
+    /// <summary>
+    /// Raised, outside every lock, with acts their owner has now heard here (a wait, an ack, a drain): the copy of each in its
+    /// mailbox (<see cref="Posts.AnswerMail"/>) is not news any more.
+    /// </summary>
+    internal Action<string, IReadOnlyCollection<string>>? HeardActs { get; set; }
+
+    /// <summary>Whether the owner, a live process, still has this act to hear.</summary>
+    internal bool Holds(string ownerProcessId, string eventId)
+    {
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId);
+            lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Events.Exists(e => e.EventId == eventId);
+        }
     }
 
     /// <summary>The owner has these acts: they are never offered again. Ids it does not hold are ignored.</summary>
     internal void Heard(string ownerProcessId, IReadOnlyCollection<string> eventIds)
     {
         if (eventIds.Count == 0) return;
+        HeardLocked(ownerProcessId, eventIds);
+        HeardActs?.Invoke(ownerProcessId, eventIds);
+    }
+
+    private void HeardLocked(string ownerProcessId, IReadOnlyCollection<string> eventIds)
+    {
         lock (_unheardGate)
         {
             foreach (var given in eventIds.Where(id => _givenTo.TryGetValue(id, out var to) && to != ownerProcessId)
                          .GroupBy(id => _givenTo[id]).ToList())
-                Heard(given.Key, given.ToArray());
+                HeardLocked(given.Key, given.ToArray());
             // An id this daemon does not hold may still be on disk (acknowledged right after a restart).
             HashSet<string> saved;
             lock (_lock)
@@ -561,12 +612,15 @@ internal sealed class SurfaceStore
     /// <summary>The reply that claimed these acts was lost: they are offered again.</summary>
     internal void Release(string ownerProcessId, IReadOnlyCollection<string> eventIds)
     {
+        List<SurfaceEvent> released;
         lock (_lock)
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
             owner.Claimed.ExceptWith(eventIds);
+            released = owner.Events.FindAll(e => eventIds.Contains(e.EventId));
         }
         Wake(ownerProcessId);
+        if (released.Count > 0) ReleasedActs?.Invoke(ownerProcessId, released);
     }
 
     /// <summary>Takes the owner's acts and counts them as heard at once (<see cref="OfferEventsAsync"/>, then <see cref="Heard"/>).</summary>
@@ -579,18 +633,21 @@ internal sealed class SurfaceStore
     }
 
     /// <summary>Removes the owner's queued events for one surface id, unread (a question taken back, or its answer read elsewhere).</summary>
-    public int Drain(string ownerProcessId, string surfaceId)
+    /// <param name="keepMail">The question was asked again (same key): a wait must not take the old answer, but the asker still
+    /// reads it in its mailbox, said to answer the earlier question (<see cref="Posts.AnswerMail"/>).</param>
+    public int Drain(string ownerProcessId, string surfaceId, bool keepMail = false)
     {
+        string[] ids;
         lock (_unheardGate)
         {
             SyncLocked(ownerProcessId);
-            string[] ids;
             lock (_lock)
                 ids = _owners.TryGetValue(ownerProcessId, out var owner)
                     ? owner.Events.Where(e => e.SurfaceId == surfaceId).Select(e => e.EventId).ToArray() : [];
-            Heard(ownerProcessId, ids);
-            return ids.Length;
+            if (ids.Length > 0) HeardLocked(ownerProcessId, ids);
         }
+        if (ids.Length > 0 && !keepMail) HeardActs?.Invoke(ownerProcessId, ids);
+        return ids.Length;
     }
 
     /// <summary>
