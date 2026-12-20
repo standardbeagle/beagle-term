@@ -87,6 +87,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(() => processRows(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
     const term = page.locator(`${active} .inline-pty .xterm`).last();
     await expect(term).toBeVisible({ timeout: 30_000 });
+    // The element is drawn a moment before the terminal hangs its handle on it.
+    await expect.poll(() => term.evaluate((el) => !!(el as XtermHost).__beagleXterm), { timeout: 15_000 }).toBe(true);
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 60_000, message: 'the questions never went out' }).toContain(`asked-${token}`);
 
     // ---- beside ------------------------------------------------------------------------------------------------
