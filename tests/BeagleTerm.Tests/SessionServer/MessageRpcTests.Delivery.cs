@@ -593,6 +593,26 @@ public partial class MessageRpcTests
 
     // ---- a daemon that cannot tell a repeat ----------------------------------------------------
 
+    /// <summary>The far host is connected under two spellings, which share one bridge. It is one host: named once, and handed each message once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHostWithTwoSpellings_IsHandedAMessageOnce(bool old)
+    {
+        using Host near = new(), far = new();
+        Heard(near, far, old: old);
+        var one = IdOf(await SendFarAsync(near, "one"));
+        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        Join(courier, null, new Link(near));
+        var toFar = new Link(far, old: old);
+        Join(courier, Far, toFar);
+        courier.Attach("workspace://me@buildhost3", toFar);
+        await Eventually(() => near.Store.Get(one)!.State == "delivered", "handed over");
+        var two = IdOf(await SendFarAsync(near, "two"));
+        await Eventually(() => near.Store.Get(two)!.State == "delivered", "the next as well");
+        Assert.Equal(["one", "two"], await MateReadsAsync(far));
+    }
+
     [Fact]
     public async Task AnOlderReceiver_IsSentAMessageOnce_AndWhenTheAnswerIsLostTheSenderIsToldNobodyKnows()
     {
