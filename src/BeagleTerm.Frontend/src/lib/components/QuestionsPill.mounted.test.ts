@@ -84,11 +84,10 @@ describe('QuestionsPill', () => {
   // Decision 6: the count's press cycles focus through the tiles that need the user, oldest first.
   it('goes to the oldest waiting tile, then the next, round and round', () => {
     const t = Date.now();
-    panes.set('dp-1', { desktopId: 'd1', processId: 'p1' });
-    panes.set('dp-2', { desktopId: 'd2', processId: 'p2' });
+    const at = (desktopId: string, processId: string) => ({ act: { act: 'go-terminal', ref: { to: 'process', desktopId, processId } } });
     fake.items = [
-      { kind: 'surface', key: 'new', title: 'Deploy?', since: t, surface: { ownerProcessId: 'dp-2' } },
-      { kind: 'surface', key: 'old', title: 'Which db?', since: t - 60_000, surface: { ownerProcessId: 'dp-1' } }
+      { kind: 'thread', key: 'new', title: 'Allow Bash?', since: t, entry: at('d2', 'p2') },
+      { kind: 'thread', key: 'old', title: 'Continue? [y/n]', since: t - 60_000, entry: at('d1', 'p1') }
     ] as never;
     render();
     const pill = host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!;
@@ -101,5 +100,19 @@ describe('QuestionsPill', () => {
       { to: 'process', desktopId: 'd1', processId: 'p1' }
     ]);
     expect(fake.show).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="questions-pill-words"]')).toBeNull();
+  });
+
+  // A question card is answered on its card, so that is what a press opens, also when its asker's tile is right here.
+  it('opens a question card itself, and shows its words beside the count', () => {
+    panes.set('dp-1', { desktopId: 'd1', processId: 'p1' });
+    fake.items = [
+      { kind: 'post', key: 'q', title: 'Merge the build fix?', since: Date.now(), post: { from: { processId: 'dp-1' } } }
+    ] as never;
+    render();
+    expect(host!.querySelector('[data-testid="questions-pill-words"]')!.textContent).toBe('Merge the build fix?');
+    host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!.click();
+    expect(fake.show).toHaveBeenCalledWith('q');
+    expect(opened).toEqual([]);
   });
 });

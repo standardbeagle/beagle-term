@@ -21,7 +21,10 @@ internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent
 /// <item><c>project.summary {key}</c> → that one project in detail: its turns too, and each feature's last commit.
 /// Prompt text only for the user's window (<c>window: true</c>); anyone else gets the turns without it.</item>
 /// <item><c>turn.report {event, prompt?, files?, callerToken}</c> → <c>{recorded}</c>: the terminal its token proves
-/// reports its agent's turn — <c>prompt</c> (UserPromptSubmit), <c>tool</c> (files a tool wrote), <c>stop</c>.</item>
+/// reports its agent's turn — <c>prompt</c> (UserPromptSubmit), <c>tool</c> (files a tool wrote), <c>stop</c>. A stop
+/// may carry <c>said</c> (the agent's last message, read once and never kept) and <c>canContinue</c> (its hook can hand
+/// it one more instruction): the answer then has <c>nudge</c> when that message asks the user something and the terminal
+/// has no open question card (<see cref="Posts.TextQuestion"/>).</item>
 /// </list>
 /// </summary>
 internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
@@ -53,6 +56,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
     internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
     internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
+    /// <summary>Whether a terminal has a question card the user has not answered.</summary>
+    internal Func<string, bool> HasOpenQuestion { get; set; } = _ => false;
     internal Func<ProcessTreeProbe.HostSnapshot?> Snapshot { get; set; } = ProcessTreeProbe.Snapshot;
     /// <summary>The deepest process's working directory under a pid, given the snapshot.</summary>
     internal Func<int, ProcessTreeProbe.HostSnapshot?, string?> DeepestCwd { get; set; } = ProcessTreeProbe.DeepestCwd;
@@ -210,6 +215,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         }
         var ev = request.GetStringParam("event");
         bool recorded;
+        string? nudge = null;
         switch (ev)
         {
             case "prompt":
@@ -234,13 +240,17 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 break;
             case "stop":
                 recorded = Turns.Stop(terminal.ProcessId, Now);
+                if (request.GetParam("canContinue") is { ValueKind: JsonValueKind.True }
+                    && Posts.TextQuestion.Find(request.GetStringParam("said")) is { } asked
+                    && !HasOpenQuestion(terminal.ProcessId))
+                    nudge = Posts.TextQuestion.Nudge(asked);
                 break;
             default:
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "The event must be prompt, tool or stop",
                     new { reason = "bad-request" }, ct);
                 return;
         }
-        await client.WriteResponseAsync(request.Id, new { recorded }, ct);
+        await client.WriteResponseAsync(request.Id, new { recorded, nudge }, ct);
     }
 }
 
