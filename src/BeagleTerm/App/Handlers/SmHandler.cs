@@ -167,6 +167,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         set => _connect.DeadBridgeReconnectWait = value;
     }
 
+    /// <summary>See <see cref="SmConnectHandler.AskAgainEvery"/>.</summary>
+    internal TimeSpan AskAgainEvery { set => _connect.AskAgainEvery = value; }
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         _connect.Register(register);
@@ -794,5 +797,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     public void WireIfNeeded(ISessionBridge bridge, string? sessionManagerId) =>
         _notificationRouter.WireIfNeeded(bridge, sessionManagerId);
 
-    public void Dispose() => _notificationRouter.Dispose();
+    public void Dispose()
+    {
+        _connect.Dispose();
+        _notificationRouter.Dispose();
+    }
 }

@@ -245,6 +245,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
             Assert.Equal(processId, Assert.Single(reconcile.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
+            // A window that reconnects is told the same, or it takes the new server's answer for the end of the old one's terminals.
+            var connected = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "tab-1" }), "sm.connect");
+            Assert.Equal(processId, Assert.Single(connected.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
             var refused = (await client.RequestAsync("process.attach", new { processId })).GetRawText();
             Assert.Contains("Still running", refused);
             Assert.DoesNotContain("not found", refused);

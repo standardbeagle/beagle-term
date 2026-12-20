@@ -641,7 +641,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
-  (`process.recovered`), and the window attaches them by itself.
+  (`process.recovered`), and the window attaches them by itself. `sm.connect` says `stillRunning` too: until it
+  is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
