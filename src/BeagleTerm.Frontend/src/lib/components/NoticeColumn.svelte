@@ -217,15 +217,17 @@
   }
 
   async function dismissShown() {
-    if (!live) return;
-    const at = panels.findIndex((n) => n.hostKey === live.hostKey && n.id === live.id);
-    const refused = await posts.dismiss([live]);
+    // Held across the await: once the dismissal lands, `live` (derived from the store) is gone.
+    const p = live;
+    if (!p) return;
+    const at = panels.findIndex((n) => n.hostKey === p.hostKey && n.id === p.id);
+    const refused = await posts.dismiss([p]);
     if (refused) {
       error = refused;
       return;
     }
     announcement = 'Dismissed';
-    const rest = panels.filter((n) => !(n.hostKey === live.hostKey && n.id === live.id));
+    const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (rest.length) openPost(rest[Math.min(Math.max(0, at), rest.length - 1)]);
     else close();
   }
