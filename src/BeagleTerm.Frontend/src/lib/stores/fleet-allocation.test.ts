@@ -123,6 +123,71 @@ describe('fleetAllocationStore', () => {
     expect(fleetAllocationStore.error).toBeNull();
   });
 
+  // What the daemon sends (fleet-snapshot-steps): each step raises run r1's cores to its revision.
+  const steps = (base: number, rev: number, instanceId = 'inst-a') => ({
+    instanceId, base, rev, clock: { at: 1_900_000_000_000 + rev },
+    steps: Array.from({ length: rev - base }, (_, i) => ({ rev: base + 1 + i, ops: [{ p: ['allocations', 'hub/r1', 'cores'], v: base + 1 + i }] }))
+  });
+  const cores = () => fleetAllocationStore.snapshot!.allocations.find((a) => a.id === 'r1')!.cores;
+  const reads = () => asked.filter((a) => a.type === 'fleet:allocation');
+
+  it('takes a pushed step onto the revision it holds, skipping the steps it has', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 4 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    handlers.get('fleet:allocationChanged')!(steps(2, 6));
+    expect(fleetAllocationStore.snapshot!.rev).toBe(6);
+    expect(cores()).toBe(6);
+    handlers.get('fleet:allocationChanged')!(steps(2, 5)); // an older push, late
+    expect(cores()).toBe(6);
+    expect(reads()).toHaveLength(1);
+    stop();
+  });
+
+  it('asks for what it missed when a push starts after the revision it holds, and takes no step until then', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 4 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    const before = cores();
+    answers['fleet:allocation'] = async () => ({ ok: true, value: steps(4, 6) });
+    handlers.get('fleet:allocationChanged')!(steps(5, 6));
+    expect(cores()).toBe(before);
+    expect(reads().at(-1)!.payload).toEqual({ since: 4, instanceId: 'inst-a' });
+    await tick();
+    expect(fleetAllocationStore.snapshot!.rev).toBe(6);
+    expect(cores()).toBe(6);
+    stop();
+  });
+
+  it('asks again when the answer on its way was made before the change it heard of', async () => {
+    let answer!: (v: unknown) => void;
+    answers['fleet:allocation'] = () => new Promise((r) => { answer = r; });
+    const stop = fleetAllocationStore.start();
+    handlers.get('fleet:allocationChanged')!(steps(5, 6)); // nothing held yet, and the first answer is not here
+    const first = answer;
+    first({ ok: true, value: fixtureSnapshot({ rev: 4 }) });
+    await tick();
+    expect(fleetAllocationStore.snapshot!.rev).toBe(4);
+    expect(reads()).toHaveLength(2);
+    answer({ ok: true, value: steps(4, 6) });
+    await tick();
+    expect(fleetAllocationStore.snapshot!.rev).toBe(6);
+    expect(reads()).toHaveLength(2);
+    stop();
+  });
+
+  it('asks the new daemon for its snapshot when steps come from another instance', async () => {
+    fleetAllocationStore.apply(fixtureSnapshot({ rev: 50 }));
+    answers['fleet:allocation'] = async () => ({ ok: true, value: steps(50, 50) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3, instanceId: 'inst-b' }) });
+    handlers.get('fleet:allocationChanged')!(steps(2, 3, 'inst-b'));
+    await tick();
+    expect(fleetAllocationStore.snapshot).toMatchObject({ rev: 3, instanceId: 'inst-b' });
+    stop();
+  });
+
   it('cancels as the user on the run’s machine, and hands back the refusal', async () => {
     const run = fixtureSnapshot().allocations[0];
     answers['fleet:cancel'] = async () => ({ ok: false, error: { message: 'not-found' } });

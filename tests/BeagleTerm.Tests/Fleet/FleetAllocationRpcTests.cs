@@ -309,6 +309,10 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.True(snap.GetProperty("rev").GetInt64() >= 1);
         var sub = (await Call(h, window, "fleet.subscribe", new { window = true })).GetProperty("result");
         Assert.Equal(sub.GetProperty("rev").GetInt64(), sub.GetProperty("snapshot").GetProperty("rev").GetInt64());
+        // A window that names the revision it holds is sent what it lacks.
+        var again = (await Call(h, window, "fleet.allocation", new { window = true, since = sub.GetProperty("rev").GetInt64(), instanceId = snap.GetProperty("instanceId").GetString() })).GetProperty("result");
+        Assert.Equal(sub.GetProperty("rev").GetInt64(), again.GetProperty("base").GetInt64());
+        Assert.False(again.TryGetProperty("machines", out _));
     }
 
     // ---- the panel's lease rows while another daemon owns the table ---------------------------------

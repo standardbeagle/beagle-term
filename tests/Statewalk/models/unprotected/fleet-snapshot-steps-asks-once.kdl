@@ -1,0 +1,148 @@
+// UNPROTECTED VARIANT of ../fleet-snapshot-steps.kdl, for evidence only: a page that missed a step asks once and takes the answer for the newest.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-fleet-snapshot-steps-asks-once"
+
+actor "daemon" role="daemon"
+actor "page" role="page"
+
+machine "Fleet" {
+    state "One" initial=#true terminal=#true observe="rev 1" description="The fleet as the page first read it."
+    state "Two" terminal=#true observe="rev 2" description="The fleet after one change."
+    state "Three" terminal=#true observe="rev 3" description="The fleet after two changes."
+    instance "f"
+
+    action "changes" environment=#true description="a first change, pushed as step 2" {
+        move from="One" to="Two"
+        roles "daemon"
+        effect instance="p2" from="None" to="Sent"
+    }
+    action "changesAgain" environment=#true description="a second change, pushed as step 3" {
+        move from="Two" to="Three"
+        roles "daemon"
+        effect instance="p3" from="None" to="Sent"
+    }
+}
+
+machine "Push" {
+    state "None" initial=#true terminal=#true observe="(nothing changed yet)" description="The change has not happened."
+    state "Sent" observe="fleet.allocationChanged {base, rev, steps}" description="The push is on its way."
+    state "Done" terminal=#true observe="(the page has read it)" description="The push arrived."
+    state "Lost" terminal=#true observe="(no page was listening)" description="The push never reached the page."
+    instance "p2"
+    instance "p3"
+
+    action "lost" environment=#true description="no page was listening, or its connection was down" {
+        move from="Sent" to="Lost"
+        roles "daemon"
+    }
+}
+
+machine "Page" {
+    state "At1" initial=#true terminal=#true observe="it shows rev 1" description="The page shows revision 1."
+    state "At2" terminal=#true observe="it shows rev 2" description="The page shows revision 2."
+    state "At3" terminal=#true observe="it shows rev 3" description="The page shows revision 3."
+    state "Wrong" terminal=#true observe="it shows rev 3 without the change of rev 2" description="The page shows a fleet that never was."
+    instance "g"
+
+    action "takes2" environment=#true description="step 2 arrives on revision 1" {
+        move from="At1" to="At2"
+        roles "page"
+        requires "p2 is Sent" bound=#true
+        effect instance="p2" from="Sent" to="Done"
+    }
+    action "passesOver2" environment=#true description="step 2 arrives on a revision that has it" {
+        move from="At2" to="At2"
+        move from="At3" to="At3"
+        roles "page"
+        requires "p2 is Sent" bound=#true
+        effect instance="p2" from="Sent" to="Done"
+    }
+    action "takes3" environment=#true description="step 3 arrives on revision 2" {
+        move from="At2" to="At3"
+        roles "page"
+        requires "p3 is Sent" bound=#true
+        effect instance="p3" from="Sent" to="Done"
+    }
+    action "passesOver3" environment=#true description="step 3 arrives on a revision that has it" {
+        move from="At3" to="At3"
+        roles "page"
+        requires "p3 is Sent" bound=#true
+        effect instance="p3" from="Sent" to="Done"
+    }
+    action "finds3Missing2" environment=#true description="step 3 arrives on revision 1: it is not taken, and the page asks" {
+        move from="At1" to="At1"
+        roles "page"
+        requires "p3 is Sent" bound=#true
+        effect instance="p3" from="Sent" to="Done"
+        effect instance="h" from="Level" to="Of3"
+        effect instance="k" from="Idle" to="Asked"
+    }
+}
+
+machine "Heard" {
+    state "Level" initial=#true terminal=#true observe="(it has heard of nothing newer)" description="The page knows of nothing it does not show."
+    state "Of3" observe="(it has heard of rev 3)" description="The page has heard of revision 3 and does not show it."
+    instance "h"
+}
+
+machine "Ask" {
+    state "Idle" initial=#true terminal=#true observe="(nothing asked)" description="The page is asking nothing."
+    state "Asked" observe="fleet:allocation {since}" description="The page has asked and the daemon has not answered."
+    state "With1" observe="the answer holds rev 1" description="An answer made at revision 1 is on its way."
+    state "With2" observe="the answer holds rev 2" description="An answer made at revision 2 is on its way."
+    state "With3" observe="the answer holds rev 3" description="An answer made at revision 3 is on its way."
+    instance "k"
+
+    action "asks" environment=#true description="the page's slow poll" {
+        move from="Idle" to="Asked"
+        roles "page"
+    }
+    action "answered1" environment=#true description="the daemon answers at revision 1" {
+        move from="Asked" to="With1"
+        roles "daemon"
+        requires "f is One" bound=#true
+    }
+    action "answered2" environment=#true description="the daemon answers at revision 2" {
+        move from="Asked" to="With2"
+        roles "daemon"
+        requires "f is Two" bound=#true
+    }
+    action "answered3" environment=#true description="the daemon answers at revision 3" {
+        move from="Asked" to="With3"
+        roles "daemon"
+        requires "f is Three" bound=#true
+    }
+    action "read1" environment=#true description="an answer with revision 1 arrives: nothing newer" {
+        move from="With1" to="Idle"
+        roles "page"
+        requires "h is Level" bound=#true
+    }
+    action "read2" environment=#true description="an answer with revision 2 arrives" {
+        move from="With2" to="Idle"
+        roles "page"
+        requires "h is Level" bound=#true
+        effect instance="g" from="At1" to="At2"
+    }
+    action "read1AndAskAgain" environment=#true description="the same, and the page has heard of revision 3, and asks no more" {
+        move from="With1" to="Idle"
+        roles "page"
+        requires "h is Of3" bound=#true
+    }
+    action "read2AndAskAgain" environment=#true description="an answer with revision 2 arrives, and the page has heard of revision 3, and asks no more" {
+        move from="With2" to="Idle"
+        roles "page"
+        requires "h is Of3" bound=#true
+        effect instance="g" from="At1" to="At2"
+    }
+    action "read3" environment=#true description="an answer with revision 3 arrives" {
+        move from="With3" to="Idle"
+        roles "page"
+        effect instance="g" from="At1" to="At3"
+        effect instance="g" from="At2" to="At3"
+        effect instance="h" from="Of3" to="Level"
+    }
+}
+
+invariant "no-fleet-that-never-was" "count(Page, Wrong) == 0"
+invariant "what-it-missed-is-asked-for" "h is Of3 => k in (Asked, With1, With2, With3)"
+invariant "a-step-read-is-shown-or-asked-for" "p3 is Done => g is At3 or h is Of3"
