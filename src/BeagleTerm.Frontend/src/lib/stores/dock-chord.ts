@@ -28,7 +28,7 @@ export interface DockChordDeps {
   ownerOfExecution(executionId: string): string | undefined;
   dockTerminal(executionId: string): DockOutcome;
   dockProcess(desktopId: string, processId: string): void;
-  /** Clears one ended block, or a shell's whole view when it is all finished output; false when it is not. */
+  /** Clears one ended block, or a shell's whole view when it is all finished output; false when it is not, or not that shell's. */
   clearStaticOutput(processId: string, executionId: string | null): boolean;
 }
 
@@ -47,9 +47,9 @@ export function sendToDock(deps: DockChordDeps, at: DockChordTarget): DockChordO
   const desktop = deps.activeDesktop();
   if (!desktop) return { docked: false, title: 'Nothing to dock', detail: 'No desktop is open.' };
 
-  const blockOwner = at.blockId ? deps.ownerOfExecution(at.blockId) : undefined;
-  if (at.blockId && blockOwner && desktop.processes.some((p) => p.id === blockOwner)
-    && deps.clearStaticOutput(blockOwner, at.blockId)) {
+  // Asked of each process: an ended command's route to its process is already retired (ownerOfExecution).
+  const { blockId } = at;
+  if (blockId && desktop.processes.some((p) => deps.clearStaticOutput(p.id, blockId))) {
     return { docked: false, cleared: true, desktopId: desktop.id };
   }
 

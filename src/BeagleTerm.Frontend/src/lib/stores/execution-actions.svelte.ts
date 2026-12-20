@@ -334,10 +334,10 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   /**
-   * Clears finished output, for the dock chord (dock-chord.ts): the one ended block named, else a shell's
-   * whole view. False, and nothing changed, when there is work in it (the block, or the view, is not
-   * static) or nothing on screen to clear. One block folds in this view only: the daemon's clear mark is a
-   * line across the timeline, which a single block is not.
+   * Clears finished output in shell `processId`, for the dock chord (dock-chord.ts): the one ended block
+   * named, else its whole view. False, and nothing changed, when the block is not that shell's, when there is
+   * work in it (the block, or the view, is not static) or nothing on screen to clear. One block folds in this
+   * view only: the daemon's clear mark is a line across the timeline, which a single block is not.
    */
   function clearStaticOutput(processId: string, executionId: string | null): boolean {
     if (ctx.ownerOf(processId)?.process.type !== 'powershell') return false;

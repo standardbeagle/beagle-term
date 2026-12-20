@@ -72,8 +72,8 @@ function restoreTwoDesktops() {
 }
 
 /** Starts an inline PTY on the ACTIVE desktop's foreground process, as `/x htop` + process:spawned would. */
-function startInlinePty(sessionId: string): string {
-  const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+function startInlinePty(sessionId: string, sessionManagerId?: string): string {
+  const executionId = desktopStore.createPtyExecution('htop', { args: [], ...(sessionManagerId ? { sessionManagerId } : {}) })!;
   expect(executionId).toBeTruthy();
   processStore.adoptProcess(sessionId, 'sm-1', 'htop');
   desktopStore.recordInlinePtySession(executionId, sessionId);
@@ -180,8 +180,8 @@ describe('inline PTY lifecycle', () => {
     ['`cls` (terminal:clear)', () => emit('terminal:clear', {})]
   ])('%s sends every running terminal to the dock, still running', (_name, clear) => {
     restoreTwoDesktops();
-    const first = startInlinePty('process:htop');
-    const second = startInlinePty('process:claude');
+    const first = startInlinePty('process:htop', 'sm-1');
+    const second = startInlinePty('process:claude', 'sm-1');
     mockSend.mockClear();
 
     clear();
@@ -204,9 +204,9 @@ describe('inline PTY lifecycle', () => {
 
   it('clearing one desktop leaves another desktop\'s terminal in its block', () => {
     restoreTwoDesktops();
-    const onD1 = startInlinePty('process:one');
+    const onD1 = startInlinePty('process:one', 'sm-1');
     desktopStore.setActiveDesktop('d2');
-    startInlinePty('process:two');
+    startInlinePty('process:two', 'sm-1');
     mockSend.mockClear();
 
     desktopStore.clear(); // d2 is foreground
