@@ -187,7 +187,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             AgentSessionId = providerId, DaemonInstanceId = "previous-daemon",
         }, ["old-daemon-transcript"]);
         await store.FlushAsync();
-        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
         await using var resumed = await ConnectAsync();
 
         var response = await RequestAsync(resumed, "acp.create", new
@@ -378,7 +378,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Command = command, Cwd = AppContext.BaseDirectory, DaemonInstanceId = "previous-daemon",
         }, ["old-daemon-transcript"]);
         await store.FlushAsync();
-        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
         using var cancellation = new CancellationTokenSource();
         var writer = new FailedResponseWriter(cancellation, cancel);
         await using var creator = new ServerClient(new StreamReader(new MemoryStream()), writer);
@@ -448,7 +448,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Command = command, Cwd = AppContext.BaseDirectory, DaemonInstanceId = "previous-daemon",
         }, [JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "reserved-attach", content = "old-history" })]);
         await store.FlushAsync();
-        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.Equal(1, journal.RecoverFromStore(TestTimeouts.Hang));
         Assert.True(journal.TryGet("reserved-attach", out var recovered));
         await using var owner = await ConnectAsync();
         await using var other = await ConnectAsync();
