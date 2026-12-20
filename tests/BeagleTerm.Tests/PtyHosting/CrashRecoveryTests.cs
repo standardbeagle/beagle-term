@@ -309,7 +309,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             var answer = await client.RequestAsync(method, new { processId, sessionManagerId = managerId });
 
             Assert.Null(next.ReadingLeftForTests); // the take-over did happen inside the request
-            Assert.Contains(processId, LiveUpgradeTests.Result(answer, method).GetRawText());
+            var result = LiveUpgradeTests.Result(answer, method);
+            if (method == "process.attach") return;
+            // Only these two say that it runs: the crashed server was in this process, so lostWithHost names it as well.
+            var alive = result.GetProperty("alive").EnumerateArray().Select(p => p.GetProperty("id").GetString());
+            var left = result.TryGetProperty("stillRunning", out var still) && still.ValueKind == JsonValueKind.Object
+                ? still.GetProperty("ids").EnumerateArray().Select(i => i.GetString()) : [];
+            Assert.Contains(processId, alive.Concat(left));
         }
         finally
         {
