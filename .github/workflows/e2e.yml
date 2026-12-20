@@ -139,7 +139,8 @@ jobs:
     # 2026-12-13 that wait alone was 24m for one job and over 30m for another, and both ended
     # "cancelled" at 30m with nothing wrong. So: 30m for the work, 95m for the queue (the hook stops
     # waiting at 95m; 79m has happened).
-    timeout-minutes: 125
+    # The backend build is a step of its own since, with up to 25m on a machine at its limit: 55m for the work.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       # Built by the changes job: Windows unless deferred, macOS while the repository is public.
@@ -241,6 +242,17 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
+      # Its own step, with its own log and limit. Built inside Playwright's server start, a slow build on a busy
+      # runner ended as "Timed out waiting 600000ms from config.webServer", with nothing of the build in the log.
+      # Idle it takes 2-3m; 25m is for a machine whose processors are all taken.
+      - name: Build the backend
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        timeout-minutes: 25
+        run: |
+          $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
+          node tests/playwright/fixtures/build-backend.mjs
+          exit $LASTEXITCODE
+
       - name: Run smoke specs (local commands only)
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 20
@@ -250,6 +262,7 @@ jobs:
           BACKEND_PORT: "5390"
           BASE_URL: "http://127.0.0.1:5393"
           BEAGLE_E2E_INSTANCE: "ci"
+          BEAGLE_E2E_BACKEND_BUILT: "true"
         run: |
           $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
           $specs = 'smoke','execute','pty','history','completion','cancel','keyboard',
@@ -392,6 +405,15 @@ jobs:
           "BEAGLE_HISTORY_FILE=$(Join-Path $root 'history.txt')" >> $env:GITHUB_ENV
           "BEAGLE_PATHS_FILE=$(Join-Path $root 'paths.conf.absent')" >> $env:GITHUB_ENV
 
+      # As in the smoke job: every batch's server start then only starts it.
+      - name: Build the backend
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        timeout-minutes: 25
+        run: |
+          $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
+          node tests/playwright/fixtures/build-backend.mjs
+          exit $LASTEXITCODE
+
       # Batched, like `tman e2e` (scripts/run-e2e.ps1): a long single Playwright process runs
       # against one backend whose runspaces accumulate until session construction stops working
       # while /health still answers 200 (past ~70 tests, failures at 1-2ms that pass on a fresh
@@ -419,6 +441,7 @@ jobs:
           BACKEND_PORT: "5390"
           BASE_URL: "http://127.0.0.1:5393"
           BEAGLE_E2E_INSTANCE: "ci"
+          BEAGLE_E2E_BACKEND_BUILT: "true"
           E2E_SPECS: ${{ inputs.specs }}
         run: |
           $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
