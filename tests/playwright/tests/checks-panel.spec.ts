@@ -36,8 +36,13 @@ test.beforeAll(() => {
   writeFileSync(join(root, 'Program.cs'), BROKEN);
 });
 
-test.afterAll(() => {
-  rmSync(root, { recursive: true, force: true });
+test.afterAll(async ({ localPage }) => {
+  // The shell outlives this file: move it out before its folder goes, or the next file's programs start nowhere.
+  try {
+    await runCommand(localPage, 'Set-Location -LiteralPath ([IO.Path]::GetTempPath())');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test.beforeEach(async ({ localPage }) => {
