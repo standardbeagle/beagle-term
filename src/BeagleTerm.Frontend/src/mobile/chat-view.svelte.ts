@@ -17,6 +17,8 @@ import {
   type ChatModel,
   type QueuedPrompt
 } from './chat-model';
+import { hostDidNotAnswer, notSentAway } from '$lib/stores/given-list.svelte';
+import { hostLabelOf } from '$lib/utils/host-name';
 import { chatRefusal, codeOf, type OpenChat } from './chats.svelte';
 
 interface WatchReply {
@@ -210,7 +212,12 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         ...routing()
       });
       if (!outcome.ok) {
-        chat.question = { ...q, failure: chatRefusal(codeOf(outcome.error), outcome.error.message) };
+        // Never kept for later, unlike an answer to a post: what the agent asks for may be another thing by then.
+        chat.question = {
+          ...q,
+          failure: target.via && hostDidNotAnswer(outcome.error) ? notSentAway(hostLabelOf(target.via.replace(/^host:/, ''))) : chatRefusal(codeOf(outcome.error), outcome.error.message),
+          ...(answer?.content ? { draft: answer.content } : {})
+        };
         flushSync();
       }
     },

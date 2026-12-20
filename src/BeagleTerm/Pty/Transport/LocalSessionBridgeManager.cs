@@ -174,6 +174,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
 
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+    public event EventHandler<SessionBridgeConnectedEventArgs>? BridgeConnected;
 
     /// <summary>
     /// Fired when a LIVE bridge is dropped, before the reconnect loop starts. The remote managers
@@ -464,6 +465,9 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             Log($"[LocalSessionBridgeManager] Attached to a local session server in another Windows session ({other.Describe()}); " +
                 "its terminals run in that session.");
         }
+        // Last, and a listener's fault is not the connection's.
+        try { BridgeConnected?.Invoke(this, new SessionBridgeConnectedEventArgs(new LocalTransportConfig(), bridge)); }
+        catch (Exception ex) { Log($"[LocalSessionBridgeManager] A BridgeConnected listener failed: {ex.GetType().Name}"); }
     }
 
     /// <summary>

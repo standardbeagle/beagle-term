@@ -49,6 +49,9 @@ internal static class HandoverPolicy
         "msg.send", "msg.ack", "msg.relay", "msg.registerInbox",
         // An item from another host. Handed over twice it is answered as the first time.
         "delivery.accept",
+        // What the user gives for a host that is away, and how an item ended, which can put a notice in the user's Inbox or take
+        // one back (posts.db, in memory). The same item again is the same item.
+        "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
         "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw",
         "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
@@ -112,9 +115,9 @@ internal static class HandoverPolicy
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
-        // The outbox is read from its file on every call; a claim is the courier's connection's, and settling one is
-        // written for whichever daemon reads it next.
-        "delivery.courier", "delivery.pending", "delivery.claim", "delivery.settle",
+        // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
+        // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
+        "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",
         // Asked of, or answered by, a window connected to this daemon.
         "desktop.focus", "desktop.split", "desktop.forward", "desktop.forwardResult", "window.call", "window.callResult",
         "msg.forwardResult", "provenance.forwardResult", "smartcd.forwardResult",

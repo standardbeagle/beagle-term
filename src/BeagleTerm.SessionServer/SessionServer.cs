@@ -472,8 +472,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A terminal, or an /acp chat while it runs (AgentChatCallers): a question either posted is still waiting on it.
         _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
-        _noticeHandler.MailReply = async (pid, sender, text, ct) =>
-            (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct).ConfigureAwait(false)).Delivered;
+        _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
+            (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
         _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
@@ -1013,6 +1013,19 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
         _smHandler.Prompts.Waiting = (id, question) => _hostNotices.PromptWaiting(id, question);
         _smHandler.Prompts.Closed = (id, outcome, on) => _hostNotices.PromptClosed(id, outcome, on);
+        _messageHandler.GaveUp = _hostNotices.MailGivenUp;
+        // What the user gives for a host that is away, and what they gave elsewhere for this one (MessageRpcHandler.Given).
+        _messageHandler.GivenEnded = end => _hostNotices.GivenEnded(end.Id, end.Title, end.Body);
+        _noticeHandler.Given = _messageHandler.Deliveries;
+        _messageHandler.GiveAnswer = _noticeHandler.AnswerAsync;
+        _messageHandler.ApplySetting = (kind, key, seen, value) => kind switch
+        {
+            DeliveryKinds.DesktopName => _desktopHandler.RenameIf(key, seen, value),
+            DeliveryKinds.ProjectPin => _projectHandler.PinIf(key, seen, value),
+            _ => new(MessageRpcHandler.SettingState.NotFound),
+        };
+        _messageHandler.SameIdElsewhere = _hostNotices.SameId;
+        _hostNotices.NewId = _messageHandler.TakeNewHostId;
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
@@ -2303,6 +2316,9 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
         await WaitForHandoverRebuildAsync(request);
+
+        // From a terminal whose program is already running and which is not listed yet.
+        await ProcessTokens.WhenStartedAsync(ProcessTokens.ProcessOf(request.GetStringParam(ProcessTokens.Param)), cancellationToken);
 
         try
         {

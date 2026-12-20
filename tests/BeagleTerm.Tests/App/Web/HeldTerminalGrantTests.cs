@@ -185,6 +185,15 @@ public sealed class HeldTerminalGrantTests : IDisposable
         Assert.False(Marked(await RoutedPayloadAsync(7)));
     }
 
+    /// <summary>Which device an answer for a host that is away is of is the web host's word: removing that device takes it back.</summary>
+    [Fact]
+    public async Task AnAnswerForAHostThatIsAway_CarriesTheDeviceItCameFrom()
+    {
+        var (a, _) = Connect(Session("dev-a"));
+        a.Deliver(Frame("delivery:give", new { id = "d-1", device = "dev-b", correlationId = "c1" }));
+        Assert.Equal("dev-a", (await RoutedPayloadAsync(0)).GetProperty("device").GetString());
+    }
+
     [Fact]
     public async Task ADevice_CannotMarkItsOwnFrame()
     {
