@@ -1,3 +1,4 @@
+import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
 import { flushSync, tick } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
@@ -624,7 +625,7 @@ function createProcessStore() {
         // The owning host has no such process: it already ended, which is what a kill wants.
         // Treating it as a failure left a chat whose CLI had died uncloseable.
         if (payload.code === 'not-found') { settle({ ok: true }); return; }
-        settle({ ok: false, reason: 'backend', message: payload.error || 'The host refused to stop the process.' });
+        settle({ ok: false, reason: payload.code === LINK_DOWN_CODE ? 'disconnected' : 'backend', message: payload.error || 'The host refused to stop the process.' });
       }));
       disposers.push(silenceDeadline(correlationId, opts.timeoutMs ?? KILL_SILENCE_MS, () =>
         settle({ ok: false, reason: 'timeout', message: 'The host did not confirm the process was stopped.' })));

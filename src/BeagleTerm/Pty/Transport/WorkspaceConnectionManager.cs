@@ -548,6 +548,15 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
     /// <summary>What the host needs, when <see cref="FailureReason"/> is <see cref="ConnectionFailureReason.HostSetupNeeded"/>.</summary>
     public HostSetupProblem? Setup { get; }
 
+    /// <summary>
+    /// The host outlasted the reconnect ramp and is being probed until it is back (<see cref="ConnectionStateKind.Reconnecting"/>
+    /// only). <see cref="FailureReason"/> then says why the last probe did not connect.
+    /// </summary>
+    public bool Away { get; }
+
+    /// <summary>When the connection dropped, for an <see cref="Away"/> host; null when not known.</summary>
+    public DateTimeOffset? LastSeen { get; }
+
     public ConnectionStateChangedEventArgs(
         string connectionKey,
         ConnectionStateKind state,
@@ -557,8 +566,12 @@ public sealed class ConnectionStateChangedEventArgs : EventArgs
         ConnectionFailureReason? failureReason = null,
         string? stage = null,
         string? stageMessage = null,
-        HostSetupProblem? setup = null)
+        HostSetupProblem? setup = null,
+        bool away = false,
+        DateTimeOffset? lastSeen = null)
     {
+        Away = away;
+        LastSeen = lastSeen;
         Setup = setup;
         ConnectionKey = connectionKey;
         State = state;
@@ -857,6 +870,7 @@ public sealed class WorkspaceConnectionManager
 
         // Cancel any in-progress reconnect first
         CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
+        StopSetupWatch(connectionKey);
 
         RemoveConnection(connectionKey, beforeDispose: () =>
         {

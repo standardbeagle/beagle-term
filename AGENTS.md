@@ -16,6 +16,7 @@ tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test p
 tman build                 # supervised solution build
 tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
 tman check                 # svelte-check          tman vitest   # frontend unit tests
+tman models                # the daemon's state models (Linux/WSL, on a runner); part of a full test run, and in CI (models.yml)
 tman ls                    # what is running       tman clean    # reap orphans
 
 # Dev servers — always named singletons, so a restart replaces rather than races :5280
@@ -690,6 +691,18 @@ needed them, and each set of copies had drifted:
   as the loop was cancelled; SSH built its connection by hand, skipping `CreateConnection`). What
   a transport varies is two hooks — `MapReconnectAttemptState` (SSH reshapes a failed attempt,
   the lean default swallows it) and `OnReconnectAttemptPublished` — never the sequence.
+- *An absent host* — `RemoteConnectionManagerBase.Away.cs`, for both transports. A dropped host gets
+  the reconnect ramp (30 full attempts, ~13 minutes); after that it is **away**, not failed: probed
+  with no end at a capped, jittered interval (30s doubling to 5 min), ATTACH-ONLY — never a deploy, a
+  daemon replacement, a daemon start or a credential prompt, and a stopped WSL distro is not booted.
+  `HostNeeded` (set in `MessageRouter`: a registered session manager or a desktop row on that host)
+  ends it when nothing needs the host; a manager without one gives up at the ramp's end as before.
+  `AwayHostPolicy.NeedsUser` failures (sign-in, host key, config, setup) and a cancel stop it. What
+  somebody asks for — `sm:connect`, Reconnect (`AskedFor`) — gets a full attempt at once; any other
+  request that joins brings the next probe forward. The page is told with `reconnecting` +
+  `away` / `lastSeen`; its wording is `awayPhrases` (connection-summary.ts), and nothing spins.
+  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl` and
+  `host-stop-race.kdl`. Change the rule and the model together.
 - *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
   (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
   `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's
@@ -1056,6 +1069,16 @@ by path so it can cancel a collapsed directory's listing; PTY creation binds a s
 Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
 every id the request carried. See `.claude/rules/correlation-ids`.
 
+**What may reach the backend late has one owner: `lib/stores/late-delivery.ts`.** With the page's
+link down, `send()` holds a message only if its type is in `LATE_SAFE` (state, reads, watches, and
+requests whose waiting caller withdraws them); everything else is refused at once, never replayed,
+and a type nobody listed is refused. The hold used to take everything with no age limit, so a page on
+a computer that slept typed and killed hours later. `send()` returns the outcome, `rpc.ts` settles
+its caller with it, senders that listen for an error get the one the backend would have sent
+(`code: 'link-down'`), and `send-refusals.ts` tells the user. The 1001st held message is `full`,
+reported to its caller; nothing already held is dropped. Before the first connect everything is held.
+Add a line for a new type only if delivering it hours later does what the user would still want.
+
 **An abort travels all three hops.** Aborting a sent `rpc.ts` request also sends
 `rpc:cancel {correlationId}`; the GUI dispatcher cancels that message's ambient
 `GuiRequestCancellation.Token`; a handler that passes it to the bridge makes `SessionBridge` send
@@ -1418,6 +1441,18 @@ window degrades to what it knew. A newer window on an older daemon gets `unsuppo
 falls back to `notice:list`. `posts.db` imports `notices.db` and `reviews.db` once (read-only, one
 transaction, verified, then a marker): a failed import leaves the old files live and is retried next start.
 Non-asking surfaces (pins, progress, widgets, plain tables) stay in `SurfaceStore`, in memory.
+
+**An answer is on disk before anyone is woken, and is given again until it is acknowledged.**
+`AnswerDelivery.Deliver` commits the act and the answered post in one transaction
+(`PostStore.SaveAnswer`, table `unheard_answers` in `posts.db`), then queues it, then wakes the waiter;
+if that commit fails the user is refused (`not-saved`) and nothing is recorded. A client that sends `ack`
+on `surface.waitEvent` gets an act again until it names its id there or in `surface.ack`; one that does
+not (an older bctl) is taken to have it once the reply was written, and gets it again if that write
+failed. The disk decides what is still unheard, which is what makes a crash and a live upgrade safe: never
+answer "is it heard?" from memory. Add no table column by raising `user_version`: an older daemon then
+runs in memory. Upload parts of an interview stay in memory, and a form field declared masked is written
+as null (`MaskedValues`). In `tools/bctl`, read events only through `waitSurfaceEvents`, and acknowledge
+after the act is handled.
 
 **A mailbox message is on disk before its sender hears "delivered"** (`MailboxStore`, the additive `inbox` table in
 `posts.db`; `ProcessMailboxes` is the view over it). What cannot be saved is refused (`not-saved`), never kept in

@@ -1,6 +1,6 @@
 # Model-based state tests for the daemon (statewalk, run by testwalk)
 
-Small models of the daemon's lifecycles, checked and driven by statewalk (a private .NET tool for now) and run
+Small models of the daemon's lifecycles, checked and driven by statewalk (a .NET tool on nuget.org) and run
 by testwalk as the `models` tier of `testwalk.kdl` at the repository root. Each model names the states a client
 can tell apart, the actions between them, the refusals and their codes. statewalk proves the model sound (its
 own search, and TLC as a second opinion), generates a scenario per transition, per pair of transitions and per
@@ -43,6 +43,8 @@ it is not part of `tman gate` or CI.
 | `activity-hook-order.kdl` | an agent's hooks landing out of order (each is its own `bctl` on its own connection; `process.reportActivity` is unordered): PreToolUse, PostToolUse, Stop and SessionEnd, fired in that order, delivered in any. Each carries when it fired (`at`), and a hook that fired earlier never overwrites one that fired later — a late PostToolUse does not undo the Stop, a late start does not start a tool, nothing lands after SessionEnd. The unprotected variant stamps hooks on arrival, as before |
 | `outcome-settle-race.kdl` | a read of an ended turn (`process.settleOutcome`) landing after the next turn ended: the settle names the outcome it read (`at`), so the newer one, which nobody has seen, stays in every Inbox. The unprotected variant settles whatever is there, as before |
 | `leftover-reaper.kdl` (checked only) | a terminal's agent and what it leaves: its Monitor tail (a follower) and a server it started. The daemon notices either only once the agent has ended - being reparented to init is no evidence, a live Monitor's wrapper dies too - ends the tail after the grace (SIGTERM, then SIGKILL), and only reports the server: the user's Clean up ends it, Keep leaves it. `unprotected/leftover-reaper.kdl` notices by orphanhood and must fail `no-live-work-reaped`; `LeftoverRulesTests`, `LeftoverWatchTests` and `LeftoverReapLinuxTests` drive the cases through the rule, the watch and the real `/proc` |
+| `host-connection.kdl` | the window's connection to a WSL or SSH host (`RemoteConnectionManagerBase`, not the daemon): dropped, tried in full for the ramp, then away and probed attach-only for as long as a pane needs the host; back without its session server; waiting on the user (a refused sign-in, something to install); stopped, disconnected or no longer needed; Reconnect now and opening a terminal from each. A needed host is never just dropped, nothing unattended may do more than attach, and a host that waits on the user is not contacted. Refused: `detached-by-user` for a terminal on a host the user disconnected. The unprotected variant ends at the ramp, as before |
+| `host-stop-race.kdl` | concurrent: a quiet probe that finds its host as the user presses Disconnect, Stop trying or Reconnect now. The tab ends up saying what is true: a host the user left never reads connected. The unprotected variant does not look again once Connected has gone out, as before |
 | `desktops.kdl` | a daemon's desktops (`keepsAWindowTab: false`): created; closed = detached, its row kept with `detachedAt`, a repeat close or an unknown id changing nothing; reattached back as a tab; shut down, its row forgotten; closing or shutting down the last attached desktop makes nothing in its place unless the window names the replacement it drew, which is made; the row count always equals the desktops the model holds. Refused: `already-attached` and `unknown` (the driver's words for `desktop.reattach`'s `reattached: false` with `known` true or false) |
 
 ## The driver
@@ -60,6 +62,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
   sets, polled every 15 s of test time.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
+- `host-connected` (`Hosts/HostConnectionDriver`) and `host-away-answering` (`Hosts/HostStopDriver`): the window's
+  `RemoteConnectionManagerBase` over the unit tests' fake host and jumping clock (`FakeHostManager`,
+  `JumpingTimeProvider`, compiled from tests/BeagleTerm.Tests/Helpers). Every wait ends at once, so anything the manager
+  would do later it does now: it is always either asking the host for a connect or doing nothing.
 - the concurrency models' fixtures: see "Concurrency models and the pause points" below.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
@@ -123,6 +129,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
+| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
 
 ## Not covered
 
@@ -142,3 +149,9 @@ prompt mark, an agent that comes back after quitting.
 Desktops: work on a desktop (processes and session attachments, which shutdown ends first:
 `DesktopShutdownRpcTests`), `expected` and `force` on shutdown, the active desktop, a tmux window's desktop that
 closes with its last pane, renames and order, the window's own copy (`keepsAWindowTab: true`) and forwarding.
+
+Hosts: SSH's own Reconnect now (it restarts the attempts from every state) and its Disconnect, two terminals opened
+during one connect, replacing or upgrading the server, a host never reached since the app started, two windows. What
+the page may send late (`late-delivery.ts`) has no model: the hold is one array that only synchronous calls touch, so no
+two steps can interleave, and `messages.test.ts` drives each order there is (refused then reconnected, withdrawn then
+reconnected).

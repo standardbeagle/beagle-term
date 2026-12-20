@@ -279,7 +279,10 @@ public sealed partial class SessionServer
     internal async Task<UpgradeOutcome> UpgradeAsync(Func<string, int> startAdopter, CancellationToken ct)
     {
         // What a crash left is brought in first: a successor is handed what this server holds and looks for nothing else.
-        await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
+        // Only then is the rebuild waited for (taking over the rest queues behind it). Otherwise a manager still to be
+        // rebuilt is handed on as it was received (ManagersToHand): waiting held an upgrade, with no bound, behind work
+        // its successor does again.
+        if (!NothingLeft) await _handoverRebuild.WaitAsync(ct).ConfigureAwait(false);
         await RetryLeftAsync(ct).ConfigureAwait(false);
         if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
@@ -503,6 +506,7 @@ public sealed partial class SessionServer
                 FdCount = fds.Count,
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
+                AnswersOnDisk = true,
             };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
@@ -756,6 +760,10 @@ public sealed partial class SessionServer
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
         }
+        // The donor went on recording after this daemon read the file: its answered questions are answered here too.
+        _noticeHandler.Store.Reload();
+        if (!manifest.AnswersOnDisk)
+            _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         _messageHandler.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)

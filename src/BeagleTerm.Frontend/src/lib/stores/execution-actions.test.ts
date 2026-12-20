@@ -10,6 +10,7 @@ vi.mock('$lib/stores/messages', () => ({
     return () => { handlers.get(type)?.delete(handler); };
   }),
   discardQueued: vi.fn(),
+  getConnectionStatus: vi.fn(() => 'connected'),
   onConnectionChange: vi.fn(() => () => {})
 }));
 

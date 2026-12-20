@@ -15,13 +15,15 @@
 
   const host = $derived(machine.ssh ? pinnedHosts.list().find((h) => h.configuredUri === `workspace://${machine.ssh}`) : undefined);
   const state = $derived(host ? connectionStore.getConnectionState(host.key)?.state : undefined);
+  const away = $derived(host ? connectionStore.getConnectionState(host.key)?.away === true : false);
   const word = $derived(
     state === 'connected' ? 'connected'
+      : away ? 'away'
       : state === 'connecting' || state === 'reconnecting' ? `${state}…`
         : state === 'failed' ? 'unreachable'
           : 'not connected'
   );
-  const busy = $derived(state === 'connecting' || state === 'reconnecting');
+  const busy = $derived(!away && (state === 'connecting' || state === 'reconnecting'));
 </script>
 
 {#if host}

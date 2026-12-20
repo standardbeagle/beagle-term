@@ -39,7 +39,8 @@
   import { on } from '$lib/stores/messages';
   import { remoteConnectionKey, connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
-  import { hostReconnect } from '$lib/utils/connection-summary';
+  import { hostLabelOf, hostPhrases, hostReconnect } from '$lib/utils/connection-summary';
+  import ConnectionMark from './ConnectionMark.svelte';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
   import { servedHtml } from '$lib/stores/served-html-live';
 
@@ -220,6 +221,8 @@
   const activeConnectionState = $derived(
     activeConnectionKey ? connectionStore.getConnectionState(activeConnectionKey) : undefined
   );
+  /** Long absent and probed quietly: said once, calmly, with nothing turning. */
+  const hostAway = $derived(activeSmState === 'reconnecting' && activeConnectionState?.away === true);
   const activeStageMessage = $derived(
     activeConnectionState?.stageMessage ?? null
   );
@@ -534,18 +537,23 @@
       <div
         class="reconnect-banner"
         class:reconnecting={activeSmState === 'reconnecting'}
+        class:away={hostAway}
         class:failed={activeSmState === 'failed'}
         class:disconnected={activeSmState === 'disconnected'}
       >
         <span class="reconnect-icon">
-          {#if activeSmState === 'reconnecting'}
+          {#if hostAway}
+            <ConnectionMark kind="reconnecting" />
+          {:else if activeSmState === 'reconnecting'}
             <span class="spinner"></span>
           {:else}
             !
           {/if}
         </span>
         <span class="reconnect-message">
-          {#if activeSmState === 'reconnecting'}
+          {#if hostAway && activeConnectionState}
+            {hostPhrases(hostLabelOf(activeConnectionKey!, sessionManagerStore.getSessionManager(activeSessionManagerId)?.hostLabel), activeConnectionState).join(' · ')}
+          {:else if activeSmState === 'reconnecting'}
             {#if activeStageMessage}
               {activeStageMessage}
             {:else}
@@ -566,12 +574,17 @@
           </span>
         {/if}
         <div class="reconnect-actions">
+          {#if hostAway && !reconnectInFlight}
+            <button type="button" class="reconnect-btn primary" onclick={reconnectFromBanner}>
+              Reconnect now
+            </button>
+          {/if}
           {#if activeSmState === 'reconnecting' || reconnectInFlight}
             {#if reconnectInFlight && activeSmState !== 'reconnecting'}
               <button type="button" class="reconnect-btn primary" disabled>Reconnecting…</button>
             {/if}
             <button type="button" class="reconnect-btn cancel" onclick={cancelFromBanner}>
-              Cancel
+              {hostAway && !reconnectInFlight ? 'Stop trying' : 'Cancel'}
             </button>
           {:else}
             <button type="button" class="reconnect-btn primary" onclick={reconnectFromBanner}>
@@ -583,7 +596,7 @@
       <!-- The banner's one line says what the connect is doing NOW; the trail says what it has
            already done and how long each step took. On a failure it is the last thing that
            worked, which is where diagnosis starts. -->
-      {#if activeConnectionState?.stages?.length}
+      {#if activeConnectionState?.stages?.length && !hostAway}
         <div class="reconnect-progress">
           <ConnectionProgressDetail
             stages={activeConnectionState.stages}
@@ -1074,6 +1087,12 @@
   .reconnect-banner.reconnecting {
     background-color: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-primary));
     color: var(--intent-warning);
+  }
+
+  /* A state that can last all night: stated, not alarmed. */
+  .reconnect-banner.away {
+    background-color: var(--bg-secondary);
+    color: var(--text-muted);
   }
 
   .reconnect-icon {

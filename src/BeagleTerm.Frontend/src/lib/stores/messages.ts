@@ -1,5 +1,6 @@
 import type { Message } from '$lib/types';
 import type { DatabaseRequestMap, DatabaseResponseMap } from '$lib/types/database';
+import { refusalOf, refusalReply, safeToDeliverLate, type SendOutcome, type SendRefusal } from '$lib/stores/late-delivery';
 import { installPerfGlobal, perfEnabled, perfMark, setPerfEnabled } from '$lib/perf/perf';
 
 type MessageHandler = (payload: unknown) => void;
@@ -129,9 +130,11 @@ class MessageBridge {
   private connectGate: ConnectGate | null = null;
   private gateRun = 0;
 
-  // Cap the reconnect-gap queue so a long backend outage can't grow it without bound. Oldest
-  // messages are dropped first (they're the most stale).
-  private static readonly MAX_PENDING = 1000;
+  private refusalListeners = new Set<(refusal: SendRefusal) => void>();
+
+  // Cap the reconnect-gap queue so a long backend outage can't grow it without bound. A message
+  // past it is refused to its caller; what is already held was promised delivery and stays.
+  static readonly MAX_PENDING = 1000;
 
   constructor() {
     this.initialize();
@@ -166,13 +169,33 @@ class MessageBridge {
     });
   }
 
-  /** Enqueue a message that can't be sent right now (reconnect gap), bounded. */
-  private enqueuePending(json: string, type: string, correlationId: string | null): void {
-    if (this.pendingMessages.length >= MessageBridge.MAX_PENDING) {
-      this.pendingMessages.shift(); // drop oldest
-      console.warn('[MessageBridge] pending queue full, dropping oldest message before queueing:', type);
+  /**
+   * A message that can't be sent right now: held for the reconnect, or refused — because it must
+   * not arrive late (late-delivery.ts) or because the hold is full. Before the first connect
+   * everything is held: that is a page starting up, seconds old, with nothing on screen to act on.
+   */
+  private sendLater(json: string, type: string, payload: unknown): SendOutcome {
+    const refused = this.hasConnectedBefore && !safeToDeliverLate(type) ? 'refused'
+      : this.pendingMessages.length >= MessageBridge.MAX_PENDING ? 'full' : null;
+    if (!refused) {
+      this.pendingMessages.push({ json, correlationId: outboundCorrelationId(payload) });
+      return 'queued';
     }
-    this.pendingMessages.push({ json, correlationId });
+    console.warn(`[MessageBridge] not sent, link down (${refused}):`, type);
+    // After the caller's own tick: a sender files the id it sent with once `send` has returned.
+    queueMicrotask(() => {
+      const reply = refusalReply(type, payload);
+      if (reply) this.handleIncomingMessage(reply);
+      const refusal = refusalOf(type, refused, payload);
+      this.refusalListeners.forEach((listener) => listener(refusal));
+    });
+    return refused;
+  }
+
+  /** Told of every message that was refused while the link was down. Returns an unsubscribe. */
+  onSendRefused(listener: (refusal: SendRefusal) => void): () => void {
+    this.refusalListeners.add(listener);
+    return () => { this.refusalListeners.delete(listener); };
   }
 
   /**
@@ -332,14 +355,15 @@ class MessageBridge {
       if (this.ws !== ws) return; // Stale socket
       console.log('[MessageBridge] Connected to dev server');
 
-      // Send any pending messages that were queued while CONNECTING.
-      // Filter out any messages that can't be sent (socket may have closed
-      // between queueing and this flush — rare but possible).
+      // Send what was held for this connect. A socket that closes during the flush leaves the rest
+      // held for the next one.
       const toSend = this.pendingMessages;
       this.pendingMessages = [];
       for (const msg of toSend) {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(msg.json);
+        } else {
+          this.pendingMessages.push(msg);
         }
       }
 
@@ -435,9 +459,10 @@ class MessageBridge {
   }
 
   /**
-   * Send a message to the C# backend
+   * Send a message to the C# backend. With the link down it is held or refused ({@link sendLater});
+   * a caller with something to keep (a typed value, a question) reads the outcome.
    */
-  send<T>(type: string, payload: T) {
+  send<T>(type: string, payload: T): SendOutcome {
     // Serialize + transport-handoff cost. On the typing path this runs per keystroke,
     // so it is a direct component of input latency. Mirrors backend "msg.out".
     const t0 = perfEnabled() ? performance.now() : 0;
@@ -446,8 +471,9 @@ class MessageBridge {
 
     traceBus('routing', 'bus_send', { messageType: type });
 
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return 'sent';
 
+    let outcome: SendOutcome = 'sent';
     // Photino message sending
     if ('external' in window && typeof (window as any).external?.sendMessage === 'function') {
       (window as any).external.sendMessage(json);
@@ -461,18 +487,16 @@ class MessageBridge {
       if (this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(json);
       } else {
-        // CONNECTING, CLOSING, or CLOSED — queue for the (imminent) reconnect rather than
-        // silently dropping. The onopen handler flushes the queue. Bounded so a long outage
-        // can't grow it without limit.
-        this.enqueuePending(json, type, outboundCorrelationId(payload));
+        // CONNECTING, CLOSING, or CLOSED. The onopen handler flushes what is held.
+        outcome = this.sendLater(json, type, payload);
       }
     } else {
       // Dev mode during the reconnect gap: the socket has been nulled and not yet recreated.
-      // Queue so the message survives to the next connect instead of being lost.
-      this.enqueuePending(json, type, outboundCorrelationId(payload));
+      outcome = this.sendLater(json, type, payload);
     }
 
     if (perfEnabled()) perfMark('fe.msg.out', performance.now() - t0, type);
+    return outcome;
   }
 }
 
@@ -485,13 +509,13 @@ export const messageBridge = new MessageBridge();
 installPerfGlobal();
 
 // Convenience functions
-export function send<K extends keyof DatabaseRequestMap>(type: K, payload: DatabaseRequestMap[K]): void;
+export function send<K extends keyof DatabaseRequestMap>(type: K, payload: DatabaseRequestMap[K]): SendOutcome;
 // K defaults to string so the repo-wide single-type-arg pattern `send<Payload>('x', …)` still
 // resolves (explicit type args disable inference for the rest — without the default, every legacy
 // call would need a second arg). Untyped db:* calls still route to the sealed map overload above.
-export function send<T, K extends string = string>(type: K extends `db:${string}` ? never : K, payload: T): void;
-export function send<T>(type: string, payload: T) {
-  messageBridge.send(type, payload);
+export function send<T, K extends string = string>(type: K extends `db:${string}` ? never : K, payload: T): SendOutcome;
+export function send<T>(type: string, payload: T): SendOutcome {
+  return messageBridge.send(type, payload);
 }
 
 export function on<K extends keyof DatabaseResponseMap>(type: K, handler: (payload: DatabaseResponseMap[K]) => void): () => void;
@@ -507,6 +531,11 @@ export function on<T>(type: string, handler: (payload: T) => void): () => void {
  */
 export function discardQueued(correlationId: string): void {
   messageBridge.discardQueued(correlationId);
+}
+
+/** Told of every message refused while the link was down (late-delivery.ts). Returns an unsubscribe function. */
+export function onSendRefused(listener: (refusal: SendRefusal) => void): () => void {
+  return messageBridge.onSendRefused(listener);
 }
 
 /** Subscribe to GUI↔backend transport-link status changes. Returns an unsubscribe function. */

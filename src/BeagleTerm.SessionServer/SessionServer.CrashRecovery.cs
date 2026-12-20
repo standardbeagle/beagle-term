@@ -468,6 +468,7 @@ public sealed partial class SessionServer
             DonorInstanceId = newest.DaemonInstanceId,
             DonorLineage = [.. (newest.Lineage ?? []).Concat(taken.SelectMany(r => (r.Note.Lineage ?? []).Prepend(r.Note.DaemonInstanceId))).Distinct()],
             DonorPid = 0, // gone already: nothing waits for it
+            AnswersOnDisk = true,
             Processes = taken.Select(r => r.Note.Process!).ToList(),
             Managers = taken.Select(r => r.Note.Manager).OfType<HandedManager>().DistinctBy(m => m.Id).ToList(),
         };

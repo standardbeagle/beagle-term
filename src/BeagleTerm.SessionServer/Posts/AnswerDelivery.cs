@@ -17,9 +17,18 @@ namespace BeagleTerm.SessionServer.Posts;
 /// </summary>
 internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
 {
-    internal enum Result { Delivered, OwnerGone, QueueFull }
+    /// <summary><c>NotSaved</c>: the answer could not be written to disk, so nothing was delivered or recorded.</summary>
+    internal enum Result { Delivered, OwnerGone, QueueFull, NotSaved }
 
-    internal SurfaceStore Surfaces { get; } = surfaces;
+    internal SurfaceStore Surfaces { get; } = Keeping(surfaces, posts);
+
+    /// <summary>The surfaces' queue reads what was not acknowledged from the store the answers are recorded in.</summary>
+    private static SurfaceStore Keeping(SurfaceStore surfaces, PostStore posts)
+    {
+        surfaces.Unheard = posts.Answers;
+        return surfaces;
+    }
+
     internal PostStore Posts { get; } = posts;
 
     /// <summary>Whether a terminal is alive (a terminal that never posted a surface has no event queue yet).</summary>
@@ -54,22 +63,46 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>
     /// Delivers the user's act to <paramref name="ownerId"/> under <paramref name="thread"/>. <paramref name="answer"/>
     /// is what is recorded on the open post (default: the action and values). <paramref name="partial"/>: a piece of
-    /// an answer still being sent (an interview sketch's upload) — queued, completes nothing.
+    /// an answer still being sent (an interview sketch's upload) — queued in memory, completes nothing.
+    /// <para>
+    /// The order is the guarantee: the answer is on disk, with its post, before anyone is woken
+    /// (<see cref="PostStore.SaveAnswer"/>); the asker hears it last, when the question is already settled, and hears
+    /// it again until it acknowledges it.
+    /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
         PostAnswer? answer = null, bool partial = false)
     {
         var live = IsLive(ownerId);
-        if (!Surfaces.Raise(ownerId, thread, "action", actionId, values, liveOwner: live))
-            return (Surfaces.IsOwnerGone(ownerId) || (!live && Surfaces.Get(ownerId, thread) is null) ? Result.OwnerGone : Result.QueueFull, null);
-        if (partial) return (Result.Delivered, null);
-        Settle(ownerId, thread);
-        Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
-            ? rv with { State = SurfaceReview.Submitted } : r.Review);
         Post? post = null;
-        if (Posts.OpenIn(ownerId, thread) is { } open)
-            post = Posts.RecordAnswer(open.Id, answer ?? new PostAnswer(actionId, [], null, values?.Clone(), "event", default, LabelOf(open, actionId)));
-        if (post is not null) Closed(post);
+        var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial ? null : e =>
+        {
+            var open = Posts.OpenIn(ownerId, thread);
+            var (kept, withheld) = MaskedValues.Withhold(Surfaces.Get(ownerId, thread)?.Data ?? open?.Surface?.Data, values);
+            return Posts.SaveAnswer(ownerId, e with { Values = kept?.Clone(), Withheld = withheld }, open?.Id,
+                answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
+                IsLive, out post);
+        }, wake: partial);
+        switch (raised)
+        {
+            case SurfaceStore.RaiseResult.Queued: break;
+            case SurfaceStore.RaiseResult.NotSaved: return (Result.NotSaved, null);
+            default:
+                return (Surfaces.IsOwnerGone(ownerId) || (!live && Surfaces.Get(ownerId, thread) is null) ? Result.OwnerGone : Result.QueueFull, null);
+        }
+        if (partial) return (Result.Delivered, null);
+        try
+        {
+            Settle(ownerId, thread);
+            Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
+                ? rv with { State = SurfaceReview.Submitted } : r.Review);
+            if (post is not null)
+            {
+                Posts.Announce(post);
+                Closed(post);
+            }
+        }
+        finally { Surfaces.Wake(ownerId); }
         try { Answered?.Invoke(ownerId); }
         catch (Exception ex) { ServerLog.Log($"answer delivery: answered observer failed ({ex.GetType().Name})"); }
         return (Result.Delivered, post);
@@ -83,7 +116,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         if (pressed.From.ProcessId is { } owner)
         {
-            Surfaces.Raise(owner, pressed.AnswerThread, "action", actionId, null, liveOwner: IsLive(owner));
+            Tell(owner, pressed.AnswerThread, "action", actionId);
             Settle(owner, pressed.AnswerThread);
         }
         Settled?.Invoke(pressed);
@@ -100,10 +133,22 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var open = Posts.OpenIn(ownerId, thread);
         if (!removed && open is null) return false;
         Settle(ownerId, thread);
-        Surfaces.Raise(ownerId, thread, "dismissed", null, null, liveOwner: IsLive(ownerId));
+        Tell(ownerId, thread, "dismissed", null);
         if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
             Closed(closed);
         return true;
+    }
+
+    /// <summary>
+    /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
+    /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.
+    /// </summary>
+    private void Tell(string ownerId, string thread, string type, string? actionId)
+    {
+        var raised = Surfaces.Raise(ownerId, thread, type, actionId, null, IsLive(ownerId), e =>
+            Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added, mustSave: false);
+        if (raised == SurfaceStore.RaiseResult.Full)
+            ServerLog.Log($"answer delivery: {type} on {ownerId}/{thread} not queued: the terminal has {SurfaceStore.MaxEventsPerOwner} unread acts");
     }
 
     /// <summary>The terminal took back what it asked in <paramref name="thread"/> (closed the surface): its open post closes as withdrawn.</summary>

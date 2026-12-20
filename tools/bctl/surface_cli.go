@@ -237,19 +237,21 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 			params["kind"] = "markdown"
 			params["data"] = map[string]any{"markdown": md}
 		}
-		raw, err := askSurface(c, self, rest[0], params, wait)
-		if err != nil {
-			return fail("%v", err)
-		}
-		answer, err := askAnswer(raw)
+		answer, err := askSurface(c, self, rest[0], params, wait)
 		if err != nil {
 			return fail("%v", err)
 		}
 		var a struct {
-			Answer string          `json:"answer"`
-			Values json.RawMessage `json:"values"`
+			Answer  string          `json:"answer"`
+			Values  json.RawMessage `json:"values"`
+			Earlier []struct {
+				Answer string `json:"answer"`
+			} `json:"earlier"`
 		}
 		_ = json.Unmarshal([]byte(answer), &a)
+		for _, e := range a.Earlier {
+			fmt.Fprintf(errOut, "bctl: an earlier %q question was answered %q and nobody had read it\n", rest[0], e.Answer)
+		}
 		if asJSON {
 			fmt.Fprintln(out, answer)
 		} else {
@@ -281,15 +283,16 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		if len(rest) == 1 {
 			params["surfaceId"] = rest[0]
 		}
-		raw, code := call("surface.waitEvent", params)
-		if code != 0 {
-			return code
+		got, err := waitSurfaceEvents(c, params)
+		if err != nil {
+			return fail("%v", err)
 		}
-		fmt.Fprintln(out, string(raw))
+		fmt.Fprintln(out, string(got.raw))
+		got.ackAll()
 		var reply struct {
 			Events []json.RawMessage `json:"events"`
 		}
-		if json.Unmarshal(raw, &reply) == nil && len(reply.Events) == 0 {
+		if json.Unmarshal(got.raw, &reply) == nil && len(reply.Events) == 0 {
 			return exitTimedOut
 		}
 		return 0

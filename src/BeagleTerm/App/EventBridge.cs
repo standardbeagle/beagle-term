@@ -217,7 +217,11 @@ internal sealed class EventBridge : IDisposable
                         stage = e.Stage,
                         stageMessage = e.StageMessage,
                         // What the host lacks and the command that fixes it (failureReason hostsetupneeded).
-                        setup = e.Setup?.ForClient()
+                        setup = e.Setup?.ForClient(),
+                        // The host outlasted the reconnect ramp and is probed until it is back: shown calmly, with
+                        // when it was last there, never as a failure.
+                        away = e.Away,
+                        lastSeen = e.LastSeen?.ToUnixTimeMilliseconds()
                     });
                     EmitSmStateChanged(e);
                 }

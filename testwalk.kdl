@@ -33,6 +33,8 @@ tier "models" {
     statewalk "gen" "tests/Statewalk/models/activity-quiet.kdl" "--out" ".statewalk/features/activity-quiet"
     statewalk "gen" "tests/Statewalk/models/activity-hook-order.kdl" "--out" ".statewalk/features/activity-hook-order"
     statewalk "gen" "tests/Statewalk/models/outcome-settle-race.kdl" "--out" ".statewalk/features/outcome-settle-race"
+    statewalk "gen" "tests/Statewalk/models/host-connection.kdl" "--out" ".statewalk/features/host-connection"
+    statewalk "gen" "tests/Statewalk/models/host-stop-race.kdl" "--out" ".statewalk/features/host-stop-race"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
@@ -48,6 +50,8 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/activity-quiet.kdl"
     statewalk "check" "tests/Statewalk/models/activity-hook-order.kdl"
     statewalk "check" "tests/Statewalk/models/outcome-settle-race.kdl"
+    statewalk "check" "tests/Statewalk/models/host-connection.kdl"
+    statewalk "check" "tests/Statewalk/models/host-stop-race.kdl"
     statewalk "check" "tests/Statewalk/models/leftover-reaper.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
@@ -64,6 +68,8 @@ tier "models" {
     statewalk "run" "tests/Statewalk/models/activity-quiet.kdl" ".statewalk/features/activity-quiet" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/activity-hook-order.kdl" ".statewalk/features/activity-hook-order" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outcome-settle-race.kdl" ".statewalk/features/outcome-settle-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/host-connection.kdl" ".statewalk/features/host-connection" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/host-stop-race.kdl" ".statewalk/features/host-stop-race" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -85,5 +91,7 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/activity-quiet.kdl"
     statewalk "tlc" "tests/Statewalk/models/activity-hook-order.kdl"
     statewalk "tlc" "tests/Statewalk/models/outcome-settle-race.kdl"
+    statewalk "tlc" "tests/Statewalk/models/host-connection.kdl"
+    statewalk "tlc" "tests/Statewalk/models/host-stop-race.kdl"
     statewalk "tlc" "tests/Statewalk/models/leftover-reaper.kdl"
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
   import { flushSync, untrack } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
@@ -778,6 +779,7 @@
     const uncertain = payload.code === 'delivery-uncertain';
     const reason = payload.code === 'held-elsewhere' ? 'This chat is attached in another window.'
       : payload.code === 'process-exited' || payload.code === 'not-found' ? 'Claude is no longer running in this chat.'
+      : payload.code === LINK_DOWN_CODE ? 'The link to the BeagleTerm backend is down.'
       : !session.isConnected ? 'Not connected to the host.'
       : 'Claude did not take the message.';
     const line = uncertain

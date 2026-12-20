@@ -346,6 +346,31 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_notice_wait_whose_reply_was_lost_returns_the_same_answer_again_also_after_a_restart()
+    {
+        // notice_wait reads the answer off the post, so it needs no acknowledgement: asking again is always the same.
+        var db = Path.Combine(_root, "posts.db");
+        Rig Over(PostStore store) => NewRig() with
+        {
+            Handler = new PostRpcHandler(store, new ProjectRpcHandler(new ProjectRegistry(null, _time, home: Path.Combine(_root, "home"))))
+            {
+                DescribeProcess = pid => pid == Agent ? ("claude · app", "claude", null) : null,
+            },
+        };
+        var rig = Over(new PostStore(db, _time));
+        rig.Handler.Delivery.IsLive = pid => pid == Agent;
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "sqlite" } }));
+        for (var i = 0; i < 2; i++)
+            Assert.Equal("sqlite", Result(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id })).GetProperty("answer").GetProperty("choice").GetString());
+
+        var next = Over(new PostStore(db, _time));
+        Assert.Equal("sqlite", Result(await CallAsync(next, next.Agent, "notice.waitAction", new { id })).GetProperty("answer").GetProperty("choice").GetString());
+        // Read there, it is not also waiting as a surface event.
+        Assert.Empty(await next.Surfaces.TakeEventsAsync(Agent, PostAsks.ThreadOf(id), TimeSpan.Zero, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Pressing_a_notice_button_is_delivered_on_the_same_path()
     {
         var rig = NewRig();

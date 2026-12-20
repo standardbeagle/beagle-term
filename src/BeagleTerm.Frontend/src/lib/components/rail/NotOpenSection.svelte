@@ -90,9 +90,10 @@
   const away = $derived.by(() => {
     const shown = new Set([...hosts.map((h) => h.key), ...hostGroups.map((g) => g.key)]);
     return pinned.filter((p) => !shown.has(p.key)).map((p) => {
-      const state = connectionStore.getConnectionState(p.key)?.state;
-      const busy = state === 'connecting' || state === 'reconnecting';
-      return { key: p.key, label: hostLabelOf(p.key, p.label), busy, note: busy ? `${state}…` : state === 'failed' ? 'unreachable' : null };
+      const cs = connectionStore.getConnectionState(p.key);
+      const state = cs?.state;
+      const busy = !cs?.away && (state === 'connecting' || state === 'reconnecting');
+      return { key: p.key, label: hostLabelOf(p.key, p.label), busy, note: cs?.away ? 'away' : busy ? `${state}…` : state === 'failed' ? 'unreachable' : null };
     });
   });
   let awayExpanded = $state(false);

@@ -81,9 +81,33 @@ internal static class JobControlParent
         IDictionary<string, string> environment)
     {
         if (environment.Remove("BASH_ENV", out var bashEnv)) environment[BashEnvHandOff] = bashEnv;
-        string[] prefix = ["--norc", "--noprofile", "-m", "-c", Script, ArgZero, executable];
+        string[] prefix = [.. ParentFlags, Script, ArgZero, executable];
         return (bash, args is { Length: > 0 } ? [.. prefix, .. args] : prefix);
     }
+
+    private static readonly string[] ParentFlags = ["--norc", "--noprofile", "-m", "-c"];
+
+    /// <summary>
+    /// The program <paramref name="pid"/> runs as its job, when <paramref name="pid"/> is this parent; null when it is
+    /// not one, or the job has not started. Read from the process itself, so a terminal adopted in a live upgrade, or
+    /// started by a build whose <see cref="Script"/> differs, is known as well.
+    /// </summary>
+    internal static int? ProgramOf(int pid)
+    {
+        if (pid <= 0 || !OperatingSystem.IsLinux()) return null;
+        string cmdline;
+        try { cmdline = File.ReadAllText($"/proc/{pid}/cmdline"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        if (!IsParentCommandLine(cmdline.Split('\0'))) return null;
+        // `bash -m` puts the job in a group of its own, led by the process it forked; nothing is forked before it.
+        return PtyScreenOwners.ChildrenOf(pid)?.Cast<int?>().FirstOrDefault(child => PtyScreenOwners.LeadsItsGroup(child!.Value));
+    }
+
+    /// <summary>Whether <paramref name="argv"/> is a command line <see cref="Wrap"/> made (bash, the flags, a script, <see cref="ArgZero"/>).</summary>
+    internal static bool IsParentCommandLine(string[] argv) =>
+        argv.Length > ParentFlags.Length + 3
+        && argv.AsSpan(1, ParentFlags.Length).SequenceEqual(ParentFlags)
+        && argv[ParentFlags.Length + 2] == ArgZero;
 
     /// <summary>
     /// Whether <paramref name="pid"/> — this daemon's own child — is stopped (state <c>T</c>). False
