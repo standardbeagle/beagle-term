@@ -2,66 +2,25 @@ import { spawn, spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, resolve, sep } from 'node:path';
+import { buildBackend, missingBuild, runArguments, sessionServerDll } from './backend-build.mjs';
 
 const buildRoot = process.env.BEAGLE_PLAYWRIGHT_BUILD_ROOT;
 if (!buildRoot) throw new Error('BEAGLE_PLAYWRIGHT_BUILD_ROOT is required');
 
 const backendPort = process.env.BACKEND_PORT || '5280';
-const sessionServerProject = resolve(
-  process.cwd(),
-  '..',
-  '..',
-  'src',
-  'BeagleTerm.SessionServer',
-  'BeagleTerm.SessionServer.csproj'
-);
-const appProject = resolve(process.cwd(), '..', '..', 'src', 'BeagleTerm', 'BeagleTerm.csproj');
-const sessionServerOutput = `${resolve(
-  buildRoot,
-  'BeagleTerm.SessionServer',
-  'bin'
-)}${sep}`;
-const sessionServerDll = resolve(sessionServerOutput, 'Debug', 'net10.0', 'BeagleTerm.SessionServer.dll');
 
-const prerequisite = spawnSync(
-  'dotnet',
-  [
-    'build',
-    sessionServerProject,
-    '-c',
-    'Debug',
-    `-p:IsolatedBuildRoot=${buildRoot}`,
-    `-p:BaseOutputPath=${sessionServerOutput}`,
-    '-p:SkipSessionServer=true',
-    '-p:SkipFrontend=true',
-    '-p:RestoreLockedMode=true',
-    '--disable-build-servers',
-    '--nologo',
-    '-v:q',
-  ],
-  { stdio: 'inherit', env: process.env }
-);
-if (prerequisite.status !== 0) process.exit(prerequisite.status ?? 1);
+// CI builds in a step of its own, so that a slow build is not taken for a server that never came up.
+if (process.env.BEAGLE_E2E_BACKEND_BUILT === 'true') {
+  const missing = missingBuild();
+  if (missing) {
+    console.error(`[start-backend] BEAGLE_E2E_BACKEND_BUILT=true, but ${missing} does not exist: run fixtures/build-backend.mjs first`);
+    process.exit(1);
+  }
+} else {
+  buildBackend();
+}
 
-const backend = spawn(
-  'dotnet',
-  [
-    'run',
-    '--project',
-    appProject,
-    '-c',
-    'Debug',
-    `-p:IsolatedBuildRoot=${buildRoot}`,
-    '-p:SkipSessionServer=true',
-    '-p:SkipFrontend=true',
-    '-p:RestoreLockedMode=true',
-    '--',
-    '--dev-server',
-    '--port',
-    backendPort,
-  ],
-  { stdio: 'inherit', env: process.env }
-);
+const backend = spawn('dotnet', runArguments(backendPort), { stdio: 'inherit', env: process.env });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => backend.kill(signal));
