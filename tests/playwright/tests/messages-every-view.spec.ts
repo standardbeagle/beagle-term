@@ -56,7 +56,8 @@ class Agent {
     ].join('; '));
     if (!(await textarea(page).isVisible())) await processRows(page).filter({ hasText: 'PowerShell' }).first().click();
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
-    await textarea(page).fill(`/tile pwsh -NoProfile -File ${file}`);
+    // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
+    await textarea(page).fill(`/tile pwsh -NoProfile -File ${file.replace(/\\/g, '/')}`);
     await textarea(page).press('Enter');
     await expect.poll(async () => (await rows()).filter((r) => !before.has(r)).length, { timeout: 30_000, message: `${this.title} did not open` }).toBe(1);
     this.row = (await rows()).find((r) => !before.has(r))!;
