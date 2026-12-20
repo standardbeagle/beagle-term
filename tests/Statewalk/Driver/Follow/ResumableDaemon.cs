@@ -42,7 +42,7 @@ sealed class ResumableDaemon : IDisposable
         Posts = new PostRpcHandler(posts, new ProjectRpcHandler())
         {
             DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,
-            MailReply = async (pid, sender, text, ct) => (await Messages.SendFromDaemonAsync(pid, sender, text, typed: false, ct)).Delivered,
+            MailReply = async (pid, sender, text, id, ct) => (await Messages.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id)).Delivered,
         };
         var changed = posts.Changed;
         posts.Changed = p =>

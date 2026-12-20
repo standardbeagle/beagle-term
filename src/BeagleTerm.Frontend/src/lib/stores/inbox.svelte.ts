@@ -11,6 +11,7 @@ import { isInterview } from './interview-popup.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
+import { hostKeyOfRoute } from './host-links.svelte';
 import { connectionStore } from './connection.svelte';
 import { interruptions, type Interruption } from './interruptions.svelte';
 import { processStore } from './process.svelte';
@@ -104,7 +105,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     .filter((i) => i.reason === 'daemon-stopped')
     .map((i) => {
       const sm = sessionManagerStore.getSessionManager(i.sessionManagerId);
-      return { id: i.id, hostKey: sm?.connectionKey ?? null, hostLabel: sm?.hostLabel ?? null, at: i.at?.getTime() };
+      return { id: i.id, hostKey: hostKeyOfRoute(i.sessionManagerId) ?? null, hostLabel: sm?.hostLabel ?? null, at: i.at?.getTime() };
     });
 
   return {

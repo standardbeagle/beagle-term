@@ -141,15 +141,16 @@ internal sealed partial class DaemonDesktopBackend
 
     /// <summary>
     /// The Fleet panel's live snapshot (docs/features/fleet-allocation.md): the page never subscribes;
-    /// this does, once per local bridge, and relays each <c>fleet.allocationChanged {rev, snapshot}</c>
-    /// as <c>fleet:allocationChanged</c>. The daemon already debounces to one a second. An older daemon
+    /// this does, once per local bridge, and relays each <c>fleet.allocationChanged</c> as <c>fleet:allocationChanged</c>: the
+    /// steps since the one before, which a page can tell it missed, or the whole snapshot (all an older daemon sends).
+    /// The daemon already debounces to one a second. An older daemon
     /// without allocation answers method-not-found, and the panel then shows only what it reads.
     /// </summary>
     private async Task SubscribeFleetAllocationAsync(ISessionBridge bridge)
     {
         try
         {
-            var r = await bridge.SendRequestAsync("fleet.subscribe", Window.Params()).ConfigureAwait(false);
+            var r = await bridge.SendRequestAsync("fleet.subscribe", Window.Into(new Dictionary<string, object?> { ["steps"] = true })).ConfigureAwait(false);
             if (r.IsError) { DiagnosticLog.Log($"[DaemonDesktopBackend] fleet allocation not subscribed: {r.Error?.Code}"); return; }
             if (r.Result is { ValueKind: JsonValueKind.Object } first) OnFleetAllocationChanged(first);
         }
@@ -166,8 +167,8 @@ internal sealed partial class DaemonDesktopBackend
     {
         if (_disposed) return;
         var rev = p.TryGetProperty("rev", out var rv) && rv.TryGetInt64(out var n) ? n : -1;
-        var instance = p.TryGetProperty("snapshot", out var snap) && snap.ValueKind == JsonValueKind.Object
-            && snap.TryGetProperty("instanceId", out var iid) && iid.ValueKind == JsonValueKind.String ? iid.GetString() : null;
+        var named = p.TryGetProperty("snapshot", out var snap) && snap.ValueKind == JsonValueKind.Object ? snap : p;
+        var instance = named.TryGetProperty("instanceId", out var iid) && iid.ValueKind == JsonValueKind.String ? iid.GetString() : null;
         // rev is per daemon process: a new instance starts over, an older rev of the same one is stale.
         if (instance == _fleetAllocationInstance && rev >= 0 && rev <= Interlocked.Read(ref _fleetAllocationRev)) return;
         _fleetAllocationInstance = instance;

@@ -62,6 +62,9 @@ internal sealed class BridgeNotificationRouter : IDisposable
             get { lock (_gate) return _ids.Count == 1 ? _ids[0] : null; }
         }
 
+        /// <summary>The host's own id (<see cref="HostLink"/>), while this window is linked to it. Not one of the managers.</summary>
+        public volatile string? HostId;
+
         /// <summary>Every manager wired on this bridge, in the order they arrived.</summary>
         public string[] All()
         {
@@ -193,6 +196,16 @@ internal sealed class BridgeNotificationRouter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Forwards a bridge's host-wide notifications once, under the host's own id, from now on; null goes back to a copy
+    /// per session manager.
+    /// </summary>
+    public void WireHost(ISessionBridge bridge, string? hostId)
+    {
+        if (hostId is not null) WireIfNeeded(bridge);
+        if (_wiredBridges.TryGetValue(bridge, out var entry)) entry.HostId = hostId;
+    }
+
     private void WireNotificationForwarding(ISessionBridge bridge, WiredEntry entry)
     {
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
@@ -237,6 +250,9 @@ internal sealed class BridgeNotificationRouter : IDisposable
                     && !p.TryGetProperty("sessionId", out JsonElement _))
                 {
                     var managers = entry.All().Where(_isLive).ToArray();
+                    // The host's own, told once by its own id, however many managers there are, none included. Only its
+                    // stop is each manager's: what they show ends with it.
+                    if (entry.HostId is { } hostId && (managers.Length == 0 || e.Method != "server.shuttingDown")) managers = [hostId];
                     foreach (var managerId in managers)
                     {
                         var copy = JsonSerializer.Deserialize<Dictionary<string, object?>>(p.GetRawText())!;

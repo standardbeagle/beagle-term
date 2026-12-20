@@ -74,24 +74,23 @@ export interface OwnerDesktop {
 
 /**
  * The process a path target's viewer reads through, and its desktop. Desktops are searched in the
- * order the user would expect to see it: the posting terminal's, the one showing, then the rest. In
- * each, a process holding the surface's own session manager wins, else a PowerShell process whose
- * session manager is on the same host (`sameHost`). Undefined when the window has no such session.
+ * order the user would expect to see it: the posting terminal's, the one showing, then the rest. A
+ * PowerShell process with a session on the posting host (`sameHost`) wins, else any process with one.
+ * Undefined when the window has no such session.
  */
 export function pickViewerOwner(
   desktops: readonly OwnerDesktop[],
-  surfaceSessionManagerId: string,
   preferred: ReadonlyArray<string | null | undefined>,
   sameHost: (sessionManagerId: string) => boolean
 ): { desktopId: string; processId: string } | undefined {
   const order = [...preferred, ...desktops.map((d) => d.id)].filter((id, i, all): id is string => !!id && all.indexOf(id) === i);
-  for (const id of order) {
-    const d = desktops.find((x) => x.id === id);
-    if (!d) continue;
-    const exact = d.processes.find((p) => p.sessionManagerId === surfaceSessionManagerId);
-    const shell = exact ?? d.processes.find((p) => p.type === 'powershell' && !!p.sessionManagerId && sameHost(p.sessionManagerId));
-    if (shell) return { desktopId: d.id, processId: shell.id };
-  }
+  // A shell's session reads files wherever it is; a tile's own may not, so it serves only when the window has no shell there.
+  for (const shellsOnly of [true, false])
+    for (const id of order) {
+      const at = desktops.find((x) => x.id === id)?.processes
+        .find((p) => !!p.sessionManagerId && sameHost(p.sessionManagerId) && (!shellsOnly || p.type === 'powershell'));
+      if (at) return { desktopId: id, processId: at.id };
+    }
   return undefined;
 }
 

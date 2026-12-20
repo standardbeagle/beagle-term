@@ -221,6 +221,19 @@ internal sealed class SessionTransportRegistry
     internal const int MaxRetiredRemembered = 256;
     private readonly ConcurrentDictionary<string, RetiredWithDaemon> _retiredWithDaemon = new();
 
+    /// <summary>What every <see cref="HostLink"/>'s id starts with. A daemon-minted session manager id never does.</summary>
+    internal const string HostLinkPrefix = "host:";
+
+    // Beside the managers and never among them: a link is no reason to keep probing a host that went away, is nobody's
+    // default, and no desktop's.
+    private readonly ConcurrentDictionary<string, HostLink> _hostLinks = new(StringComparer.Ordinal);
+
+    /// <summary>The hosts this window is connected to (<see cref="Handlers.HostLinks"/> keeps them).</summary>
+    public IReadOnlyCollection<HostLink> HostLinks => [.. _hostLinks.Values];
+    public bool TryGetHostLink(string id, out HostLink link) => _hostLinks.TryGetValue(id, out link!);
+    internal void SetHostLink(HostLink link) => _hostLinks[link.Id] = link;
+    internal void RemoveHostLink(HostLink link) => ((ICollection<KeyValuePair<string, HostLink>>)_hostLinks).Remove(new(link.Id, link));
+
     /// <summary>How many session managers are registered (diagnostics: <c>perf:snapshot</c>).</summary>
     public int Count => _configs.Count;
 

@@ -49,6 +49,7 @@ internal sealed class WebAuth : IDisposable
         Sessions.Forget(deviceId);
         Approvals.Forget(deviceId);
         var cut = Hub.Cut(deviceId, DeviceSocketHub.ClosedRevoked, "revoked");
+        _ = CancelGivenAsync();
         if (revoked) DiagnosticLog.Log($"[WebAuth] revoked {deviceId}");
         return (revoked, cut);
     }
@@ -78,11 +79,37 @@ internal sealed class WebAuth : IDisposable
                 }
                 // A scope change written while web.sock was unreachable reaches the open sockets here.
                 else Hub.Rescope(id, DeviceGate.Known(device.Scopes));
+            _ = CancelGivenAsync();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             DiagnosticLog.Log($"[WebAuth] sweep failed: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>Takes back what a removed device gave for hosts that are away, on this computer's daemon; false: not yet.</summary>
+    public Func<string, Task<bool>>? CancelGiven { get; set; }
+
+    private readonly HashSet<string> _cancelled = new(StringComparer.Ordinal);
+    private int _cancelling;
+
+    /// <summary>
+    /// Asks it for every device that is removed, also one removed while no web host ran, until the daemon has taken it: at once, then with each <see cref="Sweep"/>.
+    /// </summary>
+    internal async Task CancelGivenAsync()
+    {
+        if (CancelGiven is not { } cancel || Interlocked.Exchange(ref _cancelling, 1) == 1) return;
+        try
+        {
+            foreach (var device in Store.ListWebDevices().Where(d => !d.IsActive && !_cancelled.Contains(d.Id)))
+                if (await cancel(device.Id).ConfigureAwait(false)) _cancelled.Add(device.Id);
+                else break;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DiagnosticLog.Log($"[WebAuth] what removed devices gave was not taken back yet: {ex.GetType().Name}");
+        }
+        finally { Volatile.Write(ref _cancelling, 0); }
     }
 
     /// <summary>

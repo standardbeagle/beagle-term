@@ -28,6 +28,8 @@ public sealed class ScreenHandlerTests
                 : """{"methods":[],"features":["window.remote"]}""");
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
+            // A host route leads to its connection or nowhere; one nothing made is refused.
+            registry.SetHostLink(new HostLink("host:me@box:22", TransportConfig.Parse("workspace://me@box:22")!, Bridge, 1));
             new ScreenHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), registry, () => null)
                 .Register((t, h) => _routes[t] = h);
         }

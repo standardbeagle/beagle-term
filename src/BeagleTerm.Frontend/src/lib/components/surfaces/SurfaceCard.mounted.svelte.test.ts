@@ -20,7 +20,7 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { desktops: [], locateDaemonProcessPane: () => undefined, activeDesktopId: 'd1', setActiveDesktop: vi.fn() }
 }));
 vi.mock('$lib/stores/connection.svelte', () => ({ processConnectionKey: () => 'local' }));
-vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined } }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: () => undefined, managersOn: () => [] } }));
 
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';

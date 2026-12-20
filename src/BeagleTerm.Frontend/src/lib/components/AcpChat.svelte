@@ -14,6 +14,9 @@
   import { acpMcpFacts } from '$lib/stores/acp-mcp-preferences.svelte';
   import { mcpWithheldNotice } from '$lib/utils/acp-mcp-notice';
   import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { notDeliveredWord, notSentAway } from '$lib/stores/given-list.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { send, onConnectionChange } from '$lib/stores/messages';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
@@ -331,6 +334,12 @@
     if (allow) respondPermission(allow.optionId);
   }
 
+  /** Set while the chat's computer is away. */
+  function awayWord(): string | null {
+    const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
+    return sm?.connectionKey && sm.connectionKey !== 'local' && sm.state !== 'connected' ? notSentAway(hostLabelOf(sm.connectionKey)) : null;
+  }
+
   function respondPermission(optionId: string | null, answer?: { action: string; content?: Record<string, unknown> }) {
     if (!kept.pendingPermission) return;
     if (!session.sessionId) {
@@ -338,8 +347,14 @@
       kept.pendingPermission = { ...kept.pendingPermission, failure: 'This chat is not connected to its agent.' };
       return;
     }
+    const away = awayWord();
+    if (away) {
+      // Never kept for later: what the agent asks for may be another thing by then. What was filled in stays on the card.
+      kept.pendingPermission = { ...kept.pendingPermission, failure: away };
+      return;
+    }
     const { failure: _previous, ...prompt } = kept.pendingPermission;
-    kept.answeredPermission = prompt;
+    kept.answeredPermission = answer?.content ? { ...prompt, draft: answer.content } : prompt;
     send('acp:permissionResponse', answer
       ? { sessionId: session.sessionId, requestId: prompt.requestId, answer }
       : optionId
@@ -1025,7 +1040,7 @@
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
         if (failedAnswer) {
-          kept.pendingPermission = { ...failedAnswer, failure: payload.error };
+          kept.pendingPermission = { ...failedAnswer, failure: awayWord() ?? payload.error };
           activity.noteAwaitingUser();
         }
         // A failed permission answer leaves the agent blocked on the question the chat just
@@ -1334,6 +1349,7 @@
           <AcpQuestionCard
             elicitation={kept.pendingPermission.elicitation}
             failure={kept.pendingPermission.failure}
+            draft={kept.pendingPermission.draft}
             onAnswer={answerQuestion}
             onCancel={() => respondPermission(null)}
             onDismiss={dismissPermission}
@@ -1352,7 +1368,7 @@
           {#if kept.pendingPermission.failure}
             <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
             <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
-              Your answer was not delivered: {kept.pendingPermission.failure}
+              {notDeliveredWord(kept.pendingPermission.failure)}
             </div>
           {/if}
           <div class="acp-permission-options">

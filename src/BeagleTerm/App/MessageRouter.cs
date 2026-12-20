@@ -48,14 +48,26 @@ public sealed class MessageRouter : IDisposable
     /// </param>
     public MessageRouter(IMessageTransport transport, SessionManager sessionManager,
         WindowAttention? attention = null, MessageRouterOptions? options = null)
+        : this(transport, sessionManager, attention, options, null) { }
+
+    /// <summary>What a test puts in place of the user's own database, session servers and courier key.</summary>
+    internal sealed record Seams(BeagleTerm.Store.SessionStore Store, Func<CancellationToken, Task<ISessionBridge?>> LocalBridge,
+        Func<TransportConfig, ISessionBridgeManager?> RemoteManager, Func<string?> CourierKey);
+
+    private readonly Seams? _seams;
+
+    internal MessageRouter(IMessageTransport transport, SessionManager sessionManager,
+        WindowAttention? attention, MessageRouterOptions? options, Seams? seams)
     {
+        _seams = seams;
         _sessionManager = sessionManager;
         _attention = attention;
         _options = options ?? MessageRouterOptions.DesktopWindow;
         _window = WindowDeclaration.For(_options.RemoteWindow);
         _dispatcher = new MessageDispatcher(transport, _options.Gate);
-        _services = new ServiceContainer(sessionManager, controlSocket: _options.ControlSocket,
+        _services = new ServiceContainer(sessionManager, seams?.Store, controlSocket: _options.ControlSocket,
             localDaemonAttachOnly: !_options.StartsLocalDaemon);
+        if (seams is not null) _services.LocalBridgeManager.BridgeFactory = seams.LocalBridge;
 
         _ptyCoordinator = new PtyEventCoordinator(
             _services.PtySessionManager,
@@ -205,7 +217,7 @@ public sealed class MessageRouter : IDisposable
             _smHandler.WireIfNeeded(bridge);
             _processHandler.WireIfNeeded(bridge);
             _webDevices?.WireIfNeeded(bridge);
-            if (_options.RemoteWindow) await AnnounceRemoteWindowAsync(bridge);
+            if (_options.RemoteWindow) await AnnounceRemoteWindowAsync(bridge, null);
         }
         catch (Exception ex)
         {
@@ -214,14 +226,21 @@ public sealed class MessageRouter : IDisposable
     }
 
     /// <summary>
+    /// The web host is connected to this computer's session server (again): it carries the messages that wait between it and the
+    /// hosts it is attached to, where no window does.
+    /// </summary>
+    internal void CarryMessagesOn(ISessionBridge home) => _phoneCourier?.Attach(null, home);
+
+    /// <summary>
     /// The web host's router (a remote window) makes itself a window on the local daemon as soon as its bridge is
     /// up — and on each remote host <see cref="RemoteAccess.RemoteHostWatch"/> attaches to — and subscribes to what needs the user: the daemon then replays every terminal's current activity to it
     /// (an audience member that has not heard a state yet is sent it on the next tick) and pushes surface, post and
     /// project changes — before any phone has asked (docs/design/web-client/W3-contract.md §3.4-3.5). The replies
     /// are not needed here; a phone's own <c>*:list</c> returns the same state to it.
     /// </summary>
-    private async Task AnnounceRemoteWindowAsync(ISessionBridge bridge)
+    private async Task AnnounceRemoteWindowAsync(ISessionBridge bridge, TransportConfig? host)
     {
+        if (host?.Uri is { } uri) _phoneCourier?.Attach(uri, bridge);
         foreach (var method in new[] { "surface.list", "post.list", "project.list" })
         {
             try
@@ -267,8 +286,17 @@ public sealed class MessageRouter : IDisposable
         // Jobs and modules are a session manager's own state: ask the host that owns it.
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
+        // What is a host's own reaches the page by a link to that host, which lives as long as the connection. The web host's
+        // phones ask for themselves.
+        var hostLinks = _options.RemoteWindow ? null : new HostLinks(_sessionTransportRegistry, _dispatcher.Sender, (bridge, hostId) =>
+        {
+            _smHandler.WireHost(bridge, hostId);
+            if (hostId is not null) _processHandler.WireIfNeeded(bridge);
+        });
         // Desktops live on the daemon that owns them; this window relays to it. The default owner
         // is this computer's daemon, reached the way every local session is.
+        if (_options.RemoteWindow)
+            _phoneCourier = new RemoteAccess.PhoneCourier(Environment.MachineName, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath)));
         var desktopBackend = new DaemonDesktopBackend(async (host, ct) =>
         {
             TransportConfig config = new LocalTransportConfig();
@@ -294,11 +322,13 @@ public sealed class MessageRouter : IDisposable
         // control socket's browser / window methods use.
         windows: _browserHub.Windows)
         {
+            CourierKey = _options.RemoteWindow ? null : () => Messaging.CourierProof.ReadOrMake(BeagleTermPaths.CourierKeyPath),
             // The smart cd names another host as this window's console would target it (DaemonDesktopBackend.SmartCd).
             DescribeHost = host => DaemonDesktopBackend.IdentityOf(host is null
                 ? new LocalTransportConfig()
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
+            Links = hostLinks,
             // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
             HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
             {
@@ -307,6 +337,7 @@ public sealed class MessageRouter : IDisposable
             },
         };
         _desktopBackend = desktopBackend;
+        if (hostLinks is not null) desktopBackend.Follow(_services.BridgeManagers);
         // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
         // host is not told: its own watch (RemoteHostWatch) keeps asking.
         if (!_options.RemoteWindow)
@@ -369,6 +400,13 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(ProjectMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Answers and settings for a host that is away, kept by this computer's daemon.
+            _givenHandler = new GivenMessageHandler(_dispatcher.Sender, async ct =>
+            {
+                var bridge = await VaultBridgeAsync(ct);
+                _smHandler.WireIfNeeded(bridge);
+                return bridge;
+            }, _seams?.CourierKey ?? (() => Messaging.CourierProof.Read(BeagleTermPaths.CourierKeyPath))) { Window = _window },
             // An /acp chat's permission level, from the chat header and from a paired phone (acp:setPermission,
             // routed to its host); the host decides who may set Allow all.
             new AcpPermissionMessageHandler(_dispatcher.Sender,
@@ -393,6 +431,7 @@ public sealed class MessageRouter : IDisposable
                     nameof(StatusMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             layoutHandler,
+            hostLinks,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
             new ObjectStyleHandler(_dispatcher.Sender),
 
@@ -491,7 +530,7 @@ public sealed class MessageRouter : IDisposable
 
             // Settings → Remote access and the new-device approval card are the desktop window's: the web
             // host's router (a remote window) never builds them, and its gate would refuse them anyway.
-            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore, hosts: _hostBridges),
+            _options.RemoteWindow ? null : new RemoteAccessMessageHandler(_dispatcher.Sender, _services.SessionStore, hosts: _hostBridges) { Removed = id => CancelGivenByAsync(id, CancellationToken.None) },
             // The banner for a local socket held by a daemon the window will not use, and its "Stop it and start fresh".
             _options.RemoteWindow ? null : new LocalHolderHandler(_dispatcher.Sender, _services.LocalBridgeManager),
             _webDevices = _options.RemoteWindow ? null : new WebDeviceMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _hostBridges) { Window = _window },
@@ -500,7 +539,7 @@ public sealed class MessageRouter : IDisposable
             _remoteHosts = _options.RemoteHosts && _options.RemoteWindow
                 ? new RemoteAccess.RemoteHostWatch(_dispatcher.Sender,
                     SavedRemoteHostsAsync,
-                    config => _services.Bridges.ManagerFor(config),
+                    _seams?.RemoteManager ?? (config => _services.Bridges.ManagerFor(config)),
                     _sessionTransportRegistry,
                     (bridge, routeId) =>
                     {
@@ -660,6 +699,7 @@ public sealed class MessageRouter : IDisposable
         _lifetime.Cancel();
 
         _remoteHosts?.Dispose();
+        _phoneCourier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
         _browserHub?.Dispose();
@@ -695,6 +735,8 @@ public sealed class MessageRouter : IDisposable
     private TerminalExecutionHandler _terminalHandler = null!;
     private DaemonDesktopBackend? _desktopBackend;
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
+    /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
+    private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;
 
     /// <summary>
@@ -733,6 +775,10 @@ public sealed class MessageRouter : IDisposable
         _services.LocalBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig(), ct);
     private ProcessHandler _processHandler = null!;
     private ScreenHandler? _screenHandler;
+    private GivenMessageHandler? _givenHandler;
+
+    /// <summary>The user removed a paired device: takes back what it gave for hosts that are away. False: to be asked again.</summary>
+    internal Task<bool> CancelGivenByAsync(string device, CancellationToken ct) => _givenHandler?.CancelDeviceAsync(device, ct) ?? Task.FromResult(false);
     private AgentChatHandler? _agentChatHandler;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;

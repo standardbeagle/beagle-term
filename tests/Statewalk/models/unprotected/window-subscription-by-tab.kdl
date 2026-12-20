@@ -1,0 +1,112 @@
+// UNPROTECTED VARIANT of ../window-subscription.kdl, for evidence only: the page asks for a host's questions when a tab connects there, as it did.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-window-subscription-by-tab"
+fixture "window-subscription"
+
+actor "window" role="window"
+
+machine "Subscription" {
+    state "None" initial=#true terminal=#true observe="(the window listens to nothing on the connection)" description="The window is not told what happens on this host."
+    state "One" terminal=#true observe="(the window listens to the connection once)" description="The window is told what happens on this host."
+    state "Two" terminal=#true observe="(the window listens to it twice)" description="The window does what the host asks twice."
+    instance "s"
+
+    action "drops" environment=#true description="the connection ends, for every name that uses it" {
+        move from="One" to="None"
+        roles "window"
+        requires "q in (None, Once)" bound=#true
+        effect instance="plain" from="Here" to="Away"
+        effect instance="port" from="Here" to="Away"
+    }
+}
+
+machine "Name" {
+    state "Away" initial=#true terminal=#true observe="(nothing uses the host by this name)" description="Nothing uses the host by this name."
+    state "Here" terminal=#true observe="desktop:subscribed for this name" description="The host is in use by this name."
+    state "Moved" terminal=#true observe="(this name leads to another connection)" description="This name leads to another connection now."
+    instance "plain"
+    instance "port"
+
+    action "first" environment=#true description="the first use of the connection: the window subscribes" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is None" bound=#true
+        effect instance="s" from="None" to="One"
+    }
+    action "connects" environment=#true description="the window connects to the host, and nothing in it uses the host yet" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is None" bound=#true
+        effect instance="s" from="None" to="One"
+    }
+    action "joins" environment=#true description="the other name leads to the same connection" {
+        move from="Away" to="Here"
+        roles "window"
+        requires "s is One" bound=#true
+    }
+    action "moves" environment=#true description="this name is answered by another connection, and the other name still uses this one" {
+        move from="Here" to="Moved"
+        roles "window"
+        requires "count(Name, Here) == 2" bound=#true
+    }
+    action "movesLast" environment=#true description="the same, and nothing else uses this one" {
+        move from="Here" to="Moved"
+        roles "window"
+        requires "count(Name, Here) == 1" bound=#true
+        effect instance="s" from="One" to="None"
+    }
+}
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="(the host's daemon has asked nothing)" description="The host has asked nothing of the window."
+    state "Once" terminal=#true observe="(it was done once)" description="The window did what the host asked."
+    state "Twice" terminal=#true observe="(it was done twice)" description="The window did it twice."
+    instance "q"
+
+    action "asks" environment=#true description="desktop.splitRequested from the host's daemon" {
+        move from="None" to="Once"
+        roles "window"
+        requires "s is One" bound=#true
+    }
+}
+
+machine "Tab" {
+    state "Closed" initial=#true terminal=#true observe="(no tab of this window is on the host)" description="No tab of this window is on the host."
+    state "Open" terminal=#true observe="(a tab of this window is on the host)" description="A tab of this window is on the host."
+    instance "t"
+
+    action "opens" environment=#true description="a tab is opened on the host" {
+        move from="Closed" to="Open"
+        roles "window"
+        requires "s is One and count(Name, Moved) == 0" bound=#true
+        effect instance="w" from="Waiting" to="Heard"
+    }
+    action "closes" environment=#true description="the last tab on the host is closed, and the connection stays" {
+        move from="Open" to="Closed"
+        roles "window"
+        requires "s is One and count(Name, Moved) == 0" bound=#true
+    }
+}
+
+machine "Question" {
+    state "None" initial=#true terminal=#true observe="(no program on the host has asked the user)" description="No program on the host has asked the user anything."
+    state "Waiting" terminal=#true observe="(the host keeps it, and the window does not show it)" description="The host keeps the question; this window does not show it."
+    state "Heard" terminal=#true observe="(the window shows it)" description="The window shows the question, and the user can answer it."
+    instance "w"
+
+    action "posted" environment=#true description="a program on the host asks, and the window is connected" {
+        move from="None" to="Heard"
+        roles "window"
+        requires "s is One and t is Open and count(Name, Moved) == 0" bound=#true
+    }
+    action "missed" environment=#true description="a program on the host asks, and no tab is there to hear it" {
+        move from="None" to="Waiting"
+        roles "window"
+        requires "t is Closed and count(Name, Moved) == 0" bound=#true
+    }
+}
+
+invariant "a-host-in-use-is-heard" "count(Name, Here) >= 1 => s is One"
+invariant "nothing-is-heard-for-nobody" "count(Name, Here) == 0 => s is None"
+invariant "done-once" "count(Request, Twice) == 0"
+invariant "a-connected-host-s-question-is-shown" "s is One => count(Question, Waiting) == 0"
