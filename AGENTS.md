@@ -1246,12 +1246,14 @@ daemon; with no window it fails naming the owner.
 Each bridge manager raises `BridgeConnected` once a connection is usable; `DaemonDesktopBackend` follows it and
 is the one subscriber. For the page, `HostLinks` publishes each such connection as a **host link**
 (`host:linked` / `host:unlinked`, `host:links` for a page that loads later), and a store that mirrors a host
-(posts, surfaces, reviews, checks, status items, projects, backlog, shutdown alerts, activity) lists and subscribes on
+(posts, surfaces, reviews, checks, status items, projects, backlog, shutdown alerts, activity; and, of this computer,
+what the user gave for hosts that are away) lists and subscribes on
 `hostLinks.onLinked` (`host-links.svelte.ts`), never on `sm:connected`, and drops a host's rows on `onGone`.
 A link's id, `host:<connection key>`, goes where a session manager's id goes in a request. It is not a session manager:
 nothing is created on the host for it, it is in no list of them, and it resolves only to the connection that is up.
 Following starts and reconnects nothing, and a request on a link that is gone is refused, never sent to
-this computer. These stores used to list on `sm:connected`, so a window whose tabs were all on other hosts never showed
+this computer. Whether a host is away is whether it has a link (`isAway` in `posts.svelte.ts`), not whether a session manager is on it.
+These stores used to list on `sm:connected`, so a window whose tabs were all on other hosts never showed
 a question asked on this computer, nor one of a connected host with no tab. Only a message about one session
 (`sm:*`, jobs, ports) belongs to the session manager. Model: `window-subscription`.
 

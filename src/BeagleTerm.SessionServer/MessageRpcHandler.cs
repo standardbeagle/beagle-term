@@ -873,9 +873,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// is <c>idle</c> — never at <c>needs-input</c>, where the Enter would answer whatever choice the
     /// prompt has highlighted — and after the user's unfinished line (the draft wait), re-checking the
     /// state afterwards. No ownership check: the sender is the daemon on the user's behalf, not a client
-    /// acting on a terminal another holds.
+    /// acting on a terminal another holds. <paramref name="messageId"/>: for mail that may be sent twice and must arrive once.
     /// </summary>
-    internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct)
+    internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null)
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId)
@@ -883,13 +883,14 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             if (typed) return new(processId, processId, false, mode, "exited");
             // Ended, but its agent can be resumed: kept for then.
             var keptFrom = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
-            var keptId = Mailboxes.NextId();
+            var keptId = messageId ?? Mailboxes.NextId();
             Mailboxes.Remember(keptId, keptId, keptFrom);
             var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
                 text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow));
-            return new(processId, processId, kept is ProcessMailboxes.EnqueueResult.Ok, mode, kept is ProcessMailboxes.EnqueueResult.Ok ? null : "exited");
+            var arrived = kept is ProcessMailboxes.EnqueueResult.Ok or ProcessMailboxes.EnqueueResult.Duplicate;
+            return new(processId, processId, arrived, mode, arrived ? null : "exited");
         }
-        if (!typed) return MailFromDaemon(peer, senderName, text);
+        if (!typed) return MailFromDaemon(peer, senderName, text, messageId);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
@@ -902,15 +903,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>
-    private Delivery MailFromDaemon(Peer peer, string senderName, string text)
+    private Delivery MailFromDaemon(Peer peer, string senderName, string text, string? messageId = null)
     {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
-        var id = Mailboxes.NextId();
+        var id = messageId ?? Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
         var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
         var delivery = DeliverMailbox(peer, message);
-        if (delivery.Delivered)
+        if (delivery.Delivered && delivery.Duplicate != true)
         {
             Notify(peer, message, sender: null);
             Arrived(peer, ping: true);

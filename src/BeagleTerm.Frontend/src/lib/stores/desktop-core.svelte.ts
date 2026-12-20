@@ -11,6 +11,8 @@ import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { noteDesktopEdit } from './desktop-edits';
 import { sendLayoutCommand } from './layout-commands';
+import { given } from './given.svelte';
+import { mintGivenId } from './given-list.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { reattachFailures } from '$lib/stores/reattach-failures.svelte';
@@ -304,10 +306,26 @@ export function createDesktopCore(ctx: DesktopContext) {
     sendLayoutCommand('desktop:reorder', { fromIndex, toIndex });
   }
 
+  /** Its host is away: the name is kept here, and given when the host is back if the desktop still has the name the user saw. */
+  async function keepRename(id: string, host: string, was: string, name: string, show: (name: string) => void) {
+    // A later rename of the same desktop is the one to keep.
+    if (ctx.getDesktops().find((d) => d.id === id)?.name !== name) return;
+    const refused = await given.give(
+      { id: mintGivenId(), host, kind: 'setting.desktop-name', to: id, title: was, data: { seen: [was], value: name } },
+      () => show(was));
+    if (!refused) return;
+    show(was);
+    notificationStore.showToast('Desktop not renamed', refused, 'warning', { groupKey: 'layout:not-saved' });
+  }
+
   function renameDesktop(id: string, name: string) {
-    ctx.updateDesktop(id, (d) => ({ ...d, name }));
-    noteDesktopEdit({ kind: 'renamed', id, name });
-    sendLayoutCommand('desktop:rename', { id, name });
+    const was = ctx.getDesktops().find((d) => d.id === id)?.name;
+    const show = (as: string) => {
+      ctx.updateDesktop(id, (d) => ({ ...d, name: as }));
+      noteDesktopEdit({ kind: 'renamed', id, name: as });
+    };
+    show(name);
+    sendLayoutCommand('desktop:rename', { id, name }, was === undefined ? undefined : (host) => void keepRename(id, host, was, name, show));
   }
 
   /** The user's choice of the desktop's home machine (Decision 3): the only act that changes it. */

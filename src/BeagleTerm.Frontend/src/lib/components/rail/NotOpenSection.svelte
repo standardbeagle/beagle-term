@@ -15,7 +15,6 @@
    * here, even when it was closed in this window. A group with two or more closed or empty desktops
    * clears them out with one question.
    */
-  import { untrack } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { hostDesktopsStore, lastSeenText, type HostListing } from '$lib/stores/host-desktops.svelte';
   import { hostLabelOf, hostReconnect, performHostAct } from '$lib/utils/connection-summary';
@@ -39,12 +38,13 @@
   const hosts = $derived(hostDesktopsStore.liveHosts());
 
   // Re-list when the SET of connected hosts changes — keyed on a string, so a session-manager
-  // change that leaves the set alone does not ask every host again. The refresh itself reads and
-  // writes the store's own state, so it runs untracked: tracked, it re-triggers this effect forever.
+  // change that leaves the set alone does not ask every host again. The relist runs once this effect has
+  // returned, never inside it: it writes the listings, which the set is read from, and flushes. Svelte counts
+  // an effect as up to date only when it returns, so a flush within it starts it again, until the stack is full.
   const hostSetKey = $derived(hosts.map((h) => `${h.key}=${h.uri}`).join('|'));
   $effect(() => {
     void hostSetKey;
-    untrack(() => void hostDesktopsStore.refreshConnected());
+    queueMicrotask(() => void hostDesktopsStore.refreshConnected());
   });
 
   const openDesktopIds = $derived(new Set(desktopStore.desktops.map((d) => d.id)));

@@ -12,6 +12,7 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -173,9 +174,13 @@ function distinct(list: Surface[]): Surface[] {
   return [...seen.values()];
 }
 
+/** Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. */
+export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) => Promise<{ refused: string | null; settled?: boolean }> | null;
+
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
   let focusRequest = $state<{ key: string; at: number } | null>(null);
+  let answerer: SurfaceAnswerer | null = null;
   let unsubs: Array<() => void> = [];
 
   function put(s: Surface) {
@@ -280,6 +285,12 @@ function createSurfacesStore() {
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
       opts?: { partial?: boolean }): Promise<string | null> {
+      const given = opts?.partial ? null : answerer?.(s, actionId, values);
+      if (given) {
+        const { refused, settled } = await given;
+        if (settled) removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+        return refused;
+      }
       const outcome = await tryRequest('surface:action', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
@@ -293,7 +304,7 @@ function createSurfacesStore() {
         removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
         return null;
       }
-      return outcome.error.message;
+      return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
@@ -320,6 +331,10 @@ function createSurfacesStore() {
       return results.find((r) => r !== null) ?? null;
     },
 
+    /** How a surface that is a question is answered: `posts` sets it. Null for one that is no open question there. */
+    useAnswerer(answer: SurfaceAnswerer): void {
+      answerer = answer;
+    },
     refresh,
     changed,
     removed,

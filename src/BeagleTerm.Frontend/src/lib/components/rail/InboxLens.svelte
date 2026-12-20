@@ -67,6 +67,9 @@
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import InboxHistory from './InboxHistory.svelte';
+  import GivenSection from '../posts/GivenSection.svelte';
+  import { given } from '$lib/stores/given.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
   interface Props {
     onFocusWork?: () => void;
@@ -80,7 +83,9 @@
   // Open by default: what is running is the first thing worth a glance; the header still folds it.
   let workingOpen = $state(true);
   const order = $derived(inboxOrder(lists, workingOpen));
-  const empty = $derived(lists.needs.length === 0 && lists.review.length === 0);
+  /** This computer's notices say what did not arrive, where the window has a terminal here to hear them through. */
+  const lost = $derived(sessionManagerStore.managersOn('local').length ? [] : given.lost);
+  const empty = $derived(lists.needs.length === 0 && lists.review.length === 0 && lost.length === 0);
 
   // The clock runs only while the lens is mounted (ages, countdowns).
   $effect(() => railClock.acquire());
@@ -342,6 +347,7 @@
 {/snippet}
 
 <div class="inbox" bind:this={listEl} data-testid="inbox-lens">
+  <GivenSection list={given} {lost} />
   {#if empty}
     <div class="zero" data-testid="inbox-zero">
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>

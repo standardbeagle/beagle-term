@@ -518,7 +518,8 @@ each other and do not trust each other: a window is the only component that reac
 **courier**. The owners are `MessageRpcHandler.Delivery` and `DeliveryStore` in the daemon, and `DeliveryCourier` with
 `MessageHosts` in the GUI backend. The states are in [outbox-courier](../states/outbox-courier.md),
 [outbox-two-couriers](../states/outbox-two-couriers.md), [outbox-drain](../states/outbox-drain.md),
-[outbox-now](../states/outbox-now.md) and
+[outbox-now](../states/outbox-now.md), [outbox-phone](../states/outbox-phone.md),
+[outbox-same-id](../states/outbox-same-id.md) and
 [outbox-old-receiver](../states/outbox-old-receiver.md).
 
 1. The sender's daemon proves the sender by its token, as for a local send, and writes the message to its `outbox` (a
@@ -566,7 +567,8 @@ courier's hand, so its report is waited for 40 seconds more, longer than the cou
 After that nobody can say whether it arrived, and it is not handed over again.
 
 **90 days.** The sending daemon stops offering a message 90 days after it was sent, by its own clock. The message stays in the
-file, unlike other settled ones, until 2 000 newer ones have settled. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
+file, unlike other settled ones, until 2 000 newer ones have settled. Most senders have ended by then, so the Inbox says it too, in one
+notice with the latest of them. A clock that jumps ahead ends messages early, and their senders are told. One that is set back offers
 them longer. Neither makes a message arrive twice, because the receiver counts no days: with each hand-over the sender
 says which is its oldest open message, and the receiver forgets an id only when it is older than that and not among the
 newest 2 000 of that host.
@@ -575,7 +577,34 @@ newest 2 000 of that host.
 and then sends it through `msg.relay`. If the window or the daemon goes before the answer is recorded, the message is
 `uncertain`: the sender is told that it may or may not have arrived and was not sent again.
 
-**Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer. The sending host's
+**The phone service.** Between two hosts that no BeagleTerm window connects, the phone service (`bctl web`) is the courier: it stays attached to the
+user's hosts (`RemoteHostWatch`) and runs the same `DeliveryCourier` (`PhoneCourier`). The daemon decides at every call, for the other host of that call.
+Only a window that says it reaches that host (`delivery.courier`) holds the phone service back. One that is not connected to it, or is too old to carry,
+holds nothing back, however long it stays open. Held back, the phone service is refused the list, a claim and a hand-over (`window-open`). An answer it
+brings back is always taken. It is told when a window that reached a host no longer does, also when that window stays open (`delivery.windowGone`).
+
+The two may overlap for a moment, as two windows may: the receiver answers a repeat from what it stored, and a note that is wanted now is claimed first.
+A window that sees two machines with that host's id (`same-id`) holds the phone service back too, because the phone service may be connected to only
+one of them and could not tell that it is the wrong one. It carries messages, answers and settings under this one rule, and nothing to or from a host whose BeagleTerm is too old for `delivery.*`.
+
+It proves itself. "I am a remote window" is only a claim, so it opens nothing here. The window on the user's computer makes a random key
+(`courier-key` in its data directory, readable by the user only). It tells each host it connects to the hash of a proof made from that key for that
+host's id (`delivery.courier {phone}`), which a daemon takes from the window only. The phone service runs on the same computer, reads the same file and
+shows each host its proof (`CourierProof`). So:
+
+- a remote window without the proof, or with one for another host, is refused, and so is any connection that has shown a terminal's token, with the proof or without;
+- a host never sees the key, and cannot use the proof it was shown on another host;
+- the proof gives the `delivery.*` calls and nothing else: no `msg.relay`, and none of what only the window may do;
+- no paired phone can make these calls: its messages pass the device gate, which knows none of them;
+- a phone service on a computer whose window never connected to a host carries nothing there.
+
+The limit is the one the window has: a program of the same user on that computer can read the key file.
+
+**A copied disk.** A cloned machine has the same host id. A window connected to both sees two daemons with one id and carries nothing to or from
+either. Both put a question in the Inbox, with a button that gives that machine an id of its own. What waits there is then sent
+under the new id. A message sent to one of the two meanwhile is kept under that machine's name, and goes to that machine whichever of them gets the new id. Both disks may hold the same waiting message, so a receiver knows a message by its own random id, whichever host brings it.
+
+**Who may carry.** Every `delivery.*` call, and `msg.relay`, is taken only from the window on this computer, and `delivery.*` also from the phone service. The sending host's
 id and the sender's name are the courier's word, so a connection that shows a terminal's token is refused (`not-window`), even
 when its first request also declares itself a window. The text stays another agent's message and has no authority from the user.
 
@@ -588,6 +617,49 @@ this still hands its sends to the window as `msg.forwardRequested {op: "send"}`.
 `msg.directory {allHosts: true}` (`bctl msg peers`, `process_list all_hosts`) asks the window for
 every host's directory: `{hosts: [{host, label, self, processes | reason}]}`. The asking host's own
 rows come from itself (with `you`). With no window it lists this host alone, with `note: "no-window"`.
+
+### Answers and settings
+
+The user can answer a question, rename a desktop or pin a project of a host that is away. The daemon on the computer they are at saves it
+(`delivery.give`), and the couriers above carry it when the host is back. The list is fixed (`DeliveryKinds`). The daemon that saves an item checks the kind,
+and so does the one that receives it, so a courier cannot name another:
+
+| kind | from the window | from a phone |
+|---|---|---|
+| `answer`: to a question in the Inbox, a notice's or a page's | yes | yes, if it may answer |
+| `setting.desktop-name` | yes | no |
+| `setting.project-pin` | yes | no |
+
+**Everything else is refused while its host is away**, with "Not sent: … is away", and what the user typed or chose stays on the screen. That is every
+question that must be seen as it stands now or that allows something: a permission prompt in a chat, a program's own question, an edit
+offer, a question of BeagleTerm itself (a secret, a takeover), a page that a program draws, one part of an answer. It is also what a chat may
+do, review rules, and reading or clearing a notice. The host refuses these as well: an answer that was kept and names such a page is not given
+(`only-live`), whatever the computer that kept it allowed.
+
+**An answer is given once, to the question it was given for.** It names the question and the version the user read. The host that
+asked decides, through the code a live answer takes: if the question was answered, changed, dismissed or taken back meanwhile, the answer is too late,
+and the user is told why. It saves what became of the answer in the commit that gives it, and says the same to a repeat. A live answer carries an id too (`answerId`),
+so one whose reply was lost is saved under that id and is not given twice.
+
+**No clock decides about a setting.** The change names the value the user saw, and the host applies it only while its value is still
+that one. Else the host's value stays and the user is told. A later change to the same setting replaces one that no courier had, and then also
+names what the user saw before that one, because the host still has it. A change that a courier had stays and goes first. The later one then names
+only the value that the earlier one chose: if the host has the older value again by then, somebody there set it on purpose, and it stays.
+
+**Where it stands.** Every window and the phone see the list (`delivery.given`, `delivery.givenChanged`): waiting, being handed over, may have arrived,
+and how it ended. A question with an answer under way asks nobody, and a second answer to it is refused (`already-waiting`). If it was answered on two
+computers, the host takes one and the other is told that it was answered elsewhere. What did not arrive is in the Inbox as well, also when no window
+was open: as a notice of this computer, or, in a window without a terminal on this computer, under "Did not arrive" for a day. It waits 90 days, as a message does. If the host is connected and its BeagleTerm is too old for answers and settings (`given` in the
+reply to `delivery.courier`), they stay here and the user reads that they wait for an update there (`needsUpdate`).
+
+**Taking it back** (`delivery.takeBack`) works until a courier has had it. A courier claims an item before it hands it over, so the user is never told
+"taken back" of one the host applies; they are told that it is being handed over.
+
+**A text that looks like it holds a secret** is not saved and not changed. It stays in the box, with the reason.
+
+**Phones.** An answer keeps the device it came from. Removing the device takes back what it has waiting (`delivery.cancelDevice`), and one that arrives from it later is refused.
+
+The models are `outbox-answer` and `outbox-setting` (`docs/states`).
 
 ## Delivery to an agent without typing
 
