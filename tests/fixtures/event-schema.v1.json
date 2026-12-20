@@ -145,8 +145,9 @@
       "holderProcessId": { "type": ["string", "null"] }, "position": { "type": ["integer", "null"] },
       "why": { "type": ["string", "null"] } } },
     "fleet.overuse": { "type": "object", "required": ["state", "stage", "machine", "measured", "threshold", "since", "ownerHow"], "properties": {
-      "state": { "enum": ["started", "told", "nudged", "asked", "left", "cancelled", "cancel-failed", "ended"] },
-      "stage": { "enum": ["started", "told", "asked", "left", "cancelling"] },
+      "state": { "enum": ["started", "told", "nudged", "replied", "asked", "left", "watching", "raised", "raise-failed", "cancelled", "cancel-failed", "ended"] },
+      "stage": { "enum": ["started", "told", "replied", "asked", "left", "watching", "raised", "cancelling"] },
+      "need": { "enum": ["waiting", "slowed", "oom-risk", null] }, "needText": { "type": ["string", "null"] },
       "machine": { "type": "string" },
       "runId": { "type": ["string", "null"] },
       "name": { "type": ["string", "null"] },

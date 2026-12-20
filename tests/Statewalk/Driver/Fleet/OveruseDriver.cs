@@ -14,16 +14,18 @@ namespace BeagleTerm.Statewalk;
 /// daemon named by r1's btproc label (fleet-run stamps it), so a note lands typed.
 ///
 /// Bindings (docs/features/fleet-allocation.md, "Over-use"):
-///   detect*            (environment) r1 runs at 7 cores (threshold 4) — Severe: and 9 GB (oom-risk:
-///                      at least 2x its booking and a quarter of the machine); Orphan: no btproc label and
-///                      no provenance — polled until the incident starts (60 s across 2+ polls)
+///   detect*            (environment) r1 runs at 7 cores (threshold 4), polled until the incident starts (60 s across 2+
+///                      polls) — Slowed: on a machine tman has reported pressure on for over two minutes; Severe: and 9 GB
+///                      with 31 of the machine's 32 GB in use; Orphan: no btproc label and no provenance
 ///   reply*             fleet.overuseReply {incident, action} from the agent's terminal (its token), through
 ///                      FleetRpcHandler, then one poll; with no incident yet, an id nothing issued
 ///   userLetsFinish     the window's answer "leave" to the posted question (the surfaces' daemon-question
 ///   userKills          callback, FleetOveruse.TryAnswer); "cancel" — the fake tman takes the kill and drops
 ///                      r1 from its next listing (no reply polls after it). With no open question, the last one asked (or none)
 ///   fiveMinutes (clock) 20 polls 15 s apart, r1 still over
-///   turnsSevere        r1's memory grows to 9 GB; polled twice
+///   slowsMachine       tman reports pressure; polled until two minutes of it have passed
+///   machineRecovers    it no longer does; one poll
+///   runsOutOfMemory    r1's memory grows to 9 GB and the machine's use to 31 GB; polled for a minute and a quarter
 ///   excessEnds         r1 drops to 1 core and 1 GB; polled until the incident ends (2 readings under)
 /// Observed: the run's overuse mark in the snapshot (FleetOveruse.Annotate, which is what marks the runs of
 /// fleet.allocation), and the fleet.overuse event "ended" once the mark is gone.
@@ -52,6 +54,8 @@ sealed class OveruseDriver : IScenarioDriver
     private double _coresNow = 1;
     private double _cpu;
     private long _memNow = 1024;
+    private bool _slowed;
+    private long _inUse = 8192;
 
     // What the check did through its host.
     private readonly List<OveruseQuestion> _asked = [];
@@ -83,7 +87,8 @@ sealed class OveruseDriver : IScenarioDriver
         var machine = new FleetMachineWire(Machine, "runner", "ssh", "ok", null, at, Machine, "linux", "native", null, null,
             new FleetCostWire(12, 32768), null,
             [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 2048), new FleetCostWire(10, 30720),
-                new FleetCostWire(0, 0), false, _listed ? 1 : 0, 0)], null);
+                new FleetCostWire(0, 0), false, _listed ? 1 : 0, 0, new FleetQueueMeasuredWire("on", null, 10, 24576, _inUse))], null,
+            Pressure: new TmanPressure(_slowed, _slowed));
         var labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "build" };
         if (_withAgent) labels["btproc"] = _agentPid;
         var runs = _listed
@@ -96,6 +101,11 @@ sealed class OveruseDriver : IScenarioDriver
             : [];
         var agents = new List<FleetAgentWire>();
         return new FleetSnapshotWire(1, at, "statewalk", [], [machine], runs, agents);
+    }
+
+    private async Task PollForAsync(TimeSpan span)
+    {
+        for (var t = TimeSpan.Zero; t < span; t += Poll) await PollAsync();
     }
 
     /// <summary>tman is polled 15 s later (the run burns its cores meanwhile), then the check ticks.</summary>
@@ -122,11 +132,16 @@ sealed class OveruseDriver : IScenarioDriver
     {
         switch (r.Action)
         {
-            case "detect" or "detectSevere" or "detectOrphan" or "detectOrphanSevere":
+            case "detect" or "detectOrphan" or "detectSlowed" or "detectOrphanSlowed" or "detectSevere":
             {
                 _withAgent = !r.Action.StartsWith("detectOrphan", StringComparison.Ordinal);
+                if (r.Action.EndsWith("Slowed", StringComparison.Ordinal))
+                {
+                    _slowed = true;
+                    await PollForAsync(OveruseRule.SlowedFor + Poll);
+                }
+                if (r.Action == "detectSevere") (_memNow, _inUse) = (9216, 31744);
                 _coresNow = 7;
-                _memNow = r.Action.EndsWith("Severe", StringComparison.Ordinal) ? 9216 : 1024;
                 return await PollUntilAsync(() => Open is not null, 20)
                     ? Reply.Done() : Reply.Fault("no incident started within 20 polls of r1 at 7 cores");
             }
@@ -145,8 +160,9 @@ sealed class OveruseDriver : IScenarioDriver
                 var frame = await Rpc.CallAsync(_handler, _agentPeer, "fleet.overuseReply",
                     new JsonObject { ["incident"] = incident, ["action"] = action, ["callerToken"] = _agentToken });
                 if (Rpc.Refusal(frame) is { } refused) return refused;
-                // The next poll, so needs-user is acted on; a run tman is killing would be gone from it.
-                if (!_killTaken) await PollAsync();
+                // The next poll, so needs-user is acted on; a run tman is killing would be gone from it, and while the machine
+                // is running out of memory the minute before the user is asked is runsOutOfMemory's and fiveMinutes' to pass.
+                if (!_killTaken && (action == "needs-user" || _inUse < 31744)) await PollAsync();
                 return Reply.Done();
             }
             case "userLetsFinish" or "userKills":
@@ -158,14 +174,21 @@ sealed class OveruseDriver : IScenarioDriver
             case "fiveMinutes":
                 for (var i = 0; i < 20; i++) await PollAsync();
                 return Reply.Done();
-            case "turnsSevere":
-                _memNow = 9216;
+            case "slowsMachine":
+                _slowed = true;
+                await PollForAsync(OveruseRule.SlowedFor + Poll);
+                return Reply.Done();
+            case "machineRecovers":
+                _slowed = false;
                 await PollAsync();
-                await PollAsync();
+                return Reply.Done();
+            case "runsOutOfMemory":
+                (_memNow, _inUse) = (9216, 31744);
+                await PollForAsync(FleetOveruse.SevereEscalateAfter + Poll * 2);
                 return Reply.Done();
             case "excessEnds":
                 _coresNow = 1;
-                _memNow = 1024;
+                (_memNow, _inUse, _slowed) = (1024, 8192, false);
                 return await PollUntilAsync(() => Open is null, 10)
                     ? Reply.Done() : Reply.Fault("the incident did not end within 10 polls of r1 at 1 core");
         }
@@ -187,9 +210,10 @@ sealed class OveruseDriver : IScenarioDriver
         _lastIncident = mark.Incident;
         var state = mark.Stage switch
         {
-            "told" => "Told",
-            "replied" => mark.Reply == "killed" ? "RepliedKilled" : "Replied",
-            "watching" => "Watching",
+            "told" => mark.Need switch { null => "ToldQuiet", "oom-risk" => "ToldSevere", _ => "Told" },
+            "replied" when mark.Need == "oom-risk" => "RepliedSevere",
+            "replied" => mark.Reply != "killed" ? (mark.Need is null ? "RepliedQuiet" : "Replied") : mark.Need is null ? "KilledQuiet" : "RepliedKilled",
+            "watching" => mark.Need is not null ? $"Watching(need {mark.Need})" : mark.Owner is null ? "WatchingOrphan" : "Watching",
             "asked" => "Asked",
             "left" => "Left",
             "cancelling" => "Cancelling",

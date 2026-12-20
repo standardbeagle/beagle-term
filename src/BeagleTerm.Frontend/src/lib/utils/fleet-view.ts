@@ -291,7 +291,7 @@ const OVERUSE_STAGE: Record<string, string> = {
   asked: 'asked you',
   left: 'left to finish',
   raised: 'booking raised',
-  watching: 'left running, no agent to tell',
+  watching: 'harms nothing, nobody messaged',
   cancelling: 'cancelling',
 };
 
@@ -300,8 +300,14 @@ const OVERUSE_ESCALATED: Record<string, string> = {
   'needs-user': 'its agent asked for you',
   'no-reply': 'its agent did not answer',
   'not-killed': 'its agent said it killed it, but it still runs',
-  starving: 'it is starving the machine',
-  'oom-risk': 'its memory risks an OOM',
+  'oom-risk': 'the machine is running out of memory',
+};
+
+/** Why somebody has to step in (the daemon's `OveruseRule.NeedOf`). */
+const OVERUSE_NEED: Record<string, string> = {
+  waiting: 'other work waits because of it',
+  slowed: 'it slows the machine',
+  'oom-risk': 'the machine is running out of memory',
 };
 
 /**
@@ -325,11 +331,11 @@ export function overuseTitle(a: FleetAllocation): string {
   const lines = [`Using ${coresText(o.measured)} cores against ${coresText(o.booked)} booked`];
   if (o.memMb !== undefined) lines[0] += `, ${memText(o.memMb)} against ${memText(o.bookedMemMb) || 'none'} booked`;
   if (o.incident) lines.push(`incident ${o.incident}`);
-  if (o.severe) lines.push('severe');
+  if (o.need) lines.push(OVERUSE_NEED[o.need] ?? o.need);
   if (o.ownerAddress ?? o.owner) lines.push(`agent ${o.ownerAddress ?? o.owner}${o.reply ? ` answered ${o.reply}` : ''}`);
   if (o.replyNote) lines.push(`"${o.replyNote}"`);
   if (o.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[o.escalated] ?? o.escalated}`);
-  if (o.auto) lines.push('handled without asking: nobody could be told and it is not severe');
+  if (o.auto) lines.push('nobody was messaged: it harms nothing');
   return lines.join('\n');
 }
 

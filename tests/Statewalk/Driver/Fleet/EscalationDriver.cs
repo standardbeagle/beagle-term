@@ -150,7 +150,8 @@ sealed class EscalationDriver : IScenarioDriver
         var machine = new FleetMachineWire(Machine, "runner", "ssh", "ok", null, at, Machine, "linux", "native", null, null,
             new FleetCostWire(12, 32768), null,
             [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 2048), new FleetCostWire(10, 30720),
-                new FleetCostWire(0, 0), false, 1, 0)], null);
+                new FleetCostWire(0, 0), false, 1, 0)], null,
+            Pressure: new TmanPressure(Memory: false, Cpu: true)); // slowed throughout: somebody has to step in
         var labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "build", ["btproc"] = _agentPid };
         var runs = new List<FleetAllocationWire>
         {
