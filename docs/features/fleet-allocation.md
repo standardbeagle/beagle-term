@@ -585,6 +585,12 @@ runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{ch
 hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
 (`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
 its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
+session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
+window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
+alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
+origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's

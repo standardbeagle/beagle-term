@@ -82,6 +82,17 @@ internal sealed class DeliveryCourier(WindowDeclaration window, string machineNa
         IntroduceAll();
     }
 
+    /// <summary>
+    /// The id of the daemon on <paramref name="host"/> (null for this computer): one host by every name it is reached by. Null while its
+    /// daemon has not said it, for an older daemon, and while two machines have the same one (a copied disk).
+    /// </summary>
+    public string? HostIdOf(string? host)
+    {
+        lock (_gate)
+            return _ends.TryGetValue(host ?? "", out var end) && end.Id is { } id && !id.StartsWith(OldHost, StringComparison.Ordinal)
+                && !Clashes(_ends.Values.Where(e => e.Id == id)) ? id : null;
+    }
+
     private void DropLocked(End end)
     {
         _ends.Remove(end.Key);

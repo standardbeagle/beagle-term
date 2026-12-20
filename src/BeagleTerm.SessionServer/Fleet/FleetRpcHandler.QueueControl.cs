@@ -180,8 +180,7 @@ internal sealed partial class FleetRpcHandler
 
     /// <summary>
     /// The waiting tman run a per-run control names, from the snapshot (<c>machine</c> + <c>allocationId</c>), and whether it is
-    /// the asker's own — the same proof as a cancel: the terminal that started it (its wrap or fleet-run's <c>btproc</c>
-    /// label) or its agent session. Replies the refusal itself and returns no target when there is none.
+    /// the asker's own (<see cref="IsCallersRun"/>). Replies the refusal itself and returns no target when there is none.
     /// </summary>
     private async Task<(FleetAllocationWire? Target, FleetMachinePoller? Poller, bool Mine, bool ByWindow, bool Force)> ResolveRunAsync(
         ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -203,14 +202,36 @@ internal sealed partial class FleetRpcHandler
         if (poller is null) { await FailAsync(client, request, "unknown", ct); return default; }
         // Shown from its last answer (stale) is not reachable now: its waiters may have moved, and the command would time out.
         if (poller.Last.State != "ok") { await FailAsync(client, request, "unreachable", ct); return default; }
-        return (target, poller, IsCallersRun(alloc, target, holder), byWindow, force);
+        return (target, poller, await IsCallersRunAsync(alloc, target, holder, ct).ConfigureAwait(false), byWindow, force);
     }
 
-    /// <summary>Whether a tman run is the asker's own: the proof <c>fleet.cancel</c> uses.</summary>
+    /// <summary>
+    /// Whether a tman run is the asker's own, for <c>fleet.cancel</c>, <c>fleet.startNow</c> and <c>fleet.prio</c>. A terminal of this
+    /// daemon: the one that started it (its wrap, or fleet-run's <c>btproc</c> label, which only that terminal's token can claim), or
+    /// one with its agent session. A terminal on another host, which is asked for by the window that relayed it: the one the run's
+    /// origin names (<see cref="FleetHolder.Started"/>) — a label alone names a process and no host.
+    /// </summary>
     private static bool IsCallersRun(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder) =>
-        holder is not null && (
-            target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && holder.Host == FleetHolder.LocalHost && op == holder.ProcessId
-            || target.AgentSession is { } s && holder.Host == FleetHolder.LocalHost && alloc.SessionOf(holder.ProcessId) == s
-            || target.Labels.TryGetValue("btproc", out var bp) && holder.Host == FleetHolder.LocalHost && bp == holder.ProcessId);
+        holder is not null && (holder.Host == FleetHolder.LocalHost
+            ? target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && op == holder.ProcessId
+              || target.AgentSession is { } s && alloc.SessionOf(holder.ProcessId) == s
+              || target.Labels.TryGetValue("btproc", out var bp) && bp == holder.ProcessId
+            : holder.Started(target.Origin));
 
+    /// <summary>How long a relayed caller's request waits for the run's origin to be looked up.</summary>
+    internal static readonly TimeSpan OriginWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// <see cref="IsCallersRun"/>, with the run's origin looked up now when a terminal on another host asks and the snapshot has
+    /// none with a host: a run is traced once, and the first trace after this daemon started can be before any window was there to
+    /// ask the other hosts. An origin that names another terminal is not looked up again.
+    /// </summary>
+    private static async Task<bool> IsCallersRunAsync(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder, CancellationToken ct)
+    {
+        if (IsCallersRun(alloc, target, holder)) return true;
+        if (holder is null || holder.Host == FleetHolder.LocalHost || alloc.Origins is not { } origins) return false;
+        if (target.Origin is { HostKey: not null } || (target.Origin?.ProcessId is { } named && named != holder.ProcessId)) return false;
+        try { return holder.Started(await origins.TraceNowAsync(target.Machine, target.Id).WaitAsync(OriginWait, ct).ConfigureAwait(false)); }
+        catch (TimeoutException) { return false; }
+    }
 }
