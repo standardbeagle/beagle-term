@@ -54,6 +54,8 @@ export const CENTER_FOCUS_RETRY_MS = 120;
 export const SPAWN_INTENT_MS = 45_000;
 /** Keys held for a pending request: past this, the user is not typing ahead, something is wrong. */
 export const TYPEAHEAD_MAX = 256;
+/** Characters of pasted text held for a pending request; a paste that does not fit is not held. */
+export const HELD_PASTE_MAX = 64 * 1024;
 /** A quiet switch (a capture's) must follow its note at once; an older note is stale. */
 export const QUIET_SWITCH_MS = 2_000;
 
@@ -95,9 +97,16 @@ export interface CenterFocusServer {
 /**
  * Where typed-ahead keys go when their target lands. The command input and a chat composer are
  * plain text fields and need none; a terminal registers one, because xterm turns keys into program
- * input itself and a synthetic key event would not reach the program.
+ * input itself and a synthetic key event would not reach the program. `paste`: the text was pasted,
+ * and the program is told so the way the terminal tells it (bracketed paste, line breaks).
  */
-export type TypeSink = (data: string) => void;
+export type TypeSink = (data: string, paste?: boolean) => void;
+
+/** Something typed or pasted while focus was nowhere, in the order it came. */
+interface HeldInput {
+  data: string;
+  paste: boolean;
+}
 
 /**
  * Where the text typed after a submit lives. The command input renders the FOREGROUND process's
@@ -193,7 +202,11 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let lastSubmit: SpawnIntent | null = null;
   /** Terminals that existed at the last submit: none of them is the program it started. */
   let preexisting = new WeakSet<Element>();
-  let typeahead: string[] = [];
+  /**
+   * The keys and pastes held for `current`. Whatever gives the awaited terminal or field the
+   * keyboard, they go in at that moment (landHeld), so no later key is ahead of them.
+   */
+  let typeahead: HeldInput[] = [];
   /** Per `desktopId\u0000layer`: the user opened it; its component takes focus once, on mount. */
   const openIntents = new Map<string, { origin: Element | null; at: number }>();
   /** Bumped per user open, so a mounted layer re-checks (the same file opened again at a line). */
@@ -332,10 +345,12 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     if (!target) return 'wait';
     if (doc.activeElement !== target) target.focus({ preventScroll: true });
     if (doc.activeElement !== target) return 'wait';
-    const keys = typeahead;
-    typeahead = [];
+    // Usually empty by now: the focus above already put them in (landHeld, from focusin). Not where
+    // focusin does not fire: a window that is itself without focus, or a target that had it already.
+    if (current !== req) return 'done';
+    const held = typeahead;
     settle(req);
-    if (keys.length > 0) replay(target, keys.join(''));
+    replayHeld(target, held);
     return 'done';
   }
 
@@ -357,6 +372,27 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       if (sink) return sink;
     }
     return null;
+  }
+
+  /** Put held input into the element that took focus, in order: runs of keys together, each paste as one. */
+  function replayHeld(target: HTMLElement, held: readonly HeldInput[]): void {
+    let keys = '';
+    const flushKeys = () => {
+      if (keys) replay(target, keys);
+      keys = '';
+    };
+    for (const item of held) {
+      if (!item.paste) {
+        keys += item.data;
+        continue;
+      }
+      flushKeys();
+      const sink = sinkFor(target);
+      // A field takes a paste as text: its line breaks are not Enter presses.
+      if (sink) sink(item.data, true);
+      else insertText(target, item.data.replace(/\r\n?/g, '\n'));
+    }
+    flushKeys();
   }
 
   /** Type `data` (text, `\r` for Enter, `\x7f` for Backspace) into the element that took focus. */
@@ -431,7 +467,52 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     if (data === null || typeahead.length >= TYPEAHEAD_MAX) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    typeahead.push(data);
+    typeahead.push({ data, paste: false });
+  }
+
+  /** Window paste, capture phase: the same for text pasted while focus is nowhere. */
+  function onPaste(event: ClipboardEvent): void {
+    if (!current || event.defaultPrevented) return;
+    const doc = deps.doc();
+    if (!doc || !lost(doc.activeElement, doc)) return;
+    const data = event.clipboardData?.getData('text/plain') ?? '';
+    const room = HELD_PASTE_MAX - typeahead.reduce((n, h) => n + (h.paste ? h.data.length : 0), 0);
+    if (!data || data.length > room || typeahead.length >= TYPEAHEAD_MAX) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    typeahead.push({ data, paste: true });
+  }
+
+  /** Whether `target` is in a terminal that was not there at the last submit on `desktopId`. */
+  function inNewProgram(target: HTMLElement, desktopId: string): boolean {
+    const xterm = target.closest('.xterm');
+    return !!xterm && lastSubmit?.desktopId === desktopId && !preexisting.has(xterm);
+  }
+
+  /** What `req` is waiting to focus, if it is on screen. */
+  function targetOf(req: CenterFocusRequest): HTMLElement | null {
+    const remembered = req.restore ? recall(req.desktopId) : null;
+    if (remembered) return remembered;
+    for (const server of servers) {
+      if (untrack(() => server.desktopId() !== req.desktopId || !server.isActive())) continue;
+      return untrack(() => findCenterTarget(server.root() ?? null, req.spec ?? server.spec()));
+    }
+    return null;
+  }
+
+  /**
+   * The keyboard just landed in `target`. If that is what the pending request waits for, or the
+   * program the user just started, the held input goes in now. A terminal focuses itself when it
+   * claims the keyboard, up to CENTER_FOCUS_RETRY_MS before the owner's next try; until then every
+   * key went straight to the program, ahead of the ones held before it.
+   */
+  function landHeld(target: HTMLElement, newProgram: boolean, awaited: boolean): void {
+    const req = current;
+    if (!req || (!newProgram && !awaited)) return;
+    const held = typeahead;
+    typeahead = [];
+    if (awaited || req.auto) settle(req);
+    replayHeld(target, held);
   }
 
   /** Focus just entered a terminal on `desktopId`: hand it what was typed ahead since the submit. */
@@ -454,8 +535,15 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     const desktopId = desktopOf(target);
-    if (desktopId) passSubmittedText(target, desktopId);
-    if (!desktopId || modalOf(target) || !canTakeFocus(target)) return;
+    if (!desktopId) return;
+    // Both read before anything below changes them: the submit is spent by its text, and what is
+    // remembered becomes this element.
+    const newProgram = inNewProgram(target, desktopId);
+    const awaited = current?.desktopId === desktopId && targetOf(current) === target;
+    // In the order it was typed: the command input's text, then what was held once that was gone.
+    passSubmittedText(target, desktopId);
+    if (current?.desktopId === desktopId) landHeld(target, newProgram, awaited);
+    if (modalOf(target) || !canTakeFocus(target)) return;
     memory.set(desktopId, describeFocusTarget(target));
   }
 
@@ -632,6 +720,10 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       // The input's text since the submit, taken only while the keyboard is still there or has
       // just left it for this terminal — never from an input the user has gone back to type in.
       const claimedAt = deps.now();
+      // The text window runs from the claim, not from the submit: a slow host's terminal can come long
+      // after it, and its text must still go in at the focus, ahead of what is held.
+      intent.at = claimedAt;
+      lastSubmit = intent;
       const takeTypeahead = (): string => {
         if (deps.now() - claimedAt > SPAWN_SETTLE_MS) return '';
         const now = doc.activeElement;
@@ -703,9 +795,11 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     install(target: Pick<Window, 'addEventListener' | 'removeEventListener'> = window): () => void {
       target.addEventListener('focusin', onFocusIn as EventListener, true);
       target.addEventListener('keydown', onKeyDown as EventListener, true);
+      target.addEventListener('paste', onPaste as EventListener, true);
       return () => {
         target.removeEventListener('focusin', onFocusIn as EventListener, true);
         target.removeEventListener('keydown', onKeyDown as EventListener, true);
+        target.removeEventListener('paste', onPaste as EventListener, true);
       };
     },
 
