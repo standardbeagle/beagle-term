@@ -23,6 +23,7 @@
     "attach-session-adopt.spec.ts": "windows: drives WSL",
     "background-badge.spec.ts": "linux",
     "background.spec.ts": "linux",
+    "bash-exit-status.spec.ts": "linux",
     "bash-transpile.spec.ts": "windows: local shell or ConPTY terminal",
     "bctl-operations.spec.ts": "windows: drives WSL",
     "browser-open-target.spec.ts": "windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes",
