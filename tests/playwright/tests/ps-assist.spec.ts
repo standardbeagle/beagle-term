@@ -47,7 +47,7 @@ test('parameter hints appear while typing and add the parameter on click', async
 
 test('turning help and assists off hides the result actions', async ({ localPage: page }) => {
   await page.evaluate(async () => {
-    const { assistEnabled } = await import('/src/lib/stores/assist-preferences.svelte.ts');
+    const { assistEnabled } = (await import('/src/lib/stores/assist-preferences.svelte.ts' as string)) as { assistEnabled: { set(on: boolean): void } };
     assistEnabled.set(false);
   });
   try {
@@ -56,7 +56,7 @@ test('turning help and assists off hides the result actions', async ({ localPage
     await expect(block.getByTestId('execution-form')).toBeVisible();
   } finally {
     await page.evaluate(async () => {
-      const { assistEnabled } = await import('/src/lib/stores/assist-preferences.svelte.ts');
+      const { assistEnabled } = (await import('/src/lib/stores/assist-preferences.svelte.ts' as string)) as { assistEnabled: { set(on: boolean): void } };
       assistEnabled.set(true);
     });
   }
