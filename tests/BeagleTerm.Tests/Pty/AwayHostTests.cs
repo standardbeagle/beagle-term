@@ -332,6 +332,28 @@ public class AwayHostTests
     }
 
     [Fact]
+    public async Task AReconnectNowLandingAsALoopEnds_LeavesNoHandOverBehind()
+    {
+        using var manager = new FakeHostManager();
+        CancellationTokenSource? first = null;
+        var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var mayEnd = new ManualResetEventSlim(false);
+        manager.LoopCreated = cts => first ??= cts;
+        // The first loop parks at the very end of its finally: it has taken any hand-over, and its bookkeeping is still there.
+        manager.LoopEnding = cts => { if (ReferenceEquals(cts, first) && ending.TrySetResult()) mayEnd.Wait(TestTimeouts.Hang); };
+        var loop = await DropAsync(manager, _ => Task.CompletedTask); // the host is back at the first attempt
+        await ending.Task.WaitAsync(TestTimeouts.Hang);
+
+        Assert.True(manager.ReconnectNow("box"));
+        var successor = manager.Loop("box");
+        mayEnd.Set();
+        await loop.WaitAsync(TestTimeouts.Hang);
+        await successor.WaitAsync(TestTimeouts.Hang); // finds the host connected and ends
+
+        Assert.Equal(0, manager.HandOversPendingForTests);
+    }
+
+    [Fact]
     public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
     {
         using var manager = new FakeHostManager();
