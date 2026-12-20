@@ -43,7 +43,8 @@ public class AutoContinueTests
         public long UserInputSeq { get; set; }
         public long OtherInputSeq { get; set; }
         public int DraftLength { get; set; }
-        public Task NextChange() { lock (this) return _changed.Task; }
+        public LateLoop? Late;
+        public Task NextChange() { Late?.Hold(); lock (this) return _changed.Task; }
         public void Changed() { TaskCompletionSource old; lock (this) { old = _changed; _changed = New(); } old.TrySetResult(); }
         public readonly ConcurrentQueue<string> Typed = new();
         public Func<InputOutcome> Result = () => new InputOutcome(true) { Submitted = true, EnterPresses = 1 };
@@ -53,6 +54,33 @@ public class AutoContinueTests
             return Task.FromResult(Result());
         }
         private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// Holds every thread but the test's own until <see cref="Release"/>, wherever it first looks — the clock or the
+    /// target: the coordinator's loop, which runs on the thread pool, starts late, as it does under load.
+    /// </summary>
+    private sealed class LateLoop : IDisposable
+    {
+        private readonly int _test = Environment.CurrentManagedThreadId;
+        private readonly ManualResetEventSlim _released = new(false);
+        public void Release() => _released.Set();
+        public void Hold() { if (Environment.CurrentManagedThreadId != _test) _released.Wait(Bound); }
+        public void Dispose() => _released.Set();
+    }
+
+    private sealed class LateLoopClock(FakeTimeProvider inner, LateLoop late) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()
+        {
+            late.Hold();
+            return inner.GetUtcNow();
+        }
+        public override TimeZoneInfo LocalTimeZone => inner.LocalTimeZone;
+        public override long TimestampFrequency => inner.TimestampFrequency;
+        public override long GetTimestamp() => inner.GetTimestamp();
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => inner.CreateTimer(callback, state, dueTime, period);
     }
 
     private static readonly AutoContinueRequest Ask = new("continue", "daemon-A");
@@ -264,6 +292,35 @@ public class AutoContinueTests
         var run = c.Arm(target, Ask, Cut());
         await StepAsync(time, target, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task TheArmWait_CountsFromTheArm_NotFromWhenItsLoopFirstRuns()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
+        using var late = new LateLoop();
+        var c = new AutoContinue(new LateLoopClock(time, late)) { Enabled = true };
+        var target = new FakeTarget(time) { Late = late, Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
+        var run = c.Arm(target, Ask, Cut());
+        // The whole window passes before the loop has looked at the clock once.
+        time.Advance(AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
+        late.Release();
+        Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
+        Assert.Empty(target.Typed);
+    }
+
+    [Fact]
+    public async Task TypingBetweenTheArmAndItsLoopFirstRunning_CountsAsTyped()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
+        using var late = new LateLoop();
+        var c = new AutoContinue(new LateLoopClock(time, late)) { Enabled = true };
+        var target = new FakeTarget(time) { Late = late }; // settled at its prompt: it would be typed into at once
+        var run = c.Arm(target, Ask, Cut());
+        target.UserInputSeq++; // the user types before the loop has looked
+        late.Release();
+        Assert.Equal(Outcome.UserTyped, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
     }
 
