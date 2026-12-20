@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   INITIAL_PLACEMENT, NOMINAL_PANEL_WIDTH, PLACEMENT_HYSTERESIS, SHORT_SIDE_MIN_WIDTH, SIDE_MIN_WIDTH, STACK_MIN_HEIGHT,
-  TOP_READABLE_HEIGHT, areaMeasured, draggingChanged, noticePanelMaxHeight, noticePlacement, type NoticePlacement
+  TOP_READABLE_HEIGHT, areaMeasured, draggingChanged, panelOpened, noticePanelMaxHeight, noticePlacement, type NoticePlacement
 } from './notice-placement';
 import { NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
 
@@ -113,6 +113,23 @@ describe('the placement over time', () => {
   it('keeps no margin for a panel that is not on screen', () => {
     const s = areaMeasured(INITIAL_PLACEMENT, narrow, false);
     expect(areaMeasured(s, between, false).placement).toBe('side');
+  });
+
+  it('opens where the area alone puts it, not where the margin held the last one', () => {
+    // Just short of the boundary: a panel at the side stays there, a new one goes on top.
+    const nearlyNarrow = { width: SIDE_MIN_WIDTH - 10, height: 800 };
+    let s = areaMeasured(areaMeasured(INITIAL_PLACEMENT, wide, true), nearlyNarrow, true);
+    expect(s.placement).toBe('side');
+    expect(panelOpened(s).placement).toBe('top');
+    // And just past it, the other way round.
+    const nearlyWide = { width: SIDE_MIN_WIDTH + 10, height: 800 };
+    s = areaMeasured(areaMeasured(INITIAL_PLACEMENT, narrow, true), nearlyWide, true);
+    expect(s.placement).toBe('top');
+    expect(panelOpened(s).placement).toBe('side');
+  });
+
+  it('gives a panel open from the start no margin either', () => {
+    expect(areaMeasured(INITIAL_PLACEMENT, { width: SIDE_MIN_WIDTH - 10, height: 800 }, true).placement).toBe('top');
   });
 
   it('an area of no size (a desktop that is not shown) changes nothing', () => {

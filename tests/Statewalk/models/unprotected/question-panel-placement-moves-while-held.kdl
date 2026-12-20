@@ -5,15 +5,19 @@
 // the rail, the file tree, the ports drawer and the dock, so it can change during a drag (a dock column opens, the window
 // is moved to another screen).
 //
-// The room is wide (the panel belongs at the side), narrow (it belongs on top), or between the two: within the margin of
-// a boundary, where the panel stays wherever it is. That is what keeps a window resting on a boundary from flickering.
+// The room is wide (the panel belongs at the side), narrow (it belongs on top), or within the margin of a boundary, on its
+// wide or its narrow side, where an open panel stays wherever it is. That is what keeps a window resting on a boundary
+// from flickering.
 //
-// The protection is in two rules. While the handle is held the panel does not move: the handle would jump to another edge
+// The protection is in three rules. While the handle is held the panel does not move: the handle would jump to another edge
 // under the pointer, and the drag would go on along the wrong axis. And letting go decides again, for a room that changed
 // meanwhile: no further change of size may ever come to correct it. Closing the panel ends the drag with it.
+// And a panel that opens is placed by the room alone: the margin is for a panel that is on screen, so one closed where the
+// margin held it does not come back there. `s` only remembers whether the room has changed since the panel opened.
 //
 // Safety: a held handle stays on the edge it was taken on (`no-jump-under-the-pointer`), and a panel whose handle is free
-// is where the room puts it (`wide-means-side`, `narrow-means-top`).
+// is where the room puts it (`wide-means-side`, `narrow-means-top`), near a boundary too until the room changes
+// (`opens-where-the-room-puts-it`).
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven against
 // the real reducer and the mounted panel by notice-placement.test.ts and NoticeFrame.mounted.test.ts.
@@ -23,71 +27,105 @@ actor "user" role="user"
 
 machine "Room" {
     state "Wide" initial=#true terminal=#true observe="the tiles keep a usable width beside the panel"
-    state "Between" terminal=#true observe="within the margin of a boundary"
+    state "NearlyWide" terminal=#true observe="within the margin of a boundary, on its wide side"
+    state "NearlyNarrow" terminal=#true observe="within the margin of a boundary, on its narrow side"
     state "Narrow" terminal=#true observe="narrow or taller than wide"
     instance "r"
 
     action "widens" environment=#true description="the room becomes wide" {
-        move from="Between" to="Wide"
+        move from="NearlyWide" to="Wide"
+        move from="NearlyNarrow" to="Wide"
         move from="Narrow" to="Wide"
         roles "user"
         requires "h is Free" bound=#true
         effect instance="p" from="Top" to="Side"
+        effect instance="s" from="AsOpened" to="Changed"
     }
     action "narrows" environment=#true description="the room becomes narrow" {
-        move from="Between" to="Narrow"
+        move from="NearlyWide" to="Narrow"
+        move from="NearlyNarrow" to="Narrow"
         move from="Wide" to="Narrow"
         roles "user"
         requires "h is Free" bound=#true
         effect instance="p" from="Side" to="Top"
+        effect instance="s" from="AsOpened" to="Changed"
     }
-    action "nearsABoundary" environment=#true description="the room comes within the margin of a boundary" {
-        move from="Wide" to="Between"
-        move from="Narrow" to="Between"
+    action "becomesNearlyWide" environment=#true description="the room comes within the margin of a boundary, on its wide side" {
+        move from="Wide" to="NearlyWide"
+        move from="NearlyNarrow" to="NearlyWide"
+        move from="Narrow" to="NearlyWide"
         roles "user"
         requires "h is Free" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
+    }
+    action "becomesNearlyNarrow" environment=#true description="the room comes within the margin of a boundary, on its narrow side" {
+        move from="Wide" to="NearlyNarrow"
+        move from="NearlyWide" to="NearlyNarrow"
+        move from="Narrow" to="NearlyNarrow"
+        roles "user"
+        requires "h is Free" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
     }
     action "widensWhileHeld" environment=#true description="the room becomes wide during a drag" {
-        move from="Between" to="Wide"
+        move from="NearlyWide" to="Wide"
+        move from="NearlyNarrow" to="Wide"
         move from="Narrow" to="Wide"
         roles "user"
         requires "not (h is Free)" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
         effect instance="p" from="Top" to="Side"
     }
     action "narrowsWhileHeld" environment=#true description="the room becomes narrow during a drag" {
-        move from="Between" to="Narrow"
+        move from="NearlyWide" to="Narrow"
+        move from="NearlyNarrow" to="Narrow"
         move from="Wide" to="Narrow"
         roles "user"
         requires "not (h is Free)" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
         effect instance="p" from="Side" to="Top"
     }
-    action "nearsABoundaryWhileHeld" environment=#true description="the room comes within the margin of a boundary during a drag" {
-        move from="Wide" to="Between"
-        move from="Narrow" to="Between"
+    action "becomesNearlyWideWhileHeld" environment=#true description="the room comes within the margin of a boundary, on its wide side, during a drag" {
+        move from="Wide" to="NearlyWide"
+        move from="NearlyNarrow" to="NearlyWide"
+        move from="Narrow" to="NearlyWide"
         roles "user"
         requires "not (h is Free)" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
+    }
+    action "becomesNearlyNarrowWhileHeld" environment=#true description="the room comes within the margin of a boundary, on its narrow side, during a drag" {
+        move from="Wide" to="NearlyNarrow"
+        move from="NearlyWide" to="NearlyNarrow"
+        move from="Narrow" to="NearlyNarrow"
+        roles "user"
+        requires "not (h is Free)" bound=#true
+        effect instance="s" from="AsOpened" to="Changed"
     }
 }
 
 machine "Panel" {
-    state "Closed" initial=#true terminal=#true observe="no panel"
+    state "Closed" initial=#true terminal=#true observe="no panel; it was last at the side, or never open"
+    state "ClosedOnTop" terminal=#true observe="no panel; it was last on top"
     state "Side" terminal=#true observe="on the right of the tiles, resized from its left edge"
     state "Top" terminal=#true observe="above the tiles at full width, resized from its bottom edge"
     instance "p"
 
-    action "opensAtTheSide" description="a question is opened in a room that is not narrow" {
+    action "opensAtTheSide" description="a question is opened in a room on the wide side" {
         move from="Closed" to="Side"
+        move from="ClosedOnTop" to="Side"
         roles "user"
-        requires "not (r is Narrow)" bound=#true
+        requires "r is Wide or r is NearlyWide" bound=#true
+        effect instance="s" from="Changed" to="AsOpened"
     }
-    action "opensOnTop" description="a question is opened in a room that is not wide" {
+    action "opensOnTop" description="a question is opened in a room on the narrow side" {
         move from="Closed" to="Top"
+        move from="ClosedOnTop" to="Top"
         roles "user"
-        requires "not (r is Wide)" bound=#true
+        requires "r is Narrow or r is NearlyNarrow" bound=#true
+        effect instance="s" from="Changed" to="AsOpened"
     }
     action "closes" description="the panel is closed, by the user or because its question went; a drag ends with it" {
         move from="Side" to="Closed"
-        move from="Top" to="Closed"
+        move from="Top" to="ClosedOnTop"
         roles "user"
         effect instance="h" from="OnTheSideEdge" to="Free"
         effect instance="h" from="OnTheBottomEdge" to="Free"
@@ -128,10 +166,17 @@ machine "Handle" {
         move from="OnTheSideEdge" to="Free"
         move from="OnTheBottomEdge" to="Free"
         roles "user"
-        requires "r is Between" bound=#true
+        requires "r is NearlyWide or r is NearlyNarrow" bound=#true
     }
+}
+
+machine "RoomSinceOpening" {
+    state "AsOpened" initial=#true terminal=#true observe="the room is the one the panel opened in"
+    state "Changed" terminal=#true observe="the room has changed since"
+    instance "s"
 }
 
 invariant "no-jump-under-the-pointer" "(h is OnTheSideEdge => p is Side) and (h is OnTheBottomEdge => p is Top)"
 invariant "wide-means-side" "(h is Free and r is Wide) => not (p is Top)"
 invariant "narrow-means-top" "(h is Free and r is Narrow) => not (p is Side)"
+invariant "opens-where-the-room-puts-it" "s is AsOpened => (not (r is NearlyWide and p is Top) and not (r is NearlyNarrow and p is Side))"

@@ -66,7 +66,8 @@ export function noticePanelMaxHeight(areaHeight: number, chosen: boolean): numbe
  * The placement over time: what the frame holds. Two things besides the area decide when it may change.
  * While the user drags the resize handle the panel stays where it is (the handle would jump to another
  * edge under the pointer), and the end of the drag decides again, for an area that changed meanwhile.
- * A panel that is not on screen has no place to keep, so it opens where the area puts it, without the margin.
+ * And a panel that opens is placed by the area alone (`panelOpened`): the margin is for a panel on screen, so one
+ * closed where the margin held it does not come back there.
  * Modelled in tests/Statewalk/models/question-panel-placement.kdl.
  */
 export interface PlacementState {
@@ -77,16 +78,23 @@ export interface PlacementState {
 
 export const INITIAL_PLACEMENT: PlacementState = { placement: 'side', area: null, dragging: false };
 
-function settle(s: PlacementState, open: boolean): PlacementState {
+/** Decides again, with the margin when `keeps`: the panel is on screen, so it has a place to keep. */
+function settle(s: PlacementState, keeps: boolean): PlacementState {
   if (!s.area || s.dragging) return s;
-  return { ...s, placement: noticePlacement(s.area, open ? s.placement : null) };
+  return { ...s, placement: noticePlacement(s.area, keeps ? s.placement : null) };
+}
+
+/** A panel appeared: placed by the area alone, wherever the last one was. */
+export function panelOpened(s: PlacementState): PlacementState {
+  return settle(s, false);
 }
 
 /** The area was measured. An empty one is a desktop that is not shown, and says nothing. */
 export function areaMeasured(s: PlacementState, area: Area, open: boolean): PlacementState {
   if (area.width <= 0 || area.height <= 0) return s;
   if (s.area && s.area.width === area.width && s.area.height === area.height) return s;
-  return settle({ ...s, area }, open);
+  // Before the first measurement the panel had no place yet, only the initial one.
+  return settle({ ...s, area }, open && s.area !== null);
 }
 
 /** The user took the resize handle, or let it go. */

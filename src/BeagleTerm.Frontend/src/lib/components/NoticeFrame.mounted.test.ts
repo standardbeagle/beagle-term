@@ -260,6 +260,16 @@ describe('the question panel beside the tiles or above them', () => {
     expect(panel().dataset.placement).toBe('top');
   });
 
+  it('closed where the margin held it, the next one opens where the area puts it, without a new measurement', async () => {
+    await size(1010, 900);
+    expect(panel().dataset.placement).toBe('side');
+    noticeColumn.close('dA');
+    await settle();
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    expect(panel().dataset.placement).toBe('top');
+  });
+
   it('says it is all caught up in both places', async () => {
     for (const h of handlers.get('notice:removed') ?? []) h({ sessionManagerId: 'sm1', ids: ['q1'], reason: 'withdrawn' });
     await settle();

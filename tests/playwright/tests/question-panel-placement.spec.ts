@@ -114,6 +114,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     };
     await beside();
     await expect(send).toBeInViewport({ ratio: 1 });
+    // The markdown renderer loads on first use; until then a body shows as its source.
+    await expect(card.locator('table')).toContainText('Bravo', { timeout: 15_000 });
     await shoot('1600x900-side');
 
     // Bravo, and half an answer with the caret in the middle of it.
