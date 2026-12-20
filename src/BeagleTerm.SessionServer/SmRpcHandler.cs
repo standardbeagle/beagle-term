@@ -580,6 +580,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -595,7 +596,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
-                stillRunning = StillRunningWire(),
+                stillRunning,
                 // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
@@ -628,7 +629,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 exitCode = p.ExitCode
             }).ToArray(),
             lost = Array.Empty<object>(),
-            stillRunning = StillRunningWire(),
+            stillRunning,
             lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
@@ -1865,6 +1866,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -1907,7 +1909,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).

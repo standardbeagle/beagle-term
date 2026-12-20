@@ -253,7 +253,63 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Volatile.Write(ref silent, false);
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
+            // The attach is answered once the terminal is held. It leaves the list when its session is rebuilt as well.
+            await TakenOverAsync(next).WaitAsync(TestTimeouts.Hang);
             Assert.Empty(next.LeftRunning.StillRunning);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    private static async Task TakenOverAsync(Daemon server)
+    {
+        while (server.LeftRunning is { StillRunning.Count: > 0 } or { Unnamed: true })
+        {
+            await server.RetryLeftAsync(CancellationToken.None);
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>
+    /// The take-over completes while a request about the terminal is being answered, between its two reads (what is
+    /// left, what this server holds). Whichever way, the terminal is in the answer: in neither, it reads as gone.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("process.attach")]
+    [InlineData("sm.reconcile")]
+    public async Task ATerminalTakenOverWhileARequestIsAnswered_IsInTheAnswer(string method)
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
+
+            next.ReadingLeftForTests = () =>
+            {
+                next.ReadingLeftForTests = null;
+                Volatile.Write(ref silent, false);
+                TakenOverAsync(next).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
+            };
+            var answer = await client.RequestAsync(method, new { processId, sessionManagerId = managerId });
+
+            Assert.Null(next.ReadingLeftForTests); // the take-over did happen inside the request
+            Assert.Contains(processId, LiveUpgradeTests.Result(answer, method).GetRawText());
         }
         finally
         {
