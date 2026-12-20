@@ -295,38 +295,86 @@ public class AwayHostTests
     }
 
     /// <summary>
-    /// The same, with the terminal running again only once "Stop trying" has ended the new loop too: nothing is left to
-    /// find, and it must not take that for a host nobody is connecting to and dial it.
+    /// The same, with the terminal running again only once the user has ended the new loop too, or the one that replaced
+    /// that: nothing is left to find, and it must not take that for a host nobody is connecting to and dial it.
     /// </summary>
-    [Fact]
-    public async Task ATerminalThatHearsOfTheReplacementOnlyAfterTheStop_DoesNotDialTheHostItself()
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public async Task ATerminalThatHearsOfTheReplacementOnlyAfterItEnded_DoesNotDialTheHostItself(int replacements, bool disconnect)
     {
         using var manager = new FakeHostManager();
         var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var asked = new SemaphoreSlim(0);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await DropAsync(manager, c =>
         {
-            if (stopped.Task.IsCompleted) throw Absent(); // a connect nobody asked for
+            if (ended.Task.IsCompleted) throw Absent(); // a connect nobody asked for
             if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
-            else if (probing.Task.IsCompleted) asked.TrySetResult();
+            else if (probing.Task.IsCompleted) asked.Release();
             else throw Absent();
             return new TaskCompletionSource().Task; // it never answers
         });
         await probing.Task.WaitAsync(TestTimeouts.Hang);
-        manager.JoinerResumingForTests = () => stopped.Task;
+        manager.JoinerResumingForTests = () => ended.Task;
         var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
         var dials = manager.PoliciesSoFar().Count;
 
-        Assert.True(manager.AskedFor("box"));
-        await asked.Task.WaitAsync(TestTimeouts.Hang);
-        var replacement = manager.Loop("box");
-        manager.CancelReconnect("box");
-        await replacement.WaitAsync(TestTimeouts.Hang);
-        stopped.SetResult();
+        for (var i = 0; i < replacements; i++)
+        {
+            manager.ReplaceLoop("box");
+            Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+        }
+        var last = manager.Loop("box");
+        if (disconnect) manager.Disconnect("box"); else manager.CancelReconnect("box");
+        await last.WaitAsync(TestTimeouts.Hang);
+        ended.SetResult();
 
-        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
-        Assert.Equal(dials + 1, manager.PoliciesSoFar().Count); // the new loop's attempt, and no other
+        var told = await Record.ExceptionAsync(() => terminal.WaitAsync(TestTimeouts.Hang));
+        if (disconnect) Assert.True(told is OperationCanceledException or ConnectionFailedException { Reason: ConnectionFailureReason.DetachedByUser }, $"{told}");
+        else Assert.IsType<IOException>(told);
+        Assert.Equal(dials + replacements, manager.PoliciesSoFar().Count); // the new loops' attempts, and no other
+    }
+
+    /// <summary>The new loop has the host back before the terminal runs again: the terminal gets that connection.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ATerminalThatHearsOfTheReplacementOnlyAfterItConnected_GetsItsConnection(int replacements)
+    {
+        using var manager = new FakeHostManager();
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var asked = new SemaphoreSlim(0);
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answers = 0;
+        await DropAsync(manager, c =>
+        {
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
+            else if (probing.Task.IsCompleted)
+            {
+                asked.Release();
+                if (Interlocked.Increment(ref answers) == replacements) return Task.CompletedTask;
+            }
+            else throw Absent();
+            return new TaskCompletionSource().Task; // it never answers
+        });
+        await probing.Task.WaitAsync(TestTimeouts.Hang);
+        manager.JoinerResumingForTests = () => connected.Task;
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var dials = manager.PoliciesSoFar().Count;
+
+        for (var i = 0; i < replacements; i++)
+        {
+            manager.ReplaceLoop("box");
+            Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+        }
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        connected.SetResult();
+
+        Assert.True(manager.IsPublished("box", await terminal.WaitAsync(TestTimeouts.Hang)));
+        Assert.Equal(dials + replacements, manager.PoliciesSoFar().Count);
     }
 
     [Fact]
