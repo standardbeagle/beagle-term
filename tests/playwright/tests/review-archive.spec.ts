@@ -1,14 +1,16 @@
 /**
  * Review panels through the real window (docs/features/surfaces.md, Reviews): a program in a tile
  * asks (`bctl surface ask`, which posts a panel and waits on it), the daemon marks it pending,
- * and the window lists it in the Inbox's "To review" and in the Projects lens's Reviews. The user
- * opens it from the list and answers; the answer reaches the waiting command unchanged, the panel
- * leaves the active list and the strip, and the daemon files it in its archive — which a reload
+ * and the window lists it in the Inbox's "To review" and in the Projects lens's Reviews. A question is
+ * a post (post-placement.ts): its tile carries only a marker, and the list and the marker both open it
+ * in the post column. The user reads it from the list beside another desktop, goes to the terminal that
+ * asked, and answers it from the tile's marker; the answer reaches the waiting command unchanged, the panel
+ * leaves the active list and the marker goes, and the daemon files it in its archive — which a reload
  * reads back from the daemon (`surface.archiveList`), not from the page. The archived entry opens
  * read-only with what was asked and what was answered.
  *
  * bctl is built from source and run INSIDE a `/tile pwsh`, with the tile's own identity (as in
- * interview.spec.ts). A second desktop exists throughout and must not draw the panel
+ * interview.spec.ts). A second desktop exists throughout and its terminals must not carry the marker
  * (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -85,8 +87,11 @@ test.describe('review panels', () => {
     await typeIn(page, asker, `& $bc surface ask ${id} 'Ship the migration ${token}?' --title 'Review ${token}' `
       + `--wait 180 | Set-Content ${psQuote(out)}`);
 
-    const card = page.locator(`${active} [data-testid="surface-${id}"]`);
-    await expect(card, 'the panel was not drawn on the tile that asked').toBeVisible({ timeout: 45_000 });
+    const marker = page.locator(`${active} [data-testid="post-marker"]`);
+    const column = page.locator(`${active} [data-testid="notice-column"]`);
+    const card = column.locator(`[data-testid="surface-${id}"]`);
+    await expect(marker, 'the tile that asked does not say so').toBeVisible({ timeout: 45_000 });
+    await expect(page.locator(`[data-testid="surface-${id}"]`), 'a question was drawn among the terminals').toHaveCount(0);
 
     // ---- listed: the Inbox's To review, and the Projects lens's Reviews ----------------------------
     await lens(page, 'inbox');
@@ -99,26 +104,34 @@ test.describe('review panels', () => {
     const pending = desktopSidebar(page).locator(`[data-testid="review-pending"][data-surface-id="${id}"]`);
     await expect(pending, 'the waiting panel never reached the Projects list').toBeVisible({ timeout: 15_000 });
 
-    // ---- opened from the list, from another desktop: it brings the asking desktop forward --------
+    // ---- opened from the list, beside another desktop: the column opens there, nothing moves ------
     // (The desktop tabs are the Sessions lens's panel, so each switch goes through it.)
     await lens(page, 'sessions');
     await tabs(page).nth(otherTab).click();
     await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
-    await expect(page.locator(`${active} [data-testid="surface-${id}"]`)).toHaveCount(0);
+    await expect(marker).toHaveCount(0);
     await lens(page, 'projects');
     await pending.click();
     await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card).toContainText(`Ship the migration ${token}?`);
     await lens(page, 'sessions');
+    await expect(tabs(page).nth(otherTab)).toHaveClass(/active/);
+
+    // ---- to the terminal that asked, and the question again from its marker -----------------------
+    await column.getByTestId('post-owner-link').click();
     await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 15_000 });
+    await marker.click();
+    await expect(card).toBeVisible({ timeout: 15_000 });
     await lens(page, 'projects');
 
     // ---- answered: the command gets exactly what it always got ---------------------------------
     await card.getByRole('button', { name: 'Approve' }).click();
     await expect.poll(() => readText(out), { timeout: 60_000, message: 'the answer never reached bctl' }).toBe('approve');
 
-    // ---- off the active list and the strip; into the archive -----------------------------------
+    // ---- off the active list and the tile; into the archive -------------------------------------
     await expect(pending).toHaveCount(0, { timeout: 15_000 });
-    await expect(card).toHaveCount(0, { timeout: 15_000 });
+    await expect(marker).toHaveCount(0, { timeout: 15_000 });
+    await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0, { timeout: 15_000 });
     const archivedRow = (p: Page) => desktopSidebar(p).locator(`[data-testid="review-archived"][data-surface-id="${id}"]`);
     // Earlier runs' reviews are archived too (the daemon keeps them), so unfold every project's.
     const openArchive = async (p: Page) => {
