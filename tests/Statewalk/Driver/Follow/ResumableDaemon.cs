@@ -23,6 +23,7 @@ sealed class ResumableDaemon : IDisposable
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly Dictionary<string, (ManagedProcess Process, FeedPty Pty)> _terminals = new(StringComparer.Ordinal);
     private readonly TranscriptStore _records;
+    private readonly ConcurrentDictionary<string, JsonElement> _shown = new(StringComparer.Ordinal);
     private bool _settled;
 
     /// <param name="settled">False: it may still take terminals over, as a daemon that starts after a crash or an upgrade.</param>
@@ -40,6 +41,12 @@ sealed class ResumableDaemon : IDisposable
         {
             DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,
             MailReply = async (pid, sender, text, ct) => (await Messages.SendFromDaemonAsync(pid, sender, text, typed: false, ct)).Delivered,
+        };
+        var changed = posts.Changed;
+        posts.Changed = p =>
+        {
+            changed?.Invoke(p);
+            _shown[p.Id] = JsonSerializer.SerializeToElement(posts.Wire(p, withHtml: false));
         };
         Posts.UseDelivery(Surfaces.UsePosts(posts));
         Follow = ConversationFollow.Over(Processes, Messages, Surfaces, Posts, time);
@@ -159,6 +166,13 @@ sealed class ResumableDaemon : IDisposable
     public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", AnswerOf(post));
 
     public static JsonObject AnswerOf(string post) => new() { ["id"] = post, ["choices"] = new JsonArray("yes") };
+
+    /// <summary>
+    /// Whether a window that has been open all along says the post waits for its agent, from the last change it was told of;
+    /// null when it was told of none since this daemon started (it listed the posts then, as post.get says them).
+    /// </summary>
+    public bool? ShownAwaiting(string post) =>
+        _shown.TryGetValue(post, out var p) ? p.TryGetProperty("awaitsResume", out var w) && w.ValueKind == JsonValueKind.True : null;
 
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
     public void Stop() => Follow.Freeze();

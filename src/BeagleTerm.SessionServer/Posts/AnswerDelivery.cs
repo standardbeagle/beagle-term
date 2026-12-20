@@ -185,12 +185,14 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// The terminal ended: nobody is left to hear an answer to what it asked, so its open questions are resolved
     /// <c>poster-gone</c> — kept, as the record of the question (<see cref="InboxRule"/>'s PosterGone, said at once).
     /// One whose agent can be resumed leaves them open (<see cref="AwaitsResume"/>); only a program's own round ends with it.
+    /// Nothing in those posts changed, but what is true of them did, so the windows that show them are told.
     /// </summary>
     internal void OwnerGone(string ownerId)
     {
         var kept = AwaitsResume(ownerId);
-        var open = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null && !(kept && p.Round is null)).Select(p => p.Id).ToArray();
-        foreach (var p in Posts.Resolve(open, InboxRule.PosterGoneReason)) Closed(p);
+        var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.Round is null);
+        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason)) Closed(p);
+        foreach (var p in asked[true]) Posts.Announce(p);
     }
 
     /// <summary>The question in (owner, thread) is settled: see <see cref="QuestionSettled"/>.</summary>

@@ -722,8 +722,8 @@ internal sealed class PostStore
         return changed;
     }
 
-    /// <summary>Says a post <see cref="SaveAnswer"/> recorded has changed.</summary>
-    internal void Announce(Post answered) => Changed?.Invoke(answered);
+    /// <summary>Says a post has changed: one <see cref="SaveAnswer"/> recorded, or one whose terminal ended and which waits for its agent.</summary>
+    internal void Announce(Post post) => Changed?.Invoke(post);
 
     /// <summary>
     /// Marks posts resolved (and read) with <paramref name="reason"/>: what each asked for no longer applies. One

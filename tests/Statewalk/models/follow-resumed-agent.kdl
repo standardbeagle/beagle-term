@@ -19,6 +19,7 @@
 // `coldRestart` is a computer (or a daemon) that goes down with its terminals; `crashRecovery` a daemon that dies and starts
 // again over its files with the terminals still running; `liveUpgrade` the hand-over to a newer daemon.
 //
+// What a window that is already open shows is observed too, from the post.changed it was sent: it never asks again by itself.
 // Observed over the wire: msg.recv {peek} and surface.waitEvent {waitMs: 0, ack: []} as every agent that runs, post.get for the
 // question, and post.list for what the Inbox says.
 // Not modelled: an agent that leaves the conversation while its terminal goes on (/clear, or quitting to the shell), surfaces,
@@ -124,8 +125,8 @@ machine "Mail" {
 
 machine "Question" {
     state "Unasked" unborn=#true observe="no post"
-    state "Open" observe="post.get: open and answerable, posted by the holder"
-    state "OpenKept" observe="post.get: open and answerable, and it says its agent has ended and may be resumed"
+    state "Open" observe="post.get: open and answerable, posted by the holder; an open window was told the same"
+    state "OpenKept" observe="post.get: open and answerable, and it says its agent has ended and may be resumed; an open window was told the same"
     state "AnswerOffered" observe="post.get: answered; the holder's surface.waitEvent offers the answer once, nobody else's does"
     state "AnswerKept" observe="post.get: answered; nobody is offered it; the Inbox says an answer waits for the conversation"
     state "Heard" terminal=#true observe="post.get: answered; nobody is offered it"

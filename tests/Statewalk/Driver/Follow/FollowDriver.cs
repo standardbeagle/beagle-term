@@ -223,6 +223,8 @@ sealed class FollowDriver : IScenarioDriver
                 var times = offers.Values.Sum(o => o.Answers.Count);
                 var waits = _daemon.Notice?.Title.Contains("answer") == true;
                 var ours = holder is not null && from == Id(holder);
+                if (open && _daemon.ShownAwaiting(_post) is { } shown && shown != awaits)
+                    return Reply.Ok($"Other(awaits {awaits}, and an open window was told {shown})");
                 if (open && !awaits && ours && times == 0) return Reply.Ok("Open");
                 if (open && awaits && holder is null && times == 0) return Reply.Ok("OpenKept");
                 if (post.GetProperty("state").GetString() == "answered")

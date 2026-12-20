@@ -271,6 +271,29 @@ public sealed class ConversationFollowTests : IDisposable
     }
 
     [Fact]
+    public async Task AWindowThatShowsTheQuestion_IsToldItsAgentEnded_AndThatItWasResumed()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        var told = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        var changed = rig.Posts.Store.Changed;
+        rig.Posts.Store.Changed = p =>
+        {
+            changed?.Invoke(p);
+            if (p.Id != post) return;
+            var wire = JsonSerializer.SerializeToElement(rig.Posts.Store.Wire(p, withHtml: false));
+            told.Enqueue(wire.GetProperty("awaitsResume").ValueKind == JsonValueKind.True);
+        };
+
+        await rig.EndAsync(P("old"));
+        Assert.Equal([true], told);
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Equal([true, false], told);
+    }
+
+    [Fact]
     public async Task TheQuestionOfAProcessWithNoKnownConversation_EndsWithIt_AndItsMailIsGone()
     {
         var rig = Daemon();
