@@ -197,7 +197,7 @@ replies, restarts and live upgrades included, are generated from the models that
 
 - [mailbox-durable](../states/mailbox-durable.md): a message's whole life, over the file;
 - [mailbox](../states/mailbox.md): the unread count and the [idle ping](#idle-ping-mailboxping);
-- [mailbox-handover-race](../states/mailbox-handover-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
+- [handover-requests-race](../states/handover-requests-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
   and [mailbox-ids](../states/mailbox-ids.md): what the freeze, the look at the reader's connection and the ids protect.
 
 **typed**: the daemon writes a single line into the target's PTY:
