@@ -52,7 +52,7 @@ fails when a page and its model are out of step.
 
 - [left-message](left-message.md): A message for a terminal of a crashed server that the new server has yet to take over (MessageRpcHandler.DeliverStillRunningAsync, OnNeverTakenOverAsync).
 
-- [left-read-order](left-read-order.md): A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery, ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile).
+- [left-read-order](left-read-order.md): A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery, ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile, MessageRpcHandler.ResolveRecipients).
 
 - [leftover-reaper](leftover-reaper.md): Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules).
 

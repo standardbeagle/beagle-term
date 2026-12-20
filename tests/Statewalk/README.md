@@ -44,7 +44,7 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `left-message`: `MessageRpcTests`, `CrashRecoveryTests`
 
-- `left-read-order`: `CrashRecoveryTests`
+- `left-read-order`: `CrashRecoveryTests`, `MessageRpcTests`
 
 - `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
 
