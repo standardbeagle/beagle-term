@@ -89,19 +89,19 @@ called `fleet.conf`. Those are marked *incidental* below and need no change.
 | `stores/desktop.svelte.ts` L1281 | `SLOT_CANCELLED` ends the inline spawn |
 | `stores/desktop-sync.ts`, `stores/tmux-panes.test.ts`, `utils/pane-layout.test.ts`, `stores/desktop-sync.test.ts` | *incidental* |
 
-### 1.4 beaglectl and agent plugin
+### 1.4 bctl and agent plugin
 
 | File | What it is |
 |---|---|
-| `tools/beaglectl/fleet.go` (600), `fleet_alloc.go` (473), `fleet_mcp.go` (278) + tests | `beaglectl fleet lease/renew/release/status/resources/top/reserve/unreserve/cancel/hook`, and 8 MCP tools |
+| `tools/bctl/fleet.go` (600), `fleet_alloc.go` (473), `fleet_mcp.go` (278) + tests | `bctl fleet lease/renew/release/status/resources/top/reserve/unreserve/cancel/hook`, and 8 MCP tools |
 | `main.go` L109, L220-222 | Verb dispatch and usage text |
 | `mcp.go` L277 | `fleetMCPTools()` in the tool list |
 | `client.go` L76-81 | `"fleet."` in `callerTokenMethods` (methods that carry the terminal's token) |
 | `secret.go` L324 | `"fleet"` in `knownCommands` |
 | `op_start.go` L163 | `launch: "operation"`, a fact for the fleet decision. Already generic |
 | `agent-plugin/beagleterm/skills/beagleterm-fleet/` | The fleet skill |
-| `agent-plugin/beagleterm/hooks/hooks.json` | `beaglectl fleet hook pre-agent` and `subagent-stop` |
-| `agent-plugin/.../beaglectl`, `beagleterm-agent-teams`, `beagleterm-desktops` SKILL.md | Cross-references |
+| `agent-plugin/beagleterm/hooks/hooks.json` | `bctl fleet hook pre-agent` and `subagent-stop` |
+| `agent-plugin/.../bctl`, `beagleterm-agent-teams`, `beagleterm-desktops` SKILL.md | Cross-references |
 | `agent_plugin_test.go` | Drift test that ties skills to `main.go`'s verbs |
 | `tmux_layout.go`, `desktop_test.go`, `tmux_test.go` | *incidental* |
 | `tools/lint/event-subscription-allowlist.txt` | 5 entries for `FleetHolds` / `FleetMachinePoller` |
@@ -166,7 +166,7 @@ Gaps that matter for fleet:
 
 ### 2.2 Daemon APIs that external processes already use
 
-beaglectl, agents and scripts drive these over the daemon socket. They are extension points in
+bctl, agents and scripts drive these over the daemon socket. They are extension points in
 practice already, and a daemon-side plugin should be one more client of them:
 
 | API | What it gives an extension | Where |
@@ -181,7 +181,7 @@ practice already, and a daemon-side plugin should be one more client of them:
 | `window.call` | Ask ONE attached window to open or drive overlays | `WindowCallRpcHandler`, `WindowRequests` |
 | `desktop.forward` / `fleet.forwardRequested` | Have the window perform a request on another daemon | `DesktopForwarding`, `WindowRequests` |
 | The `$/progress` heartbeat, `$/cancelRequest`, `DispatchOrdering` | Deadlines on silence, cancellation, per-stream ordering — for every method | `RequestProgress`, `ClientRequestCancellations` |
-| The agent plugin | Skills, hooks, `beaglectl mcp`, `CLAUDE_CODE_PLUGIN_DIRS` per terminal | `tools/beaglectl/agent-plugin`, `AgentPluginEnvironment` |
+| The agent plugin | Skills, hooks, `bctl mcp`, `CLAUDE_CODE_PLUGIN_DIRS` per terminal | `tools/bctl/agent-plugin`, `AgentPluginEnvironment` |
 
 **The main finding:** fleet's hardest requirement is *one table every host's agents see, while
 daemons never talk to each other*. It is already met by a mechanism that has nothing to do with
@@ -222,7 +222,7 @@ plugin needs.
 | `fleet-search-source`, its registration in `code-search-source` | **S** | Command contribution (palette and go-to) |
 | `slot-waits`, `SlotWaitStrip`, `InlinePtyTerminal` mount, `SLOT_CANCELLED` in `desktop.svelte.ts` | **K** (renamed) | A core **admission wait** strip, drawn from the hook's data (`text`, `position`, `activity`, actions). It needs no plugin UI, because the wait is a spawn's state and spawns are core |
 | #33's Retry now / Start again | **K** | "Re-admit" and "start without admission" become admission actions the core draws and the plugin answers |
-| `beaglectl fleet*.go` | **M** | Plugin CLI binary `beaglectl-fleet` (§4.10) |
+| `bctl fleet*.go` | **M** | Plugin CLI binary `bctl-fleet` (§4.10) |
 | `main.go` dispatch, `secret.go` `knownCommands`, `mcp.go` list, `client.go` `"fleet."` | **S** | Verb discovery, tool discovery, and `caller-token` declared per method |
 | `fleet_mcp.go` | **M** | MCP tools declared in the manifest. Most map one-to-one to an RPC |
 | `beagleterm-fleet` skill, `hooks.json` fleet hooks, cross-references | **M** | The plugin's own `agent-plugin/` tree, added to `CLAUDE_CODE_PLUGIN_DIRS` |
@@ -247,7 +247,7 @@ logic in the core.
 |---|---|---|
 | **Crash containment** | A plugin's unhandled exception, deadlock, thread-pool starvation or OOM takes down the daemon, **and every PTY session with it**. AGENTS.md already bounds frames (`MaxFrameChars`) so one client cannot do this. | The daemon outlives the plugin. A crash is a restart with backoff, shown in `health` |
 | **Isolation** | None. A plugin can read the socket key, the secret vault and every terminal's token, and can call any internal API | Bounded by what the daemon will answer, which is the permission model below. Not an OS boundary: same uid (stated honestly in §4.12) |
-| **Language** | C# only, pinned to the daemon's TFM | Any language. beaglectl already proves Go works as a client |
+| **Language** | C# only, pinned to the daemon's TFM | Any language. bctl already proves Go works as a client |
 | **Version skew** | `AssemblyLoadContext` plus shared dependencies (System.Text.Json, the PowerShell SDK). A trimmed SC daemon may lack what a plugin needs. Every daemon build is an ABI break | A versioned wire contract with capability negotiation. Skew is a protocol question |
 | **Remote hosts** | Must match the FD/SC flavor and RID of each host's daemon (see "FD and SC must not share bin/obj") | Ships per RID like any binary, next to the payload. Can be FD, SC or static (Go) independently of the daemon |
 | **Startup cost** | Loads inside the daemon. Competes with PowerShell warmup (`PowerShellWarmup`, about 6.5s cold) | A separate process, started after the daemon listens, at low priority, or lazily on its activation event |
@@ -307,7 +307,7 @@ Rules:
 - **Namespaces are reserved.** The core reserves every namespace it serves (`process`, `sm`,
   `desktop`, `events`, and so on) and the `plugin.` prefix. A plugin's namespace is granted at install
   (`rpc:serve fleet`) and two plugins cannot hold one. Fleet keeps `fleet.*`, so every existing
-  client — beaglectl, MCP tools, hooks, open PRs — keeps working through the move (decision 3).
+  client — bctl, MCP tools, hooks, open PRs — keeps working through the move (decision 3).
 - **Ordering is the daemon's decision, from the declaration.** The rule that "a method with no
   policy fails `DispatchOrderingPolicyTests`" becomes "a manifest method with no `ordering` is
   refused at install". A plugin cannot declare an ordering key outside its own scope, so it cannot
@@ -536,21 +536,21 @@ interface PluginAPI /* v2, additions to today's */ {
 - **Health.** `health.plugins: [{id, version, state:"running|starting|stopped|crash-looping|incompatible|disabled",
   pid, restarts, lastError (scrubbed), pending, apiVersion}]`, and per plugin a `plugin.health`
   the plugin may answer with its own `{status, checks:[...]}`, as Neovim's `:checkhealth` does.
-  `beaglectl plugins status` prints both.
+  `bctl plugins status` prints both.
 
-### 4.10 beaglectl verbs and MCP tools
+### 4.10 bctl verbs and MCP tools
 
-- **Verbs: git-style discovery.** `beaglectl fleet …` with no built-in `fleet` runs
-  `beaglectl-fleet …`, looked up first in enabled plugins' `bin/<rid>/` and then on `PATH`. It
+- **Verbs: git-style discovery.** `bctl fleet …` with no built-in `fleet` runs
+  `bctl-fleet …`, looked up first in enabled plugins' `bin/<rid>/` and then on `PATH`. It
   receives the caller's environment unchanged: `BEAGLE_PROCESS_TOKEN`, socket and `--host` are
-  beaglectl's own conventions, so a plugin CLI is just another client. Built-in verbs always win,
-  `knownCommands` is the built-ins plus discovered verbs, and `beaglectl help` lists the plugin verbs
+  bctl's own conventions, so a plugin CLI is just another client. Built-in verbs always win,
+  `knownCommands` is the built-ins plus discovered verbs, and `bctl help` lists the plugin verbs
   from their manifests. Using git's convention means a plugin CLI can be written in anything, and
-  beaglectl never loads code.
+  bctl never loads code.
 - **Which methods carry the caller token.** `client.go`'s `callerTokenMethods` (a hard-coded prefix
   list including `"fleet."`) becomes the built-ins plus every manifest method with
   `caller-token=#true`. Tokens are still sent only to the daemon the terminal runs under.
-- **MCP tools: declarative first.** `beaglectl mcp` lists each enabled plugin's tools:
+- **MCP tools: declarative first.** `bctl mcp` lists each enabled plugin's tools:
 
   ```kdl
   mcp {
@@ -562,16 +562,16 @@ interface PluginAPI /* v2, additions to today's */ {
 
   The input is validated against the schema and passed as params. The result is the RPC's result.
   All 8 fleet tools are of this form. For a tool that needs logic, `exec="bin/{rid}/fleet-mcp"`
-  runs a stdio MCP server that `beaglectl mcp` proxies, namespaced as `<plugin>_<tool>`.
+  runs a stdio MCP server that `bctl mcp` proxies, namespaced as `<plugin>_<tool>`.
 - **`agent_plugin_test.go`'s drift check** accepts plugin verbs from manifests, so a skill that
-  names `beaglectl fleet` passes when the fleet plugin's manifest declares the verb.
+  names `bctl fleet` passes when the fleet plugin's manifest declares the verb.
 
 ### 4.11 Agent skills and hooks
 
 A plugin ships `agent-plugin/` in Claude Code's plugin layout (skills, `hooks/hooks.json`).
 `AgentPluginEnvironment` appends each enabled plugin's directory to `CLAUDE_CODE_PLUGIN_DIRS` after
 the core one, under the same rules: session-only, writes no config, `BEAGLE_AGENT_PLUGIN=off`.
-`beaglectl agents setup` installs them for the other agent CLIs as it does the core skills. Fleet's
+`bctl agents setup` installs them for the other agent CLIs as it does the core skills. Fleet's
 `beagleterm-fleet` skill and its two hooks move there, and the core skills drop their fleet
 cross-references (or point to the plugin, conditionally).
 
@@ -580,7 +580,7 @@ cross-references (or point to the plugin, conditionally).
 Plugins run with the user's uid on hosts reachable over SSH-forwarded sockets. An authenticated
 client is the threat model.
 
-1. **Install is consent.** Installing (`beaglectl plugins install`, or the Plugins panel) shows the
+1. **Install is consent.** Installing (`bctl plugins install`, or the Plugins panel) shows the
    manifest's `permissions` in plain words and records a grant
    `{id, version, sha256 of the package, permissions}` in `plugins.kdl`. A plugin whose package hash
    or permission set changed is not started until the user consents again. An update that only
@@ -633,7 +633,7 @@ client is the threat model.
 ```text
 plugin.kdl                     # manifest (supersedes manifest.kdl; the old form still loads as widgets-only)
 bin/linux-x64/fleet-daemon     bin/win-x64/fleet-daemon.exe   bin/osx-arm64/...   # per RID
-bin/<rid>/beaglectl-fleet
+bin/<rid>/bctl-fleet
 frontend/dist/index.js         frontend/dist/*.js|css
 agent-plugin/                  # skills, hooks
 schemas/                       # events, mcp, settings
@@ -657,7 +657,7 @@ plugin "beagle.fleet" {
     push "allocationChanged" from="home" method="fleet.subscribe"
     settings { setting "inventory" type="path" default="~/.config/fleet/machines.kdl" label="Machine inventory" }
     frontend { entry "frontend/dist/index.js" }
-    cli { verb "fleet" exec="bin/{rid}/beaglectl-fleet" summary="Take turns on shared machines" }
+    cli { verb "fleet" exec="bin/{rid}/bctl-fleet" summary="Take turns on shared machines" }
     mcp { /* §4.10 */ }
     agent-plugin "agent-plugin"
 }
@@ -689,15 +689,15 @@ already are, by C#, Go and TS.
   A redeploy keeps plugin data, which is under the daemon's data dir, not the install dir. An
   unchanged plugin set costs nothing (the hash matches). This keeps one decision point
   (`ServerDeployment`) rather than a second deployer.
-- **Enable and disable** per plugin, globally, from the Plugins panel or `beaglectl plugins
+- **Enable and disable** per plugin, globally, from the Plugins panel or `bctl plugins
   enable|disable`. A disabled plugin's daemon processes stop, its namespaces answer
   `MethodNotFound`, and its UI is disposed (`disposePluginResources`, as today).
-- **Updates.** `beaglectl plugins update [id]` from the plugin's recorded source: a URL, a path, or
+- **Updates.** `bctl plugins update [id]` from the plugin's recorded source: a URL, a path, or
   a git repository with tags, as WezTerm's `wezterm.plugin.require` and `update_all` fetch plugins
   from git. Consent rules as in §4.12.1. A plugin update makes remote hosts redeploy the plugin on
   their next connect (hash change), not the session server.
-- **CLI name.** `beaglectl plugin install` already exists and installs the *agent* plugin into
-  Claude Code. BeagleTerm plugins therefore get `beaglectl plugins …` (plural, matching the GUI's
+- **CLI name.** `bctl plugin install` already exists and installs the *agent* plugin into
+  Claude Code. BeagleTerm plugins therefore get `bctl plugins …` (plural, matching the GUI's
   `plugins:*` domain) — decision 9.
 
 ### 4.14 What core keeps, stated once
@@ -712,7 +712,7 @@ generic:
 - **The spawn admission hook** and the admission strip.
 - **Plugin-sender messages, plugin-owned surfaces, plugin activity items.**
 - **Frontend contribution points**, `plugin:rpc` and the push relay.
-- **beaglectl verb and MCP discovery**, plugin agent-plugin dirs.
+- **bctl verb and MCP discovery**, plugin agent-plugin dirs.
 
 ### 4.15 Prior art, and what is borrowed
 
@@ -742,7 +742,7 @@ generic:
 - **Neovim.** Besides in-process Lua, "remote plugins" are separate processes in any language,
   speaking msgpack-RPC to the editor. `:checkhealth` lets each plugin report its own health. Taken:
   any-language host processes on the editor's own RPC (§4.1), and per-plugin health (§4.9).
-- **git.** `git-<name>` on `PATH` becomes `git <name>`. Taken as-is for beaglectl verbs (§4.10).
+- **git.** `git-<name>` on `PATH` becomes `git <name>`. Taken as-is for bctl verbs (§4.10).
 
 ---
 
@@ -757,7 +757,7 @@ the guard's allowlist.
 - Land this document.
 - Dispose of the open PRs (see below).
 - Add **`CoreHasNoFleetInvariantTests`** (fast gate) and its Vitest and Go twins. They scan
-  `src/**`, `tools/beaglectl/**` and the frontend for `fleet` in identifiers and string literals
+  `src/**`, `tools/bctl/**` and the frontend for `fleet` in identifiers and string literals
   (comments stripped, like `TestHygieneInvariantTests`). They also check that no type lives in a
   `*.Fleet` namespace in core assemblies and that no frontend import resolves into
   `components/fleet` or `fleet-*`. An allowlist `tools/lint/core-fleet-allowlist.txt` is seeded with
@@ -816,15 +816,15 @@ points and the generic GUI relay.
 
 ### Phase 2: the agent-facing side is a plugin
 
-Independent of the daemon, because beaglectl talks to RPC names that do not change.
+Independent of the daemon, because bctl talks to RPC names that do not change.
 
-- **Build (core):** `beaglectl-<verb>` discovery (plugin `bin/` and `PATH`), declarative MCP
+- **Build (core):** `bctl-<verb>` discovery (plugin `bin/` and `PATH`), declarative MCP
   tools from manifests, `exec` MCP proxying, `caller-token` from manifests, plugin `agent-plugin/`
-  dirs in `CLAUDE_CODE_PLUGIN_DIRS` and `agents setup`, and `beaglectl plugins
+  dirs in `CLAUDE_CODE_PLUGIN_DIRS` and `agents setup`, and `bctl plugins
   list|install|enable|disable|status`.
-- **Moves to `plugins/fleet/cli/`** (a Go module importing a small `beaglectl/sdk` client package
+- **Moves to `plugins/fleet/cli/`** (a Go module importing a small `bctl/sdk` client package
   split out of `client.go`): `fleet.go`, `fleet_alloc.go` and their tests, building
-  `beaglectl-fleet`. `fleet_mcp.go` becomes manifest entries. The `beagleterm-fleet` skill and the
+  `bctl-fleet`. `fleet_mcp.go` becomes manifest entries. The `beagleterm-fleet` skill and the
   hooks move to `plugins/fleet/agent-plugin/`.
 - **Core loses:** `"fleet"` in `main.go`, `knownCommands`, `mcp.go`, `callerTokenMethods`; the fleet
   skill; the hooks; the skill cross-references.
@@ -834,14 +834,14 @@ Independent of the daemon, because beaglectl talks to RPC names that do not chan
     environment is passed through);
   - `mcp_test` for declarative tools (schema validation, error passthrough);
   - `agent_plugin_test.go` accepting manifest verbs;
-  - `beaglectl-operations.spec.ts` and a run of `beaglectl fleet lease` in E2E through discovery;
+  - `bctl-operations.spec.ts` and a run of `bctl fleet lease` in E2E through discovery;
   - guard: Go allowlist lines deleted.
 - **Risks:**
   - An agent's environment without the plugin gets `unknown command "fleet"`. That is the intended
     behavior, and the skill is absent too.
-  - Hooks with a 900s timeout move unchanged. Make sure `pre-agent` still finds `beaglectl-fleet`
+  - Hooks with a 900s timeout move unchanged. Make sure `pre-agent` still finds `bctl-fleet`
     on remote hosts, which is phase 3's deploy. Until then the phase-2 binary is also shipped beside
-    `beaglectl` in the session-server payload.
+    `bctl` in the session-server payload.
 
 ### Phase 3: the daemon plugin host and the generic primitives (no fleet moved)
 
@@ -915,7 +915,7 @@ Independent of the daemon, because beaglectl talks to RPC names that do not chan
 
 - `plugins/fleet/` leaves the core solution and workspace. Either it moves to its own repository,
   or it stays in-tree with its own build, CI and version (decision 7). It builds against a
-  *published* `BeagleTerm.Plugin.Sdk` (NuGet), `@beagleterm/plugin-api` (npm) and the beaglectl Go
+  *published* `BeagleTerm.Plugin.Sdk` (NuGet), `@beagleterm/plugin-api` (npm) and the bctl Go
   SDK, pinned to a plugin-API range.
 - The core CI runs the plugin API contract tests (`plugin-api.v1.json`) and the sample plugin, but
   no fleet code. The fleet repo's CI runs its own unit tests, plus its E2E against the latest
@@ -970,7 +970,7 @@ The user accepted every recommendation as proposed. Each item gives the decision
    channel.
 
 6. **The installed BeagleTerm does not ship the fleet plugin.** dev-setup installs it
-   (`beaglectl plugins install`), since dev-setup already owns `machines.kdl`, fleet-run and tman.
+   (`bctl plugins install`), since dev-setup already owns `machines.kdl`, fleet-run and tman.
    That makes "general purpose" literally true of the installer. Dev builds install it pre-granted
    for the dev and e2e instances.
 
@@ -981,7 +981,7 @@ The user accepted every recommendation as proposed. Each item gives the decision
    starts, with a note on the block. A broken plugin must never stop a user's terminals. Fleet can
    set `on-unavailable="wait"` for hosts where over-subscribing is costly.
 
-9. **BeagleTerm plugins are managed with `beaglectl plugins …` (plural).** `beaglectl plugin
+9. **BeagleTerm plugins are managed with `bctl plugins …` (plural).** `bctl plugin
    install` already means "install the agent plugin into Claude Code". It stays as it is, and is
    later aliased to `agents setup` to retire the ambiguity.
 

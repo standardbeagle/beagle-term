@@ -331,6 +331,70 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A bash-mode line, the way sm.exec runs one: the routing decision first (a terminal would
+    /// mean the line never reached the session), then the transpilation, then the session.
+    /// </summary>
+    private static async Task BashAsync(SessionManagerInstance sm, string command)
+    {
+        Assert.False(sm.ResolveCommandForPty(command).UsePty, $"`{command}` was routed to a terminal");
+        var transpiled = sm.TranspileBash(command);
+        Assert.True(transpiled is not null, $"`{command}` was not transpiled, so it would run as PowerShell text");
+        var errors = new List<string>();
+        await sm.ExecuteAsync(transpiled!, _ => { }, _ => { }, errors.Add).WaitAsync(TestTimeouts.Hang);
+        Assert.True(errors.Count == 0, $"`{command}`: " + string.Join("\n", errors));
+    }
+
+    [Fact]
+    public async Task BashExportAndAssignment_SetTheSessionsVariable_ForTheNextCommandAndForWhatItLaunches()
+    {
+        var (id, sm) = await ConnectAsync("bash-export");
+
+        await BashAsync(sm, "export BEAGLE_BASH_EXPORT=bar");
+        await BashAsync(sm, "BEAGLE_BASH_ASSIGN=plain");
+        await BashAsync(sm, "export BEAGLE_BASH_SPACES=\"a b\" BEAGLE_BASH_QUOTES='say \"hi\"'");
+
+        Assert.Equal("bar", await EvalAsync(sm, "$env:BEAGLE_BASH_EXPORT"));
+        Assert.Equal("plain", await EvalAsync(sm, "$env:BEAGLE_BASH_ASSIGN"));
+        Assert.Equal("a b", await EvalAsync(sm, "$env:BEAGLE_BASH_SPACES"));
+        Assert.Equal("say \"hi\"", await EvalAsync(sm, "$env:BEAGLE_BASH_QUOTES"));
+
+        // A native child of the next command, the panel, and every terminal opened afterwards.
+        Assert.Equal("[bar]", await EvalAsync(sm, NativeEcho("BEAGLE_BASH_EXPORT")));
+        Assert.Equal("[a b]", await EvalAsync(sm, NativeEcho("BEAGLE_BASH_SPACES")));
+        Assert.Equal("bar", (await PanelVariablesAsync(id)).GetProperty("BEAGLE_BASH_EXPORT").GetString());
+        var childEnv = PtyEnvironment.Build(80, 24, sm.SnapshotEnvironmentOverlay());
+        Assert.Equal("bar", childEnv["BEAGLE_BASH_EXPORT"]);
+        Assert.Equal("plain", childEnv["BEAGLE_BASH_ASSIGN"]);
+        Assert.Equal("say \"hi\"", childEnv["BEAGLE_BASH_QUOTES"]);
+
+        Assert.Null(Environment.GetEnvironmentVariable("BEAGLE_BASH_EXPORT"));
+    }
+
+    [SkippableFact]
+    public async Task BashPathPrepend_AndAVenvStyleActivate_ReachTheProgramsTheSessionLaunches()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a POSIX PATH and an activate script");
+        var (_, sm) = await ConnectAsync("bash-path");
+        var bin = Directory.CreateDirectory(Path.Combine(_dir, "venv", "bin")).FullName;
+        var tool = WriteTool("btvenvtool", "VIRTUAL_ENV");
+        File.Move(tool, Path.Combine(bin, "btvenvtool"));
+        tool = Path.Combine(bin, "btvenvtool");
+        File.WriteAllText(Path.Combine(bin, "activate"),
+            $"VIRTUAL_ENV='{Path.GetDirectoryName(bin)}'\nexport VIRTUAL_ENV\nPATH=\"$VIRTUAL_ENV/bin:$PATH\"\nexport PATH\n");
+
+        await BashAsync(sm, $"export PATH={_dir}:$PATH");
+        Assert.StartsWith(_dir + ":", await EvalAsync(sm, "$env:PATH"));
+
+        await BashAsync(sm, $"source {Path.Combine(bin, "activate")}");
+        Assert.StartsWith(bin + ":", await EvalAsync(sm, "$env:PATH"));
+        // Run from the session, and started as a terminal is started.
+        Assert.Equal($"btvenvtool:{Path.GetDirectoryName(bin)}", await EvalAsync(sm, "(btvenvtool | Out-String).Trim()"));
+        var childEnv = PtyEnvironment.Build(80, 24, sm.SnapshotEnvironmentOverlay());
+        Assert.Equal(tool, SpawnCommandResolver.Resolve("btvenvtool", childEnv));
+        Assert.DoesNotContain(bin, Environment.GetEnvironmentVariable("PATH") ?? "");
+    }
+
+    /// <summary>
     /// An executable script named <paramref name="tool"/> in the test directory that prints
     /// "<paramref name="tool"/>:$<paramref name="variable"/>" (to <paramref name="writeTo"/> when given).
     /// </summary>

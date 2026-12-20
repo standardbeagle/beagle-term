@@ -78,7 +78,7 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
   `pane.split|newWindow|respawn`, `acp|ai.create`, and an `sm.connect` that would make a new manager
   (`RpcWork.NewSessionManager`; a reattach to an indexed one is plumbing). The refusal is JSON-RPC error
   `-32050` with `data {reason:"draining", planId, action, working, needsInput, daemonInstanceId}`; its message tells an
-  in-terminal caller (tmux, beaglectl, MCP) to retry after the update — those are refused, never held, because holding
+  in-terminal caller (tmux, bctl, MCP) to retry after the update — those are refused, never held, because holding
   them would keep their own terminal working and the drain would wait on itself. A request carrying
   `drainOverride: <planId>` (exactly the pending plan's) is started anyway. Running terminals continue untouched.
 - **Replace.** The old daemon stops and the new one starts (`RemoteConnectionManagerBase`). Replace now during a drain
@@ -134,7 +134,7 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   in. A directory that no longer exists falls back to the window's `cwd`. `cwd` on `continuable` spares the user the
   "Restart in..." question when the window recorded no start directory.
 - **Re-run by default.** Builds, test runs, lints and checks start over. Not re-run: a spawn with `once`
-  (`beaglectl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
+  (`bctl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
   `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`, `dotnet nuget push`, `docker push`, plus
   `BEAGLE_NO_RERUN`, `;`-separated). Agents always come back (they resume their conversation).
 - **Carried out by the window.** A `daemon-restarted` casualty whose record says `restart` is restarted through the
@@ -153,7 +153,7 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   new process (a reattach then attaches to it). A host no tab connects to is not woken; its records wait for a reattach.
 - **Ready means the live state.** The cut leaves a resumed conversation's last turn open by definition, so readiness is
   read from the terminal. First the agent's own word: Claude Code's `SessionStart` hook (source `resume`) reports idle
-  through `beaglectl activity hook session-start`, and held for `AutoContinue.Settle` that is ready, however its footer
+  through `bctl activity hook session-start`, and held for `AutoContinue.Settle` that is ready, however its footer
   repaints (`AgentLifecycle`: a lifecycle report holds until the next hook). Without one: settled idle at its prompt. Its busy marker before it was ever at its prompt is the agent
   coming up (a resumed Claude draws "esc to interrupt" while it loads and runs its start-up hooks) and is waited
   through; only busy AFTER it was at its prompt is a turn of its own, which stands it down. Bounded: after
@@ -166,14 +166,14 @@ Beyond terminals, the same ledger and the same rule cover the rest of what a rep
 records it beside the terminals (`IShutdownHost.OtherWork`); the next daemon decides; each item is taken once and
 logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 
-- **Operations** (`beaglectl op start`, `run_command`) that no desktop shows are re-run by the daemon itself
+- **Operations** (`bctl op start`, `run_command`) that no desktop shows are re-run by the daemon itself
   (`Shutdown/OperationRelaunch.cs`): the spawn as it was asked (command, args, template, cwd, env without the parent's
   report-to, secret NAMES - resolved again), through its own `process.spawn` with `continueOf`, so every spawn check
   applies again. Not re-run: `--once`, the `RerunPolicy` patterns, one that ended with its (gone) parent, or one a
   desktop records (that window restarts it - never both; desktops that cannot be read re-run nothing). The new run's
   record says `attempt` / `restartedFrom` / `note: "restarted after server replace (attempt N)"` on `op get`,
   `op wait` and `operation_get`, and the ids of every earlier run redirect to it (`OperationStore.Redirect`), so a waiter
-  on the old id gets the new run's result. `beaglectl op wait` / `op start --wait` / `operation_wait` follow the daemon
+  on the old id gets the new run's result. `bctl op wait` / `op start --wait` / `operation_wait` follow the daemon
   across the replace: a dropped connection reconnects (bounded, 3 min) and asks again under the same id (`op_wait.go`).
 - **PowerShell tab commands** (`sm.exec`) still running at the announcement are recorded (`exec:<executionId>`). The
   next daemon's `sm.getHistory` names them in `recovered.rerun` with the verdict; the window re-submits each one it may
@@ -203,5 +203,5 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 
 ## CLI / MCP
 
-`beaglectl shutdown status|announce|cancel`; MCP `shutdown_status`, `shutdown_announce`, `shutdown_cancel`.
+`bctl shutdown status|announce|cancel`; MCP `shutdown_status`, `shutdown_announce`, `shutdown_cancel`.
 Agent guidance is in the beagleterm-operations skill.

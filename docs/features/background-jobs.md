@@ -9,7 +9,7 @@ sidebar_position: 7
 
 The dock (`DockSidebar.svelte`, the right rail) is the one place for work running outside the
 command you are looking at. It used to share the job with a second panel, "Background Tasks";
-that panel is gone, and its sections are part of the dock. For the `beaglectl op` CLI, see the
+that panel is gone, and its sections are part of the dock. For the `bctl op` CLI, see the
 reference site's "Background tasks and the dock" page.
 
 ## The dock

@@ -68,10 +68,10 @@ setting in BeagleTerm. Gemini CLI is end-of-life and replaced by Antigravity: us
 agent this project last started on this host is already selected, so **Enter** starts it again.
 Type to filter, use **Up**/**Down** to choose, **Esc** to cancel. The host that runs the session
 remembers each project's last agent (`acp-agents.db` in its data directory), so every window and
-`beaglectl` on that host see the same choice; a project with no history preselects opencode.
+`bctl` on that host see the same choice; a project with no history preselects opencode.
 `/acp --cwd <dir>` with no agent opens the picker for that directory's project and starts the
 chosen agent there. `/acp <name>` skips the picker. If the host has `BEAGLE_ACP_COMMAND` set, bare `/acp` starts that
-command without asking. `beaglectl chat open --kind acp` without `--agent` starts the same agent
+command without asking. `bctl chat open --kind acp` without `--agent` starts the same agent
 the picker would preselect.
 
 Claude is not an `/acp` agent. It runs through its own CLI only: the `/claude` chat, or `claude`
@@ -95,11 +95,11 @@ with three differences that make it a chat rather than a shell:
 - **No `auto` secrets.** As for `/claude`, an agent gets only the secrets named for it; the
   `auto` secrets a terminal receives are left out.
 - **The chat's identity.** When the chat is offered BeagleTerm's tools, the agent's
-  `BEAGLE_PROCESS_ID` names the chat and its `BEAGLE_PROCESS_TOKEN` proves it, so `beaglectl`
+  `BEAGLE_PROCESS_ID` names the chat and its `BEAGLE_PROCESS_TOKEN` proves it, so `bctl`
   run from the agent's own shell acts as the chat. The token is revoked when the agent exits or
   the chat is closed, and a token the agent prints is masked before the chat, its transcript or
   a log sees it.
-- **BeagleTerm's tools.** The chat hands the agent `beaglectl mcp` as an MCP server named
+- **BeagleTerm's tools.** The chat hands the agent `bctl mcp` as an MCP server named
   `beagleterm`, plus any servers listed in Settings → Agent tools; see
   [MCP servers for `/acp` agents](acp-mcp-servers.md). Set `BEAGLE_AGENT_PLUGIN=off`, or turn
   the Settings switch off, to leave BeagleTerm's server out; the agent then has no identity.
@@ -178,7 +178,7 @@ Agent behaviour is configured with environment variables, not a config file:
 | Variable | Effect |
 |----------|--------|
 | `BEAGLE_ACP_COMMAND` | Agent CLI a bare `/acp` starts without opening the picker |
-| `BEAGLE_AGENT_PLUGIN=off` | No `beaglectl mcp` server for ACP agents (and no agent plugin for terminals) |
+| `BEAGLE_AGENT_PLUGIN=off` | No `bctl mcp` server for ACP agents (and no agent plugin for terminals) |
 
 ## Troubleshooting
 

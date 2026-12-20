@@ -34,7 +34,7 @@ You can still use tmux alongside BeagleTerm. `/ssh user@host` opens a raw SSH te
 
 No. BeagleTerm has no built-in model and sells no model access. You bring the coding-agent CLIs you already use and their own accounts.
 
-BeagleTerm hosts them in chats owned by the session server (`/claude`, and `/acp` for GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor, or any ACP agent) or recognizes agent CLIs such as `claude`, `codex`, `gemini`, `opencode`, `copilot`, and `goose` running at a shell prompt ([Coding agents](../features/coding-agents/) has the full list). It also ships an MCP server (`beaglectl mcp`) and an agent plugin so agents can read terminals, run background operations, and post notices and questions to the Inbox. See [Coding agents](../features/coding-agents/) and [Compare agent CLIs](../../compare/agent-clis/).
+BeagleTerm hosts them in chats owned by the session server (`/claude`, and `/acp` for GitHub Copilot CLI, Antigravity, opencode, Codex, Cursor, or any ACP agent) or recognizes agent CLIs such as `claude`, `codex`, `gemini`, `opencode`, `copilot`, and `goose` running at a shell prompt ([Coding agents](../features/coding-agents/) has the full list). It also ships an MCP server (`bctl mcp`) and an agent plugin so agents can read terminals, run background operations, and post notices and questions to the Inbox. See [Coding agents](../features/coding-agents/) and [Compare agent CLIs](../../compare/agent-clis/).
 
 ## What survives closing the window or a restart?
 
@@ -57,4 +57,4 @@ Whether the hosted PowerShell SDK sends telemetry has not been verified. BeagleT
 
 ## Do I need the window open to run commands or agents?
 
-No. Because the session server owns your terminals, agent chats, and background operations, work keeps running with the window closed. You can start, list, wait on, and cancel background jobs with `beaglectl op`, drive terminals with `beaglectl term`, or expose those operations over `beaglectl mcp` without an open window. If you enable the optional `beagle-web` host over Tailscale, you can also read and answer waiting agents from your phone. See [Background tasks and the dock](../features/background-and-dock/) and [Phone access](../features/phone-access/).
+No. Because the session server owns your terminals, agent chats, and background operations, work keeps running with the window closed. You can start, list, wait on, and cancel background jobs with `bctl op`, drive terminals with `bctl term`, or expose those operations over `bctl mcp` without an open window. If you enable the optional `beagle-web` host over Tailscale, you can also read and answer waiting agents from your phone. See [Background tasks and the dock](../features/background-and-dock/) and [Phone access](../features/phone-access/).

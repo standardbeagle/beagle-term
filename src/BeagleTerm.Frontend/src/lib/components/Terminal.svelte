@@ -1644,7 +1644,20 @@ import type { Execution } from '$lib/types';
   setContext('terminal-pty-route', ptyRouteFor);
 
   let outputContainer: HTMLDivElement;
-  let commandInputRef: { focus: () => void } | undefined;
+  let commandInputRef: { focus: () => void; runLine: (line: string) => void } | undefined;
+
+  /**
+   * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
+   * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
+   */
+  function rerunBlock(execution: Execution) {
+    const home = cliMachinesShown.find((m) => m.home)?.hostKey;
+    const other = cliPlan && execution.hostKey && execution.hostKey !== home
+      ? cliMachinesShown.find((m) => m.hostKey === execution.hostKey)?.label ?? null
+      : null;
+    const machine = other ? (/\s/.test(other) ? `"${other}"` : other) : null;
+    commandInputRef?.runLine(machine ? `@${machine} ${execution.command}` : execution.command);
+  }
 
   /**
    * The queue line's Stop all / Dismiss all, for the process the spinner speaks for (the active
@@ -2028,7 +2041,8 @@ import type { Execution } from '$lib/types';
    * PowerShell tab swaps `scopedExecutions` and unmounts every block of the old tab — and on
    * remount ExecutionBlock gets the recorded id back as `attachSessionId`, so InlinePtyTerminal
    * re-attaches instead of spawning a second process. An unmount never kills. Killing happens
-   * where executions are REMOVED (execution-actions.removeExecutions: Ctrl+L, `cls`, retention),
+   * where executions are REMOVED (execution-actions.removeExecutions: closing a block, retention —
+   * never a clear, which folds the view and ends nothing),
    * which is why the registry cannot live here: those paths run in the store and used to wipe
    * blocks this component had no chance to end first.
    */
@@ -2374,8 +2388,9 @@ import type { Execution } from '$lib/types';
     // Not with Alt: Ctrl+Alt+L is the live shelf's jump, which must never clear the history.
     if (event.ctrlKey && !event.altKey && event.key === 'l') {
       event.preventDefault();
-      // clear() ends the inline PTYs of the blocks it removes (the unmount that follows is a
-      // detach, not a kill) — the same path `cls` takes, so neither can orphan a process.
+      // clear() folds the view, as a shell's clear does: a running command or a live inline
+      // terminal stays, nothing is ended, and the history is kept (utils/console-clear.ts). The
+      // same path `cls` takes.
       desktopStore.clear();
     }
 
@@ -2649,6 +2664,17 @@ import type { Execution } from '$lib/types';
         sessionManagerId={unverifiedProcess.sessionManagerId}
       />
     {/if}
+    {#snippet clearedFold(processId: string | null)}
+      {@const count = processId ? desktopStore.clearedCountOf(processId) : 0}
+      {#if processId && count > 0}
+        <!-- A clear folds the view, never the work (utils/console-clear.ts): what it took away is here. -->
+        <button type="button" class="earlier-fold" data-testid="cleared-fold"
+          title="Cleared from view; nothing was ended or deleted"
+          onclick={() => desktopStore.showCleared(processId)}>
+          ▸ {count} cleared block{count === 1 ? '' : 's'}
+        </button>
+      {/if}
+    {/snippet}
     {#snippet earlierFold(count: number)}
       <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
         ▸ {count} earlier command{count === 1 ? '' : 's'}
@@ -2710,6 +2736,7 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
+        onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
@@ -2821,6 +2848,7 @@ import type { Execution } from '$lib/types';
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#if isViewer(processId)}<ViewerHost {processId} />{/if}
+              {@render clearedFold(processId)}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
           </div>
@@ -2846,10 +2874,12 @@ import type { Execution } from '$lib/types';
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if !listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
+      {#if listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 

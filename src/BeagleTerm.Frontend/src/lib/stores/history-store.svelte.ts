@@ -24,6 +24,15 @@ export function createHistoryStore(ctx: DesktopContext) {
     });
   }
 
+  /** Plain recall starts again from the newest entry (the shell's blank line past it). */
+  function resetHistoryNavigation() {
+    const foregroundProcessId = ctx.getForegroundProcessId();
+    if (!foregroundProcessId) return;
+    ctx.updateProcessState(foregroundProcessId, (s) => {
+      s.historyIndex = s.history.length;
+    });
+  }
+
   /** Subscribe to history:list messages. Returns unsub functions. */
   function subscribeHistoryEvents(): (() => void)[] {
     const unsubs: (() => void)[] = [];
@@ -45,6 +54,7 @@ export function createHistoryStore(ctx: DesktopContext) {
 
   return {
     navigateHistory,
+    resetHistoryNavigation,
     subscribeHistoryEvents
   };
 }

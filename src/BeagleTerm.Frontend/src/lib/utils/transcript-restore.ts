@@ -57,14 +57,26 @@ export function rerunsOf(recovery?: HistoryRecoveryWire | null): Array<{ executi
     .map((r) => ({ executionId: r.executionId, command: r.command }));
 }
 
+/**
+ * The seq of the user's last clear, from an `sm:history` reply (`clearedThroughSeq`); 0 when there
+ * is none or the host predates it. Executions whose command came before it open folded.
+ */
+export function clearedThroughOf(reply: { clearedThroughSeq?: number | null } | null | undefined): number {
+  const seq = reply?.clearedThroughSeq;
+  return typeof seq === 'number' && Number.isFinite(seq) && seq > 0 ? seq : 0;
+}
+
 export function rebuildExecutionsFromHistory(
   entries: HistoryEntryWire[],
   sessionId: string,
   sessionManagerId: string,
-  recovery?: HistoryRecoveryWire | null
+  recovery?: HistoryRecoveryWire | null,
+  clearedThroughSeq = 0
 ): Execution[] {
   const executions: Execution[] = [];
   const byId = new Map<string, Execution>();
+  // Executions whose Command entry came before the user's last clear (sm:mark-cleared).
+  const beforeClear = new Set<Execution>();
   const recoveredThrough = recovery?.throughSeq ?? -1;
 
   for (const entry of entries) {
@@ -86,6 +98,7 @@ export function rebuildExecutionsFromHistory(
       // Marked at the command, which is what the user reads: the daemon that ran this is gone,
       // and its outputs below are a record, not a live stream.
       if (entry.seq <= recoveredThrough) exec.recovered = true;
+      if (entry.seq < clearedThroughSeq) beforeClear.add(exec);
       byId.set(execId, exec);
       executions.push(exec);
       continue;
@@ -168,6 +181,9 @@ export function rebuildExecutionsFromHistory(
     // A command's terminal closes with the command: an ended one has no terminal to attach to, and
     // its last screen (when the daemon kept one) is already among the outputs as text.
     if (!isStillRunning(exec)) exec.outputs = exec.outputs.filter((o) => o.type !== 'pty');
+    // The user cleared after it: it opens folded, as it was (console-clear.ts). One still running
+    // stays in view — a clear never hides live work.
+    if (beforeClear.has(exec) && !isStillRunning(exec)) exec.clearedFromView = true;
   }
 
   return executions;

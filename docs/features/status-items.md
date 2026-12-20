@@ -3,21 +3,21 @@
 The status bar can carry your own items beside the built-in ones. They come from two places:
 
 - **Pushed from a terminal.** Any program in a BeagleTerm terminal, on any host (this computer, WSL, SSH), puts a
-  short line there with `beaglectl status set` and updates it as often as it likes.
+  short line there with `bctl status set` and updates it as often as it likes.
 - **Configured in Settings.** Settings › Status bar lists commands that a host runs for you, on a timer or when you
   click the item. The item shows the last line the command printed.
 
 ```sh
 # A watch loop: one item, replaced in place every ten seconds.
-while :; do beaglectl status set usage "$(ai-usage --short)" --title "$(ai-usage)"; sleep 10; done
+while :; do bctl status set usage "$(ai-usage --short)" --title "$(ai-usage)"; sleep 10; done
 ```
 
-## Pushed items: `beaglectl status`
+## Pushed items: `bctl status`
 
 ```
-beaglectl status set <key> <text> [--title <tooltip>] [--tone ok|warn|bad|info] [--click <command>]
-beaglectl status clear <key>
-beaglectl status list [--json]
+bctl status set <key> <text> [--title <tooltip>] [--tone ok|warn|bad|info] [--click <command>]
+bctl status clear <key>
+bctl status list [--json]
 ```
 
 | Part | Rule |
@@ -37,10 +37,10 @@ Setting the same key again replaces the item in place. Setting the same text aga
 are not told and nothing flickers. A terminal can hold 8 items and a host 64. Past either limit, `set` is refused
 with `too-many`.
 
-`beaglectl status` with no subcommand is still the terminal-status call it always was.
+`bctl status` with no subcommand is still the terminal-status call it always was.
 
 **MCP:** `status_set {key, text, title?, tone?, click?}`, `status_clear {key}` and `status_list` (from
-`beaglectl mcp`). **Capability:** `beaglectl capabilities` reports the `status.items` feature when the host's
+`bctl mcp`). **Capability:** `bctl capabilities` reports the `status.items` feature when the host's
 session server supports it.
 
 ## Configured items: Settings › Status bar
@@ -79,7 +79,7 @@ The host's session server runs the command:
   When the last such window disconnects, the host stops the commands and removes their items. When the link comes
   back, the window sends the commands again. A host that is not connected runs nothing.
 - **Only the desktop window sets them.** `status.configure` is accepted only from the desktop window on this
-  computer. A terminal, `beaglectl`, or a remote window (a paired phone) is refused with `not-window`. Any window
+  computer. A terminal, `bctl`, or a remote window (a paired phone) is refused with `not-window`. Any window
   can click an item to run it again.
 
 ## On the bar
@@ -102,7 +102,7 @@ do not fit go into a **+N** menu at the end.
 | The configured list (persisted) | `lib/stores/status-commands.svelte.ts` |
 | The bar and the +N menu | `lib/components/StatusItems.svelte` (in `StatusBar.svelte`) |
 | Settings page | `lib/components/settings/StatusBarSettings.svelte` |
-| CLI and MCP | `tools/beaglectl/status_items.go` |
+| CLI and MCP | `tools/bctl/status_items.go` |
 
 The session server makes every decision: whose item it is, what its text is, whether a run happened and what it
 shows, and what a click does (`clickAction`: `run`, `focus` or `rerun`). The window only shows the items and carries

@@ -129,7 +129,7 @@ The aggregates it keeps (counts per day, per version and OS) carry no install id
 ## Feedback
 
 *Settings › General › Send feedback*, *Settings › Privacy › Send feedback*, the `/feedback` command and
-`beaglectl feedback [text]` all open the same form. You write a message and pick its kind (`bug`, `idea`,
+`bctl feedback [text]` all open the same form. You write a message and pick its kind (`bug`, `idea`,
 `question` or `other`). You can also tick **Add diagnostics**, which adds:
 
 - the `app` object above;

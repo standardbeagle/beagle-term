@@ -45,8 +45,8 @@ Recognised CLIs report `working` or `ready` from recent output, and Claude Code,
 For explicit state reporting without screen matching, install BeagleTerm's hooks for Claude Code, Codex, or Gemini:
 
 ```bash
-beaglectl hooks install claude --dry-run
-beaglectl hooks install claude
+bctl hooks install claude --dry-run
+bctl hooks install claude
 ```
 
 `hooks install` merges into the CLI's settings, keeps your existing config, and writes a backup first. Self-reports (hooks or OSC 7501) always take precedence over screen detection.
@@ -84,7 +84,7 @@ See [how persistence and resume work](../features/persistence/).
 
 ## Give the agent BeagleTerm's tools
 
-The `beagleterm` agent plugin gives a coding agent skills and an MCP server (`beaglectl mcp`) so it can list and read terminals, split panes, post notices and option cards to your Inbox, run background operations, and message other agents.
+The `beagleterm` agent plugin gives a coding agent skills and an MCP server (`bctl mcp`) so it can list and read terminals, split panes, post notices and option cards to your Inbox, run background operations, and message other agents.
 
 - **Inside a BeagleTerm terminal:** nothing to install. The session server exports the plugin path in `CLAUDE_CODE_PLUGIN_DIRS`, so Claude Code loads it automatically without modifying your config. Set `BEAGLE_AGENT_PLUGIN=off` to disable it.
 - **In Claude Code outside BeagleTerm:**
@@ -94,6 +94,6 @@ The `beagleterm` agent plugin gives a coding agent skills and an MCP server (`be
   /plugin install beagleterm@beagleterm
   ```
 
-- **Offline or with other CLIs:** run `beaglectl plugin install` for Claude Code, or `beaglectl agents setup --agent codex` (also accepts `opencode`, `gemini`, `copilot`, or `all`; add `--dry-run` to preview).
+- **Offline or with other CLIs:** run `bctl plugin install` for Claude Code, or `bctl agents setup --agent codex` (also accepts `opencode`, `gemini`, `copilot`, or `all`; add `--dry-run` to preview).
 
 Continue with [Agent plugin and MCP server](../agents/plugin/) for every install option and [Agents in BeagleTerm](../features/agents-in-beagleterm/) to see what an agent with the plugin can put in the window.
