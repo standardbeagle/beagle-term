@@ -7,6 +7,7 @@ import { typographyStore } from '$lib/theme/typography.svelte';
 import { mergeRules, type ResumeRule } from '$lib/utils/process-resume';
 import { isClipboardPolicy, type ClipboardPolicy } from '$lib/utils/osc52';
 import { autoContinueSetting } from '$lib/stores/auto-continue.svelte';
+import { motion, isMotionPreference, type MotionPreference } from '$lib/stores/motion.svelte';
 import { acpPermissionDefault, parseAcpPermission, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 import {
   DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, normalizeTileTitleTemplate
@@ -68,6 +69,8 @@ export function isClaudeTui(value: string | null | undefined): value is ClaudeTu
 }
 
 const KEY_APPEARANCE = 'settings.appearance.mode';
+/** Settings → Appearance → Motion: auto (the host decides from the machine) / always / never. The host is told it. */
+const KEY_MOTION = 'settings.appearance.motion';
 const KEY_UI_FAMILY = 'settings.font.uiFamily';
 const KEY_MONO_FAMILY = 'settings.font.monoFamily';
 const KEY_UI_SIZE = 'settings.font.uiSize';
@@ -141,7 +144,7 @@ const ALL_KEYS = [
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_SMART_CD,
-  KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
+  KEY_APPEARANCE, KEY_MOTION, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
   KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
 ] as const;
@@ -159,6 +162,7 @@ function createSettingsStore() {
    * can be replayed at startup without the appliers knowing persistence exists.
    */
   let appearanceMode = $state<string>('system');
+  let motionPreference = $state<MotionPreference>('auto');
   let typography = $state<Typography>({ ...DEFAULT_TYPOGRAPHY });
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
@@ -232,6 +236,9 @@ function createSettingsStore() {
       case KEY_APPEARANCE:
         if (value) { appearanceMode = value; themeStore.setMode(value); }
         break;
+      case KEY_MOTION:
+        if (isMotionPreference(value)) { motionPreference = value; motion.setPreference(value); }
+        break;
       case KEY_UI_FAMILY:
         if (value) applyTypography({ uiFamily: value });
         break;
@@ -267,6 +274,12 @@ function createSettingsStore() {
     get clipboardWrite() { return clipboardWrite; },
     get clipboardRead() { return clipboardRead; },
     get appearanceMode() { return appearanceMode; },
+    get motionPreference() { return motionPreference; },
+    setMotionPreference(value: MotionPreference) {
+      motionPreference = value;
+      motion.setPreference(value);
+      persist(KEY_MOTION, value);
+    },
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
     get psbashrcPath() { return psbashrcPath; },

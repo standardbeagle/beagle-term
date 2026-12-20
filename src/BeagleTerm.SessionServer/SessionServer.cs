@@ -1085,6 +1085,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             },
             CheckRuns = () => checks?.List(history: true) ?? [],
             Operations = () => _operations.List(),
+            HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);

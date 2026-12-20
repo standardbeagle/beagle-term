@@ -308,6 +308,25 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal(17, payload.GetProperty("clearedThroughSeq").GetInt64());
     }
 
+    /// <summary>Outputs cleared one by one go to their own method, by name, and come back with the history.</summary>
+    [Fact]
+    public async Task MarkExecutionsCleared_ForwardsTheNames_AndHistoryReturnsThem()
+    {
+        _bridge.NextResult = """{ "throughSeq": 9 }""";
+        await Dispatch("sm:mark-executions-cleared",
+            """{ "sessionManagerId": "sm-1", "correlationId": "c1", "executionIds": ["x1"] }""");
+        Assert.Equal(new[] { "sm.markExecutionsCleared" }, _bridge.Sent);
+        Assert.Equal("sm:mark-executions-cleared:result", SingleMessage().Type);
+    }
+
+    [Fact]
+    public async Task GetHistory_ForwardsTheOutputsClearedOneByOne()
+    {
+        _bridge.NextResult = """{ "entries": [], "clearedExecutionIds": ["x1"] }""";
+        await Dispatch("sm:get-history", """{ "sessionManagerId": "sm-1" }""");
+        Assert.Equal("x1", SingleMessage().Payload.GetProperty("clearedExecutionIds")[0].GetString());
+    }
+
     /// <summary>
     /// The frontend's clear tells the daemon where the line is (<c>sm:mark-cleared</c>); the daemon
     /// is addressed by <c>sessionId</c>, which is what it calls a session-manager id.

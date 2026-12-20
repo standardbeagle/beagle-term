@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -119,6 +119,13 @@ internal sealed class ActivityPublisher : IDisposable
 
     private readonly object _turnsLock = new();
     private readonly Dictionary<string, Turn> _turns = new();
+    // The terminals whose activity flowed at the last tick (ActivityFlow), and the windows that have been told so.
+    private readonly HashSet<string> _flowing = new();
+    private readonly HashSet<string> _flowWindows = new();
+
+    /// <summary>The flow notification: <c>{flowing: [ids], stopped: [ids]}</c>, the changes since the last tick.</summary>
+    internal const string FlowMethod = "process.flow";
+
     private Timer? _timer;
     private int _polling;
 
@@ -229,6 +236,7 @@ internal sealed class ActivityPublisher : IDisposable
         try
         {
             var seen = new HashSet<string>();
+            var flowingNow = new HashSet<string>();
             // Every window hears every terminal: listed once a tick, not once per terminal.
             var windows = _processes.WindowClients().ToList();
             foreach (var process in _processes.LiveProcesses())
@@ -252,6 +260,7 @@ internal sealed class ActivityPublisher : IDisposable
 
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
+                if (process.FlowingAt(verdict, now)) flowingNow.Add(id);
                 var surface = process.CurrentSurface();
                 EmitProgramStatus(process, surface.ProgramStatus);
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
@@ -290,13 +299,16 @@ internal sealed class ActivityPublisher : IDisposable
                 var mail = _processes.UnreadMailOf?.Invoke(process);
                 // Gone quiet while working, decided here (ActivityQuiet): stable while it holds, so it is news once.
                 var quiet = process.QuietOf(verdict, now);
+                // Is it stuck, and on what (ActivityWhy): decided once here for every window, kept for the listings.
+                var why = _processes.WhyOf(process, verdict, quiet, now);
+                process.LastWhy = why;
                 // A surface that differs only in when a status record was last re-stated is the same surface (SaysTheSame):
                 // it is kept as it was, so the next comparison is against what the window was told.
                 if (had && previous.Surface != surface && SameSurface(previous.Surface, surface)) surface = previous.Surface;
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet;
+                    && previous.Mail == mail && previous.Quiet == quiet && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
@@ -313,7 +325,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -333,6 +345,9 @@ internal sealed class ActivityPublisher : IDisposable
                     // Gone quiet while working (ActivityQuiet): {since, why}, or null. The window's "no output for a while"
                     // is this and only this — lastOutputAt above is as of this frame, and frames are sent on change.
                     quiet = ActivityQuiet.Wire(quiet),
+                    // Is it stuck, and on what (ActivityWhy): level, headline, detail, and the time its age is measured
+                    // from — the window formats the age on its own shared tick, so this is sent on change only.
+                    why = why?.Wire(now),
                     status = surface.Status,
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
@@ -394,6 +409,8 @@ internal sealed class ActivityPublisher : IDisposable
                 }
             }
 
+            PublishFlow(flowingNow, windows);
+
             // A process that is gone must not keep an entry for the daemon's lifetime, and a window that
             // heard it is told so (the owner hears process.exited; this covers everyone else).
             foreach (var id in _sent.Keys.Where(k => !seen.Contains(k)).ToList())
@@ -405,6 +422,7 @@ internal sealed class ActivityPublisher : IDisposable
                 _sent.Remove(id);
             }
             Ledger?.Retain(seen);
+            _processes.Waits.Retain(seen);
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
             foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)
@@ -419,6 +437,34 @@ internal sealed class ActivityPublisher : IDisposable
         finally
         {
             Volatile.Write(ref _polling, 0);
+        }
+    }
+
+    /// <summary>
+    /// <c>process.flow</c> to every window (ActivityFlow): the terminals that started and stopped flowing since the last
+    /// tick, in one frame per tick and none when nothing changed. A window that has not heard from this daemon yet is told
+    /// what flows now, even nothing (so it knows this daemon speaks of flow); its listing (<c>process.listActivity {flowing}</c>) covers the moment before its first tick.
+    /// </summary>
+    private void PublishFlow(HashSet<string> flowingNow, List<ServerClient> windows)
+    {
+        var started = flowingNow.Where(id => !_flowing.Contains(id)).ToList();
+        var stopped = _flowing.Where(id => !flowingNow.Contains(id)).ToList();
+        _flowing.Clear();
+        _flowing.UnionWith(flowingNow);
+        string? delta = started.Count + stopped.Count > 0
+            ? JsonRpcProtocol.SerializeNotification(FlowMethod, new { flowing = started, stopped })
+            : null;
+        string? current = null;
+        _flowWindows.IntersectWith(windows.Select(w => w.Id));
+        foreach (var w in windows)
+        {
+            if (_flowWindows.Add(w.Id))
+            {
+                current ??= JsonRpcProtocol.SerializeNotification(FlowMethod, new { flowing = flowingNow.ToList(), stopped = Array.Empty<string>() });
+                _ = w.WriteLineAsync(current, CancellationToken.None);
+            }
+            else if (delta is not null)
+                _ = w.WriteLineAsync(delta, CancellationToken.None);
         }
     }
 

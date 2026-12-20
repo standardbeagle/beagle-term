@@ -48,6 +48,8 @@ function createFleetAllocationStore() {
   let error = $state<string | null>(null);
   let loading = $state(false);
   let viewers = 0;
+  /** Whether a viewer holds the store fed: the snapshot is current, not the last one seen. Reactive. */
+  let live = $state(false);
   let stopPoll: (() => void) | undefined;
   let stopEvents: (() => void) | undefined;
   let inFlight: Promise<void> | null = null;
@@ -92,6 +94,7 @@ function createFleetAllocationStore() {
 
   function start(): () => void {
     if (viewers++ === 0) {
+      live = true;
       stopEvents = on<FleetAllocationChanged>('fleet:allocationChanged', (p) => {
         const next = p?.snapshot;
         if (!next) return;
@@ -106,6 +109,7 @@ function createFleetAllocationStore() {
       if (stopped) return;
       stopped = true;
       if (--viewers === 0) {
+        live = false;
         stopPoll?.();
         stopPoll = undefined;
         stopEvents?.();
@@ -151,6 +155,8 @@ function createFleetAllocationStore() {
     get snapshot(): FleetSnapshot | null { return snapshot; },
     get error(): string | null { return error; },
     get loading(): boolean { return loading; },
+    /** Whether a viewer holds it fed (pushes and polls): what the snapshot says is current. */
+    get live(): boolean { return live; },
     /** Whether the daemon has answered at all: an older one has no `fleet.allocation`. */
     get available(): boolean { return snapshot !== null; },
     start,
@@ -205,3 +211,9 @@ export function inventoryHosts(snapshot: FleetSnapshot | null): PinnedHostSpec[]
 pinnedHosts.register('inventory', () => inventoryHosts(fleetAllocationStore.snapshot), {
   start: () => fleetAllocationStore.start()
 });
+
+// Each terminal's fleet runs, handed to its daemon for its why-line while this store is fed (fleet-waits-relay).
+// Loaded apart: the relay reads this store, and the store must not wait on it.
+if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
+  void import('$lib/components/fleet/fleet-waits-relay.svelte').then((m) => m.startWaitsRelay()).catch(() => {});
+}

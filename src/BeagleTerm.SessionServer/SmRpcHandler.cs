@@ -118,6 +118,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
         Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
+        Register("sm.markExecutionsCleared", RpcWork.Plumbing, HandleSmMarkExecutionsCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
         Register("sm.get-env", RpcWork.Plumbing, HandleSmGetEnv);
         Register("sm.disconnect", RpcWork.Plumbing, HandleSmDisconnect);
@@ -126,6 +127,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
+        Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
     }
@@ -667,6 +669,29 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string ExecRoutedMethod = "sm.execRouted";
 
+    /// <summary>
+    /// <c>sm.launchCheck {sessionId, launchConfirmed?}</c>: a launch from the bar that is not a command line here
+    /// (<c>/claude</c>, <c>/acp</c>, <c>/x</c>, <c>/tile</c>) asks whether the user must be asked first, by the same
+    /// rule <c>sm.execRouted</c> applies (<see cref="LaunchAfterFailedCd"/>). Answers <c>{ confirm }</c>; absent means go
+    /// ahead, and the launch is then the session's latest command.
+    /// </summary>
+    internal const string LaunchCheckMethod = "sm.launchCheck";
+
+    private async Task HandleSmLaunchCheck(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+        var id = request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(id) || !_registry.TryGet(id, out var sm))
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, id ?? "", cancellationToken);
+            return;
+        }
+        var confirm = LaunchAfterFailedCd.Decide(sm.LaunchGuard.Current,
+            request.GetParam("launchConfirmed")?.ValueKind == JsonValueKind.True);
+        if (confirm is null) sm.LaunchGuard.Started(null);
+        await client.ReplyAsync(request, new { confirm }, cancellationToken);
+    }
+
     /// <summary>The <c>reason</c> of an <c>sm.exec</c> refused because a bash history reference named nothing.</summary>
     internal const string HistoryExpansionRefusal = "history-expansion";
 
@@ -776,6 +801,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             if (decision.UsePty)
             {
+                // A program started right after a folder change that left the shell where it was: the user is asked
+                // first (LaunchAfterFailedCd, the one rule), and nothing starts until they answer — their Start comes
+                // back as this same request with `launchConfirmed`.
+                var confirmed = request.GetParam("launchConfirmed")?.ValueKind == JsonValueKind.True;
+                if (LaunchAfterFailedCd.Decide(sm.LaunchGuard.Current, confirmed) is { } confirm)
+                {
+                    await client.ReplyAsync(request, new { sessionId, route = "confirm", confirm }, cancellationToken);
+                    return;
+                }
+                // The launch is the session's latest command now: the folder change before it is no longer "last".
+                sm.LaunchGuard.Started(null);
                 sm.CommandHistory.Add(command);
                 await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv, expandedCommand },
                     cancellationToken);
@@ -862,6 +898,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 cancellationToken);
             return;
         }
+        // The session's latest command (LaunchAfterFailedCd): whatever came before it is no longer what a launch follows.
+        sm.LaunchGuard.Started(executionId);
 
         // In request order (this is the manager's sm.exec chain): the line typed next expands against this one.
         sm.CommandHistory.Add(command);
@@ -1107,6 +1145,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // it was (CommandFailureVerdict, the one rule). The command bar shows it until the next command starts.
             var commandFailure = CommandFailureVerdict.Judge(record.Command, record.CwdBefore, cwd, exitCode,
                 record.ErrorReported || error is not null, cancelled, abandoned);
+            // And whether the next program started from the bar is asked about first (LaunchAfterFailedCd).
+            sm.LaunchGuard.Settled(executionId, CommandFailureVerdict.FailedFolderChange(record.Command, record.CwdBefore,
+                cwd, exitCode, record.ErrorReported || error is not null, cancelled, abandoned), cwd);
             // Appended and SENT (started — the client's write queue is FIFO) under the record's
             // report lock, so no output the pipeline reports concurrently can follow them; awaited
             // outside it.
@@ -1582,6 +1623,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // before it are kept; the window folds the executions they make away, except one still
             // running, and the user can open them again.
             clearedThroughSeq = ConsoleProcess.ViewClearedThroughSeq(history),
+            // Additive: outputs cleared one by one (sm.markExecutionsCleared), folded the same way.
+            clearedExecutionIds = ConsoleProcess.ClearedExecutionIds(history),
             recovered = recovery is null ? null : new
             {
                 previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
@@ -1686,8 +1729,41 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// only by the user's own end of a session (<c>sm.disconnect</c>, <c>process.kill</c>).
     /// </para>
     /// </summary>
-    private async Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request,
+    private Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+        => MarkClearedAsync(client, request, console => console.MarkViewCleared(), cancellationToken);
+
+    /// <summary>The most executions one <c>sm.markExecutionsCleared</c> may name, and the longest id.</summary>
+    internal const int MaxClearedExecutions = 1000, MaxExecutionIdLength = 128;
+
+    /// <summary>
+    /// <c>sm.markExecutionsCleared { sessionId, processIds, executionIds }</c> — single outputs cleared from the view
+    /// (<see cref="ConsoleProcess.MarkExecutionsCleared"/>), reported by <c>sm.getHistory</c> as
+    /// <c>clearedExecutionIds</c>. A method of its own, not a parameter of <c>sm.markCleared</c>: a daemon that does not
+    /// know the parameter would ignore it and fold the whole view. Same ownership and ordering rules.
+    /// </summary>
+    private async Task HandleSmMarkExecutionsCleared(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
+    {
+        var ids = new List<string>();
+        var valid = request.GetParam("executionIds") is { ValueKind: JsonValueKind.Array } named
+            && named.GetArrayLength() is > 0 and <= MaxClearedExecutions
+            && named.EnumerateArray().All(e =>
+            {
+                if (e.ValueKind != JsonValueKind.String || e.GetString() is not { Length: > 0 and <= MaxExecutionIdLength } id) return false;
+                ids.Add(id);
+                return true;
+            });
+        if (!valid)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"'executionIds' must name 1 to {MaxClearedExecutions} executions", null, cancellationToken);
+            return;
+        }
+        await MarkClearedAsync(client, request, console => console.MarkExecutionsCleared(ids), cancellationToken);
+    }
+
+    private async Task MarkClearedAsync(ServerClient client, JsonRpcRequest request,
+        Func<ConsoleProcess, HistoryEntryModel> mark, CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
 
@@ -1714,7 +1790,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        var marker = sm.Console.MarkViewCleared();
+        var marker = mark(sm.Console);
         await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
     }
 

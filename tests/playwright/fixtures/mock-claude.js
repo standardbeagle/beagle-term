@@ -203,6 +203,10 @@ function onUserMessage(content) {
     child.on('error', (e) => { out += String(e); });
     child.on('close', (code) => { emitResponse(`exit=${code} ${out.trim()}`, 'RUN: '); turnOpen = false; });
     child.stdin.end(spec.stdin || '');
+  } else if (content === '/pwd') {
+    // Where the CLI was started: proves a `/claude <dir>` ran it there, not only that the header says so.
+    emitResponse(process.cwd(), 'PWD: ');
+    turnOpen = false;
   } else if (content === '/hang') {
     emitText('Working on it...', null);
   } else if (content.startsWith('/slow ')) {

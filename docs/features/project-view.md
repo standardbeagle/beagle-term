@@ -63,6 +63,15 @@ stop. Turns are in memory only and bounded: 50 per terminal, 600 in all, 2000 ch
 Prompt text is returned only to a connection that declared itself the user's window
 (`project.summary {window: true}`); everyone else sees `prompt: null` and `promptsShown: false`.
 
+### A turn that ends on a question
+
+The Stop report also carries the agent's last message. When it ends by asking the user something ("Shall I merge
+it?"), and the terminal has no open question card, the daemon answers with a `nudge` (`Posts/TextQuestion.cs`), and
+the hook hands it to the agent, which posts the question as a card (`notice_post` with options, or `interview_ask`)
+before it stops. Questions in terminal text were never counted as cards and could not be answered from the phone.
+Once per turn, never for a subagent or a `claude -p` run, and the message is not kept. `BEAGLE_QUESTION_NUDGE=off`
+turns it off.
+
 ## The window
 
 The backend's `project:summary` asks the local daemon and every connected host (never starting a

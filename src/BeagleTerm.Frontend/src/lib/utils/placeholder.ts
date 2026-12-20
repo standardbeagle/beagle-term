@@ -39,3 +39,15 @@ export function getPlaceholder(
   if (activeCount === 1) return 'Running... (type to queue, Ctrl+C to cancel)';
   return 'Enter command...';
 }
+
+/**
+ * A connect's stage message with how long it has been going: "Connecting to build… 4s". A connect is the terminal's
+ * own business, not a question for the user, so it says what it is and how long, in a muted line, rather than pulsing
+ * like an alert. Under a second says nothing extra.
+ */
+export function withConnectElapsed(text: string, elapsedMs: number | null): string {
+  if (elapsedMs === null || !(elapsedMs >= 1000)) return text;
+  const s = Math.floor(elapsedMs / 1000);
+  const elapsed = s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${text} ${elapsed}`;
+}

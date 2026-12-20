@@ -295,6 +295,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number
             && seqEl.TryGetInt64(out var consoleSeq) && consoleSeq > 0) rpcParams["consoleSeq"] = consoleSeq;
         if (JsonPayload.String(payload, "acceptId") is { Length: > 0 and <= 128 } acceptId) rpcParams["acceptId"] = acceptId;
+        // The user answered Start to "Last cd failed. Start it here anyway?" (sm:exec:confirm): the daemon starts the
+        // program without asking again. This hop only carries it.
+        if (payload.TryGetProperty("launchConfirmed", out var confirmedEl) && confirmedEl.ValueKind == JsonValueKind.True)
+            rpcParams["launchConfirmed"] = true;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command
@@ -356,6 +360,19 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // The host decided the user must be asked before this program starts (LaunchAfterFailedCd: right after a
+        // folder change that left the shell where it was). Nothing ran; the window asks and resends with
+        // `launchConfirmed` on Start.
+        if (result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("route", out var confirmRoute)
+            && confirmRoute.ValueKind == JsonValueKind.String
+            && confirmRoute.GetString() == ConfirmRoute)
+        {
+            ReplyLaunchConfirm(scope, sessionManagerId, executionId,
+                result.TryGetProperty("confirm", out var confirmEl) ? confirmEl : default);
+            return;
+        }
+
         // Server returns { sessionId, executionId } then streams notifications.
         // Inject the client-assigned pending id so the frontend can route output
         // to the correct process even when multiple tabs share the same session manager.
@@ -368,6 +385,29 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     }
 
     private const string PtyRoute = "pty";
+    private const string ConfirmRoute = "confirm";
+
+    /// <summary>
+    /// <c>sm:exec:confirm</c>: the command needs a terminal, and the host asks the user before starting it —
+    /// <c>reason</c> (<c>after-failed-cd</c>), <c>verb</c> (the folder change typed) and <c>cwd</c> (where the shell
+    /// still is, so where the program would start) — for the pending execution named by <c>clientExecutionId</c>.
+    /// Relayed, never decided here.
+    /// </summary>
+    private static void ReplyLaunchConfirm(ReplyScope scope, string? sessionManagerId, string? executionId, JsonElement confirm)
+    {
+        string? Field(string name) => confirm.ValueKind == JsonValueKind.Object && confirm.TryGetProperty(name, out var el)
+            && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["route"] = ConfirmRoute,
+            ["reason"] = Field("reason"),
+            ["verb"] = Field("verb"),
+            ["cwd"] = Field("cwd"),
+            ["sessionId"] = sessionManagerId,
+        };
+        if (executionId is not null) fields["clientExecutionId"] = executionId;
+        scope.ResultAs("sm:exec:confirm", fields);
+    }
 
     /// <summary>
     /// The routing half of a <c>routePty</c> exec: one trip to the host for a PowerShell command,

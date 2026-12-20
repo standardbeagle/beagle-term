@@ -17,9 +17,10 @@
    * local desktop and never empty — the caller passes a label or does not render it.
    *
    * Solid when connected, dashed amber while (re)connecting, dashed red when the host is gone.
-   * The dot takes the connection profile's colour, so two hosts read apart without a word.
+   * The dot takes the connection profile's colour, so two hosts read apart without a word. Nothing on it
+   * moves (ConnectionMark): reconnecting, down and upgrading are still marks, and the tooltip says why.
    */
-  import RailIcon from './rail-icons.svelte';
+  import ConnectionMark from '../ConnectionMark.svelte';
   import { upgradeLabel, upgradeTooltip, type LiveUpgradeStatus } from '$lib/utils/live-upgrade';
   import UpgradeNow from './UpgradeNow.svelte';
 
@@ -52,11 +53,11 @@
 
 <span class="host connection-badge" class:quiet={hushed} data-c={condition} data-upgrade={upgrade?.phase} data-quiet={hushed || undefined} title={tip} style:--hc={color}>
   {#if upgrade?.phase === 'upgrading'}
-    <i class="spin" aria-hidden="true"></i>
+    <ConnectionMark kind="upgrading" size={10} />
   {:else if condition === 'ok'}
     <i aria-hidden="true"></i>
   {:else}
-    <RailIcon name="retry" size={10} />
+    <ConnectionMark kind={condition === 'down' ? 'down' : 'reconnecting'} size={10} />
   {/if}
   <b class:sr={hushed}>{label}</b>
   {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
@@ -119,20 +120,6 @@
 
   .host[data-upgrade='upgraded'] .upgrade {
     color: var(--st-done);
-  }
-
-  /* Upgrading: the dot breathes (no motion for those who asked for none). */
-  .host i.spin {
-    animation: host-upgrade-pulse 1.2s ease-in-out infinite;
-  }
-
-  @keyframes host-upgrade-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.25; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .host i.spin { animation: none; }
   }
 
   .host[data-c='re'] {

@@ -6,6 +6,23 @@
   animation-play-state: paused !important;
 }
 
+/* The static motion tier (lib/stores/motion.svelte.ts; decided by the host): nothing animates at all — power saver,
+   reduced motion, a low battery, a hot or overloaded machine, or the user's "Never animate". Every indicator still says
+   its state by colour and shape; the rings and orbs style their own still look. (Svelte's own transitions are
+   script-driven, one-shot and short; this does not reach them.) */
+:root[data-motion='static'] *,
+:root[data-motion='static'] *::before,
+:root[data-motion='static'] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* A turning ring's timing (StateRing, StateOrb). Chromium produces exactly 30 frames a second for a compositor
+   transform stepped 48 times in its 1.6 s turn, half the frames for a look nobody can tell apart; WebKit repaints a
+   stepped transform on every step, so it keeps the smooth turn. data-engine: lib/utils/motion-engine.ts. */
+:root { --ring-turn-timing: linear; --orb-turn-timing: linear; }
+:root[data-engine='chromium'] { --ring-turn-timing: steps(48); --orb-turn-timing: steps(33); }
+
 :root {
   /* === Intent slots (fallback = dark; theme store overrides at runtime) ===
      The runtime theme store (src/lib/theme/theme.svelte.ts) sets every slot on

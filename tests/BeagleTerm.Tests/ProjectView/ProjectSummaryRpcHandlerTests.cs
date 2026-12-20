@@ -86,6 +86,27 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AStopThatAsksInText_IsToldToPostACard_UnlessOneIsOpen()
+    {
+        var handler = Handler();
+        var open = false;
+        handler.HasOpenQuestion = id => id == _agentId && open;
+        var token = ProcessTokens.Issue(_agentId);
+        await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        async Task<string?> Stop(string said, bool canContinue = true)
+        {
+            var r = await Call(handler, agentConn, "turn.report", new { @event = "stop", said, canContinue, callerToken = token });
+            return r.GetProperty("result").TryGetProperty("nudge", out var n) ? n.GetString() : null;
+        }
+
+        Assert.Contains("Shall I merge it?", await Stop("All green. Shall I merge it?"));
+        Assert.Null(await Stop("All green, merged."));
+        Assert.Null(await Stop("All green. Shall I merge it?", canContinue: false));
+        open = true;
+        Assert.Null(await Stop("All green. Shall I merge it?"));
+    }
+
+    [Fact]
     public async Task ATurnReport_WithoutAToken_IsRefused()
     {
         var reply = await Call(Handler(), _client, "turn.report", new { @event = "prompt", prompt = "x" });

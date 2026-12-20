@@ -11,7 +11,8 @@ function setup(docked: string[] = [], front: string | null = 'ps') {
     isDocked: (_d: string, id: string) => docked.includes(id),
     ownerOfExecution: (id: string) => ({ 'x-inline': 'ps', 'x-tile': 'tile' })[id],
     dockTerminal: vi.fn((): ReturnType<DockChordDeps['dockTerminal']> => ({ ok: true, processId: 'new-tile' })),
-    dockProcess: vi.fn()
+    dockProcess: vi.fn(),
+    clearFinishedOutput: vi.fn((_processId: string, _executionId: string | null) => false)
   };
   return deps;
 }
@@ -45,6 +46,33 @@ describe('sendToDock', () => {
       expect(deps.dockProcess).not.toHaveBeenCalled();
       expect(deps.dockTerminal).not.toHaveBeenCalled();
     }
+  });
+
+  it('clears the finished block with the keyboard, and docks nothing', () => {
+    const deps = setup();
+    deps.clearFinishedOutput.mockReturnValue(true);
+    expect(sendToDock(deps, { cardProcessId: null, executionId: 'x-inline', blockId: 'x-inline' }))
+      .toEqual({ docked: false, cleared: true, desktopId: 'd' });
+    expect(deps.clearFinishedOutput).toHaveBeenCalledWith('ps', 'x-inline');
+    expect(deps.dockTerminal).not.toHaveBeenCalled();
+    expect(deps.dockProcess).not.toHaveBeenCalled();
+  });
+
+  it('clears the finished output of the shell in front, and docks it when there is none', () => {
+    const deps = setup();
+    deps.clearFinishedOutput.mockReturnValueOnce(true);
+    expect(sendToDock(deps, { cardProcessId: null, executionId: null })).toMatchObject({ cleared: true });
+    expect(deps.clearFinishedOutput).toHaveBeenCalledWith('ps', null);
+    expect(deps.dockProcess).not.toHaveBeenCalled();
+    expect(sendToDock(deps, { cardProcessId: null, executionId: null })).toEqual({ docked: true, desktopId: 'd' });
+    expect(deps.dockProcess).toHaveBeenCalledWith('d', 'ps');
+  });
+
+  it('docks a live terminal in front without asking to clear around it', () => {
+    const deps = setup();
+    deps.clearFinishedOutput.mockReturnValue(true);
+    expect(sendToDock(deps, { cardProcessId: null, executionId: 'x-inline' })).toMatchObject({ docked: true });
+    expect(deps.clearFinishedOutput).not.toHaveBeenCalled();
   });
 
   it('passes on why a terminal could not be docked', () => {

@@ -753,6 +753,50 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityQuiet.Decide(verdict, facts, SampleChildCpu(utcNow), utcNow);
     }
 
+    /// <summary>Whether this working terminal's activity is flowing (<see cref="ActivityFlow"/>), given the verdict just read.</summary>
+    internal bool FlowingAt(ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        ActivityQuiet.Facts facts;
+        lock (_activityLock)
+            facts = new ActivityQuiet.Facts(_pump.LastOutputAt, _work.LastHeardAt, null, IsSuspended, false);
+        return ActivityFlow.IsFlowing(verdict, facts, utcNow);
+    }
+
+    /// <summary>
+    /// What the why-line reads of this terminal beyond its verdict and quiet (<see cref="ActivityWhy.Facts"/>): the
+    /// newest sign of life (output, a hook of its agent's, the report behind its verdict), what its hooks say runs,
+    /// and whether a process under it used CPU in the quiet rule's last sample.
+    /// </summary>
+    internal (DateTime? LastActivityAt, string? RunningTool, int Tools, int Subagents, bool ChildBusy, (int Done, int Total)? Steps) WhyFacts(
+        ActivityClassifier.Verdict? verdict, DateTime utcNow)
+    {
+        lock (_activityLock)
+        {
+            DateTime? last = _pump.LastOutputAt;
+            if (_work.LastHeardAt is { } heard && (last is null || heard > last)) last = heard;
+            if (verdict?.ReportedAt is { } reported && (last is null || reported > last)) last = reported;
+            var busy = _childBusyAt is { } b && utcNow - b < ChildBusyHold;
+            return (last, _work.Running()?.What, _work.ToolCount, _work.SubagentCount, busy, Steps);
+        }
+    }
+
+    /// <summary>
+    /// The agent's task list as progress (its TodoWrite, counted by bctl): steps completed of how many; null before it
+    /// reports one, or after a nonsense count. A fact, never a time guess.
+    /// </summary>
+    internal (int Done, int Total)? Steps => _steps is { } st ? (st.Done, st.Total) : null;
+    private sealed record StepCount(int Done, int Total);
+    private volatile StepCount? _steps;
+
+    internal void ReportSteps(int done, int total)
+    {
+        _steps = total is > 0 and <= 500 && done >= 0 && done <= total ? new StepCount(done, total) : null;
+    }
+
+    /// <summary>The why-line the activity tick last decided for this terminal (<see cref="ActivityWhy"/>); null before.</summary>
+    internal ActivityWhy.Why? LastWhy { get => Volatile.Read(ref _lastWhy); set => Volatile.Write(ref _lastWhy, value); }
+    private ActivityWhy.Why? _lastWhy;
+
     // When a process under this terminal was last seen using CPU (ActivityQuiet): busy holds for ChildBusyHold after
     // it, so a build that pauses on the network for a second does not flip the terminal quiet and back.
     private DateTime? _childBusyAt;

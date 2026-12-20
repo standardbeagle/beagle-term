@@ -211,8 +211,8 @@ internal static class DispatchOrdering
         Add(Connect, "sm.connect");
         Add(Stop, "sm.stop");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.markCleared",
-            "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch",
+            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.form.read", "sm.form.build", "sm.form.explain",
@@ -273,6 +273,8 @@ internal static class DispatchOrdering
         Add(Unordered, "operation.get", "operation.list", "operation.wait", "operation.cancel", "operation.subscribe",
             // Stateless label on a process: must not queue behind that process's own input chain.
             "process.reportActivity", "process.listActivity", "process.preview", "process.settleOutcome",
+            // A window's facts about what terminals wait on: a store with its own lock, no stream.
+            "process.reportWaits",
             // A window's look: a fact handed to InboxFollow under its own lock; its seq orders one viewer's reports.
             "process.look",
             // The user pressed a badge: an event on the bus, nothing of the process's stream.

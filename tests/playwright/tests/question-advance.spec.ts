@@ -126,6 +126,10 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await post(page, t, ['Q1', 'Q2', 'Q3']);
     await expect(page.getByTestId('questions-pill')).toBeVisible({ timeout: 30_000 });
 
+    // The count reads the oldest question out, and a press opens its card (not the tile of the terminal that asked).
+    await expect(page.getByTestId('questions-pill-words')).toContainText(`Q1 ${t}`, { timeout: 15_000 });
+    await page.getByTestId('questions-pill').click();
+    await expect(queue(page)).toBeVisible();
     await showQuestion(page, `Q1 ${t}`);
     const answer = async (label = 'Alpha') => {
       const card = queue(page).locator('[data-testid="post-card"]');

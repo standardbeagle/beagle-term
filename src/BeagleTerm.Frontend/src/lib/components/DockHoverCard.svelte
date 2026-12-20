@@ -12,6 +12,8 @@
   import type { HoverRow } from '$lib/utils/dock-hover';
   import type { DockIdentity } from '$lib/utils/dock-identity';
   import type { ActivityState } from '$lib/utils/activity-state';
+  import { whyText, whyAgeAlarming, type ActivityWhy } from '$lib/utils/activity-why';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
 
   interface Props {
     id: string;
@@ -22,9 +24,18 @@
     anchor: { top: number; left: number; right: number; bottom: number };
     onEnter?: () => void;
     onLeave?: () => void;
+    /** The daemon's answer to "is it stuck, and on what?" (ActivityWhy): the card's first line. */
+    why?: ActivityWhy;
+    /** The whole card is due; false while it is the brief glance (only the why-line). */
+    full?: boolean;
   }
 
-  let { id, identity, activity, rows, anchor, onEnter, onLeave }: Props = $props();
+  let { id, identity, activity, rows, anchor, onEnter, onLeave, why, full = true }: Props = $props();
+
+  // The why-line's age moves on the shared human-scale tick while the card is up.
+  $effect(() => (why?.ageFrom !== undefined ? humanClock.acquire() : undefined));
+  const whyLine = $derived(why ? whyText(why, humanClock.now) : null);
+  const whyAlarm = $derived(whyAgeAlarming(why, humanClock.now));
 
   const GAP = 8;
   const WIDTH = 300;
@@ -68,6 +79,10 @@
       <span class="who" data-testid="dock-hover-who">{identity.who}</span>
     </span>
   </div>
+  {#if whyLine}
+    <p class="why" data-testid="dock-hover-why" data-level={why?.level} class:alarm={whyAlarm}>{whyLine}</p>
+  {/if}
+  {#if full || !whyLine}
   <dl class="rows">
     {#each rows as row (row.key)}
       <div class="row" class:attention={row.attention} data-row={row.key}>
@@ -83,6 +98,7 @@
       </div>
     {/each}
   </dl>
+  {/if}
 </div>
 
 <style>
@@ -157,6 +173,17 @@
   .who {
     font-size: 10px;
     color: var(--text-muted, inherit);
+  }
+
+  .why {
+    margin: 0 0 6px;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+
+  .why[data-level='needs-you'],
+  .why.alarm {
+    color: var(--accent-yellow, var(--accent-orange, inherit));
   }
 
   .rows {

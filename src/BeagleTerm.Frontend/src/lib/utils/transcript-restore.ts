@@ -66,16 +66,23 @@ export function clearedThroughOf(reply: { clearedThroughSeq?: number | null } | 
   return typeof seq === 'number' && Number.isFinite(seq) && seq > 0 ? seq : 0;
 }
 
+/** The outputs the user cleared one by one, from an `sm:history` reply; none from a host that predates it. */
+export function clearedExecutionsOf(reply: { clearedExecutionIds?: unknown } | null | undefined): ReadonlySet<string> {
+  const ids = reply?.clearedExecutionIds;
+  return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
+}
+
 export function rebuildExecutionsFromHistory(
   entries: HistoryEntryWire[],
   sessionId: string,
   sessionManagerId: string,
   recovery?: HistoryRecoveryWire | null,
-  clearedThroughSeq = 0
+  clearedThroughSeq = 0,
+  clearedExecutionIds: ReadonlySet<string> = new Set()
 ): Execution[] {
   const executions: Execution[] = [];
   const byId = new Map<string, Execution>();
-  // Executions whose Command entry came before the user's last clear (sm:mark-cleared).
+  // Executions whose Command entry came before the user's last clear (sm:mark-cleared), or cleared by name.
   const beforeClear = new Set<Execution>();
   const recoveredThrough = recovery?.throughSeq ?? -1;
 
@@ -98,7 +105,7 @@ export function rebuildExecutionsFromHistory(
       // Marked at the command, which is what the user reads: the daemon that ran this is gone,
       // and its outputs below are a record, not a live stream.
       if (entry.seq <= recoveredThrough) exec.recovered = true;
-      if (entry.seq < clearedThroughSeq) beforeClear.add(exec);
+      if (entry.seq < clearedThroughSeq || clearedExecutionIds.has(execId)) beforeClear.add(exec);
       byId.set(execId, exec);
       executions.push(exec);
       continue;

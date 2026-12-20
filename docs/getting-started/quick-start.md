@@ -47,12 +47,12 @@ Press `Tab` for intelligent completion:
 |----------|--------|
 | `Ctrl+Shift+C` | Copy selected text |
 | `Ctrl+Shift+V` | Paste from clipboard |
-| `Ctrl+L` | Clear screen |
+| `Ctrl+L` | Clear screen (as `clear` does): finished output folds away, running terminals go to the dock |
 | `Ctrl+U` | Clear line before cursor |
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
 | `F7` | Show command history |
-| `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too) |
+| `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too). On a finished block, clears that block; at the prompt, clears all finished output |
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
 

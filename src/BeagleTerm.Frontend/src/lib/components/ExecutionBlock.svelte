@@ -38,6 +38,7 @@
   import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { activityFlow } from '$lib/stores/activity-flow.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -65,6 +66,8 @@
     onStop?: () => void;
     /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
     onRerun?: () => void;
+    /** Clear this finished block from the view (desktopStore.clearFinishedOutput). Absent: no Clear. */
+    onClear?: () => void;
     /**
      * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
      * terminal that is running — the taskbar's menu only reaches desktop processes, and an inline
@@ -155,7 +158,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -270,6 +273,10 @@
   // The daemon's name when it says more than the command line (the rule the history header has always used), else the
   // command as typed: a block is found by what was run.
   const tileName = $derived(daemonName?.name ?? execution.command);
+  /** Whether a working orb turns: while the terminal's activity flows, as its daemon says (activity-flow.svelte.ts). */
+  const tileFlow = $derived(
+    tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
+  );
   const tileFacts = $derived.by(() => {
     if (!tileMode) return null;
     const activity = processActivity.get(ptyProcessId);
@@ -508,6 +515,13 @@
     {:else if endedControls && execution.endTime}
       {@render endedControls()}
     {/if}
+    {@render clearControl('header-icon')}
+  {/snippet}
+  {#snippet clearControl(look: 'header-icon' | 'ctrl-btn')}
+    {#if onClear && execution.endTime}
+      <button type="button" class={look} data-testid="execution-clear" onclick={onClear}
+        title="Clear this output from view; it stays in the history" aria-label="Clear this output">✕</button>
+    {/if}
   {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
@@ -544,7 +558,9 @@
         mail={mail}
         status={tileStatus}
         hover={tileHover}
-        trailing={tileTrailing} />
+        trailing={tileTrailing}
+        showWhere
+        flow={tileFlow} />
     {:else}
     <button
       type="button"
@@ -700,6 +716,7 @@
       {:else if hasPty && endedControls && execution.endTime}
         {@render endedControls()}
       {/if}
+      {@render clearControl('ctrl-btn')}
     </div>
     {/if}
   </div>

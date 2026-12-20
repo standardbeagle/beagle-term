@@ -25,8 +25,9 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
+  import ActivityAge from './ActivityAge.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processRingFlow, processRingState } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
   import CountMark from './marks/CountMark.svelte';
@@ -250,6 +251,8 @@
 
   // The one process-state rule, shared with the process's pane and its rail row (process-identity.ts).
   const ringState = $derived(processRingState(process, { chat, executing }));
+  /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
+  const ringFlow = $derived(processRingFlow(process, ringState));
 
   const sourceKind = $derived(process.source?.kind ?? 'local');
 
@@ -259,7 +262,10 @@
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
-  const hover = createHoverCard(() => cardEl);
+  // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
+  const hover = createHoverCard(() => cardEl, 'dock-hover', { brief: true });
+  /** Is it stuck, and on what — the daemon's answer (ActivityWhy), for the hover's first line and the age. */
+  const why = $derived(daemonActivity?.why);
   // A drag moves the card under the pointer: never show details over it.
   $effect(() => {
     if (dragging) hover.cancel();
@@ -348,7 +354,7 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} still={ringState === 'working' && processInBackground(process)} announce={false} tooltip={false} />
+  <StateRing state={ringState} still={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
   {#if collapsed}
     <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
       onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
@@ -373,6 +379,7 @@
         {/if}
         <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
           onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
+        {#if process.state !== 'exited'}<ActivityAge {why} />{/if}
       </span>
       {#if chatPlace}
         <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
@@ -593,6 +600,8 @@
     activity={ringState}
     rows={hoverRows}
     anchor={hover.anchor}
+    {why}
+    full={hover.full}
     onEnter={() => hover.enter('card')}
     onLeave={() => hover.leave('card')}
   />
@@ -604,12 +613,15 @@
 
   .dock-card {
     position: relative; /* StateRing anchors to this */
+    /* The ring's light is drawn behind the content, under a copy of this background (StateRing `body`). */
+    isolation: isolate;
+    --ring-body: var(--bg-primary);
     display: flex;
     align-items: center;
     gap: var(--spacing-sm, 6px);
     padding: 6px 8px;
     border-radius: 8px;
-    background-color: var(--bg-primary);
+    background-color: var(--ring-body);
     border: 1px solid var(--border-color);
     cursor: pointer;
     user-select: none;
@@ -623,7 +635,7 @@
   }
 
   .dock-card:hover {
-    background-color: var(--bg-hover, var(--bg-secondary));
+    --ring-body: var(--bg-hover, var(--bg-secondary));
   }
 
   /* Pressed: a small give under the finger or pointer, before the click or the drag. */
@@ -636,7 +648,7 @@
      "needs you" card does, beside the ring. The needs colour, not the accent: the accent means working. */
   .dock-card[data-state='needs-input']:not(.foreground) {
     border-color: var(--st-needs);
-    background-color: color-mix(in srgb, var(--st-needs) 8%, var(--bg-primary));
+    --ring-body: color-mix(in srgb, var(--st-needs) 8%, var(--bg-primary));
   }
 
   .dock-card.foreground {

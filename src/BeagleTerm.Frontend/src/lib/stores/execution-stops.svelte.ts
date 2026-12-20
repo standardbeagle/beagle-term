@@ -17,6 +17,7 @@
  * reachable session manager (or a terminal whose spawn was never answered) is dismissable at once.
  * Dismiss ends the block here, and whatever still arrives for it is dropped.
  */
+import { launchConfirms } from './launch-confirm.svelte';
 import { flushSync } from 'svelte';
 import { tryRequest } from '$lib/stores/rpc';
 import { processStore } from '$lib/stores/process.svelte';
@@ -52,6 +53,8 @@ export interface ExecutionStopDeps {
    * retired).
    */
   forget(executionId: string): void;
+  /** Stop on a launch the bar is still asking about: nothing was started, so it is that question's Cancel. */
+  cancelLaunch(executionId: string): void;
 }
 
 export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDeps) {
@@ -219,6 +222,10 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
   /** Marks the block stopping and sends whatever can stop it. Never ends the block itself. */
   function requestStop(processId: string, execution: Execution) {
     const id = execution.id;
+    if (launchConfirms.has(id)) {
+      deps.cancelLaunch(id);
+      return;
+    }
     ctx.updateProcessState(processId, (s) => {
       const e = s.executions.find((x) => x.id === id);
       if (e) e.stopRequested = true;

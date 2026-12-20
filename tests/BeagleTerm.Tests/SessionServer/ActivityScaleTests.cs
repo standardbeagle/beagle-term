@@ -214,8 +214,10 @@ public sealed class ActivityScaleTests : IDisposable
 
         Report("claude turn", f, 4, before, ticks);
         var perTerminal = Frames(f.Window) / (double)n;
-        // working; resting on 2 shells; working again; finished (idle with its outcome) — and nothing else.
-        Assert.InRange(perTerminal, 3, 5);
+        // working; resting on 2 shells; working again; finished (idle with its outcome) — plus, for each tool call that
+        // ran silent past the quiet threshold (the minute of Bash, the 23 s Edit), the moment its silence began and
+        // ended: the why-line's "running Bash · last activity 20s ago" (ActivityWhy). Never a frame per hook.
+        Assert.InRange(perTerminal, 3, 9);
         Assert.InRange(f.Events.GetValueOrDefault("process.state") / (double)n, 2, 4);
         // The process table is read at most once a tick for all forty terminals, never once per terminal.
         Assert.True(Work().Snapshots - before.Snapshots <= ticks + 1, $"{Work().Snapshots - before.Snapshots} snapshots in {ticks} ticks");
@@ -254,6 +256,44 @@ public sealed class ActivityScaleTests : IDisposable
         var perTerminal = Frames(f.Window) / (double)n;
         Assert.True(perTerminal <= 3, $"{perTerminal:0.0} frames per terminal for one streamed turn");
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The working ring's flow (ActivityFlow) rides its own small frame, batched across terminals: the same bursty stream
+    /// that must stay a few process.activity frames per terminal flips flow on and off every burst, and that is one
+    /// process.flow frame per change for the whole fleet — never one per terminal, never one per output chunk, and none
+    /// while nothing changes.
+    /// </summary>
+    [Fact]
+    public async Task ABurstyStream_FlowIsOneBatchedFramePerChange_AndActivityStaysFew()
+    {
+        const int n = 20;
+        var f = Make(n, "opencode");
+        foreach (var pty in f.Ptys) pty.Feed("opencode ready\r\n");
+        foreach (var p in f.Terminals)
+            await Helpers.EventWaiters.WaitForConditionAsync(() => p.LastOutputAt is not null, Helpers.TestTimeouts.Hang, "output", TimeSpan.FromMilliseconds(5));
+        var bursts = 0;
+        for (var s = 0; s < 150; s++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            var streaming = s < 120 && s % 9 < 3;
+            if (streaming && s % 9 == 0) bursts++;
+            if (streaming) foreach (var p in f.Terminals) p.NoteOutputForTest(Now);
+            f.Publisher.Poll(Now);
+        }
+        var lines = Encoding.UTF8.GetString(f.Window.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var flow = lines.Where(l => l.Contains("\"method\":\"process.flow\"")).Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement.GetProperty("params")).ToList();
+        _out.WriteLine($"{bursts} bursts: {flow.Count} process.flow frames, {Frames(f.Window) / (double)n:0.0} process.activity frames/terminal");
+        // The window's first frame says what flows; after it, at most a start and a stop per burst.
+        Assert.InRange(flow.Count, 2, 2 * bursts + 1);
+        // Batched: every change frame names the whole fleet, which flips together.
+        foreach (var frame in flow.Skip(1))
+            Assert.Equal(n, frame.GetProperty("flowing").GetArrayLength() + frame.GetProperty("stopped").GetArrayLength());
+        // The flow never leaks into the activity record: that stays a few frames per terminal for the turn.
+        Assert.True(Frames(f.Window) / (double)n <= 3);
+        // It ends still: 30 s after the last output nothing flows.
+        var last = flow[^1];
+        Assert.Equal(0, last.GetProperty("flowing").GetArrayLength());
     }
 
     /// <summary>

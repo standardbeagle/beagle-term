@@ -7,6 +7,7 @@
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { processRingFlow } from '$lib/stores/process-identity';
   import { hasLivePty } from '$lib/stores/desktop-executions';
   import { handles, leaves, neighbor, rects, splitSizesAt, type Direction, type PaneHandle } from '$lib/utils/pane-layout';
   import { autoSizeLayout, paneModes, type PaneMode } from '$lib/utils/pane-sizing';
@@ -71,6 +72,7 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { launchAsking, programOf as launchedProgram } from '$lib/stores/launch-confirm.svelte';
   import { takeCwdOption } from '$lib/utils/agent-cwd-option';
   import { resolveAgentStartDir } from '$lib/stores/agent-start-dir';
   import { parsePathArguments, parseSinglePathArgument } from '$lib/utils/path-arguments';
@@ -160,8 +162,9 @@ import type { Execution } from '$lib/types';
     // /claude command - Claude CLI interactive mode
     // Text after /claude becomes the initial prompt, not CLI args
     if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
-      // `/claude --cwd <path> [prompt]`: the agent starts there instead of the session's directory (§6.3).
-      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '');
+      // `/claude --cwd <path> [prompt]`, or `/claude <folder> [prompt]`: the agent starts there instead of the session's
+      // directory (§6.3); a relative folder is the session's, and one that does not exist is an error.
+      const opt = takeCwdOption(trimmed.startsWith('/claude ') ? trimmed.slice(8) : '', { folderFirst: true });
       return {
         type: 'claude',
         command: 'claude',
@@ -599,8 +602,8 @@ import type { Execution } from '$lib/types';
     label?: string;
     initialPrompt?: string;
     host?: string;
-  }): void {
-    const ctx = getActiveContext();
+  }, target: ExecutionTarget | null = desktopStore.captureExecutionTarget()): void {
+    const ctx = getContextFor(target);
     dispatchPtyRequest({
       type: params.type,
       command: params.command,
@@ -617,14 +620,18 @@ import type { Execution } from '$lib/types';
    * {@link launchPty} for `--cwd <path>`: the host of the tab the command was typed in resolves the path (captured at
    * the keypress — the tab may change during the await), and the agent is started there.
    */
-  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string): Promise<void> {
-    const ctx = getContextFor(desktopStore.captureExecutionTarget());
+  async function launchPtyAt(params: ParsedPtyCommand, typedCwd: string, line: string): Promise<void> {
+    const target = desktopStore.captureExecutionTarget();
+    const ctx = getContextFor(target);
     const dir = await resolveAgentStartDir(ctx.sessionManagerId, typedCwd);
     if (!dir.ok) {
-      alert(dir.error);
+      // In the transcript, under the line that asked: a folder that is not there starts nothing, and says so where the
+      // user is looking (a blocking alert took the keyboard from the bar).
+      desktopStore.addSystemError(line, dir.error, target ?? undefined);
       return;
     }
-    dispatchPtyRequest({
+    // The line named the folder, so nothing is asked; it is still the session's latest launch.
+    void launchAsking(ctx.sessionManagerId, programNamed(params.command, 'an agent'), () => dispatchPtyRequest({
       type: params.type,
       command: params.command,
       args: params.args,
@@ -634,7 +641,7 @@ import type { Execution } from '$lib/types';
       psSessionId: ctx.process?.sessionId ?? undefined,
       sessionManagerId: ctx.sessionManagerId,
       cwd: dir.cwd
-    });
+    }), { confirmed: true });
   }
 
   /**
@@ -717,13 +724,13 @@ import type { Execution } from '$lib/types';
    * The tile lands on the host the current tab is connected to: a WSL or SSH tab's session
    * manager supplies the connection, so `/tile htop` from a WSL tab runs htop on that distro.
    */
-  async function openPtyTile(command: string, tile: TileArgv): Promise<void> {
-    const desktopId = desktopStore.activeDesktopId;
+  async function openPtyTile(command: string, tile: TileArgv, target: ExecutionTarget | null): Promise<void> {
+    const desktopId = target?.desktopId ?? desktopStore.activeDesktopId;
     if (!desktopId) {
       desktopStore.addSystemError(command, 'No desktop to open the tile on');
       return;
     }
-    const { sessionManagerId } = getActiveContext();
+    const { sessionManagerId } = getContextFor(target);
     const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
       ? { kind: sm.connectionKind, uri: sm.connectionUri }
@@ -787,16 +794,22 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
+    // The tab the line was typed in, captured now: the daemon may be asked first (launchAsking), and the launch must land
+    // here even when another tab is in front by then.
+    const target = desktopStore.captureExecutionTarget();
+    const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
+
     const tile = parseTileCommand(command);
     if (tile) {
-      void openPtyTile(command, tile);
+      ask(programNamed(tile.command, 'a shell'), () => void openPtyTile(command, tile, target));
       return true;
     }
 
     const bareAcp = parseAcpCommand(command);
     if (bareAcp?.kind === 'bare') {
       if (bareAcp.cwdError) alert(`${bareAcp.cwdError}\nUsage: /acp --cwd <directory> [agent]`);
-      else void startBareAcp(bareAcp.cwd);
+      else if (bareAcp.cwd) void startBareAcp(target, bareAcp.cwd);
+      else ask('an agent', () => void startBareAcp(target));
       return true;
     }
 
@@ -825,23 +838,27 @@ import type { Execution } from '$lib/types';
         return true;
       }
       if (parsed.cwd) {
-        void launchPtyAt(parsed, parsed.cwd);
+        void launchPtyAt(parsed, parsed.cwd, command);
         return true;
       }
-      launchPty(parsed);
+      if (parsed.type === 'edit') launchPty(parsed);
+      else ask(programNamed(parsed.command, 'an agent'), () => launchPty(parsed, target));
       return true;
     }
 
     // `/x <command>` runs on this tab's host, which expands it; a bare `/x` is the shell.
     if (parsed.type === 'shell' && parsed.command) {
-      void startShellCommand(command, parsed);
+      ask(programNamed(parsed.command, 'a shell'), () => void startShellCommand(command, parsed, target));
       return true;
     }
 
     // A bare /x: the tab's default shell, inline.
-    createInlinePtyExecution(command, parsed);
+    ask('a shell', () => { createInlinePtyExecution(command, parsed, target); });
     return true;
   }
+
+  /** What the bar's question calls the program: its name, else a plain word for it. */
+  const programNamed = (command: string | undefined, otherwise: string) => (command?.trim() ? launchedProgram(command) : otherwise);
 
   /** The open `/acp` agent picker, and the tab it was asked from (D10). */
   let acpPicker = $state<{ menu: AcpAgentMenu; target: ExecutionTarget | null; cwd?: string } | null>(null);
@@ -852,8 +869,7 @@ import type { Execution } from '$lib/types';
    * captured before asking, so the chat opens where `/acp` was typed. A host that cannot answer gets a bare create,
    * which it resolves the same way (env, else last agent, else its default).
    */
-  async function startBareAcp(typedCwd?: string): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
+  async function startBareAcp(target: ExecutionTarget | null, typedCwd?: string): Promise<void> {
     const { sessionManagerId } = getContextFor(target);
     // `/acp --cwd <path>`: the host resolves the path first; it is where the agent starts AND the project whose last
     // agent the picker preselects.
@@ -915,8 +931,7 @@ import type { Execution } from '$lib/types';
    * `~`, `$VAR`, globs (launch.ts) — not the browser's split of the text. The tab is captured
    * before asking, so the answer lands where the command was typed.
    */
-  async function startShellCommand(command: string, parsed: ParsedPtyCommand): Promise<void> {
-    const target = desktopStore.captureExecutionTarget();
+  async function startShellCommand(command: string, parsed: ParsedPtyCommand, target: ExecutionTarget | null): Promise<void> {
     const { sessionManagerId } = getContextFor(target);
     const run = await launchArgv(stripShellPrefix(command), { sessionManagerId });
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
@@ -1619,7 +1634,15 @@ import type { Execution } from '$lib/types';
         break;
       }
       case 'block:toggle': clickInBlock(header, '.collapse-toggle'); break;
-      case 'block:stop': clickInBlock(header, '[data-testid="execution-stop"]'); break;
+      case 'block:stop':
+        clickInBlock(header, '[data-testid="execution-stop"], [data-testid="execution-clear"]');
+        // A cleared block is gone from the list: on to the one that took its place, else the input.
+        if (!header.isConnected) {
+          const left = blockHeaders();
+          if (left.length > 0) focusBlockAt(left, i);
+          else commandInputRef?.focus();
+        }
+        break;
       case 'block:dock': clickInBlock(header, '[data-testid="execution-dock"]'); break;
       case 'block:fullscreen': clickInBlock(header, '[data-action="fullscreen"]'); break;
       case 'block:exit': commandInputRef?.focus(); break;
@@ -2562,6 +2585,7 @@ import type { Execution } from '$lib/types';
     {/snippet}
     {#snippet paneHeader(processId: string, focused: boolean, lone: boolean)}
       {@const h = paneHeaderOf(processId)}
+      {@const paneProcess = processById.get(processId)}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div class="pane-title tile-row pane-reveal-host" class:focused class:lone class:needs={h?.state.tone === 'needs'}
         data-testid={lone ? 'lone-pane-title' : 'pane-title'}
@@ -2570,7 +2594,8 @@ import type { Execution } from '$lib/types';
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
         >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
           glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
-          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} />{/if}</div>
+          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing}
+          flow={paneProcess ? processRingFlow(paneProcess, h.state.orb === 'working' ? 'working' : 'ready') : undefined} />{/if}</div>
       {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
       {#snippet paneHover()}
         {#if desktopId && splitsFromTitle(processId)}
@@ -2737,6 +2762,7 @@ import type { Execution } from '$lib/types';
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
         onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}

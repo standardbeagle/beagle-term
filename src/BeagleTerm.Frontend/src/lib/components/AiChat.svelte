@@ -27,6 +27,10 @@
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { whereWords } from '$lib/stores/launch-confirm.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import { chatRefresh } from '$lib/stores/chat-refresh.svelte';
   import { createPacer } from '$lib/utils/paced-value';
   import { pageVisibility } from '$lib/stores/page-visibility.svelte';
@@ -163,6 +167,22 @@
 
   // Where the agent works (§6.3), as its daemon says — keyed by the chat's daemon id, so no provider passes it.
   const place = $derived(chatPlaces.get(session.sessionId));
+  /**
+   * Where the agent runs, said in words beside its place chip — "in ~/work/core/agnt", with the host when it is not
+   * this computer. The directory is the daemon's (the chat's place, read where the agent was spawned); the home it is
+   * shortened by is that session's own.
+   */
+  const chatWhere = $derived.by(() => {
+    if (!place?.cwd) return null;
+    const smId = session.init?.sessionManagerId as string | undefined;
+    const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    const key = sm ? managerConnectionKey(sm) : undefined;
+    return whereWords(place.cwd, {
+      home: sm?.env?.home,
+      platform: sm?.env?.platform,
+      host: key && key !== 'local' ? hostLabelOf(key, sm?.hostLabel) : null
+    });
+  });
 
   let inputRef: HTMLTextAreaElement;
   let messagesRef: HTMLDivElement;
@@ -755,6 +775,9 @@
             if (session.sessionId) void chatPlaces.refresh(session.sessionId, session.init?.sessionManagerId as string | undefined);
           }}
         />
+        {#if chatWhere}
+          <span class="chat-where" data-testid="chat-where" title={place.cwd}>{chatWhere}</span>
+        {/if}
       {/if}
       {#if headerExtra}
         {@render headerExtra()}
@@ -1733,5 +1756,14 @@
   .ai-chat[data-low-power] :global(*::after) {
     animation: none !important;
     transition: none !important;
+  }
+  /* Where the agent runs, in words, beside its place chip: muted, and the first to give up room. */
+  .chat-where {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 0.8em;
   }
 </style>

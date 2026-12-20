@@ -293,6 +293,23 @@ describe('a terminal header shows its running program\'s own place (terminalPlac
     expect(q('[data-testid="pty-cwd"]')?.textContent).toBe('~/work/core/beagle-term');
   });
 
+  it('says where it runs in words after the title — "in ~/…" — when the template shows no directory', async () => {
+    sm.current = local;
+    terminalPlaces.note('p-1', {
+      project: { key: 'k', name: 'agnt', branch: 'main' }, folder: null,
+      cwd: '/home/dev/work/core/agnt', cwdSource: 'foreground', startedIn: '/home/dev/work/core/agnt'
+    });
+    render({}, { renderState: { cwd: '/home/dev/work/core/agnt' } });
+    await tick();
+    const where = q('[data-testid="pty-where"]');
+    expect(where?.textContent).toBe('in ~/work/core/agnt');
+    expect(where?.getAttribute('data-path')).toBe('/home/dev/work/core/agnt');
+    // A template that already shows the directory is not told twice.
+    settingsStore.setTileTitle('terminal', '{project} {cwd}');
+    await tick();
+    expect(q('[data-testid="pty-where"]')).toBeNull();
+  });
+
   it('behind ssh with no report from the far side: `location unknown`, never the local directory', async () => {
     sm.current = local;
     terminalPlaces.note('p-1', { folder: null, cwd: null, cwdSource: 'unknown' });

@@ -298,6 +298,35 @@ type hookPayload struct {
 	// Cwd is where the agent works when the hook fires (Claude Code's common input field cwd): the daemon's first
 	// source for the terminal's place while the agent is in front.
 	Cwd string `json:"cwd"`
+	// ToolInput is the tool call's arguments. Only TodoWrite's is read, and only for counts (todoSteps): no item's text
+	// leaves this process.
+	ToolInput json.RawMessage `json:"tool_input"`
+}
+
+// maxTodoSteps bounds a task list the hook will count; a longer one is not reported.
+const maxTodoSteps = 500
+
+// todoSteps counts an agent's task list from its TodoWrite call: how many items are completed of how many. ok is false
+// for any other tool, an unreadable list, or an empty or oversized one. Counts only — the daemon names the progress
+// ("3 of 7 steps"), never the items.
+func todoSteps(h hookPayload) (done, total int, ok bool) {
+	if h.ToolName != "TodoWrite" || len(h.ToolInput) == 0 {
+		return 0, 0, false
+	}
+	var in struct {
+		Todos []struct {
+			Status string `json:"status"`
+		} `json:"todos"`
+	}
+	if json.Unmarshal(h.ToolInput, &in) != nil || len(in.Todos) == 0 || len(in.Todos) > maxTodoSteps {
+		return 0, 0, false
+	}
+	for _, t := range in.Todos {
+		if t.Status == "completed" {
+			done++
+		}
+	}
+	return done, len(in.Todos), true
 }
 
 // lifecycleState is where an agent's turn is, by the hook that fired — the authority the daemon holds until the
@@ -402,6 +431,12 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	var h hookPayload
 	_ = json.Unmarshal(raw, &h)
 	hookFacts(params, hookName, h)
+	// The agent's own task list, as progress: the main agent's only (a subagent's list is its own small job).
+	if event == "pre-tool-use" && h.AgentID == "" {
+		if done, total, ok := todoSteps(h); ok {
+			params["steps"] = map[string]any{"done": done, "total": total}
+		}
+	}
 	if state, evidence := lifecycleState(event, h); state != "" {
 		stateKey, lifecycleKey := "state", "lifecycle"
 		// A hook that fired with an agent_id may be a subagent's — whose tool calls are not the terminal's turn: one

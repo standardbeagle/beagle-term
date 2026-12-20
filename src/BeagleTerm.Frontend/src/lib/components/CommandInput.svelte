@@ -9,7 +9,8 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
-  import { getPlaceholder } from '$lib/utils/placeholder';
+  import { getPlaceholder, withConnectElapsed } from '$lib/utils/placeholder';
+  import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
@@ -42,6 +43,9 @@
   import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
+  import { launchConfirms, launchConfirmText } from '$lib/stores/launch-confirm.svelte';
+  import { managerConnectionKey } from '$lib/utils/connection';
+  import { hostLabelOf } from '$lib/utils/host-name';
 
   interface Props {
     /**
@@ -167,6 +171,34 @@
     const name = typed.trim().split(/\s+/)[0]?.slice(0, 40) || 'Command';
     return f.exitCode !== 0 ? `${name} failed (exit ${f.exitCode})` : `${name} reported an error`;
   });
+  /**
+   * "Last cd failed. Start claude in ~/work/core/agnt anyway?" — the daemon asked before starting a program right after
+   * a folder change that left the shell where it was (`LaunchAfterFailedCd`, sm:exec:confirm). The bar only asks:
+   * Start (the default, Enter) resends the launch confirmed; Cancel (Escape) drops it and starts nothing.
+   */
+  const launchConfirm = $derived(launchConfirms.of(promptSmId));
+  const launchConfirmWords = $derived.by(() => {
+    const c = launchConfirm;
+    if (!c) return '';
+    const key = promptSm ? managerConnectionKey(promptSm) : undefined;
+    return launchConfirmText(c, {
+      home: promptHome,
+      platform: promptSm?.env?.platform ?? promptEnv?.platform,
+      host: key && key !== 'local' ? hostLabelOf(key, promptSm?.hostLabel) : null
+    });
+  });
+  function startLaunch() {
+    const c = launchConfirm;
+    if (!c) return;
+    desktopStore.confirmLaunch(c.executionId);
+    inputElement?.focus();
+  }
+  function cancelLaunch() {
+    const c = launchConfirm;
+    if (!c) return;
+    desktopStore.cancelLaunch(c.executionId);
+    inputElement?.focus();
+  }
   function showFailedBlock() {
     const id = lastFailure?.executionId;
     if (!id) return;
@@ -860,6 +892,25 @@
       }
     }
 
+    // The bar is asking "Last cd failed. Start … anyway?": Enter starts (the default — the question must not block),
+    // Escape cancels. A line typed meanwhile is the user moving on (a corrected `cd`): Enter cancels the launch and
+    // runs what they typed.
+    if (launchConfirm && !event.isComposing) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelLaunch();
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        const typed = (inputElement?.value ?? desktopStore.inputBuffer).trim();
+        if (!typed) {
+          event.preventDefault();
+          startLaunch();
+          return;
+        }
+        desktopStore.cancelLaunch(launchConfirm.executionId);
+      }
+    }
     // Tab completion handling
     if (event.key === 'Tab') {
       event.preventDefault(); // Always prevent browser tab navigation
@@ -1231,6 +1282,23 @@
   const connectFailure = $derived(
     restoreStatus.connectFailure(desktopStore.activeForegroundProcess?.id ?? '')
   );
+
+  // How long the foreground session has been connecting: the placeholder says "Connecting to build… 4s". One timer, only
+  // while connecting and only while the window can be seen.
+  const connecting = $derived(!desktopStore.isSessionReady && !!desktopStore.connectionStatus);
+  let connectingSince = $state<number | null>(null);
+  let connectingNow = $state(0);
+  $effect(() => {
+    if (!connecting) {
+      connectingSince = null;
+      return;
+    }
+    const since = untrack(() => connectingSince) ?? Date.now();
+    connectingSince = since;
+    connectingNow = Date.now();
+    return whileVisible(() => { connectingNow = Date.now(); }, 1000);
+  });
+  const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
 </script>
 
 {#if connectFailure?.setup}
@@ -1241,7 +1309,7 @@
   />
 {/if}
 
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1254,6 +1322,18 @@
       </svg>
       <span class="failed-text" role="status">{lastFailureText}</span>
     </button>
+  {/if}
+  {#if launchConfirm}
+    <!-- The daemon's question before a program starts right after a failed folder change (LaunchAfterFailedCd). -->
+    <div class="launch-confirm" role="alertdialog" aria-labelledby="launch-confirm-text" data-testid="launch-confirm"
+      data-execution-id={launchConfirm.executionId}>
+      <span class="launch-confirm-text" id="launch-confirm-text" title={launchConfirm.cwd}>{launchConfirmWords}</span>
+      <button type="button" class="launch-confirm-start" data-testid="launch-confirm-start"
+        title="Start it here (Enter)" onclick={startLaunch}>Start here</button>
+      <button type="button" class="launch-confirm-cancel" data-testid="launch-confirm-cancel"
+        title="Do not start it (Esc)" onclick={cancelLaunch}
+        onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLaunch(); } }}>Cancel</button>
+    </div>
   {/if}
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
@@ -1295,7 +1375,7 @@
     <span class="prompt" aria-hidden="true">❯</span>
   {:else if !desktopStore.isSessionReady && desktopStore.connectionStatus}
     <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
-      <span class="connecting-dot"></span>
+      <span class="connecting-spinner" aria-hidden="true"></span>
     </span>
   {:else}
     {#if shellDiffers}
@@ -1358,11 +1438,11 @@
         }, 150);
       }}
       disabled={!desktopStore.isSessionReady}
-      placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
+      placeholder={connecting ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs) : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"
-      class:connecting={!desktopStore.isSessionReady && desktopStore.connectionStatus}
+      class:connecting
     ></textarea>
   </div>
 
@@ -1637,6 +1717,42 @@
   .failed-line:hover .failed-text { text-decoration: underline; }
   .failed-line:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 2px; }
   .failed-icon { flex-shrink: 0; color: var(--intent-warning); }
+  .command-input.launch-asking { flex-wrap: wrap; }
+  /* The launch question sits on its own line above the prompt, like the failed line, with Start as the default. */
+  .launch-confirm {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 0.85em;
+    line-height: 1.4;
+    color: var(--text-primary);
+  }
+  .launch-confirm-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .launch-confirm button {
+    flex-shrink: 0;
+    padding: 1px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+  }
+  .launch-confirm button:hover { background: var(--surface-hover); }
+  .launch-confirm button:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  .launch-confirm .launch-confirm-start {
+    border-color: var(--intent-warning);
+    font-weight: 600;
+  }
   .failed-text {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1740,6 +1856,15 @@
     cursor: pointer;
     opacity: 0.7;
     transition: opacity 0.15s ease, color 0.15s ease;
+  }
+
+  /* With a line of its own above the prompt (the failed line, the launch question), the bar's middle is that line and
+     its buttons: the hint stays on the prompt's line, or it takes their clicks. */
+  .command-input.command-failed .focus-hint,
+  .command-input.launch-asking .focus-hint {
+    top: auto;
+    bottom: var(--spacing-xs);
+    transform: none;
   }
 
   .focus-hint:hover {
@@ -1862,10 +1987,10 @@
     color: var(--fg-muted);
   }
 
+  /* Connecting is the terminal's own business: muted, still text with the elapsed time (withConnectElapsed), never the
+     accent colour or a pulse — orange and throbbing are reserved for "you must act". */
   .input.connecting::placeholder {
-    color: var(--accent-blue);
-    opacity: 0.9;
-    animation: connecting-text 2s ease-in-out infinite;
+    color: var(--fg-muted);
   }
 
   .input:disabled {
@@ -1873,37 +1998,29 @@
     cursor: wait;
   }
 
-  /* Connecting prompt animation */
   .connecting-prompt {
     display: flex;
     align-items: center;
     padding-top: var(--spacing-xs);
   }
 
-  .connecting-dot {
-    width: 8px;
-    height: 8px;
+  /* One small spinner in the line, in the muted colour. A transform, so the compositor turns it; the animation budget
+     stops it after its first seconds (the elapsed time keeps saying the connect is still going). */
+  .connecting-spinner {
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    background-color: var(--accent-blue);
-    animation: connecting-pulse 1.5s ease-in-out infinite;
+    border: 1.5px solid color-mix(in srgb, var(--fg-muted) 35%, transparent);
+    border-top-color: var(--fg-muted);
+    animation: connecting-turn 0.9s linear infinite;
   }
 
-  @keyframes connecting-pulse {
-    0%, 100% {
-      opacity: 0.4;
-      transform: scale(0.85);
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-blue) 40%, transparent);
-    }
-    50% {
-      opacity: 1;
-      transform: scale(1);
-      box-shadow: 0 0 6px 2px color-mix(in srgb, var(--accent-blue) 30%, transparent);
-    }
+  @keyframes connecting-turn {
+    to { transform: rotate(360deg); }
   }
 
-  @keyframes connecting-text {
-    0%, 100% { opacity: 0.6; }
-    50% { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) {
+    .connecting-spinner { animation: none; }
   }
 
   .completion-dropdown {
