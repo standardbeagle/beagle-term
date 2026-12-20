@@ -128,11 +128,46 @@ public interface ISessionBridgeManager
     /// </summary>
     bool TriggerReconnect(string connectionKey) => false;
 
+    /// <summary>
+    /// A person is connecting to the key (opening a tab, not a background request). A host that is away is
+    /// otherwise only probed, and a connect joining that probe could never start its session server: this
+    /// restarts the key's reconnect with full attempts, which the connect then joins. False when there was
+    /// nothing to restart.
+    /// </summary>
+    bool AskedFor(string connectionKey) => false;
+
+    /// <summary>
+    /// Whether a desktop or terminal still uses the host of a connection key: how long a manager goes on
+    /// probing a host that is away. Assigned once, by the composition root.
+    /// </summary>
+    Func<string, bool>? HostNeeded { get => null; set { } }
+
     /// <summary>Gives up on a reconnect loop for the key, if this manager runs one.</summary>
     void CancelReconnect(string connectionKey) { }
 
-    /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
-    void Disconnect(string connectionKey) { }
+    /// <summary>
+    /// A deliberate disconnect of the key, with no reconnect to follow. The key is held: every connect to it is
+    /// refused until <see cref="TriggerReconnect"/> or <see cref="OpenedByUser"/>. <paramref name="disconnectId"/>
+    /// names this press (minted when null); the newest press is the one that holds.
+    /// </summary>
+    void Disconnect(string connectionKey, string? disconnectId = null) { }
+
+    /// <summary>
+    /// The user opened something on the key's host (a terminal, a desktop, a chat, a profile), in a window that had
+    /// heard of <paramref name="seenDisconnects"/> when they did. A hold is lifted only when its own id is among
+    /// them: an open that was already on its way when the user disconnected cannot name that disconnect, so it is
+    /// refused like any background connect, however late it is handled. True when a hold was lifted.
+    /// </summary>
+    bool OpenedByUser(string connectionKey, IReadOnlyCollection<string> seenDisconnects) => false;
+
+    /// <summary>The hosts the user disconnected and has not come back to: connection key → the id of the disconnect.</summary>
+    IReadOnlyDictionary<string, string> DisconnectedByUser => System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
+
+    /// <summary>
+    /// Connects a host this manager has served before, in the background, for a Reconnect that names only the key and
+    /// found nothing to restart. The outcome arrives as ordinary connection state. False when the key is not its own.
+    /// </summary>
+    bool ConnectAgain(string connectionKey) => false;
 
     /// <summary>
     /// Fired when a connection comes up attached to a session server on an OLDER build than this

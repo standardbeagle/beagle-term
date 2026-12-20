@@ -469,6 +469,9 @@ internal sealed class SurfaceStore
             failed = null;
         }
         if (Unheard.Read(ownerProcessId) is not { } rows) return;
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("surface.unheard.read");
+#endif
         lock (_lock)
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner))

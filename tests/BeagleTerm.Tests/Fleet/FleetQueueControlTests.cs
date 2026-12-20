@@ -124,6 +124,23 @@ public sealed class FleetQueueControlTests : IDisposable
     // ---- who may ------------------------------------------------------------------------------------
 
     [Theory]
+    [InlineData("fleet.release", "release it")]
+    [InlineData("fleet.renew", "renew it")]
+    [InlineData("fleet.unreserve", "end it")]
+    [InlineData("fleet.cancel", "cancel it")]
+    [InlineData("fleet.retry", "retry it")]
+    [InlineData("fleet.startNow", "start it now")]
+    [InlineData("fleet.prio", "change its priority")]
+    public void NotYours_SaysWhatWasRefused(string method, string says)
+    {
+        var text = FleetRpcHandler.RefusalText(method, "not-yours");
+        Assert.StartsWith("Refused: ", text);
+        Assert.EndsWith(says, text);
+        Assert.Equal(method is "fleet.release" or "fleet.renew", text.Contains("lease"));
+        Assert.Equal(FleetRpcHandler.Reasons["busy"], FleetRpcHandler.RefusalText(method, "busy"));
+    }
+
+    [Theory]
     // byWindow, force, mine → refusal
     [InlineData(true, false, true, null)]
     [InlineData(true, false, false, "force-required")]

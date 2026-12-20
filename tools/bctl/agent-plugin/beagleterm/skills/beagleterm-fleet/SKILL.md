@@ -126,10 +126,13 @@ another host (`fleet-run --host`). MCP: `fleet_start_now` (allocation_id, reason
 
 ## When BeagleTerm says your run uses more than it booked
 
-The fleet's over-use check messages the agent that started a run (found by its labels, or traced by
-provenance even across `ssh`) when it has used more cores or memory than it booked for a minute. The
-message carries an incident id (`ov-…`), booked against used, and the options. Decide, act, and answer —
-the user is asked only if you do not answer in 5 minutes, ask for them, or the run is starving the machine:
+Using more than you booked is recorded and shown in the Fleet panel; it is not by itself a reason to
+message you. The fleet's over-use check messages the agent that started a run (found by its labels, or traced
+by provenance even across `ssh`) when the excess harms something: other work has been kept waiting by it for 5
+minutes, the machine has been slowed for 2 minutes, or it is about to run out of memory. The message says
+which, with the numbers, an incident id (`ov-…`), booked against used, and the options. Decide, act, and answer —
+the user is asked only if you do not answer in 5 minutes, ask for them, or the machine is still running out of
+memory a minute later:
 
 ```
 bctl fleet overuse reply ov-0123456789ab --action finishing --note "2 min left, next run uses fleet-run --cores 8"
@@ -201,8 +204,8 @@ sizes its workers by the machine instead (file:line, why, the fix) and `--fix` c
 ones; an over-use note lists what it found in your run's project.
 
 BeagleTerm measures every tman run; a `tman run` nested in yours (the tman shims make one for each
-`go`/`dotnet`) counts as part of your booking, never as a run of its own. When one keeps well over its booking for a few minutes (more
-than 1.5x the booked cores and at least one more, sustained), the terminal that started it gets a
+`go`/`dotnet`) counts as part of your booking, never as a run of its own. When one keeps well over its booking (more than 1.5x the booked cores and at least two more, or 1.25x its
+memory) AND that harms other work (above), the terminal that started it gets a
 message from "BeagleTerm fleet": typed into your prompt when you are idle, otherwise in your mailbox
 (`bctl msg recv`) with a one-line nudge when your turn ends. It names the machine, the run, the
 booked and measured cores. When you get it:

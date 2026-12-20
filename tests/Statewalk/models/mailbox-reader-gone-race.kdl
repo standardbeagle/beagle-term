@@ -1,0 +1,71 @@
+// A reader whose connection ends while its read waits for mail (ProcessMailboxes.OfferAsync and Release). A read that says it
+// will acknowledge is offered messages, which nobody else is handed until it acknowledges them or its connection's
+// cleanup gives them back. A message can wake the waiting read just as the connection ends: the cleanup
+// then runs first, finds nothing to give back, and the read goes on to take the message for a connection nobody will clean up
+// again. No reader would ever be offered it until the daemon ended.
+//
+// The protection is a look at the connection inside the lock that offers: a read whose connection has ended is offered
+// nothing. The connection is marked ended before its cleanup starts, so an offer is either refused or made before the
+// cleanup, which gives it back.
+//
+// Safety: a message is never on offer to a connection that has been cleaned up (`not-held-by-the-dead`). Without the look,
+// statewalk check finds: arrive, ends, cleanup, offerToTheDead.
+//
+// Driven (tests/Statewalk/Driver/Durable/MailReaderRaceDriver.cs): the woken read parks at `mailbox.offering`, before the
+// lock. Observed: msg.recv {peek: true} on another connection, which lists a message nobody has been offered.
+model "mailbox-reader-gone-race"
+fixture "mate-waiting-for-mail"
+
+actor "daemon" role="daemon"
+
+machine "Connection" {
+    state "Open" initial=#true terminal=#true observe="the reader is there"
+    state "Ended" observe="its read loop has ended; what it holds has not been given back"
+    state "Cleaned" terminal=#true observe="its cleanup has run"
+    instance "c"
+
+    action "ends" environment=#true description="the reader's connection closes" {
+        move from="Open" to="Ended"
+        roles "daemon"
+    }
+    action "cleanup" environment=#true description="CleanupClient: what it was offered and did not acknowledge is unread again" {
+        move from="Ended" to="Cleaned"
+        roles "daemon"
+        effect instance="m" from="Offered" to="Unread"
+    }
+}
+
+machine "Message" {
+    state "Unsent" initial=#true terminal=#true observe="msg.waiting: 0"
+    state "Unread" terminal=#true observe="msg.waiting: 1; msg.recv {peek} lists it"
+    state "Offered" terminal=#true observe="msg.waiting: 1; msg.recv {peek} does not list it"
+    instance "m"
+
+    action "arrive" environment=#true description="msg.send {to: mate}: queued, and the waiting read is woken" {
+        move from="Unsent" to="Unread"
+        roles "daemon"
+        effect instance="r" from="Waiting" to="Woken"
+    }
+}
+
+machine "Read" {
+    state "Waiting" initial=#true terminal=#true observe="msg.recv {willAck, wait_ms} has not been answered: nothing is waiting"
+    state "Woken" observe="it is awake and has not looked at the mailbox"
+    state "Given" terminal=#true observe="it was offered the message"
+    state "Empty" terminal=#true observe="it was offered nothing"
+    instance "r"
+
+    action "offer" environment=#true description="it looks: the message is offered to its connection" {
+        move from="Woken" to="Given"
+        roles "daemon"
+        requires "c is Open" bound=#true
+        effect instance="m" from="Unread" to="Offered"
+    }
+    action "offerNobody" environment=#true description="it looks, and its connection has ended: the message is left for another reader" {
+        move from="Woken" to="Empty"
+        roles "daemon"
+        requires "c in (Ended, Cleaned)" bound=#true
+    }
+}
+
+invariant "not-held-by-the-dead" "not (c is Cleaned and m is Offered)"

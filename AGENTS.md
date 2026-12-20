@@ -297,6 +297,11 @@ file or directory in a test goes through those two, never `Path.GetTempPath()` /
 Windows does not empty %TEMP% on its own; before this the unit suite left ~500 `beagle-test-*.db`
 files a day on a Windows box.
 
+**State models are the tests and the state documentation.** A lifecycle (a lease, a message, an answer, a hand-over) gets
+a statewalk model in `tests/Statewalk/models`, driven against the daemon's own handlers (`fleet-run -- testwalk --tier
+models`; `tests/Statewalk/README.md`), and its page in `docs/states/` is generated from it with `tman state-docs`. Never
+edit a page or describe the same states by hand elsewhere: link the page. `StateDocsTests` (gate) fails when they differ.
+
 **A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
@@ -527,6 +532,8 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+`test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
+(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
@@ -689,6 +696,27 @@ needed them, and each set of copies had drifted:
   as the loop was cancelled; SSH built its connection by hand, skipping `CreateConnection`). What
   a transport varies is two hooks — `MapReconnectAttemptState` (SSH reshapes a failed attempt,
   the lean default swallows it) and `OnReconnectAttemptPublished` — never the sequence.
+- *An absent host* — `RemoteConnectionManagerBase.Away.cs`, for both transports. A dropped host gets
+  the reconnect ramp (30 full attempts, ~13 minutes); after that it is **away**, not failed: probed
+  with no end at a capped, jittered interval (30s doubling to 5 min), ATTACH-ONLY — never a deploy, a
+  daemon replacement, a daemon start or a credential prompt, and a stopped WSL distro is not booted.
+  `HostNeeded` (set in `MessageRouter`: a registered session manager or a desktop row on that host)
+  ends it when nothing needs the host; a manager without one gives up at the ramp's end as before.
+  `AwayHostPolicy.NeedsUser` failures (sign-in, host key, config, setup) and a cancel stop it. What
+  somebody asks for — `sm:connect`, Reconnect (`AskedFor`) — gets a full attempt at once; any other
+  request that joins brings the next probe forward. The page is told with `reconnecting` +
+  `away` / `lastSeen`; its wording is `awayPhrases` (connection-summary.ts), and nothing spins.
+  Its states and the orders that matter are models: `tests/Statewalk/models/host-connection.kdl`,
+  `host-connection-ssh.kdl`, `host-stop-race.kdl` and `host-drop-race.kdl`. Change the rule and the model
+  together.
+- *Leaving a host* — `RemoteConnectionManagerBase.Disconnect`, for both transports. It holds the key, and every
+  later connect and every reconnect loop (`StartReconnect`) is refused until the user asks for the host again:
+  Reconnect (`TriggerReconnect`), or opening something new there. Each disconnect has an id, which is the hold. A
+  request somebody pressed carries `userOpened.seenDisconnects`, the ids its window had heard of (`user-open.ts`,
+  `UserOpen`), and `OpenedByUser` lifts the hold only if the current one is among them, so an open sent before the
+  press cannot undo it. Never add the fact to a connect the window makes itself (rebind, restore, its own listing).
+  A new request that opens something for the user calls `OpenedByUser` in its handler and is added to `UserOpenTests`.
+  `ConnectAgain` is Reconnect for a host with nothing open, which leaves no loop to restart.
 - *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
   (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
   `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's
@@ -1054,6 +1082,16 @@ the two call sites that legitimately keep their own pending bookkeeping (the fil
 by path so it can cancel a collapsed directory's listing; PTY creation binds a stream, not a reply).
 Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
 every id the request carried. See `.claude/rules/correlation-ids`.
+
+**What may reach the backend late has one owner: `lib/stores/late-delivery.ts`.** With the page's
+link down, `send()` holds a message only if its type is in `LATE_SAFE` (state, reads, watches, and
+requests whose waiting caller withdraws them); everything else is refused at once, never replayed,
+and a type nobody listed is refused. The hold used to take everything with no age limit, so a page on
+a computer that slept typed and killed hours later. `send()` returns the outcome, `rpc.ts` settles
+its caller with it, senders that listen for an error get the one the backend would have sent
+(`code: 'link-down'`), and `send-refusals.ts` tells the user. The 1001st held message is `full`,
+reported to its caller; nothing already held is dropped. Before the first connect everything is held.
+Add a line for a new type only if delivering it hours later does what the user would still want.
 
 **An abort travels all three hops.** Aborting a sent `rpc.ts` request also sends
 `rpc:cancel {correlationId}`; the GUI dispatcher cancels that message's ambient

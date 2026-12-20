@@ -20,6 +20,7 @@
  */
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { resumeFromRecord, type ResumeTarget } from './resume-records';
+import { connectOptions } from './user-open';
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
@@ -916,7 +917,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     desktopId: string,
     processId: string,
     transcriptClaimed: Set<string>,
-    opts: { queueAgents?: boolean } = {}
+    opts: { queueAgents?: boolean; byUser?: boolean } = {}
   ): Promise<string | null> {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     const p = desktop?.processes.find((x) => x.id === processId);
@@ -939,9 +940,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // made every restored key-file or password-only profile an agent connect. An adopted shell
     // reconnects under its original session key so the reload reaches the same manager.
     const connectKey = p.sessionKey ?? p.id;
-    const connect = p.connectionProfileId
-      ? sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey, { profileId: p.connectionProfileId })
-      : sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey);
+    const connect = sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey,
+      ...connectOptions(p.connectionProfileId, opts.byUser));
     return restoreSettled.track(connect.then((result) => {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
@@ -1018,7 +1018,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: () => { void connectProcess(desktopId, processId, transcriptClaimed, opts); }
+        retry: (byUser) => { void connectProcess(desktopId, processId, transcriptClaimed, { ...opts, byUser }); }
       });
       flushSync();
       return null;
@@ -1035,11 +1035,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
   const inFlightRebinds = new Map<string, Promise<string | null>>();
 
   function rebindProcessOnce(
-    desktopId: string, processId: string, transcriptClaimed: Set<string>
+    desktopId: string, processId: string, transcriptClaimed: Set<string>, byUser?: boolean
   ): Promise<string | null> {
     const inFlight = inFlightRebinds.get(processId);
     if (inFlight) return inFlight;
-    const promise = connectProcess(desktopId, processId, transcriptClaimed, { queueAgents: false })
+    const promise = connectProcess(desktopId, processId, transcriptClaimed, { queueAgents: false, byUser })
       .finally(() => {
         if (inFlightRebinds.get(processId) === promise) inFlightRebinds.delete(processId);
       });
@@ -1053,10 +1053,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * notice was a command answered "Session manager not found". Resolves to the new manager id,
    * or null when the connect failed (which `connectProcess` has already surfaced with a retry).
    */
-  function rebindProcess(processId: string): Promise<string | null> {
+  function rebindProcess(processId: string, byUser?: boolean): Promise<string | null> {
     const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
     if (!desktop) return Promise.resolve(null);
-    return rebindProcessOnce(desktop.id, processId, new Set<string>());
+    return rebindProcessOnce(desktop.id, processId, new Set<string>(), byUser);
   }
 
   // --- Bootstrap (contract C1) ---
@@ -2509,7 +2509,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * Idempotent: a tile that already holds its spawn block (a reconnect before the spawn landed)
    * is left alone, and the spawn's `process:spawned` records the daemon linkage as usual.
    */
-  function spawnUnstartedDesktopPty(desktopId: string, processId: string) {
+  function spawnUnstartedDesktopPty(desktopId: string, processId: string, byUser?: boolean) {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || p.daemonProcessId || !Array.isArray(p.args)) return;
     if (hasTileTerminal(processId)) return;
@@ -2517,7 +2517,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       const current = ctx.getDesktops().find((d) => d.id === desktopId)
         ?.processes.find((x) => x.id === processId);
@@ -2549,7 +2549,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: () => spawnUnstartedDesktopPty(desktopId, processId)
+        retry: (pressedAgain) => spawnUnstartedDesktopPty(desktopId, processId, pressedAgain)
       });
       flushSync();
     }));
@@ -2574,7 +2574,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * session manager — asking any other session would report the PTY missing.
    */
   /** Resolves once the tile's session is connected (or failed); its verify answers on its own. */
-  function verifyDesktopPty(desktopId: string, processId: string): Promise<unknown> | undefined {
+  function verifyDesktopPty(desktopId: string, processId: string, byUser?: boolean): Promise<unknown> | undefined {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
@@ -2587,7 +2587,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+    return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       // The tile may have gone while the connect was out — the same check every other connect
       // path makes. Killed: the session connected for it belongs to nothing, so it is released.
@@ -2893,7 +2893,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: () => verifyDesktopPty(desktopId, processId)
+        retry: (pressedAgain) => void verifyDesktopPty(desktopId, processId, pressedAgain)
       });
       flushSync();
     }));

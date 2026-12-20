@@ -5,6 +5,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.PowerShell;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
@@ -53,6 +54,32 @@ public sealed class ConnectionControlReplyTests : IDisposable
         var payload = doc.RootElement.GetProperty("payload");
         Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
         Assert.Equal("user@host:22", payload.GetProperty("connectionKey").GetString());
+    }
+
+    [Fact]
+    public async Task ADisconnect_IsNamedByTheWindow_ToldToOthers_AndEndedByAReconnectThatConnects()
+    {
+        using var manager = new FakeHostManager();
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new ConnectionHandler(new MessageSender(new Transport(_messages), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                _contextManager, _ptySessionManager, transportResolver: new OneManager(manager))
+            .Register((type, h) => routes[type] = h);
+        async Task<JsonElement> AskAsync(string type, string payload)
+        {
+            lock (_messages) _messages.Clear();
+            await routes[type](JsonDocument.Parse(payload).RootElement);
+            return SingleMessage().Payload;
+        }
+
+        await AskAsync("connection:detach", """{ "connectionKey": "box", "disconnectId": "press-1", "correlationId": "c1" }""");
+        var held = Assert.Single((await AskAsync("connection:disconnects", """{ "correlationId": "c2" }""")).GetProperty("held").EnumerateArray());
+        Assert.Equal("box", held.GetProperty("connectionKey").GetString());
+        Assert.Equal("press-1", held.GetProperty("disconnectId").GetString());
+
+        var reply = await AskAsync("connection:reconnect", """{ "connectionKey": "box", "correlationId": "c3" }""");
+        Assert.True(reply.GetProperty("triggered").GetBoolean());
+        Assert.Empty((await AskAsync("connection:disconnects", """{ "correlationId": "c4" }""")).GetProperty("held").EnumerateArray());
     }
 
     [Fact]
@@ -266,6 +293,18 @@ public sealed class ConnectionControlReplyTests : IDisposable
         public bool IsRemoteDaemon(TransportConfig? config) => false;
         public bool TriggerReconnect(string connectionKey) => true;
         public bool CancelConnect(string connectionKey) => true;
+    }
+
+    private sealed class OneManager(ISessionBridgeManager manager) : ITransportResolver
+    {
+        public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => manager;
+        public bool IsRemoteDaemon(TransportConfig? config) => true;
+        public bool TriggerReconnect(string connectionKey) => manager.TriggerReconnect(connectionKey);
+        public bool ConnectAgain(string connectionKey) => manager.ConnectAgain(connectionKey);
+        public bool CancelConnect(string connectionKey) => manager.CancelConnect(connectionKey);
+        public void Disconnect(string connectionKey, string? disconnectId = null) => manager.Disconnect(connectionKey, disconnectId);
+        public IReadOnlyDictionary<string, string> DisconnectedByUser => manager.DisconnectedByUser;
     }
 
     private sealed class Transport(List<string> messages) : IMessageTransport

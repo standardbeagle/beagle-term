@@ -8,6 +8,7 @@ import {
   hostNote,
   hostNoteAccessibleName,
   hostPhrases,
+  lastSeenText,
   stripSummary,
   type HostReconnectDeps
 } from './connection-summary';
@@ -64,6 +65,39 @@ describe('hostPhrases', () => {
       .toEqual(['prod-db: Authentication failed', 'sessions kept']);
     expect(hostPhrases('prod-db', { state: 'failed', failureReason: 'cancelled' }))
       .toEqual(['Connecting to prod-db was cancelled', 'sessions kept']);
+  });
+});
+
+describe('an absent host', () => {
+  const now = new Date(2026, 11, 19, 8, 0);
+  const clock = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  it('says when it was last seen as a time, with the day when that was another one', () => {
+    const today = new Date(2026, 11, 19, 1, 30);
+    const before = new Date(2026, 11, 18, 22, 14);
+    expect(lastSeenText(today.getTime(), now)).toBe(`last seen ${clock(today)}`);
+    const day = before.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    expect(lastSeenText(before.getTime(), now)).toBe(`last seen ${day}, ${clock(before)}`);
+    expect(lastSeenText(null, now)).toBeNull();
+  });
+
+  it('is away and tried again, with no count of tries', () => {
+    const seen = new Date();
+    expect(hostPhrases('prod-db', { state: 'reconnecting', attempt: 44, away: true, lastSeen: seen.getTime() }))
+      .toEqual(['prod-db is away', `last seen ${clock(seen)}`, 'trying again']);
+    expect(hostPhrases('prod-db', { state: 'reconnecting', away: true })).toEqual(['prod-db is away', 'trying again']);
+  });
+
+  it('says that the host is there without its session server, and what starts one', () => {
+    expect(hostPhrases('prod-db', { state: 'reconnecting', away: true, failureReason: 'daemonnotrunning' }))
+      .toEqual(['prod-db: no session server running', 'Reconnect now starts one']);
+  });
+
+  it('offers to try now and to stop, and the strip calls it away', () => {
+    const note = hostNote('prod-db', { state: 'reconnecting', away: true });
+    expect(note?.acts.map((a) => a.label)).toEqual(['Reconnect now', 'Stop trying']);
+    expect(stripSummary([{ key: 'k', label: 'prod-db', state: 'reconnecting', away: true, recovering: 2 }]).phrases)
+      .toEqual(['prod-db', 'away', '2 sessions waiting']);
   });
 });
 
@@ -288,6 +322,21 @@ describe('createHostReconnect', () => {
     expect(w.sent).toEqual(['smB']);
   });
 
+  it('a host with nothing open on it is connected by its key, and its desktops are read again', async () => {
+    const w = world();
+    w.connection.set('u@h:22', 'disconnected');
+    w.triggered = true;
+    const relist = vi.fn();
+    const done = createHostReconnect({ ...deps(w), relist }).reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.byKey).toEqual(['u@h:22']);
+    expect(relist).not.toHaveBeenCalled();
+    w.connection.set('u@h:22', 'connected');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toBe('connected');
+    expect(relist).toHaveBeenCalledExactlyOnceWith('u@h:22');
+  });
+
   it('falls back to the first manager in desktop order when none is preferred', async () => {
     const w = twoDesktopsOneHost();
     const acts = createHostReconnect(deps(w));
@@ -406,6 +455,23 @@ describe('createHostReconnect', () => {
     w.connection.set('u@h:22', 'connected');
     await vi.advanceTimersByTimeAsync(100);
     await expect(done).resolves.toBe('connected');
+  });
+
+  it('lifts a disconnect before it retries the panes of that host', async () => {
+    // The backend refuses every connect to a host the user disconnected until Reconnect reaches it.
+    const w = world();
+    w.connection.set('u@h:22', 'disconnected');
+    const order: string[] = [];
+    const d = deps(w);
+    d.connectionReconnect = async () => { order.push('lift'); return false; };
+    d.retryFailedConnectsOn = () => { order.push('retry'); return 1; };
+    const acts = createHostReconnect(d);
+    const done = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(order).toEqual(['lift', 'retry']);
+    w.connection.set('u@h:22', 'connected');
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.not.toBe('nothing-to-reconnect');
   });
 
   it('a retried pane connect that fails again settles failed', async () => {

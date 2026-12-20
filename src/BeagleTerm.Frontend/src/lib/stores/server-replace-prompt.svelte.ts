@@ -20,6 +20,7 @@
  * own requestId — the backend asks per connection and keeps a pending entry per question.
  */
 
+import { neverSent } from '$lib/stores/late-delivery';
 import { send } from '$lib/stores/messages';
 
 /**
@@ -125,10 +126,15 @@ function createServerReplacePromptStore() {
    */
   let dialogOpen = $state(true);
 
+  /** Sends an answer. False when the page's link is down: nothing was sent, so the question stays. */
+  function settled(type: 'auth:response' | 'auth:cancel', payload: { requestId: string; credential?: string }): boolean {
+    return !neverSent(send(type, payload));
+  }
+
   function answer(credential: string) {
     const current = queue[0];
     if (!current) return;
-    send('auth:response', { requestId: current.requestId, credential });
+    if (!settled('auth:response', { requestId: current.requestId, credential })) return;
     queue = queue.slice(1);
   }
 
@@ -176,27 +182,25 @@ function createServerReplacePromptStore() {
     /** Answers one question, wherever it is in the queue. Unknown ids (already expired) are ignored. */
     answerOne(requestId: string, credential: string): void {
       if (!queue.some((p) => p.requestId === requestId)) return;
-      send('auth:response', { requestId, credential });
+      if (!settled('auth:response', { requestId, credential })) return;
       queue = queue.filter((p) => p.requestId !== requestId);
     },
 
     /** The same answer to every pending question. */
     answerAll(credential: string): void {
-      for (const p of queue) send('auth:response', { requestId: p.requestId, credential });
-      queue = [];
+      queue = queue.filter((p) => !settled('auth:response', { requestId: p.requestId, credential }));
     },
 
     /** One question taken away unanswered (its own countdown ran out). A cancel is a refusal. */
     dismissOne(requestId: string): void {
       if (!queue.some((p) => p.requestId === requestId)) return;
-      send('auth:cancel', { requestId });
+      if (!settled('auth:cancel', { requestId })) return;
       queue = queue.filter((p) => p.requestId !== requestId);
     },
 
     /** The dialog dismissed (Escape): every pending question cancelled. */
     dismissAll(): void {
-      for (const p of queue) send('auth:cancel', { requestId: p.requestId });
-      queue = [];
+      queue = queue.filter((p) => !settled('auth:cancel', { requestId: p.requestId }));
     },
 
     /** Approve: restart the remote daemon, ending the sessions it holds. */
@@ -213,7 +217,7 @@ function createServerReplacePromptStore() {
     dismiss(): void {
       const current = queue[0];
       if (!current) return;
-      send('auth:cancel', { requestId: current.requestId });
+      if (!settled('auth:cancel', { requestId: current.requestId })) return;
       queue = queue.slice(1);
     },
 

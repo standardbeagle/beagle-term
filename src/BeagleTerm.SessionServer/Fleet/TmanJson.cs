@@ -109,6 +109,13 @@ internal sealed record TmanPeerMeasured(string? Os, double? HostCores, long? Hos
 internal sealed record TmanPeer(bool Reachable, TmanCost? Booked, long? VmMemMb, TmanCost? Outside, DateTimeOffset? LoadAt, string? Error,
     string? Reading = null, TmanPeerMeasured? Measured = null);
 
+/// <summary>
+/// <c>host.pressure</c> (tman 0.24+): whether jobs on the machine are losing time NOW, by tman's own judge — memory: some
+/// task waited on memory for over 10% of 30 s; cpu: over two threads queued per CPU and three times the usual switching.
+/// Each stays on until a quiet minute has passed. High use alone sets neither.
+/// </summary>
+internal sealed record TmanPressure(bool Memory, bool Cpu);
+
 /// <summary><c>tman queue --json</c>, read tolerantly: every field added since schema 1 is optional.</summary>
 internal sealed record TmanQueueReport(
     int Schema,
@@ -116,7 +123,8 @@ internal sealed record TmanQueueReport(
     long? HostMemMb,
     TmanCost? UserReserve,
     IReadOnlyList<TmanQueue> Queues,
-    TmanPhysical? Physical = null)
+    TmanPhysical? Physical = null,
+    TmanPressure? Pressure = null)
 {
     /// <summary>Whether this tman budgets admissions by count (<c>slots</c>) anywhere.</summary>
     public bool HasSlots => Queues.Any(q => q.Budget.Slots is not null);
@@ -147,11 +155,14 @@ internal static class TmanJson
         long? hostMem = null;
         TmanCost? reserve = null;
         TmanPhysical? physical = null;
+        TmanPressure? pressure = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
         {
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            if (Prop(host, "pressure") is { ValueKind: JsonValueKind.Object } pr)
+                pressure = new TmanPressure(Bool(pr, "memory"), Bool(pr, "cpu"));
             if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
             {
                 TmanPeer? peer = Prop(ph, "peer") is { ValueKind: JsonValueKind.Object } pe
@@ -205,7 +216,7 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical);
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure);
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>

@@ -20,6 +20,7 @@ const pinned = vi.hoisted(() => ({ list: [] as { key: string; uri: string; label
 vi.mock('./pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => pinned.list, connections: () => {} } }));
 vi.mock('./connection.svelte', () => ({ connectionStore: { getConnectionState: (k: string) => hostStates.get(k) } }));
 
+import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
 import { knownConnections, hostDesktopsStore, connectedHosts, connectedHostUris, toHostDesktop, lastSeenText } from './host-desktops.svelte';
 
@@ -153,6 +154,29 @@ describe('hostDesktopsStore', () => {
     expect(tryRequest).toHaveBeenCalledTimes(2);
   });
 
+  it('the rail\'s Connect says the user asked, and is not answered by a listing of the window\'s own', async () => {
+    heardDisconnect(KEY, 'press-1');
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [] } });
+    await Promise.all([hostDesktopsStore.refresh(KEY, AT), hostDesktopsStore.refresh(KEY, AT, true)]);
+    resetHeardDisconnects();
+    expect(tryRequest.mock.calls.map((c) => c[1])).toEqual([
+      { host: HOST }, { host: HOST, userOpened: { seenDisconnects: ['press-1'] } }
+    ]);
+  });
+
+  it('a listed host whose connection is up counts as connected, with no tab on it', async () => {
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
+    await hostDesktopsStore.refresh(KEY, AT);
+    tryRequest.mockClear();
+    hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY].stale).toBeTruthy();
+
+    await hostDesktopsStore.refresh(KEY, AT);
+    hostStates.set(KEY, { state: 'connected' });
+    hostDesktopsStore.refreshConnected();
+    expect(hostDesktopsStore.listings[KEY].stale).toBeFalsy();
+  });
+
   it('keeps the last listing when the host cannot be asked', async () => {
     tryRequest.mockResolvedValueOnce({ ok: true, value: { status: 'ok', desktops: [rec('a')] } });
     await hostDesktopsStore.refresh(KEY, AT);
@@ -250,7 +274,7 @@ describe('hostDesktopsStore', () => {
     vi.useFakeTimers();
     try {
       hostDesktopsStore.createOn(HOST, 'N');
-      expect(createDesktop).toHaveBeenCalledWith('N', HOST);
+      expect(createDesktop).toHaveBeenCalledWith('N', HOST, { byUser: true });
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();

@@ -1,5 +1,7 @@
 // An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply,
-// TryAnswer). The agent was told; five minutes on, with no answer, the check's tick asks the user. The tick is one
+// TryAnswer). The run is over its booking on a machine that stays slowed throughout (one of the three conditions somebody
+// is messaged for; overuse.kdl has all three, and their ending). The agent was told first; five minutes on, with no
+// answer and the machine still slowed, the check's tick asks the user. The tick is one
 // thread (polls are serialised), while fleet.overuseReply (unordered: it runs on its own) and the user's answer to the
 // question (the surfaces' callback) run beside it, each under the check's lock.
 //
@@ -23,7 +25,7 @@ fixture "runner-a-agent-told"
 actor "daemon" role="daemon"
 
 machine "Tick" {
-    state "Before" initial=#true observe="the agent was told; the user has not been asked"
+    state "Before" initial=#true observe="the machine is slowed and the agent was told; the user has not been asked"
     state "Marked" observe="the tick decided to ask (no-reply) and marked the incident asked; the question is not up"
     state "Posted" observe="the question is up and recorded on the incident; the tick is finishing"
     state "Done" terminal=#true observe="the tick that asked has finished"

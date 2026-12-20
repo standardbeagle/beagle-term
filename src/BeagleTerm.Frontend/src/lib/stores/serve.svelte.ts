@@ -198,6 +198,7 @@ export function startServe(sessionManagerId: string, detection: ServeDetection, 
   const beside = wanted && desktop?.processes.some((p) => p.id === wanted) ? wanted : undefined;
   const tile = desktopStore.createPtyProcess(desktopId, entry.command, entry.args, undefined, {
     name: entry.title,
+    byUser: true,
     cwd: detection.directory,
     ...(source ? { source } : {}),
     ...(beside ? { beside } : {})

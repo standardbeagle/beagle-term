@@ -11,6 +11,7 @@ vi.mock('$lib/stores/host-desktops.svelte', () => ({ hostDesktopsStore: { listin
 vi.mock('$lib/stores/pinned-hosts.svelte', () => ({ pinnedHosts: { list: () => [] } }));
 vi.mock('$lib/stores/shutdown-alerts.svelte', () => ({ shutdownAlerts: { get: () => undefined } }));
 vi.mock('./connection-summary', () => ({
+  awayPhrases: () => ['away', 'trying again'],
   hostLabelOf: (k: string, l?: string) => l ?? k,
   isHostDown: (s: string) => s === 'disconnected' || s === 'failed',
   hostNote: (_label: string, f: { state: string }) =>
@@ -50,6 +51,12 @@ describe('buildHostRow', () => {
       .toContain('replacing server');
     expect(buildHostRow({ ...base, replaceFlow: { ...drain, phase: 'continue' } }).phrases)
       .toContain('continued on the new server');
+  });
+
+  it('lists an absent host as away, not as a count of tries', () => {
+    const row = buildHostRow({ ...base, state: 'reconnecting', attempt: 44, away: true });
+    expect(row.phrases).toEqual(['away', 'trying again']);
+    expect(row.away).toBe(true);
   });
 
   it('offers Disconnect on a connected host, and nowhere else (§4.2)', () => {

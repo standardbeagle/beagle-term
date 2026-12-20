@@ -19,6 +19,7 @@
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { recordAcpUsage, recordAcpTurnUsage } from '$lib/utils/acp-usage';
+  import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
   import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
   import AiChat from '$lib/components/AiChat.svelte';
@@ -457,6 +458,7 @@
         resumeAgentSessionId, ...(adoptQueueOf ? { adoptQueueOf } : {}),
         ...(resumeAgentSessionId ? autoContinueFields() : {}),
         ...acpPermissionFields(permission, openedByCaller),
+        ...openedWith(session.init),
         // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
         mcp: acpMcpFacts()
       });

@@ -299,8 +299,22 @@ public sealed class MessageRouter : IDisposable
                 ? new LocalTransportConfig()
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
+            // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
+            HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
+            {
+                if (transportResolver.TryParse(host, out var at) && at?.ConnectionKey is { } key)
+                    runtimeResolver.ManagerFor(at)?.OpenedByUser(key, seen);
+            },
         };
         _desktopBackend = desktopBackend;
+        // How long a host that went away is worth probing: as long as a session or a desktop here uses it. The web
+        // host is not told: its own watch (RemoteHostWatch) keeps asking.
+        if (!_options.RemoteWindow)
+            foreach (var manager in _services.Bridges.Remote)
+                manager.HostNeeded = key =>
+                    _sessionTransportRegistry.GetSessionManagerIdsForConnectionKey(key).Count > 0
+                    || desktopBackend.UsesHost(key,
+                        uri => transportResolver.TryParse(uri, out var at) ? at?.ConnectionKey : null);
         // A held spawn that continued on the new server after its page went away is recorded where its block was.
         _processHandler.RecordAttachment = desktopBackend.RecordAttachmentAsync;
         // A daemon's browser watch is a lease on the bridge it came by (BrowserTelemetryRelay).

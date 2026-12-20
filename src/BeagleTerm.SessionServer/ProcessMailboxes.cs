@@ -301,6 +301,9 @@ internal sealed class ProcessMailboxes
         Box? waitedOn = null;
         while (true)
         {
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("mailbox.offering");
+#endif
             Task arrived;
             lock (_lock)
             {

@@ -9,7 +9,7 @@
 // Safety: while the first agent runs, its mail is never offered to another (`mail-stays-with-the-one-that-runs`). Without
 // the wait, statewalk check finds: resumeEarly.
 //
-// Driven (tests/Statewalk/Driver/Follow/FollowRecoveryDriver.cs): the order of the calls is the interleaving, so no pause
+// Driven (tests/Statewalk/Driver/Follow/FollowRaceDrivers.cs): the order of the calls is the interleaving, so no pause
 // point is needed.
 model "follow-recovery-race"
 fixture "daemon-taking-terminals-back"

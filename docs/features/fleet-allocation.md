@@ -403,9 +403,23 @@ An episode (an **incident**, id `ov-<12 hex>`) starts when every reading has bee
 the run (an unreachable machine ends nothing). One incident per offence; it re-arms once it ends. A machine
 with a suspect run is polled at the full remote rate (15s), even when nobody looks at the fleet.
 
-It is **severe** when it hurts the machine now: it holds half the machine's cores or more while other runs
-wait in its queue (`starving`), or its memory is at least twice its booking and a quarter of the machine
-(`oom-risk`).
+**When somebody has to step in** (`OveruseRule.NeedOf`, the one place that decides it). Some over-commitment is
+expected, so being over a booking is not by itself a reason to message anyone: the incident is recorded (its
+events) and drawn in the Fleet panel, nothing more. Somebody is messaged only while one of these holds, and
+every note and question says which, with its numbers:
+
+| `need` | when | limit, and where it comes from |
+|---|---|---|
+| `waiting` | the excess keeps another run out of the queue (`KeptOut`: it does not fit what is free, and would if the runs over their bookings gave the excess back) | one run kept out for 5 minutes (`WaitLimit`): tman's own starvation bound; three in four waits on the busiest runner were over in under 4 |
+| `slowed` | tman reports pressure on what the run is over on (`host.pressure`: jobs losing time waiting for memory, or CPU queues with heavy switching — never high use alone) | 2 minutes without a break (`SlowedFor`): of eight recorded pressure periods five were blips of 75 to 115 s, and three lasted 147 s, 449 s and 81 minutes |
+| `oom-risk` | the run is over on memory, and the machine has under a tenth of its memory available, or less than the run has already grown past its booking | `OomAvailableShare`: the runner with the least to spare never had under 47% available in a working day. Where tman does not report the use: twice its booking and a quarter of the machine |
+
+`oom-risk` is the **severe** one, and starts an incident on the first reading that shows it, without the 60 s. The
+limits were set by replaying one week of a real fleet (2026-12-14..20, 1,186 incidents, 1,031 of which messaged
+somebody under the previous rule).
+
+A run whose waiters would not fit either way, or fit already and wait for their place in line, is not what they
+wait for. Load nobody booked, and a machine slowed with no run over its booking, are not over-use.
 
 **Whose run** — the agent first. A terminal of this daemon named by the run (`FleetOveruse.ResolveOwner`:
 its `btproc` label, the snapshot's owner `btop`, the one agent terminal with its Claude `session`, the one
@@ -415,11 +429,11 @@ finds a terminal on this daemon or on another host the window reaches (by its `o
 ancestry, or back through ssh). That is how a run started with a raw `ssh runner 'tman run …'` still reaches
 the agent that typed it.
 
-**Telling the agent** — from "BeagleTerm fleet". A terminal here: idle → the whole note typed as one line;
+**Telling the agent** — always before the user, from "BeagleTerm fleet". A terminal here: idle → the whole note typed as one line;
 busy or at a `needs-input` prompt → its mailbox now and one typed nudge when it is next idle (at most one
 typed line per incident). A terminal on another host: its mailbox, relayed through the window
 (`MessageRpcHandler.SendFromDaemonToHostAsync`, the same relay as cross-host mail). The note gives the
-incident id, booked against used (cores and/or memory), how long, and the options with exact commands:
+incident id, booked against used (cores and/or memory), how long, why somebody has to step in, and the options with exact commands:
 kill it (`tman kill <id>` on the machine, or `bctl fleet cancel`); let it finish; fix future runs (cap
 the tool to `$FLEET_RUN_CORES` — `dotnet -m:N`, xunit `maxParallelThreads`, vitest `--maxWorkers`, `jest -w N`,
 `cargo -j`, `go -p`; a `maxWorkers` in the project's jest or vitest config, such as `'100%'`, overrides the
@@ -445,39 +459,45 @@ And how to answer:
 from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
 through; a reply to an incident that has ended is accepted and changes nothing.
 
-**Asking the user** — only when it merits it (`FleetOveruse.EscalationOf`):
+**Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`). The states of an incident are generated from
+the model that tests them, [overuse](../states/overuse.md); [overuse-escalation-race](../states/overuse-escalation-race.md)
+is the question against the agent's reply, and [machine-poll-race](../states/machine-poll-race.md) the polls it reads.
 
 | why (`escalated`) | when |
 |---|---|
 | `needs-user` | the agent answered `needs-user` |
-| `no-reply` | no answer 5 minutes after it was told, and still over |
+| `no-reply` | no answer 5 minutes after it was told |
 | `not-killed` | the agent answered `killed`, and 5 minutes later it is still running and over |
-| `starving` / `oom-risk` | severe: asked as soon as the agent has been told, whatever it answers — or at once when there is no agent |
+| `oom-risk` | severe, and still so a minute after the agent was told, whatever it answered |
+| `no-agent` | nothing traces the run to a terminal BeagleTerm can reach |
 
-`finishing`, `fixed-future` and `restarting` are the agent handling it: the user is not asked (unless severe).
+All but `needs-user` hold only while somebody has to step in (`need`): an agent that stays silent about a run that
+no longer harms anything is not escalated, and a question already up is withdrawn when the harm ends (one the agent
+asked for with `needs-user` stays). Harm that comes back gives the agent its 5 minutes again, and the note
+again when the last one is that old. `finishing`, `fixed-future` and `restarting` are the agent handling it: the
+user is not asked (unless severe).
 One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
 the agent's terminal here, else on `fleet-overuse`, which the Fleet panel shows — with **Kill it now**,
 **Let it finish** and, when the run's process is known, **Raise its booking to N cores / M** (a
 `tman hold --running --pid <run pid> --cores … --mem …` on that machine, labelled `overuse=<incident>`, which
 lasts as long as the run, so the queue stops admitting work into room it does not have). One is marked
 recommended: kill a severe run; let a run finish whose agent said finishing / fixed-future / restarting;
-otherwise raise its booking (kill when its process is unknown). The answer is final for the incident; an
+otherwise raise its booking (kill when its process is unknown, or when other work is what waits: a larger
+booking lets nobody in). The answer is final for the incident; an
 incident that ends first takes its question down.
 
-**Handled without asking** (`FleetOveruse.AutoHandlingOf`, the one rule). A run nothing traces to a terminal
-BeagleTerm can reach — or whose told terminal went or could not be reached — is no longer a question unless it
-is severe. Before this it was 395 of ~530 questions in a day, nearly all answered "leave" or "raise":
+**Harms nothing: nobody is messaged** (`FleetOveruse.AutoHandlingOf`, the one rule). While no `need` holds:
 
-- **Raised** when a raised booking adds anything (a hold on a machine tman cannot measure, as for the Raise
+- **Raised** when there is no agent to tell, a raised booking adds anything (a hold on a machine tman cannot measure, as for the Raise
   choice) and its machine has room: nothing waits in its queue, and the queue's free cores and memory hold the
   raise (`OveruseRule.HasRoom`). The booking then follows the excess and ends with it like any raise.
 - **Watched** otherwise: left running, stage `watching`. For an ordinary run there is nothing to book — tman
   already charges it what its tree uses — and a hold whose raise has no room yet is raised once there is.
 
 Either way it is logged (`fleet.overuse: … without asking` / `… left running and watched`), announced, and
-marked on the run in the Fleet panel with `auto: true` ("booking raised automatically", "left running, no
-agent to tell"). If it turns severe afterwards it is put to the user then; a raise already placed stays. An
-agent that was told is never handled for: its answer stands, and its silence still reaches the user.
+marked on the run in the Fleet panel with `auto: true` ("booking raised automatically", "harms nothing, nobody
+messaged"). If it starts to harm something its agent is told then, or with none the user is asked; a raise
+already placed stays.
 An incident nobody was told about can still be answered (its id is on the run in the Fleet panel and in its
 events), and the answer counts as a told agent's would: `needs-user` asks the user at once, `killed` with the
 run still over 5 minutes later asks them (`not-killed`), and the other answers stand the incident down. Only
@@ -494,7 +514,7 @@ five's tests use (a child of `containerd-shim`), CI, and services.
 
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
 `left`, `watching`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
-step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, severe,
+step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, need, severe,
 reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 

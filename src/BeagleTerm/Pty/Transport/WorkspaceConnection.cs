@@ -2038,6 +2038,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         _client = null;
     }
 
+    /// <summary>Test seam: a connect answered by <paramref name="host"/> instead of a dialled host.</summary>
+    internal async Task ConnectForTestAsync(Func<Task> host, IProgress<ConnectionProgress>? progress)
+    {
+        progress?.Report(new ConnectionProgress("ssh:auth", "Authenticating...")); // a real connect reports its stage first
+        await host().ConfigureAwait(false);
+        _state = WorkspaceConnectionState.Connected;
+    }
+
     public override void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

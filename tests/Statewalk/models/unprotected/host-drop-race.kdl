@@ -1,0 +1,62 @@
+// UNPROTECTED VARIANT of ../host-drop-race.kdl, for evidence only: a Disconnect that finds nothing does nothing
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-host-drop-race"
+fixture "host-link-dropping"
+
+actor "window" role="window"
+
+machine "Drop" {
+    state "Evicted" initial=#true observe="(the dead connection is out of the registry; no reconnect loop is started)" description="The link has just dropped, and nothing brings the host back yet."
+    state "Looping" terminal=#true observe="(the reconnect loop is running)" description="BeagleTerm is trying to reach the host again."
+    state "Ended" terminal=#true observe="(no reconnect loop is running, and none will start)" description="Nothing is trying to reach the host."
+    instance "d"
+
+    action "startLoop" environment=#true description="the drop starts the reconnect loop" {
+        move from="Evicted" to="Looping"
+        roles "window"
+        requires "u in (Idle, Left)" bound=#true
+        effect instance="w" from="Connected" to="Trying"
+    }
+}
+
+machine "Press" {
+    state "Idle" initial=#true terminal=#true observe="(the user has pressed nothing)" description="The user has pressed nothing yet."
+    state "Held" observe="(Disconnect: the host is marked as left; the tab has not been told)" description="Disconnect has begun."
+    state "Left" terminal=#true observe="(Disconnect has returned)" description="The user left the host."
+    instance "u"
+
+    action "disconnect" environment=#true description="Disconnect before the loop is started finds nothing to disconnect, and does nothing" {
+        move from="Idle" to="Left"
+        roles "window"
+        requires "d is Evicted" bound=#true
+    }
+    action "disconnectLoop" environment=#true description="Disconnect with the loop running: mark the host as left and cancel the loop" {
+        move from="Idle" to="Held"
+        roles "window"
+        requires "d is Looping" bound=#true
+        effect instance="d" from="Looping" to="Ended"
+        effect instance="q" from="Waiting" to="Released"
+    }
+    action "tell" environment=#true description="Disconnect: tell the tab" {
+        move from="Held" to="Left"
+        roles "window"
+        effect instance="w" from="Connected" to="Disconnected"
+        effect instance="w" from="Trying" to="Disconnected"
+    }
+}
+
+machine "Tab" {
+    state "Connected" initial=#true observe="the last state the tab heard is connected" description="The tab has not heard of the drop yet."
+    state "Trying" terminal=#true observe="the last state the tab heard is reconnecting" description="The tab says BeagleTerm is trying."
+    state "Disconnected" terminal=#true observe="the last state the tab heard is disconnected" description="The tab says the host is disconnected."
+    instance "w"
+}
+
+machine "Waiter" {
+    state "Waiting" initial=#true terminal=#true observe="(a terminal on the host waits for the link)" description="A terminal waits to hear whether the host comes back."
+    state "Released" terminal=#true observe="(that terminal was told the user left)" description="The terminal knows the host is not coming back by itself."
+    instance "q"
+}
+
+invariant "left-stays-left" "u is Left => (w is Disconnected and not (d is Looping))"
+invariant "nobody-waits-for-a-host-left" "(u is Left and d is Ended) => q is Released"

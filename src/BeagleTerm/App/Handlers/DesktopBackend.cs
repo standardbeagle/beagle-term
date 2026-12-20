@@ -40,6 +40,11 @@ internal interface IDesktopBackend
     /// </summary>
     Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null);
     Task CreateAsync(string? host, string? name, string? id);
+    /// <summary>
+    /// The user opened a desktop on <paramref name="host"/>, or the one named, wherever its owner is
+    /// (<see cref="Pty.Transport.ISessionBridgeManager.OpenedByUser"/>). Called before the request that needs the host.
+    /// </summary>
+    void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects) { }
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
     Task<ReattachResult> ReattachAsync(string id);
     /// <summary>
@@ -250,6 +255,15 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// </summary>
     private readonly TimeSpan _listBudget;
 
+    /// <summary>Told the host the user opened something on and the disconnects their window had heard of. Null: no host is ever held.</summary>
+    public Action<string, IReadOnlyCollection<string>>? HostOpenedByUser { get; init; }
+
+    public void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects)
+    {
+        if ((desktopId is null ? Normalize(host) : OwnerOfDesktop(desktopId)) is { } owner)
+            HostOpenedByUser?.Invoke(owner, seenDisconnects);
+    }
+
     private async Task<JsonElement> CallAsync(string? host, string method, object? args, TimeSpan? budget = null)
     {
         using var budgetCts = budget is { } b ? new CancellationTokenSource(b) : null;
@@ -280,6 +294,16 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             throw new DesktopHostException("That host refused the request", refusal: response.Error);
         }
         return response.Result ?? default;
+    }
+
+    /// <summary>
+    /// Whether a desktop this window knows of lives on the host of <paramref name="connectionKey"/>, or has a
+    /// process that runs there. Closed (detached) desktops count: they keep their processes.
+    /// </summary>
+    public bool UsesHost(string connectionKey, Func<string, string?> keyOf)
+    {
+        bool On(string? uri) => uri is not null && keyOf(uri) == connectionKey;
+        return _rows.Values.Any(row => On(row.Host) || row.Row.Processes.Any(p => On(p.SourceUri)));
     }
 
     private string? OwnerOfDesktop(string id) => _desktopHost.TryGetValue(id, out var h) ? h : null;

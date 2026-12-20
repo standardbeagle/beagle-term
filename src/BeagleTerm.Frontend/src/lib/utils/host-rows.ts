@@ -15,7 +15,7 @@ import { shutdownAlerts } from '$lib/stores/shutdown-alerts.svelte';
 import { replaceFlows } from '$lib/stores/replace-flows.svelte';
 import { hostFlowPhrase, type ReplaceFlow } from './replace-flow';
 import { managerConnectionKey } from '$lib/utils/connection';
-import { hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
+import { awayPhrases, hostLabelOf, hostNote, isHostDown, type HostActButton, type HostActView } from './connection-summary';
 
 export interface HostRowFacts {
   key: string;
@@ -28,6 +28,8 @@ export interface HostRowFacts {
   failureReason?: string | null;
   setup?: HostSetup | null;
   error?: string | null;
+  away?: boolean;
+  lastSeen?: number | null;
   /** Desktops open here with work on the host. */
   openDesktops: number;
   /** The host's own desktops not open here; null when it has not been listed. */
@@ -64,6 +66,8 @@ export interface HostRow {
   status: string | null;
   /** Why the host is down, for the strip's word (it answers and needs setup, or it is unreachable). */
   failureReason?: string | null;
+  /** Reconnecting, but long absent: probed quietly until it is back. */
+  away?: boolean;
   /** "New desktop on <host>" can be pressed. */
   canCreate: boolean;
   acts: HostActButton[];
@@ -100,6 +104,8 @@ export function buildHostRow(f: HostRowFacts): HostRow {
     phrases = ['needs setup', ...(f.setup?.reason ? [f.setup.reason] : [])];
   } else if (isHostDown(state)) {
     phrases = f.sessions > 0 ? ['unreachable', `${plural(f.sessions, 'session')} kept`] : ['unreachable'];
+  } else if (state === 'reconnecting' && f.away) {
+    phrases = awayPhrases(f);
   } else if (state === 'reconnecting') {
     phrases = f.attempt ? ['reconnecting', f.maxAttempts ? `try ${f.attempt} of ${f.maxAttempts}` : `try ${f.attempt}`] : ['reconnecting'];
   } else if (state === 'connecting') {
@@ -127,7 +133,8 @@ export function buildHostRow(f: HostRowFacts): HostRow {
   const canCreate = local || (state === 'connected' && f.listing === 'ok');
   return {
     key: f.key, label: f.label, state, pinned, idle: false, order: f.pinnedOrder, phrases, status, canCreate, acts,
-    ...(f.failureReason ? { failureReason: f.failureReason } : {})
+    ...(f.failureReason ? { failureReason: f.failureReason } : {}),
+    ...(f.away ? { away: true } : {})
   };
 }
 
@@ -199,6 +206,8 @@ export function appHostFacts(view: (key: string) => HostActView | undefined): Ho
       failureReason: cs?.failureReason ?? null,
       setup: cs?.setup ?? null,
       error: cs?.error ?? null,
+      away: cs?.away,
+      lastSeen: cs?.lastSeen ?? null,
       openDesktops: openOn.get(key) ?? 0,
       notOpen: listing ? listing.desktops.filter((d) => !openIds.has(d.id)).length : null,
       sessions: sessionsOn.get(key) ?? 0,

@@ -198,6 +198,8 @@ internal sealed class SmConnectHandler : IMessageHandler
                     ? new SyncProgress<ConnectionProgress>(p => SendConnecting(p.Stage, p.Message))
                     : (IProgress<ConnectionProgress>?)null;
                 managerUsed = manager;
+                UserOpen.Tell(payload, manager, transportConfig!.ConnectionKey);
+                if (transportConfig!.ConnectionKey is { } askedKey) manager.AskedFor(askedKey);
                 return await manager.GetOrCreateBridgeAsync(transportConfig!, progress: progress);
             }
             catch (Exception ex)

@@ -11,7 +11,9 @@ namespace BeagleTerm.Statewalk;
 /// (<see cref="LeaseDriver"/>: FleetRpcHandler over a lease table; <see cref="OveruseDriver"/>: the over-use
 /// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
 /// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
-/// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db) and sends
+/// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
+/// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
+/// fake host) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
 /// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
@@ -75,6 +77,15 @@ static class Program
                                 FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowRecoveryDriver.Fixture => new FollowRecoveryDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
+                                HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
+                                HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
+                                HostDropDriver.Fixture => new HostDropDriver(),
+                                HostStopDriver.Fixture => new HostStopDriver(),
+                                AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
+                                MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
+                                AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
+                                MailHandoverRaceDriver.Fixture => new MailHandoverRaceDriver(Path.Combine(scratch, "mh" + Guid.NewGuid().ToString("N")[..8])),
+                                MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")

@@ -45,6 +45,32 @@ export interface HostFacts {
   stageMessage?: string | null;
   /** With failureReason `hostsetupneeded`: what the host lacks and the way out. */
   setup?: HostSetup | null;
+  /** Reconnecting, but long absent: probed quietly, minutes apart, until it is back. */
+  away?: boolean;
+  /** With `away`: when its link was last up, epoch ms. */
+  lastSeen?: number | null;
+}
+
+/**
+ * "last seen 22:14", or "last seen Dec 18, 22:14" on another day. A clock time rather than an age:
+ * an away host reports minutes apart, so an age would be wrong between two reports.
+ */
+export function lastSeenText(at: number | null | undefined, now = new Date()): string | null {
+  if (at === null || at === undefined || !Number.isFinite(at)) return null;
+  const seen = new Date(at);
+  const time = seen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (seen.toDateString() === now.toDateString()) return `last seen ${time}`;
+  return `last seen ${seen.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/**
+ * The one wording of an absent host, after its name: ["away", "last seen 22:14", "trying again"].
+ * A host that answers with no session server running says so: probing never starts one, Reconnect does.
+ */
+export function awayPhrases(f: Pick<HostFacts, 'failureReason' | 'lastSeen'>, now = new Date()): string[] {
+  if (f.failureReason === 'daemonnotrunning') return ['no session server running', 'Reconnect now starts one'];
+  const seen = lastSeenText(f.lastSeen, now);
+  return ['away', ...(seen ? [seen] : []), 'trying again'];
 }
 
 export const isHostDown = (s: ConnectionStateName | undefined): boolean => s === 'disconnected' || s === 'failed';
@@ -64,6 +90,10 @@ export function hostPhrases(label: string, f: HostFacts): string[] {
     case 'connecting':
       return f.stageMessage ? [`Connecting to ${label}`, lowerFirst(f.stageMessage)] : [`Connecting to ${label}`];
     case 'reconnecting': {
+      if (f.away) {
+        const [what, ...rest] = awayPhrases(f);
+        return [what === 'away' ? `${label} is away` : `${label}: ${what}`, ...rest];
+      }
       const tries = f.attempt ? (f.maxAttempts ? `try ${f.attempt} of ${f.maxAttempts}` : `try ${f.attempt}`) : null;
       return tries ? [`Reconnecting to ${label}`, tries] : [`Reconnecting to ${label}`];
     }
@@ -144,7 +174,7 @@ export function hostNote(label: string, f: HostFacts | undefined, view?: HostAct
     case 'reconnecting':
       return {
         phrases, message, tone: 'warn',
-        acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: 'Cancel' }]
+        acts: [{ act: 'reconnect-now', label: 'Reconnect now' }, { act: 'cancel', label: f.away ? 'Stop trying' : 'Cancel' }]
       };
     default:
       // A Windows computer: nothing to install or to try again, so what works there comes first.
@@ -212,6 +242,8 @@ export interface StripHost {
   /** Undefined for a host nothing has reported on (local, before any event): counted as up. */
   state: ConnectionStateName | undefined;
   failureReason?: string | null;
+  /** Reconnecting, but long absent (HostFacts.away). */
+  away?: boolean;
   /** Sessions on this host still being brought back after a loss (host-recovery.svelte.ts). */
   recovering?: number;
   /** A configured host that is simply not connected: listed, never reported as a problem. */
@@ -254,7 +286,7 @@ export function stripSummary(hosts: readonly StripHost[]): {
     // 6 sessions waiting" says what comes back when it does.
     const waiting = worst.recovering ?? 0;
     return {
-      phrases: [worst.label, worst.failureReason === 'hostsetupneeded' ? 'needs setup' : STATE_WORD[worst.state!], ...(waiting > 0 ? [`${sessions(waiting)} waiting`] : [])],
+      phrases: [worst.label, worst.away ? 'away' : worst.failureReason === 'hostsetupneeded' ? 'needs setup' : STATE_WORD[worst.state!], ...(waiting > 0 ? [`${sessions(waiting)} waiting`] : [])],
       worst,
       restoring: null
     };
@@ -298,6 +330,8 @@ export interface HostReconnectDeps {
    * and the backend has no loop to restart. Answers how many were retried.
    */
   retryFailedConnectsOn?(key: string): number;
+  /** The host is back with nothing of this window's open on it: what it has is read again, so the rail shows it. */
+  relist?(key: string): void;
   /** The backend half of Cancel. */
   cancelBackend(key: string, managerId: string | undefined, state: ConnectionStateName | undefined): void;
   /** `connection:detach`: whether the backend accepted it. */
@@ -449,8 +483,11 @@ export function createHostReconnect(deps: HostReconnectDeps) {
           return outcome;
         }
       } else {
+        // A host the user disconnected refuses every connect until this reaches the backend, the panes' included.
+        const lifted = deps.connectionState(key) === 'disconnected'
+          ? await deps.connectionReconnect(key).catch(() => false) : null;
         const retried = deps.retryFailedConnectsOn?.(key) ?? 0;
-        const triggered = retried > 0 || await deps.connectionReconnect(key).catch(() => false);
+        const triggered = retried > 0 || (lifted ?? await deps.connectionReconnect(key).catch(() => false));
         if (!triggered) {
           outcome = 'nothing-to-reconnect';
           views.set(key, { phase: 'nothing-to-reconnect' });
@@ -459,6 +496,7 @@ export function createHostReconnect(deps: HostReconnectDeps) {
       }
       if (ctl.cancelled) return (outcome = 'cancelled');
       outcome = await sequence(key, first, ctl);
+      if (outcome === 'connected' && deps.heldManagersOn(key).length === 0) deps.relist?.(key);
       return outcome;
     } finally {
       inFlight.delete(key);
@@ -605,7 +643,7 @@ export function performHostAct(act: HostActName, key: string, ctx: HostActContex
       const uri = hostUriOf(key);
       if (!uri) return;
       acts.clearOutcome(key);
-      void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null });
+      void hostDesktopsStore.refresh(key, { uri, label: ctx.label ?? pinnedHosts.get(key)?.label ?? null }, true);
       return;
     }
     case 'copy-command': {
@@ -648,6 +686,10 @@ export function hostReconnect(): HostReconnect {
     async smReconnect(id) {
       const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
       return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+    },
+    relist(key) {
+      const uri = hostUriOf(key);
+      if (uri) void hostDesktopsStore.refresh(key, { uri, label: null });
     },
     retryFailedConnectsOn(key) {
       let n = 0;

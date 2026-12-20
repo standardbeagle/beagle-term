@@ -1,3 +1,5 @@
+import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
+import type { UserOpened } from './user-open';
 import { flushSync, tick } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
@@ -320,7 +322,9 @@ function createProcessStore() {
     /** A restart of a recovered /claude chat: the chat whose prompt queue it takes over (the daemon moves it). */
     adoptQueueOf?: string,
     /** A terminal opened beside another: that one's daemon id. The daemon starts this one where that one is now. */
-    cwdOf?: string
+    cwdOf?: string,
+    /** Said by a chat the user opened (user-open.ts). */
+    opened: UserOpened = {}
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -344,7 +348,7 @@ function createProcessStore() {
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
       ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
-      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...cellPixelFields() });
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...opened, ...cellPixelFields() });
     return correlationId;
   }
 
@@ -624,7 +628,7 @@ function createProcessStore() {
         // The owning host has no such process: it already ended, which is what a kill wants.
         // Treating it as a failure left a chat whose CLI had died uncloseable.
         if (payload.code === 'not-found') { settle({ ok: true }); return; }
-        settle({ ok: false, reason: 'backend', message: payload.error || 'The host refused to stop the process.' });
+        settle({ ok: false, reason: payload.code === LINK_DOWN_CODE ? 'disconnected' : 'backend', message: payload.error || 'The host refused to stop the process.' });
       }));
       disposers.push(silenceDeadline(correlationId, opts.timeoutMs ?? KILL_SILENCE_MS, () =>
         settle({ ok: false, reason: 'timeout', message: 'The host did not confirm the process was stopped.' })));

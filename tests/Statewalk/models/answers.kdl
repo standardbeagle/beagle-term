@@ -1,0 +1,167 @@
+// The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers,
+// AnswerDelivery, SurfaceStore). A claude terminal asks twice on one surface, the way an interview asks round after
+// round: q1, then q2 on the same surface once q1 is answered. The user answers in the window (post.answer). The answer
+// is on disk before anyone is told of it, and the terminal is offered it again at every wait until it acknowledges it.
+//
+// The daemon here does not know which conversation the terminal runs, so nobody can be given what waits once it has ended: an
+// open question closes, and an unheard answer stays in the file under the ended process. When it does know, both outlive the
+// terminal, the question stays answerable, and the agent that resumes the conversation gets them: follow-resumed-agent.kdl.
+//
+// What must hold:
+//   - an answer the user was told is saved is never lost: until the terminal has acknowledged it, it is in the file,
+//     whatever happens to the reply, the connection, the daemon or the terminal (Unheard, HeardUnsaved and Kept are only
+//     observed with its row in the file);
+//   - an acknowledged answer is never offered again (every step is followed by a look: Heard is not offered);
+//   - an earlier answer never answers a new question: q2 stays open although q1's unheard answer is handed over to the
+//     wait that asks q2, and the two are told apart by what they say.
+//
+// `daemonCrash` is a daemon that starts again over the same files and takes the terminal back (crash recovery); nothing
+// in memory survives it. `liveUpgrade` is the hand-over to a newer daemon: the surfaces and the queued answers travel,
+// and the file decides what is still unheard. The disk is refused by the file itself: while it is Full, every insert into and
+// delete from the table fails in SQLite.
+//
+// One gap is in the model because it is in the daemon: an acknowledgement given while the file cannot be written is
+// kept in memory (HeardUnsaved) and written when the file takes writes again; a daemon that ends before that offers the
+// answer once more. The answer is never lost, but it can be heard twice.
+//
+// Observed over the wire: post.get (open, answered, or resolved because the terminal has gone), and
+// surface.waitEvent {waitMs: 0, ack: []} as the terminal, which offers without taking; and, so that "on disk" is checked and
+// not assumed, the rows of the table of unheard answers.
+// Not modelled: dismissal and withdrawal, the other ways to answer (a surface's own button, a notice's options; they
+// travel the same path), masked values, a part of an upload (memory only), the bounds (64 acts a terminal, 2000 in the
+// file), two waits at once.
+model "answers"
+fixture "claude-asks-in-rounds"
+
+actor "user" role="user"
+actor "claude" role="asker"
+actor "other" role="stranger"
+actor "host" role="host"
+
+machine "Disk" {
+    state "Writable" initial=#true observe="the table of unheard answers takes writes"
+    state "Full" observe="every insert into it, and every delete from it, fails"
+    instance "disk"
+
+    action "fills" environment=#true description="the disk fills up" {
+        move from="Writable" to="Full"
+        roles "host"
+    }
+    action "frees" environment=#true description="there is room again: the terminal's next wait removes what it acknowledged meanwhile" {
+        move from="Full" to="Writable"
+        roles "host"
+        effect machine="Question" from="HeardUnsaved" to="Heard"
+    }
+}
+
+machine "Daemon" {
+    state "Serving" initial=#true observe="the daemon answers"
+    instance "daemon"
+
+    action "daemonCrash" environment=#true description="the daemon dies and starts again over its files, and takes the terminal back: its surfaces are gone, its answers are read from the file" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Question" from="HeardUnsaved" to="Unheard"
+    }
+    action "liveUpgrade" environment=#true description="a newer daemon takes over: surfaces and queued answers are handed to it, and the file says which are still unheard" {
+        move from="Serving" to="Serving"
+        roles "host"
+        effect machine="Question" from="HeardUnsaved" to="Unheard"
+    }
+}
+
+machine "Terminal" {
+    state "Running" initial=#true observe="process.listActivity lists it"
+    state "Exited" terminal=#true observe="it is not listed"
+    instance "term"
+
+    action "oldClientHears" description="surface.waitEvent without ack, as a client from before acknowledgement sends it: the written reply is the acknowledgement of every answer it carried" {
+        move from="Running" to="Running"
+        roles "asker"
+        requires "disk is Writable and count(Question, Unheard) >= 1" bound=#true
+        effect machine="Question" from="Unheard" to="Heard"
+        refusal "no-identity" from="Exited" reason="state" text="its token ended with it"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "user" "host"
+    }
+    action "oldClientHearsWhileFull" description="the same while the file cannot be written: not offered again by this daemon, and removed from the file later" {
+        move from="Running" to="Running"
+        roles "asker"
+        requires "disk is Full and count(Question, Unheard) >= 1" bound=#true
+        effect machine="Question" from="Unheard" to="HeardUnsaved"
+        refusal "no-identity" from="Exited" reason="state"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "user" "host"
+    }
+    action "exits" environment=#true description="the terminal that asked ends, and no conversation is known for it: an open question can no longer be answered, an unheard answer stays on disk" {
+        move from="Running" to="Exited"
+        roles "host"
+        requires "count(Question, HeardUnsaved) == 0" bound=#true
+        effect machine="Question" from="Open" to="Abandoned"
+        effect machine="Question" from="Unheard" to="Kept"
+    }
+}
+
+machine "Question" {
+    state "Unasked" unborn=#true observe="no post"
+    state "Open" observe="post.get: open, waiting for the user; nothing of it is offered"
+    state "Unheard" observe="post.get: answered; surface.waitEvent offers the answer; it is in the file"
+    state "Heard" observe="post.get: answered; it is not offered and not in the file"
+    state "HeardUnsaved" observe="post.get: answered; it is not offered, and still in the file, which could not be written"
+    state "Kept" terminal=#true observe="post.get: answered; its terminal ended before it heard it, and nobody can resume it; it is in the file"
+    state "Abandoned" terminal=#true observe="post.get: resolved poster-gone: its terminal ended before the user answered, and nobody can resume it"
+
+    instance "q1" initial="Unasked"
+    instance "q2" initial="Unasked"
+
+    action "ask" creates=#true description="surface.post, then surface.waitEvent on it: the question is open. An unheard answer to the question before it is handed over by the same wait, and does not answer this one" {
+        move from="Unasked" to="Open"
+        roles "asker"
+        no-route "user" "stranger" "host"
+        requires "term is Running and count(Question, Open) == 0" bound=#true
+    }
+    action "askAgain" description="the same request once more, as a client does that lost its connection or its daemon: the question is open once" {
+        move from="Open" to="Open"
+        roles "asker"
+        no-route "user" "stranger" "host"
+    }
+    action "answer" description="post.answer from the window: on disk, with the question answered, before anyone is told" {
+        move from="Open" to="Unheard"
+        roles "user"
+        requires "disk is Writable"
+        refusal "not-saved" reason="guard" text="That computer could not save the answer (its disk may be full), so it was not sent. Try again"
+        refusal "answered" from="Unheard,Heard,HeardUnsaved,Kept" reason="state" text="Already answered"
+        refusal "poster-gone" from="Abandoned" reason="state" text="The terminal that asked has ended, so nobody can hear the answer"
+        refusal "window-only" reason="role" role="asker" text="Only the user's window can do that"
+        refusal "window-only" reason="role" role="stranger"
+        no-route "host"
+    }
+    action "replyLost" environment=#true description="surface.waitEvent {ack: []} on a connection that dies before the reply is written: offered again" {
+        move from="Unheard" to="Unheard"
+        roles "host"
+    }
+    action "oldClientsReplyLost" environment=#true description="the same from a client that never acknowledges: it has not heard it, so it is offered again" {
+        move from="Unheard" to="Unheard"
+        roles "host"
+    }
+    action "acknowledge" description="surface.ack {ids} once the terminal has been offered the answer. Again, or before the user answered, it is accepted and changes nothing (the driver's word for that is not-offered)" {
+        move from="Unheard" to="Heard"
+        roles "asker"
+        requires "term is Running and disk is Writable" bound=#true
+        refusal "not-offered" from="Open,HeardUnsaved" reason="state"
+        refusal "not-you" reason="role" role="stranger" text="You can only act as your own process"
+        no-route "user" "host"
+    }
+    action "acknowledgeUnsaved" description="the same while the file cannot be written: not offered again by this daemon, and removed from the file later" {
+        move from="Unheard" to="HeardUnsaved"
+        roles "asker"
+        requires "disk is Full" bound=#true
+        refusal "not-offered" from="Open,HeardUnsaved" reason="state"
+        refusal "not-you" reason="role" role="stranger"
+        no-route "user" "host"
+    }
+}
+
+invariant "one-question-at-a-time" "count(Question, Open) <= 1"
+invariant "nothing-open-for-a-gone-terminal" "term is Exited => count(Question, Open, Unheard) == 0"
+invariant "unsaved-only-while-full" "disk is Writable => count(Question, HeardUnsaved) == 0"

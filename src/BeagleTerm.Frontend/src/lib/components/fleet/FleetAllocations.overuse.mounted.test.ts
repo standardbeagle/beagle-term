@@ -61,10 +61,10 @@ describe('FleetAllocations: the over-use marker follows the incident', () => {
   });
 
   it('shows memory when that is what it is over on, and marks a severe incident', () => {
-    const t = render([run('mem', { overuse: over('told', { reasons: ['cores', 'memory'], memMb: 5530, bookedMemMb: 1024, severe: true }) })]);
+    const t = render([run('mem', { overuse: over('told', { reasons: ['cores', 'memory'], memMb: 5530, bookedMemMb: 1024, need: 'oom-risk', severe: true }) })]);
     const m = t.querySelector<HTMLElement>('[data-testid="fleet-overuse"]')!;
     expect(m.textContent).toBe('over booking: 11/1c 5.4 GB/1.0 GB · agent notified');
     expect(m.classList.contains('severe')).toBe(true);
-    expect(m.title).toContain('severe');
+    expect(m.title).toContain('the machine is running out of memory');
   });
 });

@@ -1,4 +1,5 @@
 import { flushSync } from 'svelte';
+import { userOpened } from './user-open';
 import { on, send } from './messages';
 import { tryRequest } from './rpc';
 import type {
@@ -226,7 +227,7 @@ function createPtyStore() {
   function connectWorkspace(host: string): void {
     workspaceConnections.set(host, { status: 'connecting', sessions: [] });
     workspaceConnections = new Map(workspaceConnections);
-    send('workspace:connect', { host });
+    send('workspace:connect', { host, ...userOpened() });
   }
 
   /**

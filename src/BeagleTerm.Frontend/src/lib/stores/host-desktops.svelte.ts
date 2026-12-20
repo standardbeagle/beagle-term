@@ -23,6 +23,7 @@
  */
 
 import { flushSync } from 'svelte';
+import { userOpened } from './user-open';
 import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -163,9 +164,10 @@ export function toHostDesktop(record: any): HostDesktop {
 /**
  * The hosts this window is connected to now, by its managers AND by each host's own state — plus a
  * pinned host (configured to always show) whose connection is up with no session manager on it yet:
- * Connect lists one without opening anything, and its listing must not go stale for want of a tab.
+ * Connect lists one without opening anything, and its listing must not go stale for want of a tab. The same for a
+ * listed host whose connection is up.
  */
-function liveHosts(): ConnectedHost[] {
+function liveHostsWith(listed: Iterable<HostListing>): ConnectedHost[] {
   const hosts = connectedHosts(
     sessionManagerStore.sessionManagers.values(),
     (key) => connectionStore.getConnectionState(key)?.state
@@ -174,6 +176,12 @@ function liveHosts(): ConnectedHost[] {
   for (const p of pinnedHosts.list()) {
     if (have.has(p.key) || connectionStore.getConnectionState(p.key)?.state !== 'connected') continue;
     hosts.push({ key: p.key, uri: p.uri, label: p.label });
+    have.add(p.key);
+  }
+  // Reconnected with no tab on it: its listing is current, not "last seen".
+  for (const l of listed) {
+    if (have.has(l.key) || l.stale || connectionStore.getConnectionState(l.key)?.state !== 'connected') continue;
+    hosts.push({ key: l.key, uri: l.uri, label: l.label });
   }
   return hosts.sort((a, b) => a.key.localeCompare(b.key));
 }
@@ -206,6 +214,7 @@ pinnedHosts.connections(() => knownConnections(sessionManagerStore.sessionManage
 
 function createHostDesktopsStore() {
   let listings = $state<Record<string, HostListing>>({});
+  const liveHosts = () => liveHostsWith(Object.values(listings));
 
   function patch(key: string, change: Partial<HostListing>) {
     const prev: HostListing = listings[key] ?? {
@@ -219,22 +228,25 @@ function createHostDesktopsStore() {
   // One listing per host at a time: a slow host must not collect a queue of identical questions.
   const inFlight = new Map<string, Promise<void>>();
 
-  /** Lists one host. `host` names it when it has no listing yet; else the listing's own URI is used. */
-  function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }): Promise<void> {
+  /**
+   * Lists one host. `host` names it when it has no listing yet; else the listing's own URI is used. `byUser`: the rail's
+   * Connect, which a listing already under way (the window's own, refused by a disconnected host) must not stand in for.
+   */
+  function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }, byUser = false): Promise<void> {
     const running = inFlight.get(key);
-    if (running) return running;
-    const p = doRefresh(key, host).finally(() => inFlight.delete(key));
+    if (running && !byUser) return running;
+    const p: Promise<void> = doRefresh(key, host, byUser).finally(() => { if (inFlight.get(key) === p) inFlight.delete(key); });
     inFlight.set(key, p);
     return p;
   }
 
-  async function doRefresh(key: string, host?: { uri: string; label?: string | null }): Promise<void> {
+  async function doRefresh(key: string, host: { uri: string; label?: string | null } | undefined, byUser: boolean): Promise<void> {
     const known = listings[key];
     const uri = host?.uri ?? known?.uri;
     if (!uri) return;
     const label = host?.label ?? known?.label ?? null;
     if (!known || known.uri !== uri || known.label !== label || known.stale) patch(key, { uri, label, stale: false });
-    const outcome = await tryRequest<ListedPayload>('desktop:list', { host: uri }, {
+    const outcome = await tryRequest<ListedPayload>('desktop:list', { host: uri, ...(byUser ? userOpened() : {}) }, {
       resultTypes: ['desktop:listed'],
       errorTypes: ['desktop:list:error']
     });
@@ -347,7 +359,7 @@ function createHostDesktopsStore() {
     try {
       let records: unknown[] = [entry.record];
       if (entry.detachedAt) {
-        const outcome = await tryRequest<{ desktops?: unknown[] }>('desktop:reattach', { id }, {
+        const outcome = await tryRequest<{ desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
           resultTypes: ['desktop:reattached'],
           errorTypes: ['desktop:reattach:error']
         });
@@ -368,7 +380,7 @@ function createHostDesktopsStore() {
 
   /** Makes a new desktop on the host at `uri` and opens it here. */
   function createOn(uri: string, name?: string): string {
-    const id = desktopStore.createDesktop(name, uri);
+    const id = desktopStore.createDesktop(name, uri, { byUser: true });
     // The daemon learns of it asynchronously; list again once the create has had time to land.
     const listing = Object.values(listings).find((l) => l.uri === uri);
     const key = listing?.key ?? connectionKeyFromUri(uri);

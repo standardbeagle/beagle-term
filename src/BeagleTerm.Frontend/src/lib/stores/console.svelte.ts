@@ -8,6 +8,7 @@
  * runspace), whose commands run as executions of the CLI and land in the CLI's list.
  */
 import { SvelteMap } from 'svelte/reactivity';
+import { connectOptions } from './user-open';
 import { tryRequest, type RpcError } from './rpc';
 import { sessionManagerStore } from './session-manager.svelte';
 import { processConnectionKey, connectionStore, LOCAL_CONNECTION_KEY } from './connection.svelte';
@@ -118,13 +119,12 @@ function createConsoleStore() {
   }
 
   /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
-  function connect(shell: MachineShell): void {
+  function connect(shell: MachineShell, byUser = false): void {
     const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
     shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, cancelled: false, attempt });
     const uri = shell.kind === 'local' ? null : shell.uri;
-    const opened = shell.profileId
-      ? sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId, { profileId: shell.profileId })
-      : sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId);
+    const opened = sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId,
+      ...connectOptions(shell.profileId, byUser));
     opened
       .then((result) => {
         const current = shells.get(shell.processId);
@@ -255,7 +255,7 @@ function createConsoleStore() {
     retry(machine: ConsoleMachine | undefined): boolean {
       const shell = machine?.processId ? shells.get(machine.processId) : undefined;
       if (!shell || shell.status !== 'failed') return false;
-      connect(shell);
+      connect(shell, true);
       return true;
     },
 
@@ -322,11 +322,11 @@ function createConsoleStore() {
         connect({
           processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
           ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
-        });
+        }, true);
       } else if (host?.processId) {
         // Already a machine of this console (the daemon answered idempotently): a failed one is connected again.
         const existing = shells.get(host.processId);
-        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) });
+        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) }, true);
       }
       return { hostKey: host?.hostKey ?? hostKey };
     },

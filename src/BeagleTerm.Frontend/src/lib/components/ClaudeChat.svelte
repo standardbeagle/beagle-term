@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
   import { flushSync, untrack } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
@@ -60,6 +61,7 @@
   import {
     applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
   } from '$lib/stores/chat-queue-state.svelte';
+  import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
 
   interface Props {
@@ -628,7 +630,9 @@
         typeof session.init?.continueOf === 'string' && session.init.continueOf ? session.init.continueOf : undefined,
         // A restart of a recovered chat takes over its prompt queue: the daemon moves it once the new CLI says which
         // conversation it runs, and drains it only if that is the one the --resume named.
-        typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined
+        typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined,
+        undefined,
+        openedWith(session.init)
       );
     },
     /**
@@ -778,6 +782,7 @@
     const uncertain = payload.code === 'delivery-uncertain';
     const reason = payload.code === 'held-elsewhere' ? 'This chat is attached in another window.'
       : payload.code === 'process-exited' || payload.code === 'not-found' ? 'Claude is no longer running in this chat.'
+      : payload.code === LINK_DOWN_CODE ? 'The link to the BeagleTerm backend is down.'
       : !session.isConnected ? 'Not connected to the host.'
       : 'Claude did not take the message.';
     const line = uncertain
