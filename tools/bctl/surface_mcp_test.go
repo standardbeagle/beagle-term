@@ -133,11 +133,11 @@ func TestSurfaceAskDrainsPostsThenWaits_AndReturnsTheAnswer(t *testing.T) {
 }
 
 func TestSurfaceAskTimesOut(t *testing.T) {
-	text, err := askAnswer(json.RawMessage(`{"events":[]}`))
+	text, err := askAnswer(json.RawMessage(`{"events":[]}`), nil)
 	if err != nil || text != `{"answer":"timeout"}` {
 		t.Fatalf("%q %v", text, err)
 	}
-	text, _ = askAnswer(json.RawMessage(`{"events":[{"type":"dismissed","surfaceId":"plan","actionId":null}]}`))
+	text, _ = askAnswer(json.RawMessage(`{"events":[{"type":"dismissed","surfaceId":"plan","actionId":null}]}`), nil)
 	if text != `{"answer":"dismissed"}` {
 		t.Fatalf("%q", text)
 	}

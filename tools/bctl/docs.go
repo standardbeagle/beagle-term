@@ -224,7 +224,9 @@ func cmdDocs(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	d := &docsApp{c: c, out: os.Stdout, errOut: os.Stderr, now: time.Now,
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	d := &docsApp{c: f, out: os.Stdout, errOut: os.Stderr, now: time.Now,
 		readFile: os.ReadFile, writeFile: func(p string, b []byte) error { return os.WriteFile(p, b, 0o644) }}
 	os.Exit(d.run(sub, rest))
 }
@@ -341,16 +343,17 @@ func (d *docsApp) wait(id string, secs float64) (*surfaceEvent, error) {
 	if id != "" {
 		params["surfaceId"] = id
 	}
-	raw, err := d.c.Call("surface.waitEvent", params)
+	got, err := waitSurfaceEvents(d.c, params)
 	if err != nil {
-		return nil, errors.New(msgRefusalText(err))
+		return nil, err
 	}
 	var reply struct {
 		Events []surfaceEvent `json:"events"`
 	}
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	if err := json.Unmarshal(got.raw, &reply); err != nil {
 		return nil, err
 	}
+	got.ackAll()
 	if len(reply.Events) == 0 {
 		return nil, nil
 	}
@@ -412,8 +415,12 @@ var reviewActions = []any{
 
 func (d *docsApp) review(path string, secs float64, write bool) int {
 	id := "review"
-	if _, err := d.wait(id, 0); err != nil {
+	old, err := d.wait(id, 0)
+	if err != nil {
 		return d.fail("%v", err)
+	}
+	if old != nil && old.ActionID != nil {
+		fmt.Fprintf(d.errOut, "bctl: an earlier review was answered %q and nobody had read it\n", *old.ActionID)
 	}
 	if err := d.show(path, id, reviewActions, map[string]any{"name": "comment", "label": "Comment", "type": "textarea"}); err != nil {
 		return d.fail("%v", err)

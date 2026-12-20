@@ -467,10 +467,10 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{}
+	data, asked := map[string]any{}, map[string]any{}
 	if exists {
 		for k, v := range cur {
-			data[k] = v
+			data[k], asked[k] = v, v
 		}
 	}
 	round := int(numOr(data["round"], 0))
@@ -515,6 +515,12 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 
 	default:
 		// Nothing new: keep waiting for the round already up (after a timeout).
+		if !exists {
+			// The page went with a restarted daemon; an answer given before that is still kept.
+			if out, err := unreadInterviewAnswer(c, req); err != nil || out != nil {
+				return out, err
+			}
+		}
 		if st, _ := data["status"].(string); !exists || (st != "asking" && st != "summary") {
 			return nil, errors.New("no question is waiting for an answer: pass questions or a summary")
 		}
@@ -522,13 +528,64 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	}
 
 	// An old press must not answer a new question: drain what is queued for this surface first.
-	if _, err := c.Call("surface.waitEvent", map[string]any{"as": req.Self, "surfaceId": req.ID}); err != nil {
-		return nil, errors.New(msgRefusalText(err))
+	old, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID})
+	if err != nil {
+		return nil, err
 	}
 	if err := publish(c, req, data, exists); err != nil {
 		return nil, err
 	}
-	return waitForInterview(c, req, data, round)
+	// Acknowledged with the next wait, once the new round is up. Answers among them were never read: the agent gets
+	// them beside the new round's, never as it.
+	old.ackLater(len(old.ids))
+	earlier := earlierRounds(old, asked)
+	out, err := waitForInterview(c, req, data, round)
+	if err != nil {
+		return nil, withEarlier(err, earlier)
+	}
+	if len(earlier) > 0 {
+		out["earlier"] = earlier
+	}
+	return out, nil
+}
+
+// earlierRounds are the answers to earlier rounds nobody had read. asked is the page as it was before the new round,
+// which labels the answers to the round it shows.
+func earlierRounds(old *surfaceEvents, asked map[string]any) []any {
+	var reply struct {
+		Events []interviewEvent `json:"events"`
+	}
+	_ = json.Unmarshal(old.raw, &reply)
+	var out []any
+	for _, e := range reply.Events {
+		if e.ActionID == nil || *e.ActionID == "upload" {
+			continue
+		}
+		round := int(numOr(e.Values["round"], -1))
+		a := map[string]any{"round": round, "action": *e.ActionID, "values": e.Values}
+		if (*e.ActionID == "answer" || *e.ActionID == "end") && round == int(numOr(asked["round"], 0)) && asked["questions"] != nil {
+			answers, lines, _ := resolveAnswers(asked, e.Values, round, nil)
+			delete(a, "values")
+			a["answers"], a["text"] = answers, strings.Join(lines, "\n")
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// unreadInterviewAnswer returns an answer whose page is gone, with what the user sent as the page sent it, or nil.
+func unreadInterviewAnswer(c caller, req interviewRequest) (map[string]any, error) {
+	old, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID})
+	if err != nil {
+		return nil, err
+	}
+	earlier := earlierRounds(old, nil)
+	old.ackAll()
+	if len(earlier) == 0 {
+		return nil, nil
+	}
+	return map[string]any{"status": "answered", "earlier": earlier,
+		"hint": "The session server restarted after the user answered, so the page is gone: read `earlier`, by question id."}, nil
 }
 
 func normalizeSummary(s map[string]any) (map[string]any, error) {
@@ -589,22 +646,23 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 			return map[string]any{"status": "timeout", "round": round,
 				"hint": "The question is still up. Call again with no questions to keep waiting."}, nil
 		}
-		raw, err := c.Call("surface.waitEvent", map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
+		got, err := waitSurfaceEvents(c, map[string]any{"as": req.Self, "surfaceId": req.ID, "waitMs": int(left / time.Millisecond)})
 		if err != nil {
-			return nil, errors.New(msgRefusalText(err))
+			return nil, err
 		}
 		var reply struct {
 			Events *[]interviewEvent `json:"events"`
 		}
-		if err := json.Unmarshal(raw, &reply); err != nil {
+		if err := json.Unmarshal(got.raw, &reply); err != nil {
 			return nil, err
 		}
 		if reply.Events == nil {
 			return nil, errors.New("the daemon's surface.waitEvent reply has no events")
 		}
 		// An empty reply is the daemon's wait running out; the loop asks again until the deadline.
-		for _, e := range *reply.Events {
+		for i, e := range *reply.Events {
 			if e.Type == "dismissed" {
+				got.ack(i + 1)
 				return map[string]any{"status": "dismissed", "round": round}, nil
 			}
 			if e.ActionID == nil || int(numOr(e.Values["round"], -1)) != round {
@@ -616,8 +674,13 @@ func waitForInterview(c caller, req interviewRequest, data map[string]any, round
 				_ = takeUploadPart(uploadKey(req), round, e.Values)
 				continue
 			}
-			return interviewOutcome(c, req, data, round, *e.ActionID, e.Values)
+			// Acknowledged once the answer is worked out (a recording is transcribed first): a bctl that dies
+			// before that leaves it for the next one.
+			out, err := interviewOutcome(c, req, data, round, *e.ActionID, e.Values)
+			got.ack(i + 1)
+			return out, err
 		}
+		got.ackLater(len(got.ids))
 	}
 }
 

@@ -221,14 +221,24 @@ func postedSurfaceMCPTools() []mcpTool {
 				if w := numArg(a, "wait_seconds", 0); w > 0 {
 					params["waitMs"] = int(w * 1000)
 				}
-				return surfaceCall(s, a, "surface.waitEvent", params)
+				return s.withClient(a, func(c *Client) (string, error) {
+					f := followReplace(c, func() (*Client, error) { return s.dial(strArg(a, "host")) })
+					defer f.Close()
+					got, err := waitSurfaceEvents(f, params)
+					if err != nil {
+						return "", err
+					}
+					got.ackAll()
+					return string(got.raw), nil
+				})
 			},
 		},
 		{
 			Name: "surface_ask",
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
-				"{answer: actionId | \"dismissed\" | \"timeout\", values}. For a plan or document to approve, or a form " +
+				"{answer: actionId | \"dismissed\" | \"timeout\", values}; `earlier` lists answers to a previous question under this " +
+				"id that nobody had read. For a plan or document to approve, or a form " +
 				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
 				"question.options; several decisions are interview_ask, one card each. " +
 				"Up to 600 seconds; on timeout the surface stays up and surface_wait_event can keep waiting.",
@@ -274,31 +284,40 @@ func postedSurfaceMCPTools() []mcpTool {
 					if err != nil {
 						return "", err
 					}
-					return askAnswer(r)
+					return r, nil
 				})
 			},
 		},
 	}
 }
 
-// askSurface posts a question and waits for its answer: it first drains what is already queued for
-// the id, so an old press cannot answer a new question. Returns the raw surface.waitEvent reply.
-func askSurface(c caller, self, id string, params map[string]any, waitSeconds float64) (json.RawMessage, error) {
-	if _, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id}); err != nil {
-		return nil, errors.New(msgRefusalText(err))
+// askSurface posts a question and waits for its answer: it first takes what is already queued for
+// the id, so an old press cannot answer a new question. Returns surface_ask's {answer, values}; `earlier`
+// holds the answers among those old presses, which nobody had read.
+func askSurface(c caller, self, id string, params map[string]any, waitSeconds float64) (string, error) {
+	old, err := waitSurfaceEvents(c, map[string]any{"as": self, "surfaceId": id})
+	if err != nil {
+		return "", err
 	}
 	if _, err := c.Call("surface.post", params); err != nil {
-		return nil, errors.New(msgRefusalText(err))
+		return "", errors.New(msgRefusalText(err))
 	}
-	r, err := c.Call("surface.waitEvent", map[string]any{"as": self, "surfaceId": id, "waitMs": int(waitSeconds * 1000)})
+	// Acknowledged with the wait below, so they cannot answer it, and only once the new question is up.
+	old.ackLater(len(old.ids))
+	got, err := waitSurfaceEvents(c, map[string]any{"as": self, "surfaceId": id, "waitMs": int(waitSeconds * 1000)})
 	if err != nil {
-		return nil, errors.New(msgRefusalText(err))
+		return "", withEarlier(err, old.earlierAnswers())
 	}
-	return r, nil
+	answer, err := askAnswer(got.raw, old.earlierAnswers())
+	if err != nil {
+		return "", err
+	}
+	got.ackAll()
+	return answer, nil
 }
 
 // askAnswer turns a surface.waitEvent reply into surface_ask's {answer, values}.
-func askAnswer(raw json.RawMessage) (string, error) {
+func askAnswer(raw json.RawMessage, earlier []any) (string, error) {
 	var reply struct {
 		Events []struct {
 			Type     string          `json:"type"`
@@ -321,6 +340,9 @@ func askAnswer(raw json.RawMessage) (string, error) {
 		if len(e.Values) > 0 && !strings.EqualFold(string(e.Values), "null") {
 			out["values"] = e.Values
 		}
+	}
+	if len(earlier) > 0 {
+		out["earlier"] = earlier
 	}
 	b, err := json.Marshal(out)
 	return string(b), err
