@@ -207,6 +207,25 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * keyboard, they go in at that moment (landHeld), so no later key is ahead of them.
    */
   let typeahead: HeldInput[] = [];
+  /**
+   * The desktop the held input is for. Usually `current`'s, but not only: when a submit's program takes the command
+   * input away, focus falls to the body a moment before the owner's offer runs (an effect), and a key pressed then
+   * belonged to nobody and was lost. Within SPAWN_SETTLE_MS of a submit it is held for that desktop.
+   */
+  let heldFor: string | null = null;
+
+  /** Where a key pressed with focus nowhere is going: the pending request's desktop, else a fresh submit's. */
+  function holdingFor(): string | null {
+    if (current) return current.desktopId;
+    if (lastSubmit && deps.now() - lastSubmit.at <= SPAWN_SETTLE_MS) return lastSubmit.desktopId;
+    return null;
+  }
+
+  function hold(item: HeldInput, desktopId: string): void {
+    if (heldFor !== desktopId) typeahead = [];
+    heldFor = desktopId;
+    typeahead.push(item);
+  }
   /** Per `desktopId\u0000layer`: the user opened it; its component takes focus once, on mount. */
   const openIntents = new Map<string, { origin: Element | null; at: number }>();
   /** Bumped per user open, so a mounted layer re-checks (the same file opened again at a line). */
@@ -249,7 +268,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   function makeRequest(desktopId: string, restore: boolean, auto: boolean, spec: CenterFocusSpec | null = null): CenterFocusRequest {
     // Keys held for a request go to its desktop: a new request for another desktop drops them, one
     // for the same desktop (the switch back after a capture) keeps them.
-    if (current?.desktopId !== desktopId) typeahead = [];
+    if (heldFor !== desktopId) typeahead = [];
+    heldFor = desktopId;
     const req: CenterFocusRequest = {
       seq: ++seq,
       desktopId,
@@ -460,19 +480,23 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * nowhere (or on an element a switch just hid) is the user typing into where they are going.
    */
   function onKeyDown(event: KeyboardEvent): void {
-    if (!current || event.defaultPrevented) return;
+    const desktopId = holdingFor();
+    if (!desktopId || event.defaultPrevented) return;
     const doc = deps.doc();
     if (!doc || !lost(doc.activeElement, doc)) return;
+    // In the gap after a submit only: never under a dialog, whose own keys these are.
+    if (!current && modalOpen(doc, isDeferred)) return;
     const data = keyData(event);
     if (data === null || typeahead.length >= TYPEAHEAD_MAX) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    typeahead.push({ data, paste: false });
+    hold({ data, paste: false }, desktopId);
   }
 
   /** Window paste, capture phase: the same for text pasted while focus is nowhere. */
   function onPaste(event: ClipboardEvent): void {
-    if (!current || event.defaultPrevented) return;
+    const desktopId = holdingFor();
+    if (!desktopId || event.defaultPrevented) return;
     const doc = deps.doc();
     if (!doc || !lost(doc.activeElement, doc)) return;
     const data = event.clipboardData?.getData('text/plain') ?? '';
@@ -480,7 +504,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     if (!data || data.length > room || typeahead.length >= TYPEAHEAD_MAX) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    typeahead.push({ data, paste: true });
+    hold({ data, paste: true }, desktopId);
   }
 
   /** Whether `target` is in a terminal that was not there at the last submit on `desktopId`. */
@@ -508,10 +532,10 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    */
   function landHeld(target: HTMLElement, newProgram: boolean, awaited: boolean): void {
     const req = current;
-    if (!req || (!newProgram && !awaited)) return;
+    if (!newProgram && !(req && awaited)) return;
     const held = typeahead;
     typeahead = [];
-    if (awaited || req.auto) settle(req);
+    if (req && (awaited || req.auto)) settle(req);
     replayHeld(target, held);
   }
 
@@ -542,7 +566,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     const awaited = current?.desktopId === desktopId && targetOf(current) === target;
     // In the order it was typed: the command input's text, then what was held once that was gone.
     passSubmittedText(target, desktopId);
-    if (current?.desktopId === desktopId) landHeld(target, newProgram, awaited);
+    if (current?.desktopId === desktopId || heldFor === desktopId) landHeld(target, newProgram, awaited);
     if (modalOf(target) || !canTakeFocus(target)) return;
     memory.set(desktopId, describeFocusTarget(target));
   }
@@ -812,6 +836,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       spawnIntent = null;
       lastSubmit = null;
       typeahead = [];
+      heldFor = null;
       openIntents.clear();
       handOvers.clear();
       quiet = null;

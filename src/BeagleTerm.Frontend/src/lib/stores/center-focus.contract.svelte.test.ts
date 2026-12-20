@@ -632,6 +632,19 @@ describe('rule h: what was typed first reaches the program first', () => {
     expect(enters).toEqual([]);
   });
 
+  it('a key pressed as the command input goes, before the owner has asked for anything, is held too', () => {
+    const t = tileOnItsWay();
+    t.typeIntoInput('1');
+    // The input is gone and focus is on the body; the owner's offer has not run yet (it is an effect).
+    document.querySelector<HTMLElement>('.command-input-slot')!.remove();
+    expect(key('2').defaultPrevented).toBe(true);
+    t.toTile();
+    key('3');
+    t.mount().helper.focus();
+    t.got.push('4');
+    expect(t.got.join('')).toBe('1234');
+  });
+
   it('focus somewhere else in the center is not the terminal: the held keys stay for it', () => {
     const t = tileOnItsWay();
     t.toTile();
