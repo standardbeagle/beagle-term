@@ -1,0 +1,33 @@
+{
+  "about": "One step of the fleet snapshot: the ops the daemon makes of two contents (FleetSnapshotLog.Diff), and what a page that takes them onto the first must show (fleet-steps.ts). Both ends are tested against this file.",
+  "cases": [
+    { "name": "one figure of one run",
+      "from": { "machines": [{ "name": "a" }], "allocations": [{ "machine": "a", "id": "r1", "currentCores": 1.5, "labels": ["x"] }, { "machine": "a", "id": "r2", "currentCores": 2 }], "agents": [] },
+      "to": { "machines": [{ "name": "a" }], "allocations": [{ "machine": "a", "id": "r1", "currentCores": 1.5, "labels": ["x"] }, { "machine": "a", "id": "r2", "currentCores": 3 }], "agents": [] },
+      "ops": [{ "p": ["allocations", "a/r2", "currentCores"], "v": 3 }] },
+    { "name": "a field that goes and one that comes",
+      "from": { "machines": [{ "name": "a", "error": "no answer", "state": "unreachable" }], "allocations": [], "agents": [] },
+      "to": { "machines": [{ "name": "a", "state": "ok", "capacity": { "cores": 4 } }], "allocations": [], "agents": [] },
+      "ops": [{ "p": ["machines", "a", "error"], "drop": true }, { "p": ["machines", "a", "state"], "v": "ok" }, { "p": ["machines", "a", "capacity"], "v": { "cores": 4 } }] },
+    { "name": "a run ends and another starts behind it",
+      "from": { "machines": [], "allocations": [{ "machine": "a", "id": "r1" }, { "machine": "b", "id": "r1" }], "agents": [] },
+      "to": { "machines": [], "allocations": [{ "machine": "b", "id": "r1" }, { "machine": "a", "id": "r2", "name": "new" }], "agents": [] },
+      "ops": [{ "p": ["allocations", "a/r1"], "drop": true }, { "p": ["allocations", "a/r2"], "v": { "machine": "a", "id": "r2", "name": "new" } }] },
+    { "name": "a run that starts ahead of another, and one that moves",
+      "from": { "machines": [], "allocations": [{ "machine": "a", "id": "r1" }, { "machine": "a", "id": "r2" }], "agents": [] },
+      "to": { "machines": [], "allocations": [{ "machine": "a", "id": "r3" }, { "machine": "a", "id": "r2" }, { "machine": "a", "id": "r1" }], "agents": [] },
+      "ops": [{ "p": ["allocations", "a/r3"], "v": { "machine": "a", "id": "r3" } }, { "p": ["allocations"], "order": ["a/r3", "a/r2", "a/r1"] }] },
+    { "name": "the usage chart moves on a minute: each series is one value, empty minutes are null",
+      "from": { "machines": [], "allocations": [], "agents": [], "usage": { "start": 0, "step": 60000, "hosts": [{ "name": "a", "cpu": [1, null, 3], "mem": [5, 5, 5] }], "machines": [] } },
+      "to": { "machines": [], "allocations": [], "agents": [], "usage": { "start": 60000, "step": 60000, "hosts": [{ "name": "a", "cpu": [null, 3, 4], "mem": [5, 5, 5] }], "machines": [] } },
+      "ops": [{ "p": ["usage", "start"], "v": 60000 }, { "p": ["usage", "hosts", "a", "cpu"], "v": [null, 3, 4] }] },
+    { "name": "a list that is not keyed is one value",
+      "from": { "machines": [{ "name": "a", "alerts": [{ "kind": "disk" }, { "kind": "memory" }] }], "allocations": [], "agents": [] },
+      "to": { "machines": [{ "name": "a", "alerts": [{ "kind": "memory" }] }], "allocations": [], "agents": [] },
+      "ops": [{ "p": ["machines", "a", "alerts"], "v": [{ "kind": "memory" }] }] },
+    { "name": "two entries with one key: the list is sent whole",
+      "from": { "machines": [], "allocations": [], "agents": [{ "id": "x" }] },
+      "to": { "machines": [], "allocations": [], "agents": [{ "id": "x", "name": "one" }, { "id": "x", "name": "two" }] },
+      "ops": [{ "p": ["agents"], "v": [{ "id": "x", "name": "one" }, { "id": "x", "name": "two" }] }] }
+  ]
+}
