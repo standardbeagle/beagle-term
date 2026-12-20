@@ -83,6 +83,7 @@ internal sealed partial class MessageRpcHandler
         Register("delivery.settle", RpcWork.Plumbing, HandleSettle);
         // A message to another host waits for it, and arrives once.
         Feature("delivery.v1");
+        RegisterGiven();
     }
 
     /// <summary>
@@ -98,6 +99,7 @@ internal sealed partial class MessageRpcHandler
             foreach (var item in store.Abandon(null, exceptDaemon: DaemonId)) LogEnd(item);
         }
         GiveUpOld();
+        TellGiven();
         TellSenders();
         _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); }, null, GiveUpEvery, GiveUpEvery);
     }
@@ -116,7 +118,7 @@ internal sealed partial class MessageRpcHandler
 
     private void TellUser(IReadOnlyList<DeliveryStore.Item> items)
     {
-        var lost = items.Where(i => i.State == DeliveryStore.Expired).Select(i => new GivenUp(i.Id, i.Actor.Name ?? i.Actor.Address,
+        var lost = items.Where(i => i.State == DeliveryStore.Expired && !IsGiven(i)).Select(i => new GivenUp(i.Id, i.Actor.Name ?? i.Actor.Address,
             $"{Deliveries?.PeerOf(i.ToHost)?.Label ?? i.ToHost}/{i.Body.To}", i.CreatedAt, Shorten(i.Body.Text, 80))).ToList();
         if (lost.Count > 0) GaveUp?.Invoke(lost);
     }
@@ -407,6 +409,7 @@ internal sealed partial class MessageRpcHandler
     private void TellSender(DeliveryStore.Item item)
     {
         if (Deliveries is not { } store) return;
+        if (IsGiven(item)) { TellOfGiven(item); return; }
         if (item.Actor.ProcessId is not { } sender)
         {
             store.Told(item.Id);
@@ -457,7 +460,7 @@ internal sealed partial class MessageRpcHandler
     private object? ItemStatus(string id, ServerClient client, Caller caller, out DeliveryStore.Item? arrived)
     {
         arrived = null;
-        if (!DeliveryStore.IsItemId(id) || Deliveries?.Get(id) is not { } item) return null;
+        if (!DeliveryStore.IsItemId(id) || Deliveries?.Get(id) is not { } item || IsGiven(item)) return null;
         if (!client.IsLocalWindow && item.Actor.ProcessId is { } owner && caller.ProcessId != owner) return new { messageId = id, state = "not-yours" };
         var host = Deliveries.PeerOf(item.ToHost);
         var label = host?.Label ?? item.ToHost;
@@ -573,6 +576,7 @@ internal sealed partial class MessageRpcHandler
         if (Deliveries is not { } store) return true;
         lock (_ending)
             foreach (var item in store.Abandon(DaemonId + ":" + clientId)) Ended(item);
+        TellGiven();
         return true;
     }
 
@@ -580,6 +584,12 @@ internal sealed partial class MessageRpcHandler
     private void Ended(DeliveryStore.Item item)
     {
         LogEnd(item);
+        if (IsGiven(item))
+        {
+            TellOfGiven(item);
+            TellGiven();
+            return;
+        }
         if (_awaited.TryRemove(item.Id, out var waiting))
         {
             Deliveries?.Told(item.Id);
@@ -589,8 +599,8 @@ internal sealed partial class MessageRpcHandler
         if (item.State != DeliveryStore.Delivered) TellSender(item);
     }
 
-    /// <summary><c>delivery.pending {toHost, afterSeq?}</c> → <c>{floor, items: [{id, seq, after, kind, class, ageMs, body, actor, claim?}]}</c>, oldest
-    /// first, a page; none when nothing is left. <c>claim</c>: it is handed over only once claimed.</summary>
+    /// <summary><c>delivery.pending {toHost, afterSeq?, given?}</c> → <c>{floor, items: [{id, seq, after, kind, class, ageMs, body, actor, claim?}]}</c>, oldest
+    /// first, a page; none when nothing is left. <c>claim</c>: it is handed over only once claimed. <c>given</c>: the courier also carries what the user gave.</summary>
     private async Task HandlePending(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (!await IsCourierAsync(client, request, ct, carries: request.GetStringParam("toHost"))) return;
@@ -603,7 +613,7 @@ internal sealed partial class MessageRpcHandler
         GiveUpOld();
         TellSenders();
         var afterSeq = request.GetParam("afterSeq") is { ValueKind: JsonValueKind.Number } q && q.TryGetInt64(out var read) ? read : 0;
-        var (items, floor) = store.Pending(to, afterSeq, DaemonId);
+        var (items, floor) = store.Pending(to, afterSeq, DaemonId, request.GetParam("given") is { ValueKind: JsonValueKind.True });
         var now = store.Now;
         await client.ReplyAsync(request, new
         {
@@ -612,7 +622,7 @@ internal sealed partial class MessageRpcHandler
             {
                 id = o.Item.Id, seq = o.Item.Seq, after = o.After, kind = o.Item.Kind, @class = o.Item.Class,
                 ageMs = (long)Math.Max(0, (now - o.Item.CreatedAt).TotalMilliseconds), body = o.Item.Body, actor = o.Item.Actor,
-                claim = o.Item.LiveFor is null ? (bool?)null : true,
+                claim = o.Item.LiveFor is null && !IsGiven(o.Item) ? (bool?)null : true,
             }),
         }, ct);
     }
@@ -633,6 +643,7 @@ internal sealed partial class MessageRpcHandler
         if (granted && client.IsFaulted && Deliveries is { } late)
             lock (_ending)
                 foreach (var item in late.Abandon(ClaimerOf(client))) Ended(item);
+        if (granted && Deliveries?.Get(id!) is { } held && IsGiven(held)) TellGiven();
         await client.ReplyAsync(request, new { granted }, ct);
     }
 
@@ -652,6 +663,7 @@ internal sealed partial class MessageRpcHandler
         DeliveryStore.Item? item;
         lock (_ending)
             if ((item = outcome.State == "failed" ? store.Failed(id) : store.Settle(id, outcome)) is not null) Ended(item);
+        if (item is null && store.Get(id) is { } still && IsGiven(still)) TellGiven();
         await client.ReplyAsync(request, new { settled = item is not null }, ct);
     }
 
@@ -660,7 +672,7 @@ internal sealed partial class MessageRpcHandler
     {
         string? Word(string name) => Str(o, name) is { } v && IsCleanToken(v, MaxAddressChars) ? v : null;
         var reason = Word("reason");
-        return new(Str(o, "state")!, reason is null || RemoteReasons.ContainsKey(reason) ? reason : "refused", Detail(Str(o, "detail")),
+        return new(Str(o, "state")!, reason is null || RemoteReasons.ContainsKey(reason) || GivenReasons.ContainsKey(reason) ? reason : "refused", Detail(Str(o, "detail")),
             Word("address"), Word("processId"), Word("messageId"));
     }
 
@@ -684,7 +696,10 @@ internal sealed partial class MessageRpcHandler
             return;
         }
         Mailboxes.Prune(CurrentAddress);
-        var (outcome, refusal) = Accept(client, request);
+        var (arrival, refusal) = ArrivalOf(request);
+        DeliveryStore.Outcome? outcome = null;
+        if (arrival is not null)
+            (outcome, refusal) = DeliveryKinds.Given.Contains(Str(arrival.Item, "kind")!) ? await AcceptGivenAsync(Deliveries!, arrival, ct) : Accept(client, Deliveries!, arrival);
         if (refusal is not null)
         {
             await RefuseAsync(client, request, refusal, ct);
@@ -693,9 +708,12 @@ internal sealed partial class MessageRpcHandler
         await client.ReplyAsync(request, new { outcome }, ct);
     }
 
-    private (DeliveryStore.Outcome? Outcome, Refusal? Refusal) Accept(ServerClient client, JsonRpcRequest request)
+    /// <summary>An item another host sent, as a courier hands it over. Its kind is one of <see cref="DeliveryKinds"/>.</summary>
+    private sealed record Arrival(string Origin, string Label, string Id, long Seq, long? Floor, JsonElement Item);
+
+    private (Arrival? Arrival, Refusal? Refusal) ArrivalOf(JsonRpcRequest request)
     {
-        static (DeliveryStore.Outcome?, Refusal?) No(string reason, string text) => (null, new(text, new { reason }));
+        static (Arrival?, Refusal?) No(string reason, string text) => (null, new(text, new { reason }));
         if (Deliveries is not { } store || store.HostId() is not { } self) return No("not-saved", "This host's session server cannot keep messages");
         if (request.GetStringParam("toHost") != self) return No("wrong-host", "That message is for another host");
         if (request.GetParam("from") is not { ValueKind: JsonValueKind.Object } from || Str(from, "hostId") is not { } origin || !DeliveryStore.IsHostId(origin)
@@ -703,9 +721,15 @@ internal sealed partial class MessageRpcHandler
             || request.GetParam("item") is not { ValueKind: JsonValueKind.Object } item || Str(item, "id") is not { } id || !DeliveryStore.IsItemId(id)
             || !item.TryGetProperty("seq", out var seqEl) || !seqEl.TryGetInt64(out var seq))
             return No("bad-item", "Not a message from another host");
-        if (Str(item, "kind") != DeliveryStore.KindMessage || Str(item, "class") != DeliveryStore.ClassRecord)
+        if (Str(item, "kind") is not { } kind || (kind != DeliveryKinds.Message && !DeliveryKinds.Given.Contains(kind)) || Str(item, "class") != DeliveryStore.ClassRecord)
             return No("unsupported", "This host's session server does not know that kind of item; update BeagleTerm there");
+        return (new(origin, label, id, seq, request.GetParam("floor") is { ValueKind: JsonValueKind.Number } f && f.TryGetInt64(out var floor) ? floor : null, item), null);
+    }
 
+    private (DeliveryStore.Outcome? Outcome, Refusal? Refusal) Accept(ServerClient client, DeliveryStore store, Arrival arrival)
+    {
+        static (DeliveryStore.Outcome?, Refusal?) No(string reason, string text) => (null, new(text, new { reason }));
+        var (origin, label, id, seq, _, item) = arrival;
         lock (_accepting)
         {
             var (known, before) = store.OutcomeOf(origin, id);
@@ -721,7 +745,7 @@ internal sealed partial class MessageRpcHandler
                 "starting" => "This host's session server is still taking over its terminals",
                 _ => "This host's session server could not save the message",
             });
-            if (request.GetParam("floor") is { ValueKind: JsonValueKind.Number } f && f.TryGetInt64(out var floor)) store.Forget(origin, floor);
+            if (arrival.Floor is { } floor) store.Forget(origin, floor);
             ServerLog.Log($"delivery: {id} from {label} {outcome.State}{(outcome.Address is { } a ? " to " + a : "")}{(outcome.Reason is { } r ? " reason=" + r : "")}");
             return (outcome, null);
         }

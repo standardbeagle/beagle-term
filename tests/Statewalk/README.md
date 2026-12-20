@@ -85,6 +85,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   `a-note-about-now`, `a-window-and-the-phone-service` and `a-copied-disk` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
   (`Durable/OutboxHosts`). Each courier step is one `delivery.*` call, so no pause point is needed. The window's own courier
   (`DeliveryCourier`) is tested in `MessageRpcTests.Delivery`.
+- `an-answer-for-a-host-that-is-away` and `a-desktop-renamed-while-its-host-is-away` (`Durable/GivenDrivers`): the daemons of the computers the user
+  is at and the one the item is for, each over its own files and clock, with the real `post.answer` and the real layout
+  service behind `delivery.accept`. The driver is the courier here too.
 - `two-daemons-one-file` (`Durable/MailHandoverRaceDriver`): both daemons of an upgrade at once; the order of the calls is
   the interleaving, so no pause point is needed.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads

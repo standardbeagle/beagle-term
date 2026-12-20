@@ -171,6 +171,15 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new { project = ProjectRegistry.Wire(entry) }, ct);
     }
 
+    /// <summary>The pin the user set or took off while this host was away (<see cref="DeliveryKinds.ProjectPin"/>), as <see cref="HandlePin"/> does it.</summary>
+    internal MessageRpcHandler.SettingResult PinIf(string key, IReadOnlyList<string> seen, string value)
+    {
+        if (Registry.Get(key) is not { } entry) return new(MessageRpcHandler.SettingState.NotFound);
+        var now = entry.Pinned ? "true" : "false";
+        if (now != value && !seen.Contains(now)) return new(MessageRpcHandler.SettingState.Changed, now);
+        return new(Registry.SetPinned(key, value == "true") is null ? MessageRpcHandler.SettingState.NotFound : MessageRpcHandler.SettingState.Applied);
+    }
+
     private async Task HandleForget(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;

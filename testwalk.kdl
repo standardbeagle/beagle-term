@@ -54,6 +54,8 @@ tier "models" {
     statewalk "gen" "tests/Statewalk/models/outbox-now.kdl" "--out" ".statewalk/features/outbox-now"
     statewalk "gen" "tests/Statewalk/models/outbox-phone.kdl" "--out" ".statewalk/features/outbox-phone"
     statewalk "gen" "tests/Statewalk/models/outbox-same-id.kdl" "--out" ".statewalk/features/outbox-same-id"
+    statewalk "gen" "tests/Statewalk/models/outbox-answer.kdl" "--out" ".statewalk/features/outbox-answer"
+    statewalk "gen" "tests/Statewalk/models/outbox-setting.kdl" "--out" ".statewalk/features/outbox-setting"
     statewalk "check" "tests/Statewalk/models/lease.kdl"
     statewalk "check" "tests/Statewalk/models/overuse.kdl"
     statewalk "check" "tests/Statewalk/models/mailbox.kdl"
@@ -91,6 +93,8 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/outbox-now.kdl"
     statewalk "check" "tests/Statewalk/models/outbox-phone.kdl"
     statewalk "check" "tests/Statewalk/models/outbox-same-id.kdl"
+    statewalk "check" "tests/Statewalk/models/outbox-answer.kdl"
+    statewalk "check" "tests/Statewalk/models/outbox-setting.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
     statewalk "run" "tests/Statewalk/models/lease.kdl" ".statewalk/features/lease" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
@@ -127,6 +131,8 @@ tier "models" {
     statewalk "run" "tests/Statewalk/models/outbox-now.kdl" ".statewalk/features/outbox-now" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outbox-phone.kdl" ".statewalk/features/outbox-phone" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
     statewalk "run" "tests/Statewalk/models/outbox-same-id.kdl" ".statewalk/features/outbox-same-id" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/outbox-answer.kdl" ".statewalk/features/outbox-answer" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    statewalk "run" "tests/Statewalk/models/outbox-setting.kdl" ".statewalk/features/outbox-setting" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).
@@ -170,4 +176,6 @@ tier "models-tlc" {
     statewalk "tlc" "tests/Statewalk/models/outbox-now.kdl"
     statewalk "tlc" "tests/Statewalk/models/outbox-phone.kdl"
     statewalk "tlc" "tests/Statewalk/models/outbox-same-id.kdl"
+    statewalk "tlc" "tests/Statewalk/models/outbox-answer.kdl"
+    statewalk "tlc" "tests/Statewalk/models/outbox-setting.kdl"
 }

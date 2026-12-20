@@ -22,6 +22,7 @@ internal sealed class HostNotices
     internal const string LeftoversFoundKey = "beagleterm.server.leftovers.found";
 
     internal const string MailGivenUpKey = "beagleterm.server.mail.given-up";
+    internal const string GivenKeyPrefix = "beagleterm.server.given.";
     internal const string SameIdKey = "beagleterm.server.mail.same-id";
 
     internal const string ActNewId = "new-id";
@@ -330,15 +331,27 @@ internal sealed class HostNotices
     /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
     internal static bool IsOurs(Post post) => post.From.ProcessId is null && post.Category == Category;
 
-    private void Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    /// <summary>
+    /// What the user gave for another host did not arrive, or may not have: said once per item, and taken back when it arrived after all
+    /// (<paramref name="title"/> is null). False when it could not be written: it is said again.
+    /// </summary>
+    public bool GivenEnded(string id, string? title, string body)
+    {
+        if (title is not null) return Write(GivenKeyPrefix + id, "warning", "outcome", title, body, []);
+        Withdraw(GivenKeyPrefix + id);
+        return true;
+    }
+
+    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
     {
         try
         {
             _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
                 title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
                 Scope: Post.HostScope, Demand: demand));
+            return true;
         }
-        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
     }
 
     private void Withdraw(string key)

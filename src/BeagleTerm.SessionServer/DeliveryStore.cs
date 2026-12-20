@@ -19,7 +19,7 @@ namespace BeagleTerm.SessionServer;
 /// </list>
 /// Nothing is cached: during a live upgrade two daemons have the file open, and each sees what the other wrote.
 /// </summary>
-internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null)
+internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? time = null)
 {
     internal const int MaxWaiting = 5000;
     internal const int MaxWaitingPerHost = 500;
@@ -76,10 +76,14 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     /// <param name="To">The recipient as the sender named it, resolved on the other host when the item arrives.</param>
     /// <param name="Redacted">What looked like a secret was taken out of the text, which says so (<see cref="RemovedMark"/>).</param>
-    internal sealed record Body(string To, string Text, string? Thread, string? ReplyTo, bool Redacted = false);
+    /// <param name="Data">What an answer or a setting carries (<see cref="DeliveryKinds"/>); null for a message.</param>
+    internal sealed record Body(string To, string Text, string? Thread, string? ReplyTo, bool Redacted = false, JsonElement? Data = null);
 
     /// <summary>Who sent it, as this daemon proved it when it accepted the item. Never a token.</summary>
-    internal sealed record Actor(string Address, string? ProcessId, string? PaneId, string? Name, string? Label, bool Verified);
+    /// <param name="On">For what the user gave: the kind of client (<see cref="ClientKinds"/>).</param>
+    /// <param name="Device">For what the user gave on a paired device: which, so that revoking the device takes it back.</param>
+    internal sealed record Actor(string Address, string? ProcessId, string? PaneId, string? Name, string? Label, bool Verified,
+        string? On = null, string? Device = null);
 
     /// <summary>The receiving daemon's answer.</summary>
     internal sealed record Outcome(string State, string? Reason = null, string? Detail = null, string? Address = null,
@@ -213,34 +217,45 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
             return Do<(Item?, string?)>("an item for another host", (null, "not-saved"), db =>
             {
                 using var tx = db.BeginTransaction();
-                using (var cmd = Command(db, tx, $"""
-                    SELECT COUNT(*), COUNT(CASE WHEN to_host = $h THEN 1 END), COALESCE(SUM(LENGTH(body_json)), 0)
-                    FROM outbox WHERE state IN ('{Queued}', '{Sent}')
-                    """, ("$h", toHost)))
-                using (var r = cmd.ExecuteReader())
-                {
-                    r.Read();
-                    if (r.GetInt64(1) >= MaxWaitingPerHost) return (null, "host-full");
-                    if (r.GetInt64(0) >= MaxWaiting || r.GetInt64(2) + body.Text.Length > MaxWaitingChars) return (null, "outbox-full");
-                }
-                var id = "d-" + RandomHex();
-                var seq = (long)Scalar(db, tx, """
-                    INSERT INTO outbox(id, to_host, stream, kind, class, body_json, actor_json, created_at, state, live_for)
-                    VALUES ($i, $h, $m, $k, $c, $b, $a, $t, $s, NULLIF($l, '')) RETURNING seq
-                    """, ("$i", id), ("$h", toHost), ("$m", stream), ("$k", KindMessage), ("$c", ClassRecord),
-                    ("$b", JsonSerializer.Serialize(body, Json)), ("$a", JsonSerializer.Serialize(actor, Json)), ("$t", Stamp(now)), ("$s", Queued), ("$l", liveFor ?? ""))!;
+                if (Full(db, tx, toHost, body.Text.Length) is { } full) return (null, full);
+                var item = Insert(db, tx, "d-" + RandomHex(), toHost, stream, KindMessage, body, actor, now, liveFor);
                 tx.Commit();
-                return (new Item(id, seq, toHost, stream, KindMessage, ClassRecord, body, actor, now, Queued, null, null, liveFor), null);
+                return (item, null);
             });
         }
+    }
+
+    private static string? Full(SqliteConnection db, SqliteTransaction tx, string toHost, int adding)
+    {
+        using var cmd = Command(db, tx, $"""
+            SELECT COUNT(*), COUNT(CASE WHEN to_host = $h THEN 1 END), COALESCE(SUM(LENGTH(body_json)), 0)
+            FROM outbox WHERE state IN ('{Queued}', '{Sent}')
+            """, ("$h", toHost));
+        using var r = cmd.ExecuteReader();
+        r.Read();
+        return r.GetInt64(1) >= MaxWaitingPerHost ? "host-full"
+            : r.GetInt64(0) >= MaxWaiting || r.GetInt64(2) + adding > MaxWaitingChars ? "outbox-full" : null;
+    }
+
+    private static Item Insert(SqliteConnection db, SqliteTransaction tx, string id, string toHost, string stream, string kind, Body body, Actor actor,
+        DateTime now, string? liveFor)
+    {
+        var seq = (long)Scalar(db, tx, """
+            INSERT INTO outbox(id, to_host, stream, kind, class, body_json, actor_json, created_at, state, live_for)
+            VALUES ($i, $h, $m, $k, $c, $b, $a, $t, $s, NULLIF($l, '')) RETURNING seq
+            """, ("$i", id), ("$h", toHost), ("$m", stream), ("$k", kind), ("$c", ClassRecord),
+            ("$b", JsonSerializer.Serialize(body, Json)), ("$a", JsonSerializer.Serialize(actor, Json)), ("$t", Stamp(now)), ("$s", Queued), ("$l", liveFor ?? ""))!;
+        return new Item(id, seq, toHost, stream, kind, ClassRecord, body, actor, now, Queued, null, null, liveFor);
     }
 
     /// <summary>
     /// What waits for a host after <paramref name="afterSeq"/>, oldest first, a page at a time, and <c>Floor</c>: no item before it will be offered again.
     /// Each names the item on offer before it in its stream, worked out now: one that was settled, refused or given up since
-    /// is never named, so nothing waits behind it. A kind this daemon does not know stays in the file.
+    /// is never named, so nothing waits behind it. What the user gave is listed only for a courier that knows how to carry it
+    /// (<paramref name="given"/>); there an item a courier has in hand is named as well, because it is not settled.
+    /// A kind this daemon does not know stays in the file.
     /// </summary>
-    internal (IReadOnlyList<Offer> Items, long Floor) Pending(string toHost, long afterSeq = 0, string daemon = "")
+    internal (IReadOnlyList<Offer> Items, long Floor) Pending(string toHost, long afterSeq = 0, string daemon = "", bool given = false)
     {
         lock (_lock)
         {
@@ -251,9 +266,9 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                 using (var cmd = Command(db, null, $"""
                     SELECT * FROM (
                       SELECT {Columns}, LAG(id) OVER (PARTITION BY stream ORDER BY seq) FROM outbox
-                      WHERE to_host = $h AND state = '{Queued}' AND kind = '{KindMessage}' AND class = '{ClassRecord}' AND created_at >= $t
-                        AND (live_for IS NULL OR live_for = $d))
-                    WHERE seq > $q ORDER BY seq LIMIT {PageItems}
+                      WHERE to_host = $h AND class = '{ClassRecord}' AND created_at >= $t AND (live_for IS NULL OR live_for = $d)
+                        AND ((kind = '{KindMessage}' AND state = '{Queued}') OR (kind IN ({(given ? DeliveryKinds.GivenSql : "''")}) AND state IN ('{Queued}', '{Sent}'))))
+                    WHERE state = '{Queued}' AND seq > $q ORDER BY seq LIMIT {PageItems}
                     """, ("$h", toHost), ("$t", Stamp(Now - OfferedFor)), ("$d", daemon), ("$q", afterSeq)))
                 using (var r = cmd.ExecuteReader())
                     while (r.Read() && chars < PageChars)
@@ -323,17 +338,20 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
 
     /// <summary>
     /// Records how an item ended. The first end stays, but one that was <see cref="Uncertain"/> or given up takes the
-    /// answer when it comes after all. Returns the item when this changed it.
+    /// answer when it comes after all. Returns the item when this changed it. What the user gave is never uncertain because a courier is: it is on
+    /// offer again (<see cref="OfferAgain"/>).
     /// </summary>
     internal Item? Settle(string id, Outcome outcome)
     {
         lock (_lock)
         {
+            if (outcome.State == Uncertain) OfferAgain("id = $x", id);
             return Do<Item?>("how an item ended", null, db =>
             {
                 var changed = Run(db, null, $"""
                     UPDATE outbox SET state = $s, outcome_json = $o, settled_at = $t, claimed_by = NULL, told = 0
                     WHERE id = $i AND (state IN ('{Queued}', '{Sent}') OR (state IN ('{Uncertain}', '{Expired}') AND $s <> '{Uncertain}'))
+                      AND ($s <> '{Uncertain}' OR kind = '{KindMessage}')
                     """, ("$s", outcome.State), ("$o", JsonSerializer.Serialize(outcome, Json)), ("$t", Stamp(Now)), ("$i", id));
                 if (changed == 0) return null;
                 Trim(db);
@@ -349,8 +367,11 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
     internal IReadOnlyList<Item> Abandon(string? claimer, string? exceptDaemon = null)
     {
         lock (_lock)
-            return End($"state = '{Sent}' AND " + (claimer is not null ? "claimed_by = $x" : "claimed_by NOT LIKE $x || ':%'"),
-                claimer ?? exceptDaemon!, new Outcome(Uncertain));
+        {
+            var whose = claimer is not null ? "claimed_by = $x" : "claimed_by NOT LIKE $x || ':%'";
+            OfferAgain(whose, claimer ?? exceptDaemon!);
+            return End($"state = '{Sent}' AND " + whose, claimer ?? exceptDaemon!, new Outcome(Uncertain));
+        }
     }
 
     /// <summary>Items offered for <see cref="OfferedFor"/> are not offered any more.</summary>
@@ -401,7 +422,8 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
     /// stays, and the text of one that was given up stays until it is past the number.</summary>
     private void Trim(SqliteConnection db) => Run(db, null, $"""
         DELETE FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') AND (told = 1 OR state = '{Delivered}') AND ((settled_at < $t AND state <> '{Expired}') OR seq <=
-          (SELECT seq FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') ORDER BY seq DESC LIMIT 1 OFFSET {SettledKept}))
+          (SELECT seq FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') ORDER BY seq DESC LIMIT 1 OFFSET {SettledKept}));
+        DELETE FROM outbox_handed WHERE id NOT IN (SELECT id FROM outbox);
         """, ("$t", Stamp(Now - SettledFor)));
 
     // ---- receiving ----------------------------------------------------------------------------
@@ -595,9 +617,9 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
         r.GetString(9), r.IsDBNull(10) ? null : JsonSerializer.Deserialize<Outcome>(r.GetString(10), Json), r.IsDBNull(11) ? null : Parse(r.GetString(11)),
         r.IsDBNull(12) ? null : r.GetString(12));
 
-    private static Item? One(SqliteConnection db, string id)
+    private static Item? One(SqliteConnection db, string id, SqliteTransaction? tx = null)
     {
-        using var cmd = Command(db, null, $"SELECT {Columns} FROM outbox WHERE id = $i", ("$i", id));
+        using var cmd = Command(db, tx, $"SELECT {Columns} FROM outbox WHERE id = $i", ("$i", id));
         using var r = cmd.ExecuteReader();
         return r.Read() ? Read(r) : null;
     }
@@ -620,6 +642,7 @@ internal sealed class DeliveryStore(MailboxStore file, TimeProvider? time = null
                       body_json TEXT NOT NULL, actor_json TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL,
                       claimed_by TEXT, outcome_json TEXT, settled_at TEXT, told INTEGER NOT NULL DEFAULT 0,
                       live_for TEXT, failures INTEGER NOT NULL DEFAULT 0, failing_since TEXT);
+                    CREATE TABLE IF NOT EXISTS outbox_handed(id TEXT PRIMARY KEY);
                     CREATE INDEX IF NOT EXISTS outbox_waiting ON outbox(state, to_host, seq);
                     CREATE TABLE IF NOT EXISTS peers(host_id TEXT PRIMARY KEY, names_json TEXT NOT NULL, last_seen TEXT NOT NULL,
                       takes INTEGER NOT NULL DEFAULT 0);

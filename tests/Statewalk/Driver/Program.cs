@@ -96,6 +96,8 @@ static class Program
                                 OutboxNowDriver.Fixture => new OutboxNowDriver(Path.Combine(scratch, "on" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxPhoneDriver.Fixture => new OutboxPhoneDriver(Path.Combine(scratch, "op" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
+                                OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")

@@ -25,8 +25,8 @@ internal sealed partial class PostRpcHandler
     /// <summary>The name a reply in the poster's mailbox is signed with.</summary>
     internal const string ReplySenderName = "user (notice reply)";
 
-    /// <summary>Mails a terminal on the user's behalf: (process id, sender name, text) → whether it was delivered.</summary>
-    internal Func<string, string, string, CancellationToken, Task<bool>>? MailReply { get; set; }
+    /// <summary>Mails a terminal on the user's behalf: (process id, sender name, text, the message's id or null for a new one) → whether it was delivered.</summary>
+    internal Func<string, string, string, string?, CancellationToken, Task<bool>>? MailReply { get; set; }
 
     /// <summary>
     /// The terminal begins waiting on the user (needs-input): (process id, the question's answer thread, what it waits
@@ -58,131 +58,169 @@ internal sealed partial class PostRpcHandler
             await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
             return;
         }
-        await AnswerAsync(client, request, post, request.GetStringParam("actionId"), request.GetParam("values"), choices,
-            request.GetStringParam("text"), ct);
+        var given = request.GetStringParam("answerId");
+        var answer = new UserAnswer(post.Id, request.GetStringParam("actionId"), request.GetParam("values"), choices, request.GetStringParam("text"), SeenOf(request),
+            Partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, Round: p => AnswerRound?.Invoke(p, request),
+            Id: DeliveryStore.IsItemId(given) ? given : null);
+        await AnswerAsync(client, request, answer, ct);
     }
 
-    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, Post asked, string? actionId, JsonElement? values,
-        IReadOnlyList<string> choices, string? text, CancellationToken ct)
+    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, UserAnswer answer, CancellationToken ct)
     {
-        if (values is { } v && Utf8(v.GetRawText()) > Surfaces.SurfaceStore.MaxValuesBytes)
+        var result = await AnswerAsync(answer, ct);
+        if (result.Via is null)
         {
-            await RefuseAsync(client, request, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, ct);
+            if (result.Data is null) await BadAsync(client, request, result.Message!, ct);
+            else await RefuseAsync(client, request, result.Message!, result.Data, ct);
             return;
         }
+        var reply = result.Answered is null ? null : Store.Wire(result.Answered, withHtml: false);
+        await client.ReplyAsync(request, new { delivered = true, via = result.Via, notice = reply, post = reply, archiveId = result.Answered?.Id }, ct);
+    }
+
+    /// <summary>The user's answer to a post: from a window that is connected to this host, or saved on another while this one was away.</summary>
+    /// <param name="Seen">The version of the post they read (<see cref="Closed"/>).</param>
+    /// <param name="Round">How a program's round takes it; null: it does not.</param>
+    /// <param name="Id">The answer's own id, the same however often and by whichever way it comes: it is given once.</param>
+    /// <param name="Origin">The host that saved it; <see cref="Live"/> for one from a window.</param>
+    /// <param name="Starting">This daemon may not have every terminal yet: one that is not here is not "ended".</param>
+    internal sealed record UserAnswer(string PostId, string? ActionId, JsonElement? Values, IReadOnlyList<string> Choices, string? Text, DateTime? Seen,
+        bool Partial = false, Func<Post, (Post? Recorded, string? Error, string? Reason)?>? Round = null, string? Id = null, string Origin = Live, long Seq = 0,
+        bool Starting = false);
+
+    /// <param name="Via">How it was given; null when it was not, and then <paramref name="Message"/> says why.</param>
+    /// <param name="Data">With a refusal, its reason for the client; null when the answer did not fit the question.</param>
+    internal sealed record AnswerResult(string? Via, Post? Answered, string? Message = null, object? Data = null, string? Reason = null);
+
+    internal const string Live = "live";
+    internal const string NotSaved = "not-saved";
+    internal const string StillStarting = "starting";
+    internal const string BadAnswer = "bad-answer";
+
+    /// <summary>What became of answers that came under an id (<see cref="UserAnswer.Id"/>), beside the posts; null in memory.</summary>
+    internal DeliveryStore? Given { get; set; }
+
+    private static AnswerResult No(string reason, string message) => new(null, null, message, new { reason }, reason);
+    private static AnswerResult Unfit(string? message) => new(null, null, message ?? "That answer does not fit the question", null, BadAnswer);
+
+    /// <summary>
+    /// Gives an answer, or says why not, one at a time. One that was given here before under the same id is answered as it was then; the id is saved in the
+    /// commit that gives it. A refusal of an answer from another host is saved as well, unless it may be taken later (<see cref="NotSaved"/>,
+    /// <see cref="StillStarting"/>).
+    /// </summary>
+    internal async Task<AnswerResult> AnswerAsync(UserAnswer a, CancellationToken ct)
+    {
         await _answering.WaitAsync(ct);
-        Post? answered = null;
-        string via;
+        AnswerResult result;
         try
         {
-            var post = Store.Get(asked.Id);
-            if (post is null)
+            var store = a.Id is null ? null : Given;
+            MailboxStore.Taken? taken = null;
+            if (store is not null)
             {
-                await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
-                return;
+                var (known, before) = store.OutcomeOf(a.Origin, a.Id!);
+                if (known is null) return No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage);
+                if (known == true)
+                    return before!.State == DeliveryStore.Delivered ? new("repeat", Store.Get(a.PostId))
+                        : No(before.Reason ?? "refused", GivenWords(before.Reason));
+                taken = DeliveryStore.TakenAs(a.Origin, a.Id!, a.Seq, new(DeliveryStore.Delivered));
             }
-            if (Closed(post, SeenOf(request)) is { } closed)
+            (result, var saved) = await AnswerLockedAsync(a, taken, ct);
+            if (taken is null) { }
+            else if (result.Via is not null)
             {
-                await RefuseAsync(client, request, closed.Message, closed.Data, ct);
-                return;
+                if (!saved && !store!.Remember(taken)) ServerLog.Log($"post.answer: {a.Id} was given, and its id could not be saved");
+                if (a.Origin == Live) store!.Forget(Live, floor: 1);
             }
-            if (post.From.ProcessId is not { } poster || (post.Surface is null && !Reaches(post.Id, poster)))
-            {
-                await RefuseAsync(client, request, "The terminal that asked has ended, so nobody can hear the answer",
-                    new { reason = "poster-gone" }, ct);
-                return;
-            }
-#if STATEWALK_SEAMS
-            StatewalkSeams.At("post.answer.addressed");
-#endif
-
-            if (post.Round is not null)
-            {
-                via = "protocol";
-                if (AnswerRound is null)
-                {
-                    await RefuseAsync(client, request, "This does not take an answer", new { reason = "not-a-question" }, ct);
-                    return;
-                }
-                var (recorded, error, reason) = AnswerRound(post, request);
-                if (recorded is null)
-                {
-                    if (reason is null) await BadAsync(client, request, error ?? "That answer does not fit the question", ct);
-                    else await RefuseAsync(client, request, error ?? "Not answered", new { reason }, ct);
-                    return;
-                }
-                answered = recorded;
-                try { Delivery.Answered?.Invoke(poster); }
-                catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
-            }
-            else if (post.Surface is { } surface)
-            {
-                via = "event";
-                if (actionId is null || !AnswerDelivery.IsSurfaceEvent(surface, actionId))
-                {
-                    await RefuseAsync(client, request, "No such action", new { reason = "no-action" }, ct);
-                    return;
-                }
-                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, actionId, values,
-                    partial: request.GetParam("partial") is { ValueKind: JsonValueKind.True }, postId: post.Id);
-                if (!await DeliveredAsync(client, request, result, ct)) return;
-                answered = recorded;
-            }
-            else if (post.Ask is not null)
-            {
-                via = "event";
-                var (picked, clean, invalid) = PostAsks.Check(post, choices, text);
-                if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
-                var answer = new PostAnswer("answer", picked, clean, null, via, DateTime.UtcNow);
-                var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
-                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer, postId: post.Id);
-                if (!await DeliveredAsync(client, request, result, ct)) return;
-                answered = recorded;
-            }
-            else
-            {
-                // A reply to a notice that asked with no question travels the options' path — queued as action
-                // `answer` under the post's thread, recorded, and handed to a `notice.waitAction` — and is ALSO put
-                // in the poster's mailbox, because a poster that asked in plain words is often not waiting on the
-                // notice and reads its mailbox instead. The mailbox must take it: an answer the poster may never
-                // hear is refused before anything is recorded.
-                via = "mailbox";
-                var (_, clean, invalid) = PostAsks.Check(post, choices, text);
-                if (invalid is not null) { await BadAsync(client, request, invalid, ct); return; }
-                var about = post.Title ?? post.Summary ?? "your notice";
-                var delivered = false;
-                while (MailReply is not null)
-                {
-                    delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{clean}", ct);
-                    // Not taken because its agent was resumed meanwhile: the notice is the resumed one's now.
-                    if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
-                    poster = now;
-                }
-                if (!delivered)
-                {
-                    await RefuseAsync(client, request, "The reply could not be delivered to the terminal that asked",
-                        new { reason = "undelivered" }, ct);
-                    return;
-                }
-                var answer = new PostAnswer("answer", [], clean, null, via, DateTime.UtcNow);
-                var wire = JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions);
-                var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, "answer", wire, answer, postId: post.Id);
-                // The mailbox has it already: a full event queue must not lose the record of what the user said.
-                answered = result == AnswerDelivery.Result.Delivered ? recorded : Store.RecordAnswer(post.Id, answer);
-                if (result != AnswerDelivery.Result.Delivered && answered is not null)
-                {
-                    Delivery.Settle(poster, post.AnswerThread);
-                    Wake(answered);
-                }
-            }
+            else if (a.Origin != Live && result.Reason is not (NotSaved or StillStarting)
+                     && !store!.Remember(DeliveryStore.TakenAs(a.Origin, a.Id!, a.Seq, new(DeliveryStore.Refused, result.Reason))))
+                return No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage);
         }
         finally
         {
             _answering.Release();
         }
-        ServerLog.Log($"post.answer: {asked.Id} answered via {via}");
-        var reply = answered is null ? null : Store.Wire(answered, withHtml: false);
-        await client.ReplyAsync(request, new { delivered = true, via, notice = reply, post = reply, archiveId = answered?.Id }, ct);
+        if (result.Via is not null) ServerLog.Log($"post.answer: {a.PostId} answered via {result.Via}");
+        return result;
+    }
+
+    private static string GivenWords(string? reason) => MessageRpcHandler.GivenReasons.GetValueOrDefault(reason ?? "", "It was not given");
+
+    /// <returns>The result, and whether the answer's id was saved with it.</returns>
+    private async Task<(AnswerResult Result, bool Saved)> AnswerLockedAsync(UserAnswer a, MailboxStore.Taken? taken, CancellationToken ct)
+    {
+        if (a.Values is { } v && Utf8(v.GetRawText()) > Surfaces.SurfaceStore.MaxValuesBytes)
+            return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
+        if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
+        if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
+        AnswerResult PosterGone() => a.Starting ? No(StillStarting, "This host's session server is still taking over its terminals")
+            : No("poster-gone", "The terminal that asked has ended, so nobody can hear the answer");
+        if (post.From.ProcessId is not { } poster || (post.Surface is null && !Reaches(post.Id, poster))) return (PosterGone(), false);
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("post.answer.addressed");
+#endif
+
+        AnswerResult Failed(AnswerDelivery.Result result) => result switch
+        {
+            AnswerDelivery.Result.OwnerGone => PosterGone(),
+            AnswerDelivery.Result.NotSaved => No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage),
+            _ => No("queue-full", "The terminal that asked is not taking answers right now"),
+        };
+
+        if (post.Round is not null)
+        {
+            if (a.Round?.Invoke(post) is not { } round) return (No("not-a-question", "This does not take an answer"), false);
+            if (round.Recorded is null)
+                return (round.Reason is null ? Unfit(round.Error) : No(round.Reason, round.Error ?? "Not answered"), false);
+            try { Delivery.Answered?.Invoke(poster); }
+            catch (Exception ex) { ServerLog.Log($"post.answer: answered observer failed ({ex.GetType().Name})"); }
+            return (new("protocol", round.Recorded), false);
+        }
+        if (post.Surface is { } surface)
+        {
+            if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
+            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken);
+            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result), false);
+        }
+
+        var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text);
+        if (invalid is not null) return (Unfit(invalid), false);
+        PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, null, via, DateTime.UtcNow);
+        (AnswerDelivery.Result, Post?) Deliver(PostAnswer answer) => Delivery.Deliver(poster, post.AnswerThread, "answer",
+            JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken);
+        if (post.Ask is not null)
+        {
+            var (result, recorded) = Deliver(Answer("event"));
+            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), Store.Answers.IsDurable) : (Failed(result), false);
+        }
+
+        // A reply to a notice that asked with no question travels the options' path — queued as action
+        // `answer` under the post's thread, recorded, and handed to a `notice.waitAction` — and is ALSO put
+        // in the poster's mailbox, because a poster that asked in plain words is often not waiting on the
+        // notice and reads its mailbox instead. The mailbox must take it: an answer the poster may never
+        // hear is refused before anything is recorded. Its message id is the answer's, so that one which is given again after a crash
+        // between the two is one message.
+        var about = post.Title ?? post.Summary ?? "your notice";
+        var delivered = false;
+        while (MailReply is not null)
+        {
+            delivered = await MailReply(poster, ReplySenderName, $"Reply to your notice \"{about}\" ({post.Id}):\n{clean}", a.Id is null ? null : "a" + a.Id, ct);
+            // Not taken because its agent was resumed meanwhile: the notice is the resumed one's now.
+            if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
+            poster = now;
+        }
+        if (!delivered) return (a.Starting ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
+        var reply = Answer("mailbox");
+        var (queued, answered) = Deliver(reply);
+        if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
+        // The mailbox has it already: a full event queue must not lose the record of what the user said.
+        answered = Store.RecordAnswer(post.Id, reply);
+        if (answered is not null)
+        {
+            Delivery.Settle(poster, post.AnswerThread);
+            Wake(answered);
+        }
+        return (new("mailbox", answered), false);
     }
 
     /// <summary>
@@ -204,43 +242,27 @@ internal sealed partial class PostRpcHandler
     /// the first was given (<see cref="PostResolved.On"/>). <paramref name="seen"/> is the version the user answered:
     /// a post re-posted in place since (same key, new question) is <c>superseded</c>, never answered blind.
     /// </summary>
-    internal static (string Message, object Data)? Closed(Post post, DateTime? seen = null)
+    internal static (string Message, object Data, string Reason)? Closed(Post post, DateTime? seen = null)
     {
+        static (string, object, string) Because(string reason, string message, string? on = null) => (message, new { reason, on }, reason);
         var on = post.Resolved?.On;
         if (post.Answer is not null)
-            return ($"Already answered {ClientKinds.Where(on)}", new { reason = "answered", on });
+            return Because("answered", $"Already answered {ClientKinds.Where(on)}", on);
         if (post.State == Post.Withdrawn)
-            return ("The agent took this question back", new { reason = "withdrawn", on = (string?)null });
+            return Because("withdrawn", "The agent took this question back");
         if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
-            return ($"Already dismissed {ClientKinds.Where(on)}", new { reason = "dismissed", on });
+            return Because("dismissed", $"Already dismissed {ClientKinds.Where(on)}", on);
         if (post.Resolved is { } r && post.Asks)
             return r.Reason switch
             {
-                InboxRule.Answered => ($"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", new { reason = "answered", on }),
-                InboxRule.PosterGoneReason => ("The terminal that asked has ended, so nobody can hear the answer", new { reason = "poster-gone", on = (string?)null }),
-                _ => ("This no longer takes an answer", new { reason = "expired", on = (string?)null }),
+                InboxRule.Answered => Because("answered", $"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", on),
+                InboxRule.PosterGoneReason => Because("poster-gone", "The terminal that asked has ended, so nobody can hear the answer"),
+                _ => Because("expired", "This no longer takes an answer"),
             };
         if (!PostAsks.TakesAnswer(post))
-            return ("This does not take an answer", new { reason = "not-a-question", on = (string?)null });
+            return Because("not-a-question", "This does not take an answer");
         if (seen is { } s && post.UpdatedAt.ToUniversalTime() > s.AddMilliseconds(1))
-            return ("This question changed since you saw it. Read it again before answering", new { reason = "superseded", on = (string?)null });
+            return Because("superseded", "This question changed since you saw it. Read it again before answering");
         return null;
-    }
-
-    private static async Task<bool> DeliveredAsync(ServerClient client, JsonRpcRequest request, AnswerDelivery.Result result, CancellationToken ct)
-    {
-        switch (result)
-        {
-            case AnswerDelivery.Result.Delivered: return true;
-            case AnswerDelivery.Result.OwnerGone:
-                await RefuseAsync(client, request, "The terminal that asked has ended, so nobody can hear the answer", new { reason = "poster-gone" }, ct);
-                return false;
-            case AnswerDelivery.Result.NotSaved:
-                await RefuseAsync(client, request, Surfaces.SurfaceRpcHandler.NotSavedMessage, new { reason = "not-saved" }, ct);
-                return false;
-            default:
-                await RefuseAsync(client, request, "The terminal that asked is not taking answers right now", new { reason = "queue-full" }, ct);
-                return false;
-        }
     }
 }

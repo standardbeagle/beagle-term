@@ -71,7 +71,7 @@ public sealed class PostTests : IDisposable
         {
             DescribeProcess = pid => pid == Agent && (alive?.Invoke() ?? true) ? ("claude · app", "claude", launchCwd) : null,
         };
-        h.MailReply = (pid, _, text, _) => { lock (mail) mail.Add((pid, text)); return Task.FromResult(true); };
+        h.MailReply = (pid, _, text, _, _) => { lock (mail) mail.Add((pid, text)); return Task.FromResult(true); };
         return new Rig(h, NewPeer(window: true), NewPeer(token: ProcessTokens.Issue(Agent)), NewPeer(), mail);
     }
 
@@ -108,6 +108,55 @@ public sealed class PostTests : IDisposable
             freeText = true,
         },
     };
+
+    /// <summary>A window that was connected gave the answer and did not hear so; the same answer then comes by the courier too.</summary>
+    [Fact]
+    public async Task An_answer_that_came_live_is_not_given_again_when_the_courier_brings_it()
+    {
+        var rig = NewRig();
+        rig.Handler.Given = new DeliveryStore(new MailboxStore(Path.Combine(_root, "posts.db")), _time);
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post");
+        var (id, seen) = (post.GetProperty("id").GetString()!, post.GetProperty("updatedAt").GetDateTime());
+        var answer = "d-" + new string('1', 32);
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" }, answerId = answer }));
+        var brought = await rig.Handler.AnswerAsync(new(id, null, null, ["pg"], null, seen, Id: answer, Origin: "h-" + new string('a', 32), Seq: 1), CancellationToken.None);
+        Assert.Equal("repeat", brought.Via);
+        // Another answer is too late, and the user hears why.
+        var other = await rig.Handler.AnswerAsync(new(id, null, null, ["sqlite"], null, seen, Id: "d-" + new string('2', 32), Origin: "h-" + new string('a', 32), Seq: 2), CancellationToken.None);
+        Assert.Equal((null, "answered"), (other.Via, other.Reason));
+        Assert.True(MessageRpcHandler.GivenReasons.ContainsKey(other.Reason!));
+    }
+
+    /// <summary>Every reason a question gives for not taking an answer has words for the user whose answer came too late.</summary>
+    [Fact]
+    public async Task What_a_closed_question_says_has_words_for_an_answer_that_came_too_late()
+    {
+        var rig = NewRig();
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post");
+        var (id, seen) = (post.GetProperty("id").GetString()!, post.GetProperty("updatedAt").GetDateTime());
+        Task<PostRpcHandler.AnswerResult> Give(DateTime at, params string[] choices) =>
+            rig.Handler.AnswerAsync(new(id, null, null, choices, null, at, Origin: "h-x"), CancellationToken.None);
+        Assert.Equal("superseded", (await Give(seen.AddSeconds(-1), "pg")).Reason);
+        Assert.Equal(PostRpcHandler.BadAnswer, (await Give(seen, "mysql")).Reason);
+        Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } }));
+        var dismissed = (await Give(seen, "pg")).Reason!;
+        foreach (var reason in new[] { "superseded", PostRpcHandler.BadAnswer, dismissed }) Assert.True(MessageRpcHandler.GivenReasons.ContainsKey(reason), reason);
+    }
+
+    [Fact]
+    public void A_pin_given_while_this_host_was_away_is_set_only_if_it_is_still_as_the_user_saw_it()
+    {
+        var projects = new ProjectRpcHandler(new ProjectRegistry(null, _time, home: Path.Combine(_root, "home")));
+        var path = Repo("app");
+        var key = projects.Registry.Record(path, projects.ResolveRepo(path), opened: true)!;
+        Assert.Equal(MessageRpcHandler.SettingState.Applied, projects.PinIf(key, ["false"], "true").State);
+        Assert.True(projects.Registry.Get(key)!.Pinned);
+        // Already as they want it: nothing to refuse.
+        Assert.Equal(MessageRpcHandler.SettingState.Applied, projects.PinIf(key, ["false"], "true").State);
+        Assert.Equal(new(MessageRpcHandler.SettingState.Changed, "true"), projects.PinIf(key, ["false"], "false"));
+        Assert.True(projects.Registry.Get(key)!.Pinned);
+        Assert.Equal(MessageRpcHandler.SettingState.NotFound, projects.PinIf("folder:gone", ["false"], "true").State);
+    }
 
     [Fact]
     public async Task A_question_is_a_post_that_asks_and_its_answer_reaches_the_poster_as_the_event_surface_ask_reads()
