@@ -174,26 +174,26 @@
 
 <style>
   .queue { display: flex; flex-direction: column; gap: 8px; }
-  .trust { margin: 0; font-size: 12px; color: var(--text-secondary, #9aa); }
-  .trust-mode { color: var(--text-primary, #dde); }
-  .quiet { margin: 0; font-size: 12px; color: var(--warning-color, #e9a23b); }
+  .trust { margin: 0; font-size: 12px; color: var(--text-muted); }
+  .trust-mode { color: var(--text-primary); }
+  .quiet { margin: 0; font-size: 12px; color: var(--tx-warn); }
   .quiet-run { opacity: 0.6; }
   .show-all { margin-top: 4px; }
-  .empty { margin: 0; color: var(--text-secondary, #9aa); font-size: 12px; }
-  .project { border: 1px solid var(--border-color, #333); border-radius: 6px; padding: 6px 8px; }
-  .project.focused { border-color: var(--accent-color, #6af); }
+  .empty { margin: 0; color: var(--text-muted); font-size: 12px; }
+  .project { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .project.focused { border-color: var(--accent); }
   .project-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
   .project-name { font-weight: 600; }
   .prio-ctl, .run-acts { display: inline-flex; gap: 4px; align-items: center; margin-left: auto; }
   .prio { min-width: 2ch; text-align: center; font-variant-numeric: tabular-nums; font-size: 12px; }
   .plain { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
   .run { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
-  .run-title { font-family: var(--font-mono, monospace); }
-  .muted { color: var(--text-secondary, #9aa); }
+  .run-title { font-family: var(--font-mono); }
+  .muted { color: var(--text-muted); }
   .badge { border-radius: 8px; padding: 0 6px; font-size: 11px; }
-  .badge.false { background: color-mix(in srgb, var(--accent-color, #6af) 25%, transparent); }
-  .badge.shortage { background: color-mix(in srgb, var(--warning-color, #e9a23b) 25%, transparent); }
-  .status { color: var(--warning-color, #e9a23b); }
+  .badge.false { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .badge.shortage { background: color-mix(in srgb, var(--tx-warn) 25%, transparent); }
+  .status { color: var(--tx-warn); }
   .fleet-btn {
     background: none;
     border: 1px solid var(--border-strong);
@@ -206,6 +206,6 @@
   }
   .fleet-btn:hover:not(:disabled) { background: var(--surface-hover); }
   .fleet-btn:disabled { opacity: 0.5; cursor: default; }
-  .fleet-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--accent-color, #6af)); outline-offset: 1px; }
+  .fleet-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
   .fleet-btn.small { padding: 0 5px; line-height: 1.4; }
 </style>

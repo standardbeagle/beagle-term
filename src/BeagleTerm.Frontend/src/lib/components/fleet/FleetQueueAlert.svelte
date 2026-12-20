@@ -71,15 +71,15 @@
 <style>
   .queue-alert {
     display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
-    border-radius: 6px; padding: 6px 10px; font-size: var(--fs-meta, 12px);
-    border: 1px solid var(--border-strong, #444);
+    border-radius: 6px; padding: 6px 10px; font-size: var(--fs-meta);
+    border: 1px solid var(--border-strong);
   }
-  .queue-alert.false-bottleneck { background: color-mix(in srgb, var(--accent-color, #6af) 14%, transparent); }
-  .queue-alert.shortage { background: color-mix(in srgb, var(--warning-color, #e9a23b) 14%, transparent); }
+  .queue-alert.false-bottleneck { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .queue-alert.shortage { background: color-mix(in srgb, var(--tx-warn) 14%, transparent); }
   .alert-text { font-weight: 600; }
-  .muted, .said { color: var(--text-secondary, #9aa); }
+  .muted, .said { color: var(--text-muted); }
   .alert-btn {
-    background: none; border: 1px solid var(--border-strong, #444); border-radius: 4px; color: var(--text-primary, #dde);
+    background: none; border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-primary);
     cursor: pointer; font: inherit; padding: 1px 8px;
   }
   .alert-btn:hover:not(:disabled) { background: var(--surface-hover); }
