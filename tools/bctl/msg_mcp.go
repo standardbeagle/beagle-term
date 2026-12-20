@@ -68,7 +68,8 @@ func messagingMCPTools() []mcpTool {
 				"unique name, or host/target for a process on another host (process_list all_hosts=true; mailbox only, " +
 				"carried by the BeagleTerm window; when that host is away the result is queued=true, delivered=false with a note: " +
 				"it is kept and delivered once when a window is connected to it again, so do not resend it and do not act as if " +
-				"it was read; now=true refuses instead). Reply with reply_to (to may then be omitted: it goes to the original " +
+				"it was read; now=true refuses instead; a secret in the text is removed before it is kept, " +
+				"the recipient is shown that, and the result says redacted=true: have the recipient use bctl secret run instead). Reply with reply_to (to may then be omitted: it goes to the original " +
 				"sender, on whatever host it is). Never type into another agent's prompt to talk to it: mailbox messages " +
 				"reach a Claude Code agent through the beagleterm plugin's hooks. " +
 				"Each recipient's result says delivered or why not. A mailbox message to an agent that is idle at its prompt " +

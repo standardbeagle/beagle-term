@@ -65,6 +65,9 @@ short name (`buildhost3`); the target is a pane, processId or name there:
   it again, and do not act as if it was read. `bctl msg status <id>` says where it is.
 - You get a message when it did not arrive after all: refused there, given up after 90 days, or (an
   older BeagleTerm there) "may or may not have arrived and was not sent again".
+- A stored secret or a terminal's token in the text is removed before the message is kept. The result says
+  `redacted: true` with a note, and the recipient sees a first line that says something was removed. Do not send secrets:
+  the command that needs one gets it with `bctl secret run` on its own host.
 - `--now` (`now: true`) is for a message that is useless later: it is refused when the host is not
   connected. A host no window has ever connected yours to is refused too (`no-host`, `no-window`).
 - Mailbox only. Typed delivery is for terminals on your own host (`remote-typed`). One recipient per

@@ -42,6 +42,7 @@ const msgUsage = `Usage:
       <to> may also be host/target: a process on another host the BeagleTerm window reaches (msg peers). When that
                     host is away the message is kept and delivered, once, when a window is connected to it again;
                     the answer says "queued: not delivered yet". If it never arrives you get a message saying so.
+                    A secret in the text is removed, and both of you are told; use bctl secret instead.
       --now         host/target only: refuse instead of keeping it when that host is not connected
   bctl msg reply <messageId> <text…> [--typed] To the sender of that message, in its thread (any host)
   bctl msg peers [--agents] [--json]           Every process on every host the window reaches; agents marked
@@ -108,6 +109,8 @@ type msgDelivery struct {
 	Note string `json:"note,omitempty"`
 	// queued (in the mailbox, or held to be typed) | delivered (typed) | failed; then msg status.
 	Status string `json:"status,omitempty"`
+	// What looked like a secret was taken out of the text; Note says so and what to do instead.
+	Redacted bool `json:"redacted,omitempty"`
 	// The host a cross-host recipient runs on.
 	Host string `json:"host,omitempty"`
 }
@@ -304,7 +307,7 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 	ok := true
 	for _, d := range r.Results {
 		if d.Delivered {
-			fmt.Fprintf(out, "%s -> %s (%s)%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d))
+			fmt.Fprintf(out, "%s -> %s (%s)%s%s%s\n", r.MessageID, d.Address, d.Mode, draftNote(d), submitNote(d), redactedNote(d))
 			continue
 		}
 		if d.Queued && d.Mode == "mailbox" {
@@ -349,6 +352,14 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 		fmt.Fprintf(errOut, "%s -> %s refused: %s%s\n", r.MessageID, d.Address, detail, draftNote(d))
 	}
 	return ok
+}
+
+// redactedNote is the daemon's word that the recipient got less than was written.
+func redactedNote(d msgDelivery) string {
+	if !d.Redacted {
+		return ""
+	}
+	return " [" + d.Note + "]"
 }
 
 // submitNote says how a typed message's Enter went.

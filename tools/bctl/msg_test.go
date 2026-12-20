@@ -512,3 +512,16 @@ func TestMsgSendToAHostThatIsAway_SaysItHasNotArrived(t *testing.T) {
 		t.Fatalf("params %v", p)
 	}
 }
+
+// The recipient got less than was written: said for a message that arrived too, in the daemon's words.
+func TestMsgSendSaysThatASecretWasRemoved(t *testing.T) {
+	f := newMsgFake()
+	f.send = func(int, map[string]any) (any, error) {
+		return msgSendReply{MessageID: "d-1", Results: []msgDelivery{
+			{Address: "buildhost3/%3", Mode: "mailbox", Delivered: true, Redacted: true, Status: "queued", Note: "a secret was removed"},
+		}}, nil
+	}
+	if code, out, _ := runMsgT(t, f, "send", "buildhost3/%3", "hi"); code != 0 || out != "d-1 -> buildhost3/%3 (mailbox) [a secret was removed]\n" {
+		t.Fatalf("code %d out %q", code, out)
+	}
+}
