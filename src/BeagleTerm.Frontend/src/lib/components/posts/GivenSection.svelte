@@ -2,26 +2,24 @@
   /**
    * Everything the user gave that has not reached its computer yet, newest first: the one place that shows all of it, also when the
    * question itself is not on this page (the window was opened while that computer was away). Nothing while nothing waits. What
-   * did not arrive is a notice of this computer's daemon. A window hears those only while it has a terminal on this computer, so without one
-   * `lost` lists them here.
+   * did not arrive is a notice of this computer's daemon.
    */
-  import { givenHeadline, type GivenItem, type GivenList } from '$lib/stores/given-list.svelte';
+  import { givenHeadline, type GivenList } from '$lib/stores/given-list.svelte';
   import GivenNote from './GivenNote.svelte';
 
   interface Props {
     list: GivenList;
-    lost?: readonly GivenItem[];
   }
 
-  let { list, lost = [] }: Props = $props();
+  let { list }: Props = $props();
   const items = $derived(list.underway);
 </script>
 
-{#snippet group(id: string, title: string, shown: readonly GivenItem[])}
-  <section aria-labelledby="{id}-title" data-testid="{id}-section">
-    <h3 id="{id}-title">{title} ({shown.length})</h3>
+{#if items.length}
+  <section aria-labelledby="given-title" data-testid="given-section">
+    <h3 id="given-title">Waiting for a computer ({items.length})</h3>
     <ul>
-      {#each shown as item (item.id)}
+      {#each items as item (item.id)}
         <li data-testid="given-item" data-kind={item.kind}>
           <span class="what">{givenHeadline(item)}</span>
           {#if item.kind === 'answer' && item.said}<span class="said">{item.said}</span>{/if}
@@ -30,10 +28,7 @@
       {/each}
     </ul>
   </section>
-{/snippet}
-
-{#if items.length}{@render group('given', 'Waiting for a computer', items)}{/if}
-{#if lost.length}{@render group('given-lost', 'Did not arrive', lost)}{/if}
+{/if}
 
 <style>
   section {

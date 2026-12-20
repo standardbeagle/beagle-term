@@ -178,9 +178,11 @@ test('an answer to a question that was taken back before its host returned came 
 
   await comeBack(page);
   await expect(note(page)).toContainText('Your answer came too late: the agent took the question back', { timeout: 200_000 });
-  // The window has no terminal on this computer, whose notice of it therefore does not reach the window.
-  const lost = (await openInbox(page)).getByTestId('given-lost-section');
-  await expect(lost, 'the Inbox does not say so').toContainText('Your answer came too late', { timeout: 30_000 });
-  await expect(lost).toContainText(title);
+  // This computer's own notice of it, though the window has no terminal here.
+  const notice = (await openInbox(page)).locator('[data-kind="project-notice"]').filter({ hasText: 'Your answer came too late' }).first();
+  await expect(notice, 'the Inbox does not say so').toBeVisible({ timeout: 30_000 });
+  await notice.click();
+  const body = page.getByTestId('notice-column-body').filter({ hasText: title });
+  await expect(body).toContainText(/took the question back/i, { timeout: 15_000 });
   expect(said(`${dir}/said`)).not.toContain('heard ship');
 });

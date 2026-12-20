@@ -47,8 +47,6 @@ import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
-import { given } from '$lib/stores/given.svelte';
-import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -112,32 +110,6 @@ describe('the Inbox lens (spec v11 §3)', () => {
     await render();
     expect(host!.querySelector('[data-testid="inbox-zero"]')?.textContent).toContain('Inbox zero');
     expect(host!.querySelector('section')).toBeNull();
-  });
-
-  it('lists an answer that came too late only while no terminal on this computer brings its notice', async () => {
-    const settledAt = new Date().toISOString();
-    given.apply({ daemonInstanceId: 'lens', rev: 1, items: [{
-      id: 'd-late', kind: 'answer', to: 'q', title: 'Ship it?', host: 'devbox', hostNames: ['u@devbox:22'], state: 'refused',
-      note: 'The agent took the question back', at: settledAt, settledAt, choices: ['ship'], label: 'Ship'
-    }] });
-    const lost = () => host!.querySelector('[data-testid="given-lost-section"]');
-    const managers = vi.spyOn(sessionManagerStore, 'managersOn');
-    try {
-      managers.mockReturnValue([]);
-      await render();
-      expect(lost()?.textContent).toContain('Ship it?');
-      expect(lost()?.textContent).toContain('Your answer came too late: the agent took the question back.');
-      expect(host!.querySelector('[data-testid="inbox-zero"]')).toBeNull();
-
-      unmount(mounted!);
-      host!.remove();
-      managers.mockReturnValue([{ id: 'sm-here' }] as never);
-      await render();
-      expect(lost()).toBeNull();
-    } finally {
-      managers.mockRestore();
-      given.apply({ daemonInstanceId: 'lens', rev: 2, items: [] });
-    }
   });
 
   it('a credential is a status-only card: the dialog answers it, the card never does', async () => {
