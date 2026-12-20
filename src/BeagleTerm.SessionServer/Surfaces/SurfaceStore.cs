@@ -384,7 +384,7 @@ internal sealed class SurfaceStore
         Expired(expired, "over the cap");
     }
 
-    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved }
+    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved, Answered }
 
     /// <summary>Queues a user act for the owner, in memory only. False when the owner is gone or its queue is full.</summary>
     public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false) =>
@@ -400,14 +400,18 @@ internal sealed class SurfaceStore
     /// <paramref name="ownerNow"/>, asked once no hand-over of acts can come in between (<see cref="Follow"/>): whose the
     /// act is now, when its question may have moved to the process that resumed the one that asked.
     /// An ended owner whose agent can be resumed (<see cref="Awaits"/>) has no queue: the act is only saved.
+    /// <paramref name="answered"/>, asked under the same lock that queues the act: whether the owner's question has its
+    /// answer already. Of two answers at once, the second one to get here finds the first one's and is not queued.
     /// </summary>
     internal RaiseResult Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner,
-        Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true, Func<string>? ownerNow = null)
+        Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true, Func<string>? ownerNow = null,
+        Func<string, bool>? answered = null)
     {
         var e = new SurfaceEvent("e-" + Guid.NewGuid().ToString("N")[..16], surfaceId, type, actionId, values?.Clone(), _now());
         lock (_unheardGate)
         {
             if (ownerNow?.Invoke() is { } now && now != ownerProcessId) (ownerProcessId, liveOwner) = (now, true);
+            if (answered?.Invoke(ownerProcessId) == true) return RaiseResult.Answered;
             if (save is not null && Unheard.IsDurable && Awaits(ownerProcessId))
                 return save(e) switch
                 {

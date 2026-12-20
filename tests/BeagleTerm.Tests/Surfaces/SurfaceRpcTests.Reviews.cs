@@ -93,14 +93,30 @@ public partial class SurfaceRpcTests
         Assert.Equal(archiveId, archived.GetProperty("entry").GetProperty("archiveId").GetString());
     }
 
-    [Fact]
-    public async Task ASecondPress_DoesNotFileItTwice()
+    /// <summary>First answer wins. Two at once are in the model (answer-twice-race.kdl), which drives both ways in.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASecondPress_IsRefused_AndTheProgramHearsTheFirstOnly(bool partial)
     {
         var rig = await RigWithAPendingReviewAsync();
-        await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
-        var second = Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
-        Assert.False(second.TryGetProperty("archiveId", out var id) && id.ValueKind == JsonValueKind.String);
-        Assert.Single(Archived(rig));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        var second = await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject", partial });
+        Assert.Equal("answered", Reason(second));
+        Assert.StartsWith("Already answered", second.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal("approve", Assert.Single(Archived(rig)).Answer!.ActionId);
+        var heard = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { @as = "p-agent", surfaceId = "plan", waitMs = 0 }));
+        Assert.Equal("approve", Assert.Single(heard.GetProperty("events").EnumerateArray()).GetProperty("actionId").GetString());
+    }
+
+    [Fact]
+    public async Task ASurfaceNobodyWaitsOn_TakesEveryPress()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject" }));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.Equal(2, rig.Handler.Store.EventCount("p-agent"));
     }
 
     [Fact]

@@ -844,10 +844,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // The answer is the emitter's now, through the one answer path: queued, its review submitted, its post
         // answered. A PART of an answer still being sent (an interview sketch's upload, `partial`) completes nothing.
         var partial = request.GetParam("partial") is { ValueKind: JsonValueKind.True };
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("surface.action.checked");
+#endif
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial);
         if (result == Posts.AnswerDelivery.Result.NotSaved)
         {
             await RefuseAsync(client, request, new(NotSavedMessage, new { reason = "not-saved" }), ct);
+            return;
+        }
+        if (result == Posts.AnswerDelivery.Result.Answered)
+        {
+            // First answer wins: told where it was given, as post.answer is, until the emitter posts the surface again.
+            var settled = Posts.PostRpcHandler.Settled(answered);
+            await RefuseAsync(client, request, new(settled.Message!, settled.Data!), ct);
             return;
         }
         if (result != Posts.AnswerDelivery.Result.Delivered)
