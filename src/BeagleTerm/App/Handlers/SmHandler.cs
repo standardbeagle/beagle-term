@@ -349,7 +349,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var resolved = result.TryGetProperty("resolvedCommand", out var resolvedEl)
                 && resolvedEl.ValueKind == JsonValueKind.String ? resolvedEl.GetString() : null;
-            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved, LaunchArgv.From(result));
+            // The line a bash history reference expanded to (`!!` → `vim notes`): the block shows what ran.
+            var expandedCommand = result.TryGetProperty("expandedCommand", out var expandedEl)
+                && expandedEl.ValueKind == JsonValueKind.String ? expandedEl.GetString() : null;
+            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved, LaunchArgv.From(result), expandedCommand);
             return;
         }
 
@@ -431,7 +434,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// it answers as <c>clientExecutionId</c> — the same field <c>sm:exec:started</c> names it by.
     /// </summary>
     private static void ReplyRoutedToPty(ReplyScope scope, string? sessionManagerId, string? executionId,
-        string? resolvedCommand, string[]? argv)
+        string? resolvedCommand, string[]? argv, string? expandedCommand = null)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -440,6 +443,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["argv"] = argv,
             ["sessionId"] = sessionManagerId,
         };
+        if (expandedCommand is not null) fields["expandedCommand"] = expandedCommand;
         if (executionId is not null) fields["clientExecutionId"] = executionId;
         scope.ResultAs("sm:exec:routed", fields);
     }

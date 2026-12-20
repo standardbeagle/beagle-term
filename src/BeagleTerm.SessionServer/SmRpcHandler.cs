@@ -125,6 +125,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.getCompletions", RpcWork.Plumbing, HandleSmGetCompletions);
         Register("sm.getChildren", RpcWork.Plumbing, HandleSmGetChildren);
         Register("sm.commandHelp", RpcWork.Plumbing, HandleSmCommandHelp);
+        Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
     }
@@ -666,6 +667,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string ExecRoutedMethod = "sm.execRouted";
 
+    /// <summary>The <c>reason</c> of an <c>sm.exec</c> refused because a bash history reference named nothing.</summary>
+    internal const string HistoryExpansionRefusal = "history-expansion";
+
     private async Task HandleSmExec(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken, bool routePty)
     {
@@ -728,6 +732,27 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
         var sessionId = sm.Id;
 
+        // Bash mode: history references (!!, !$, !n, !prefix, ^old^new) are expanded before anything reads the line —
+        // routing, the transcript, the history file — by ps-bash's own expander, against this session's history
+        // (SessionCommandHistory), as bash does before it parses. A reference that names nothing runs nothing, with
+        // bash's message. The reply names the line that ran (`expandedCommand`) so the window shows it, as bash echoes it.
+        string? expandedCommand = null;
+        if (bashMode && sm.ConnectionKind == ConnectionKind.Local)
+        {
+            var expanded = sm.CommandHistory.Expand(command, out var expansionError);
+            if (expanded is null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    $"bash: {expansionError ?? "history expansion failed"}", new { reason = HistoryExpansionRefusal }, cancellationToken);
+                return;
+            }
+            if (!string.Equals(expanded, command, StringComparison.Ordinal))
+            {
+                expandedCommand = expanded;
+                command = expanded;
+            }
+        }
+
         // Routing first, before ownership, exactly where the separate ps.resolveCommand used to
         // run: a command that becomes a PTY never claims the manager, as it never did.
         if (routePty)
@@ -751,7 +776,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
             if (decision.UsePty)
             {
-                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv },
+                sm.CommandHistory.Add(command);
+                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv, expandedCommand },
                     cancellationToken);
                 return;
             }
@@ -837,9 +863,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // In request order (this is the manager's sm.exec chain): the line typed next expands against this one.
+        sm.CommandHistory.Add(command);
         try
         {
-            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps" } : (object)new { sessionId, executionId },
+            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps", expandedCommand } : (object)new { sessionId, executionId, expandedCommand },
                 cancellationToken);
             acked.TrySetResult(true);
         }
@@ -1325,7 +1353,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                             : null,
                         // A hosted runspace runs it under this id, so a successor can find it after an upgrade.
                         executionId: executionId,
-                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null);
+                        prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
+                        historyLine: command);
                 }
                 finally
                 {
@@ -2168,6 +2197,59 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 result as BeagleTerm.PowerShell.Types.TabCompletionResult);
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>sm.historySearch</c>: one step of a command bar's history search over the session's history
+    /// (<see cref="SessionCommandHistory"/>), decided by ps-bash's <see cref="PsBash.Core.HistorySearch"/> — the same
+    /// search the ps-bash line editor runs, so the bar and the shell find the same entry for the same keys.
+    /// <c>{ sessionId, mode: "prefix" | "reverse", query, from?, direction?: "backward" | "forward", shown? }</c> →
+    /// <c>{ count, match: { index, command, matchStart } | null }</c>. <c>from</c> is an index into the list
+    /// (<c>count</c>, the default, is the blank line past the newest entry); the caller passes back the match's index to
+    /// go on from it. Read-only, on the manager's chain so it sees every line sent before it.
+    /// </summary>
+    internal const string HistorySearchMethod = "sm.historySearch";
+
+    /// <summary>The longest query a search takes: a line, not a document.</summary>
+    internal const int MaxHistoryQueryChars = 4096;
+
+    private async Task HandleSmHistorySearch(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessionManagerId = request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(sessionManagerId) || !_registry.TryGet(sessionManagerId, out var sm))
+        {
+            await ReplySessionManagerNotFoundAsync(client, request, sessionManagerId ?? "", cancellationToken);
+            return;
+        }
+        var mode = request.GetStringParam("mode");
+        if (mode is not ("prefix" or "reverse"))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "mode must be 'prefix' or 'reverse'", cancellationToken);
+            return;
+        }
+        var query = request.GetStringParam("query") ?? "";
+        var shown = request.GetStringParam("shown");
+        if (query.Length > MaxHistoryQueryChars || shown?.Length > MaxHistoryQueryChars * 16)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "query too long", cancellationToken);
+            return;
+        }
+
+        var history = sm.CommandHistory.Snapshot();
+        var from = GetIntParam(request, "from") ?? history.Length;
+        var match = mode == "prefix"
+            ? PsBash.Core.HistorySearch.Prefix(history, query, from,
+                request.GetStringParam("direction") == "forward" ? PsBash.Core.HistoryDirection.Forward : PsBash.Core.HistoryDirection.Backward,
+                shown)
+            : PsBash.Core.HistorySearch.Reverse(history, query, from, shown);
+        await client.WriteResponseAsync(request.Id, new
+        {
+            count = history.Length,
+            match = match is null ? null : new { index = match.Index, command = match.Command, matchStart = match.MatchStart },
+        }, cancellationToken);
     }
 
     private async Task HandleSmCommandHelp(ServerClient client, JsonRpcRequest request,

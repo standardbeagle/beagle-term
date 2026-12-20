@@ -198,8 +198,9 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 ## Entry extras
 
 - **History follows the target.** `↑` / `↓` recall only the effective target's commands; for another machine, the
-  commands the CLI ran there. `Ctrl+R` lists every machine's commands (filtered by what is typed), each with its
-  machine; choosing one from another machine inserts it as `@buildhost3 …`.
+  commands the CLI ran there. With text typed, `↑` / `↓` find the entries starting with it, and `Ctrl+R` opens bash's
+  inline reverse search; both search the effective target's session history (`sm.historySearch`, ps-bash's
+  `HistorySearch`), the same history `!!` expands against and `history` prints.
 - **`@` completion.** From two characters, `@bu` shows a ghost of the machine's label; `Tab` takes it.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`).

@@ -1644,7 +1644,20 @@ import type { Execution } from '$lib/types';
   setContext('terminal-pty-route', ptyRouteFor);
 
   let outputContainer: HTMLDivElement;
-  let commandInputRef: { focus: () => void } | undefined;
+  let commandInputRef: { focus: () => void; runLine: (line: string) => void } | undefined;
+
+  /**
+   * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
+   * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
+   */
+  function rerunBlock(execution: Execution) {
+    const home = cliMachinesShown.find((m) => m.home)?.hostKey;
+    const other = cliPlan && execution.hostKey && execution.hostKey !== home
+      ? cliMachinesShown.find((m) => m.hostKey === execution.hostKey)?.label ?? null
+      : null;
+    const machine = other ? (/\s/.test(other) ? `"${other}"` : other) : null;
+    commandInputRef?.runLine(machine ? `@${machine} ${execution.command}` : execution.command);
+  }
 
   /**
    * The queue line's Stop all / Dismiss all, for the process the spinner speaks for (the active
@@ -2723,6 +2736,7 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
+        onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}

@@ -2616,6 +2616,7 @@ function createDesktopStore() {
     /** How a page-run block (an `/ai` command) is stopped. Returns the unregister. */
     registerLocalStop: exec.registerLocalStop,
     navigateHistory: hist.navigateHistory,
+    resetHistoryNavigation: hist.resetHistoryNavigation,
     clear: exec.clear,
     showCleared: exec.showCleared,
     setInput: exec.setInput,

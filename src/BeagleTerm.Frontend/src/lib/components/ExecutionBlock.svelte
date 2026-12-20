@@ -63,6 +63,8 @@
      * sit at "Running..." with nothing to click.
      */
     onStop?: () => void;
+    /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
+    onRerun?: () => void;
     /**
      * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
      * terminal that is running — the taskbar's menu only reaches desktop processes, and an inline
@@ -153,7 +155,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -645,6 +647,10 @@
         <button type="button" class="ctrl-btn" data-testid="execution-explain" aria-pressed={explaining}
           onclick={() => { explaining = !explaining; collapsed = false; }}
           title="What each part of this line did, and which parameter each argument bound to">Explain</button>
+      {/if}
+      {#if onRerun && execution.endTime && execution.command.trim()}
+        <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
+          title={`Run again: ${execution.command}`}>Rerun</button>
       {/if}
       {#if !hasPty && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-form"
