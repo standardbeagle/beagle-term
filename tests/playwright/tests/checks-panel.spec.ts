@@ -63,7 +63,8 @@ test('a failing build is recognised, opened at its line, fixed and rerun to a pa
   await chip(page).click();
   await expect(widget(page)).toBeVisible({ timeout: 10_000 });
   await expect(buildRow(page)).toHaveAttribute('data-state', 'failed');
-  await expect(buildRow(page).locator('.state-ring')).toHaveAttribute('data-state', 'needs-input');
+  // A failed build is a verdict the run delivered, so the ring asks for nothing (checkActivityState).
+  await expect(buildRow(page).locator('.state-ring')).toHaveAttribute('data-state', 'ready');
   const location = buildRow(page).locator('[data-testid="check-diagnostic-location"]').first();
   await expect(location).toContainText('Program.cs:3');
 
