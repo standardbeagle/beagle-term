@@ -79,6 +79,68 @@ public class JobControlParentLinuxTests : IAsyncLifetime
         return spawn.Result!.Value.GetProperty("processId").GetString()!;
     }
 
+    /// <summary>
+    /// The shell under the parent is the terminal's shell, not a program in front of one: at its prompt its own report
+    /// (OSC 7, all that follows a PowerShell's Set-Location) says where it is, and a program it runs is placed by its own directory.
+    /// </summary>
+    [SkippableFact]
+    public async Task AShellUnderTheParent_IsPlacedByItsReportAtThePrompt_AndByTheProgramItRuns()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && JobControlParent.FindBash() is not null,
+            "Job control is Linux-only (and needs /bin/bash); run the Linux tier.");
+        var root = Path.Combine(Path.GetTempPath(), "bt-place-" + Guid.NewGuid().ToString("N")[..8]);
+        var start = Directory.CreateDirectory(Path.Combine(root, "start")).FullName;
+        var reported = Directory.CreateDirectory(Path.Combine(root, "reported")).FullName;
+        var front = Directory.CreateDirectory(Path.Combine(root, "front")).FullName;
+        try
+        {
+            var sm = await _bridge.SendRequestAsync("sm.connect",
+                new { connectionKind = "local", sessionKey = $"jobctl-{Guid.NewGuid():N}" });
+            Assert.False(sm.IsError, sm.Error?.Message);
+            var spawn = await _bridge.SendRequestAsync("process.spawn", new
+            {
+                sessionManagerId = sm.Result!.Value.GetProperty("sessionManagerId").GetString()!,
+                command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd = start,
+            });
+            Assert.False(spawn.IsError, spawn.Error?.Message);
+            var id = spawn.Result!.Value.GetProperty("processId").GetString()!;
+            Assert.True(_server.Server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+
+            await PlacedAsync(managed, start, CwdSources.Process);
+            await TypeAsync(id, $"printf '\\033]7;file://localhost%s\\007' '{reported}'\n");
+            await PlacedAsync(managed, reported, CwdSources.Osc7);
+            await TypeAsync(id, $"(cd '{front}' && exec cat)\n");
+            await PlacedAsync(managed, front, CwdSources.Foreground);
+            await TypeAsync(id, "\u0004"); // ends cat: the prompt again
+            await PlacedAsync(managed, reported, CwdSources.Osc7);
+
+            await _bridge.SendRequestAsync("process.kill", new { processId = id });
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+
+        async Task TypeAsync(string id, string text)
+        {
+            var input = await _bridge.SendRequestAsync("process.input",
+                new { processId = id, data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)) });
+            Assert.False(input.IsError, input.Error?.Message);
+        }
+
+        static async Task PlacedAsync(ManagedProcess managed, string cwd, string source)
+        {
+            var deadline = DateTime.UtcNow + Budget;
+            while (true)
+            {
+                var place = managed.ObservePlace(DateTime.UtcNow);
+                if (place?.Cwd == cwd && place.Source == source) return;
+                if (DateTime.UtcNow > deadline) throw new TimeoutException($"expected {cwd} ({source}), observed {place?.Cwd} ({place?.Source})");
+                await Task.Delay(50);
+            }
+        }
+    }
+
     [SkippableFact]
     public async Task AStoppedProgram_IsSuspended_UntilResumed_ThenFinishesWithItsOwnExitCode()
     {
