@@ -191,10 +191,14 @@ Not covered: an `/acp` chat's mailbox. A chat is no process and has no activity 
 ## Delivery semantics
 
 **mailbox**: queued per recipient address, FIFO in daemon arrival order. Messages from one sender are
-also kept in order: `msg.send` is ordered per sender (see ordering keys). A reader takes messages with
-`recv` (consume) or `peek` + `ack`. A message lives until it is read, until its address stops resolving
-to a live process (pruned lazily on the next `msg.*` call), or until the daemon exits. Nothing is
-written to disk.
+also kept in order: `msg.send` is ordered per sender (see ordering keys). It is on disk before its sender
+is told it was delivered ([Mail on disk](#mail-on-disk)). The states of a message, from sent to read, lost
+replies, restarts and live upgrades included, are generated from the models that test them:
+
+- [mailbox-durable](../states/mailbox-durable.md): a message's whole life, over the file;
+- [mailbox](../states/mailbox.md): the unread count and the [idle ping](#idle-ping-mailboxping);
+- [mailbox-handover-race](../states/mailbox-handover-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
+  and [mailbox-ids](../states/mailbox-ids.md): what the freeze, the look at the reader's connection and the ids protect.
 
 **typed**: the daemon writes a single line into the target's PTY:
 

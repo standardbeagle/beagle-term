@@ -459,7 +459,9 @@ And how to answer:
 from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
 through; a reply to an incident that has ended is accepted and changes nothing.
 
-**Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`):
+**Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`). The states of an incident are generated from
+the model that tests them, [overuse](../states/overuse.md); [overuse-escalation-race](../states/overuse-escalation-race.md)
+is the question against the agent's reply, and [machine-poll-race](../states/machine-poll-race.md) the polls it reads.
 
 | why (`escalated`) | when |
 |---|---|

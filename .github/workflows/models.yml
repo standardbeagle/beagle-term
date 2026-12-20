@@ -37,3 +37,7 @@ jobs:
           dotnet tool install -g Statewalk --version 1.2.0
       - name: testwalk --tier ${{ matrix.tier }}
         run: testwalk --tier ${{ matrix.tier }} --events none
+      - name: State pages match the models
+        if: matrix.tier == 'models'
+        shell: pwsh
+        run: ./scripts/state-docs.ps1 -Check
