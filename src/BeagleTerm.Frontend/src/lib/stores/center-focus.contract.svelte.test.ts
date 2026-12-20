@@ -527,3 +527,117 @@ describe('rule h: keys typed while focus is on its way are not lost', () => {
     expect(d2.input.value).toBe('');
   });
 });
+
+describe('rule h: what was typed first reaches the program first', () => {
+  /**
+   * A tile: the new program is the front, so the command input is gone and focus is nowhere. The
+   * owner offers the terminal the keyboard and waits for it, holding what is typed; the terminal's
+   * own claim then focuses it, before the owner's next try.
+   */
+  function tileOnItsWay() {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    let buffer = '';
+    d1.input.focus();
+    store.noteSubmit('d1', { read: () => buffer, clear: () => { buffer = ''; } });
+    let tile = $state(false);
+    serve(store, 'd1', () => (tile ? { kind: 'xterm', executionId: 'e1' } : { kind: 'input' }), () => true);
+    flushSync();
+    const toTile = () => { tile = true; d1.input.blur(); d1.input.parentElement!.remove(); flushSync(); };
+    const got: string[] = [];
+    const mount = () => {
+      const b = block(d1.out, 'e1');
+      disposers.push(store.registerTypeSink(b.container, (data, paste) => got.push(paste ? `<${data}>` : data)));
+      return b;
+    };
+    return { store, got, toTile, mount, typeIntoInput: (s: string) => { buffer += s; } };
+  }
+
+  function paste(text: string) {
+    const e = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'clipboardData', { value: { getData: (t: string) => (t === 'text/plain' ? text : '') } });
+    (document.activeElement ?? document.body).dispatchEvent(e);
+    return e;
+  }
+
+  it('keys held while focus was nowhere go in the moment the terminal has the keyboard, before the next key', async () => {
+    const t = tileOnItsWay();
+    t.toTile();
+    for (const k of ['a', 'b', 'c']) expect(key(k).defaultPrevented).toBe(true);
+    const b = t.mount();
+    b.helper.focus(); // its own claim, not the owner's retry
+    t.got.push('d'); // a key typed into the terminal itself
+    expect(t.got.join('')).toBe('abcd');
+    // The owner's retry has nothing left to add.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(t.got.join('')).toBe('abcd');
+  });
+
+  it('the text typed into the command input goes before the keys held after it', () => {
+    const t = tileOnItsWay();
+    t.typeIntoInput('12');
+    t.toTile();
+    key('3');
+    t.mount().helper.focus();
+    t.got.push('4');
+    expect(t.got.join('')).toBe('1234');
+  });
+
+  it('also when the terminal came long after the submit (a slow host)', () => {
+    let now = 1_000_000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = '12';
+    now += 20_000;
+    const b = block(d1.out, 'e1');
+    const got: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => got.push(data)));
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    expect(claim).toMatchObject({ granted: true, typeahead: '12' });
+    d1.input.value = '3'; // typed after the claim, before the terminal took focus
+    b.helper.focus();
+    expect(got.join('')).toBe('3');
+  });
+
+  it('a paste is held in its place among the keys, and stays a paste', () => {
+    const t = tileOnItsWay();
+    t.toTile();
+    key('a');
+    expect(paste('two\nlines').defaultPrevented).toBe(true);
+    key('b');
+    t.mount().helper.focus();
+    t.got.push('c');
+    expect(t.got).toEqual(['a', '<two\nlines>', 'b', 'c']);
+  });
+
+  it('a held paste put into a field is text: its line breaks submit nothing', async () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    let ready = $state(false);
+    serve(store, 'd1', () => (ready ? { kind: 'input' } : { kind: 'xterm', executionId: 'later' }), () => true);
+    store.request('d1');
+    flushSync();
+    const enters: string[] = [];
+    d1.input.addEventListener('keydown', (e) => enters.push(e.key));
+    paste('one\r\ntwo');
+    ready = true;
+    flushSync();
+    await until(() => document.activeElement === d1.input);
+    expect(d1.input.value).toBe('one\ntwo');
+    expect(enters).toEqual([]);
+  });
+
+  it('focus somewhere else in the center is not the terminal: the held keys stay for it', () => {
+    const t = tileOnItsWay();
+    t.toTile();
+    key('a');
+    const b = t.mount();
+    b.header.focus();
+    expect(t.got).toEqual([]);
+  });
+});
