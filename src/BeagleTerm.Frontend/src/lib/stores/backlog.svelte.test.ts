@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Each host's backlog: listed on sm:connected (once per host), merged from the relay's pushes,
+// Each host's backlog: listed when the window is connected to it, merged from the relay's pushes,
 // dropped with the host, and acted on through rpc with the routing sessionManagerId.
 const handlers = new Map<string, Set<(p: unknown) => void>>();
 const asked: Array<{ type: string; payload: Record<string, unknown>; opts: unknown }> = [];
@@ -33,6 +33,11 @@ vi.mock('./session-manager.svelte', () => ({
 }));
 
 const { backlogStore } = await import('./backlog.svelte');
+const { hostLinks } = await import('./host-links.svelte');
+hostLinks.start();
+
+let epoch = 0;
+const link = (connectionKey: string) => emit('host:linked', { sessionManagerId: `host:${connectionKey}`, connectionKey, epoch: ++epoch });
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -68,21 +73,21 @@ describe('backlogStore', () => {
     asked.length = 0;
     answers = {};
     managers.clear();
+    hostLinks.reset();
     backlogStore.reset();
   });
 
-  it('lists a host on sm:connected through its session manager, once per host', async () => {
-    manager('sm1', 'buildhost2');
-    manager('sm2', 'buildhost2');
+  it('lists a host this window is connected to, with no tab on it, and once however many tabs it gets', async () => {
     answers['backlog:list'] = listing([wire('bl_a'), wire('bl_b')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
+    link('buildhost2');
     await settle();
-    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'buildhost2' });
+    manager('sm1', 'buildhost2');
+    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
     await settle();
 
     const lists = asked.filter((a) => a.type === 'backlog:list');
     expect(lists).toHaveLength(1);
-    expect(lists[0].payload).toEqual({ sessionManagerId: 'sm1' });
+    expect(lists[0].payload).toEqual({ sessionManagerId: 'host:buildhost2' });
     expect((lists[0].opts as { timeoutMs?: number }).timeoutMs).toBeGreaterThan(0);
     const h = backlogStore.host('buildhost2')!;
     expect(Object.keys(h.items).sort()).toEqual(['bl_a', 'bl_b']);
@@ -117,14 +122,13 @@ describe('backlogStore', () => {
     expect(backlogStore.count).toBe(1);
   });
 
-  it('drops a host when its last session manager is gone, but not while another remains', async () => {
+  it('drops a host it is no longer connected to when its last session manager is gone, but not while another remains', async () => {
     manager('sm1', 'buildhost2');
     manager('sm2', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
+    link('buildhost2');
     await settle();
-    emit('sm:connected', { sessionManagerId: 'sm2', connectionKey: 'buildhost2' });
-    await settle();
+    emit('host:unlinked', { sessionManagerId: 'host:buildhost2', connectionKey: 'buildhost2' });
 
     managers.delete('sm1');
     emit('sm:disconnected', { sessionManagerId: 'sm1' });
@@ -142,14 +146,14 @@ describe('backlogStore', () => {
   it('drops a host whose connection goes down, and lists it again on the next connect', async () => {
     manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a')]);
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
+    link('buildhost2');
     await settle();
     emit('connection:stateChanged', { connectionKey: 'buildhost2', state: 'reconnecting' });
     expect(backlogStore.host('buildhost2')).toBeDefined();
     emit('connection:stateChanged', { connectionKey: 'buildhost2', state: 'disconnected' });
     expect(backlogStore.host('buildhost2')).toBeUndefined();
 
-    emit('sm:connected', { sessionManagerId: 'sm1', connectionKey: 'buildhost2' });
+    link('buildhost2');
     await settle();
     expect(asked.filter((a) => a.type === 'backlog:list')).toHaveLength(2);
     expect(backlogStore.host('buildhost2')).toBeDefined();

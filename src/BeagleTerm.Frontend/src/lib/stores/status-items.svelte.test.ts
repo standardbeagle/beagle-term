@@ -9,8 +9,16 @@ vi.mock('./messages', () => ({
 }));
 const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...a: unknown[]) => tryRequest(...a) }));
-const gone = vi.hoisted(() => ({ handler: null as ((id: string) => void) | null }));
-vi.mock('./session-manager-gone', () => ({ onSessionManagerGone: (h: (id: string) => void) => { gone.handler = h; return () => {}; } }));
+const links = vi.hoisted(() => ({
+  linked: null as ((l: { sessionManagerId: string }) => void) | null,
+  gone: null as ((hostKey: string, routeId: string) => void) | null
+}));
+vi.mock('./host-links.svelte', () => ({
+  hostLinks: {
+    onLinked: (h: typeof links.linked) => { links.linked = h; return () => {}; },
+    onGone: (h: typeof links.gone) => { links.gone = h; return () => {}; }
+  }
+}));
 
 import { statusItemsStore } from './status-items.svelte';
 import type { StatusCommandSetting } from '$lib/utils/status-items';
@@ -35,7 +43,7 @@ beforeEach(() => {
   configured = [];
   statusItemsStore.setDeps({
     hostOf: (sm) => HOSTS[sm] ?? null,
-    connectedSessionManagers: () => connected,
+    connectedHosts: () => connected,
     configured: () => configured
   });
 });
@@ -63,9 +71,9 @@ describe('status items store', () => {
     changed({ sessionManagerId: 'sm-local', daemonInstanceId: 'd-local', items: [item('l', 'local')] });
     changed({ sessionManagerId: 'sm-local-2', daemonInstanceId: 'd-local', items: [item('l', 'local')] });
     changed({ sessionManagerId: 'sm-wsl', daemonInstanceId: 'd-wsl', items: [item('w', 'wsl')] });
-    gone.handler!('sm-local');
+    links.gone!('local', 'sm-local');
     expect(statusItemsStore.items).toHaveLength(2);
-    gone.handler!('sm-local-2');
+    links.gone!('local', 'sm-local-2');
     expect(statusItemsStore.items.map((i) => i.text)).toEqual(['wsl']);
     handlers.get('connection:stateChanged')!({ connectionKey: 'wsl:Ubuntu', state: 'disconnected' });
     expect(statusItemsStore.items).toEqual([]);
@@ -78,7 +86,7 @@ describe('status items store', () => {
     ];
     tryRequest.mockImplementation(async (method: string) =>
       method === 'status:list' ? { ok: true, value: { daemonInstanceId: 'd-wsl', items: [item('w', 'wsl')] } } : { ok: true, value: {} });
-    handlers.get('sm:connected')!({ sessionManagerId: 'sm-wsl' });
+    links.linked!({ sessionManagerId: 'sm-wsl' });
     await vi.waitFor(() => expect(statusItemsStore.items).toHaveLength(1));
     expect(tryRequest).toHaveBeenCalledWith('status:list', { sessionManagerId: 'sm-wsl' });
     expect(tryRequest).toHaveBeenCalledWith('status:configure', {

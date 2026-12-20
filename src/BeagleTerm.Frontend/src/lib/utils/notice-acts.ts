@@ -5,6 +5,7 @@
  */
 import type { Notice } from '$lib/stores/posts.svelte';
 import { notices } from '$lib/stores/posts.svelte';
+import { noticeHeadline } from '$lib/stores/post-model';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
 
@@ -25,14 +26,7 @@ export function windowEffectOf(effect: string): WindowEffect {
   return rest ? { open: 'file', path: rest, line: null } : null;
 }
 
-/** The one line a notice is known by: its title, else its summary, else the start of its body. */
-export function noticeHeadline(n: Notice): string {
-  if (n.title) return n.title;
-  if (n.summary) return n.summary;
-  const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
-  if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
-  return n.hasHtml ? 'Page' : 'Notice';
-}
+export { noticeHeadline };
 
 /**
  * The TL;DR line under a headline in a narrow place (the rail's queue): the poster's summary when the

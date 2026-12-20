@@ -113,6 +113,9 @@ internal sealed class DesktopHostException(string message, bool unsupported = fa
     /// <summary>The daemon's own refusal, when the host DID answer; null when it could not be asked.</summary>
     public JsonRpcError? Refusal { get; } = refusal;
 
+    /// <summary>The other host that could not be reached or did not answer, so nobody knows whether it has the change. Null for this computer, and when it answered.</summary>
+    public string? Away { get; init; }
+
     /// <summary>The refusal's <c>data.reason</c> word (<c>changed</c>, <c>work-running</c>, …), or null.</summary>
     public string? Reason => Refusal?.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)
         && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
@@ -273,7 +276,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         catch (Exception ex) when (ex is not OperationCanceledException || budgetCts?.IsCancellationRequested == true)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method}: host unreachable: {ex}");
-            throw new DesktopHostException("That host could not be reached");
+            throw new DesktopHostException("That host could not be reached") { Away = host };
         }
         EnsureLive(host, bridge);
         args = WithOrigin(args);
@@ -283,7 +286,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         catch (Exception ex) when (ex is not OperationCanceledException || budgetCts?.IsCancellationRequested == true)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] {method} failed on the bridge: {ex}");
-            throw new DesktopHostException("That host did not answer");
+            throw new DesktopHostException("That host did not answer") { Away = host };
         }
 
         if (response.IsError)

@@ -28,7 +28,7 @@ vi.mock('$lib/stores/ui-prefs', () => ({
   },
 }));
 vi.mock('$lib/stores/status-items-wiring', () => ({
-  statusItemsDeps: { connectedSessionManagers: () => [], hostOf: () => null, configured: () => [] },
+  statusItemsDeps: { connectedHosts: () => [], hostOf: () => null, configured: () => [] },
 }));
 
 import { mount, unmount, tick } from 'svelte';

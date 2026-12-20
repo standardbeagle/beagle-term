@@ -50,6 +50,8 @@ export interface ChatQuestion {
   reason?: string;
   /** Set when the answer did not reach the agent: shown on the card. */
   failure?: string;
+  /** What the user had filled in then. */
+  draft?: Record<string, unknown>;
 }
 
 export interface QueuedPrompt {

@@ -8,22 +8,19 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { statusCommands } from './status-commands.svelte';
 import { statusItemsStore, type StatusItemsDeps } from './status-items.svelte';
 import { launchArgv } from './launch';
-import { managerConnectionKey } from '$lib/utils/connection';
+import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
+import { connectionKindFromString } from '$lib/utils/connection';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { openNode } from '$lib/utils/rail-open';
 import type { HostedStatusItem } from '$lib/utils/status-items';
 
 export const statusItemsDeps: StatusItemsDeps = {
   hostOf(sessionManagerId) {
-    const sm = sessionManagerStore.getSessionManager(sessionManagerId);
-    if (!sm) return null;
-    const key = managerConnectionKey(sm);
+    const key = hostKeyOfRoute(sessionManagerId);
     if (!key) return null;
-    return { key, label: hostLabelOf(key, sm.hostLabel) };
+    return { key, label: hostLabelOf(key, hostLinks.get(key)?.hostLabel ?? sessionManagerStore.getSessionManager(sessionManagerId)?.hostLabel) };
   },
-  connectedSessionManagers() {
-    return [...sessionManagerStore.sessionManagers.values()].filter((m) => m.state === 'connected').map((m) => m.id);
-  },
+  connectedHosts: () => hostLinks.all.map((l) => l.sessionManagerId),
   // Nothing is configured until the stored list has answered: a reload must not tell a host "none" for a moment.
   configured: () => (statusCommands.loaded ? statusCommands.list : []),
 };
@@ -35,7 +32,7 @@ export function wireStatusItems(): () => void {
   // The hosts already connected when the bar mounted, once Settings have answered.
   void statusCommands.whenLoaded().then(() => {
     if (!live) return;
-    for (const sm of statusItemsDeps.connectedSessionManagers()) void statusItemsStore.refresh(sm);
+    for (const sm of statusItemsDeps.connectedHosts()) void statusItemsStore.refresh(sm);
     statusItemsStore.configureAll();
   });
   return () => {
@@ -59,12 +56,13 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
       if (!item.click) return null;
       const desktopId = desktopStore.activeDesktopId;
       if (!desktopId) return 'No desktop to open the terminal on';
-      const sm = sessionManagerStore.getSessionManager(item.sessionManagerId);
       // On the item's host: a remote host's tile connects through the same connection the host is on.
-      const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
-        ? { kind: sm.connectionKind, uri: sm.connectionUri }
+      const host = hostLinks.get(item.hostKey);
+      const source = host && host.connectionKey !== 'local' && host.connectionKind && host.uri
+        ? { kind: connectionKindFromString(host.connectionKind), uri: host.uri }
         : undefined;
-      const run = await launchArgv(item.click, { sessionManagerId: item.sessionManagerId });
+      // The line is read by a session there; with none, its words are the command.
+      const run = await launchArgv(item.click, { sessionManagerId: hostLinks.managerOn(item.hostKey) });
       if (!run.command) return null;
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,

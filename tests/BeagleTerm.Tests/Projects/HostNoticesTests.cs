@@ -246,4 +246,52 @@ public sealed class HostNoticesTests
         Assert.Null(HostNotices.PromptIdOf(new Post("x", Post.HostProjectKey, "box", "update", "info", "other", HostNotices.PromptKeyPrefix + promptId,
             null, null, null, [], new PostFrom("p1", null, null), default, default, null, null)));
     }
+
+    [Fact]
+    public void MessagesGivenUp_AreOneNotice_WithHowManyAndTheLatest()
+    {
+        var (store, notices, _, _) = Make();
+        MessageRpcHandler.GivenUp Mail(int n) => new("m" + n, "lead", "far/reviewer", _time.GetUtcNow().UtcDateTime, "text " + n);
+
+        notices.MailGivenUp([]);
+        Assert.Empty(Open(store));
+        notices.MailGivenUp([Mail(1)]);
+        var one = Assert.Single(Open(store));
+        Assert.Equal(("outcome", "A message was never delivered"), (one.Demand, one.Title));
+        Assert.Contains("2026-12-01, lead to far/reviewer: text 1", one.Body);
+
+        notices.MailGivenUp([.. Enumerable.Range(1, 12).Select(Mail)]);
+        var all = Assert.Single(Open(store));
+        Assert.Equal("12 messages were never delivered", all.Title);
+        Assert.Contains("text 12", all.Body);
+        Assert.DoesNotContain("text 4\n", all.Body);
+    }
+
+    [Fact]
+    public void ASharedId_IsAskedOnce_TakenBackWhenItEnds_AndAFailedNewIdIsAskedAgain()
+    {
+        var (store, notices, _, _) = Make();
+        var saved = false;
+        var asked = 0;
+        notices.NewId = () => { asked++; return saved; };
+
+        notices.SameId(null);
+        Assert.Empty(Open(store));
+        notices.SameId("far");
+        notices.SameId("far");
+        var post = Assert.Single(Open(store));
+        Assert.Equal("decide", post.Demand);
+        Assert.Equal([HostNotices.ActNewId, HostNotices.ActKeepId], post.Actions.Select(a => a.Id));
+
+        Assert.True(notices.OnPressed(Pressed(post, HostNotices.ActKeepId)));
+        Assert.Equal(0, asked);
+        Assert.True(notices.OnPressed(Pressed(post, HostNotices.ActNewId)));
+        Assert.Equal(1, asked);
+        Assert.Equal("The new BeagleTerm id could not be saved", Assert.Single(Open(store)).Title);
+
+        notices.SameId(null);
+        Assert.Empty(Open(store));
+    }
+
+    private Post Pressed(Post post, string action) => post with { Pressed = new(action, _time.GetUtcNow().UtcDateTime) };
 }

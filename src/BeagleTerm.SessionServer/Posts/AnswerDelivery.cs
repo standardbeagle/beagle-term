@@ -80,10 +80,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <paramref name="postId"/>: the post being answered. Its poster may have been closed and resumed since the caller
     /// looked; the answer goes to whoever has the question when it is saved. A terminal that ended and may be resumed
     /// (<see cref="AwaitsResume"/>) gets its answer saved for then, unless a masked value would be lost on the way.
+    /// <paramref name="taken"/>: the id the answer came under, saved in the same commit.
     /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
-        PostAnswer? answer = null, bool partial = false, string? postId = null)
+        PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null)
     {
         var live = IsLive(ownerId);
         Post? post = null;
@@ -100,7 +101,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             }
             return Posts.SaveAnswer(ownerId, e with { Values = kept?.Clone(), Withheld = withheld }, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
-                IsLive, out post);
+                IsLive, out post, taken);
         }, wake: partial, ownerNow: OwnerNow);
         switch (raised)
         {

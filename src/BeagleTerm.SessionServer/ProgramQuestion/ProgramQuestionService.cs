@@ -114,6 +114,7 @@ internal sealed class ProgramQuestionService : IDisposable
             try
             {
                 var owner = OwnerOf(QuestionRound.Str(p, "token"));
+                await ProcessTokens.WhenStartedAsync(owner, ct);
                 if (owner is null || _posts.DescribeProcess(owner) is null)
                     throw new PqException(new PqError(PqError.BadToken, "Unknown token"));
                 result = method switch

@@ -100,6 +100,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // post.list hears these; an older page subscribes with notice.list and hears the notice:* pair.
             ["post.changed"] = "post:changed",
             ["post.removed"] = "post:removed",
+            // What the user gave for a host that is away, whole after each change (GivenMessageHandler).
+            ["delivery.givenChanged"] = "delivery:givenChanged",
             // Status-bar items (docs/features/status-items.md): this host's whole list, after any change. Only a client
             // that subscribed with status.list hears it.
             ["status.changed"] = "status:changed",
@@ -129,7 +131,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // the daemon's, not one manager's: with two tabs on a host the bridge is ambiguous, nothing was
         // injected, and the page dropped every surface frame for naming no host — an interview asked
         // from a tile never drew. Each tab's copy is kept; the page shows one (surfaces.svelte.ts).
-        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "status.changed" },
+        hostWideMethods: new HashSet<string> { "server.shuttingDown", "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "surface.changed", "surface.removed", "surface.archived", "surface.archiveRemoved", "check.changed", "project.changed", "project.removed", "backlog.changed", "backlog.removed", "backlog.state", "backlog.sources", "notice.changed", "notice.removed", "post.changed", "post.removed", "delivery.givenChanged", "status.changed" },
         isLive: id => _registry.TryGet(id, out _),
         registry: _registry);
 
@@ -793,6 +795,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge, string? sessionManagerId) =>
         _notificationRouter.WireIfNeeded(bridge, sessionManagerId);
+
+    /// <summary>Forwards what is the host's own under its own id (<see cref="HostLinks"/>); null ends that.</summary>
+    public void WireHost(ISessionBridge bridge, string? hostId) => _notificationRouter.WireHost(bridge, hostId);
 
     public void Dispose() => _notificationRouter.Dispose();
 }

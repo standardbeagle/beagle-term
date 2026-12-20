@@ -1476,7 +1476,7 @@ effects the window performs only `open-file` (in the viewer, through the posting
 `command:` is **never run by the window** — the poster hears the press and runs it — and
 `open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key.
 
-**The window.** `notices.svelte.ts` lists each host on `sm:connected` (subscribing to
+**The window.** `notices.svelte.ts` lists each host the window is connected to (`host:linked`; subscribing to
 `notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).
 A project row and a Recent row carry an unread count; the row's menu ("Show notices") or the count
 opens the project's queue at the top of the Projects lens — what is unread or still needs the user,
