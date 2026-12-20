@@ -41,6 +41,14 @@ public sealed class ServeDetectorTests : IDisposable
     [InlineData("python3", new[] { "http.server" }, false)]
     [InlineData("npx", new[] { "vitest" }, false)]
     [InlineData("dotnet", new[] { "build" }, false)]
+    // Evasions: anything after python's -c, or a package npx swaps in, is not the server whatever follows.
+    [InlineData("python3", new[] { "-c", "import os; os.system('make')", "-m", "http.server" }, false)]
+    [InlineData("python3", new[] { "-u", "-m", "http.server", "8000" }, false)]
+    [InlineData("py", new[] { "-c", "x", "-m", "http.server" }, false)]
+    [InlineData("npx", new[] { "-p", "some-build-tool", "serve" }, false)]
+    [InlineData("npx", new[] { "--package=some-build-tool", "serve" }, false)]
+    [InlineData("npx", new[] { "-c", "make all", "serve" }, false)]
+    [InlineData("npx", new[] { "-y", "serve", "-l", "8000" }, true)]
     public void IsServer_KnowsTheStaticServerOnAnyPort(string program, string[] args, bool server) =>
         Assert.Equal(server, ServeDetector.IsServer(null, program, args, Host()));
 

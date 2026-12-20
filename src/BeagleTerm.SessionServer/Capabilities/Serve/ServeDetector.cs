@@ -127,9 +127,14 @@ internal static class ServeDetector
     {
         if (program is null) return false;
         var a = args ?? [];
-        if (program is "python" or "python3" or "py" && a.Select((x, i) => (x, i)).Any(p => p.x == "-m" && p.i + 1 < a.Count && a[p.i + 1] == "http.server"))
-            return true;
-        if (program == "npx" && a.SkipWhile(x => x.StartsWith('-')).FirstOrDefault() == "serve") return true;
+        // The module or package must come first: with python's -c, or npx's -p / --call, what follows is someone
+        // else's argv, and any code could be dressed as a server. Only py's version pick and npx's --yes may precede it.
+        if (program is "python" or "python3" or "py")
+        {
+            var rest = program == "py" && a.Count > 0 && a[0].StartsWith("-3", StringComparison.Ordinal) ? a.Skip(1).ToList() : a;
+            if (rest.Count >= 2 && rest[0] == "-m" && rest[1] == "http.server") return true;
+        }
+        if (program == "npx" && a.SkipWhile(x => x is "--yes" or "-y").FirstOrDefault() == "serve") return true;
         if (string.IsNullOrEmpty(cwd) || !Path.IsPathFullyQualified(cwd) || !Directory.Exists(cwd)) return false;
         try
         {
