@@ -26,7 +26,13 @@ internal static partial class TextQuestion
         if (text.Length > TailChars) text = text[^TailChars..];
         string? found = null;
         foreach (Match m in Question().Matches(text))
-            if (ToUser().IsMatch(m.Value)) found = m.Value;
+        {
+            // Addressed to the user, the last thing said, or answered with a recommendation ("Merge both? I recommend yes.").
+            // Anything else is the agent asking itself ("Why the 502? The host had died.").
+            var after = text[(m.Index + m.Length)..];
+            if (ToUser().IsMatch(m.Value) || after.Trim(' ', '\n', '*', '_', ')', ']').Length == 0 || Recommends().IsMatch(after))
+                found = m.Value;
+        }
         if (found is null) return null;
         found = Space().Replace(found, " ").Trim(' ', '*', '_', '-', '#');
         return found.Length > MaxQuotedChars ? "…" + found[^MaxQuotedChars..] : found;
@@ -53,6 +59,9 @@ internal static partial class TextQuestion
 
     [GeneratedRegex(@"\b(you|your|I|we|me|us|which|want|ok|okay|should|shall|go ahead|proceed|or)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ToUser();
+
+    [GeneratedRegex(@"\b(I recommend|I(['\u2019]d| would) (say|recommend|suggest|keep|go)|my recommendation|recommended)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Recommends();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Space();

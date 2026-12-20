@@ -12,12 +12,14 @@ public sealed class TextQuestionTests
     // The question is followed by the recommendation.
     [InlineData("**Start new workers to finish both?** I recommend yes. They pick up from those worktrees.", "Start new workers to finish both?")]
     [InlineData("**Your call:** should the picker add it to the console, or keep opening a tab?", "Your call:** should the picker add it to the console, or keep opening a tab?")]
+    [InlineData("The gate is green. Merge and deploy?", "Merge and deploy?")]
     [InlineData("Waiting on you:\n1. Can I retire the old skill?\n2. The two commands on the host are yours to run.", "Can I retire the old skill?")]
     public void AClosingQuestionIsFound(string said, string question) => Assert.Equal(question, TextQuestion.Find(said));
 
     [Theory]
     [InlineData(null)]
     [InlineData("Done. The gate is green.")]
+    [InlineData("Why the 502? The host had died, and it is running again.")]
     [InlineData("The page is at http://127.0.0.1:5273/?you=1 now.")]
     [InlineData("The test asserts `should we retry?` is shown.")]
     [InlineData("The button now says \"Do you want to continue?\" as you asked.")]
