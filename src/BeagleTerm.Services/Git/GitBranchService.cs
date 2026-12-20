@@ -216,19 +216,6 @@ public sealed class GitBranchService : GitServiceBase
     /// <summary>State files are small; one past the cap is not a state file (never read it).</summary>
     private const int MaxStateFileBytes = 64 * 1024;
 
-    /// <summary>
-    /// The repository's real git directory. In a linked worktree or a submodule, .git is a FILE
-    /// (a gitdir: pointer), never a directory — probing .git directly finds nothing, so
-    /// merge/rebase state in a worktree read as "not merging" and the conflict UI never appeared.
-    /// </summary>
-    private async Task<string?> ResolveGitDirAsync(string dir, CancellationToken ct)
-    {
-        var result = await RunGitAsync(["rev-parse", "--absolute-git-dir"], dir, ct).ConfigureAwait(false);
-        if (result.ExitCode != 0) return null;
-        var path = result.Stdout.Trim();
-        return path.Length > 0 ? path : null;
-    }
-
     /// <summary>True when the directory exists and is not a reparse point. A symlinked
     /// rebase-merge directory points outside the git dir — never followed.</summary>
     private static bool StateDirExists(string path)

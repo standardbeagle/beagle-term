@@ -856,8 +856,11 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var content = new StringBuilder();
         foreach (var entry in p.Entries)
             content.AppendLine($"{entry.Action} {entry.Hash} {entry.Subject}");
-        var write = await WriteContainedFile(Path.Combine(".git", "rebase-merge", "git-rebase-todo"),
-            p.Cwd, content.ToString(), ct).ConfigureAwait(false);
+        // In a linked worktree .git is a file naming the git directory, which is elsewhere: the write is contained in that one.
+        var dotGit = Path.Combine(p.Cwd, ".git");
+        var (root, gitDir) = File.Exists(dotGit) && RepoIdentityResolver.GitDirNamedBy(dotGit) is { } named ? (named, "") : (p.Cwd, ".git");
+        var write = await WriteContainedFile(Path.Combine(gitDir, "rebase-merge", "git-rebase-todo"),
+            root, content.ToString(), ct).ConfigureAwait(false);
         return new { success = write.Success };
     }
 
