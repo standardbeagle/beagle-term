@@ -52,11 +52,18 @@ for (const host of ['local', 'SSH'] as const) {
 
       await childTab.hover();
       await childTab.locator('.tab-close').click({ force: true });
-      const detachedHeader = desktopSidebar(page).locator('.detached-header');
-      await expect(detachedHeader).toBeVisible();
-      if (await detachedHeader.getAttribute('aria-expanded') === 'false') await detachedHeader.click();
-      const detached = desktopSidebar(page).locator('.detached-item').filter({ hasText: childName });
+      // A desktop another host owns is listed under that host; this computer's are under "Closed here".
+      const closedOnHost = uri !== 'local';
+      if (!closedOnHost) {
+        const detachedHeader = desktopSidebar(page).locator('.detached-header');
+        await expect(detachedHeader).toBeVisible();
+        if (await detachedHeader.getAttribute('aria-expanded') === 'false') await detachedHeader.click();
+      }
+      const detached = desktopSidebar(page)
+        .locator(closedOnHost ? '[data-testid="not-open-host"] .host-item' : '.detached-item')
+        .filter({ has: page.getByRole('button', { name: `Shut down ${childName}`, exact: true }) });
       await expect(detached).toHaveCount(1);
+      if (closedOnHost) await expect(detached).toContainText('detached');
       // Detach must keep it alive; only the following Shut down may stop it.
       await runCommand(page, `Write-Output ('detached-alive=' + [bool](Get-Process -Id $reviewChildPid -ErrorAction SilentlyContinue))`);
       await expect(executionOutput(page).last()).toContainText('detached-alive=True');
