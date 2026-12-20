@@ -3,8 +3,10 @@
 // The user's own spawn from the window starts at once: the cap is for agent-launched work, never between the user and
 // their own terminal. Every other spawn waits for tman to admit its hold.
 //
-// Two spawns, one slot. u1 is a command the user typed in a window tab (the window's connection, no terminal's token,
-// for nobody, no launcher). a1 is an agent's `bctl` call for another claude (its token proves its terminal). Each
+// Two spawns, one slot. u1 is the user's: a command typed in a window tab, or a template the user clicks in the
+// window's menu (a launch the window marks byUser) — the window's connection, no terminal's token, for nobody. a1 is
+// not: an agent's `bctl` call for another claude (its token proves its terminal), or a launch the daemon makes by
+// itself (a backlog drain, an operation re-run after a replace), which carries no byUser. Each
 // spawn books a hold (h-u1, h-a1); tman admits a hold when the queue has a free slot, which the environment decides,
 // and frees it when the hold is released. A hold bound to a terminal is released when that terminal exits
 // (FleetHolds.OnProcessGone).
@@ -66,6 +68,11 @@ machine "UserSpawn" {
         roles "daemon"
         effect instance="h-u1" from="None" to="Queued"
     }
+    action "userClicksLaunch" environment=#true description="the user runs a template from the window's menu: launch with byUser, booked and started at once" {
+        move from="Typed" to="Running"
+        roles "daemon"
+        effect instance="h-u1" from="None" to="Queued"
+    }
     action "userExits" environment=#true description="claude exits while its hold is still in line: OnProcessGone releases it" {
         move from="Running" to="Exited"
         roles "daemon"
@@ -88,6 +95,11 @@ machine "AgentSpawn" {
     instance "a1"
 
     action "agentAsks" environment=#true description="process.spawn with the agent's token: its hold is booked and the spawn waits" {
+        move from="Asked" to="Waiting"
+        roles "daemon"
+        effect instance="h-a1" from="None" to="Queued"
+    }
+    action "daemonRelaunches" environment=#true description="the daemon launches by itself (a backlog drain, an operation re-run after a replace): launch with no byUser, it waits" {
         move from="Asked" to="Waiting"
         roles "daemon"
         effect instance="h-a1" from="None" to="Queued"

@@ -297,13 +297,16 @@ Efficiency section (`fleet:stats`) render it.
   is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
 - **The user's own terminals never wait** (`SpawnAdmission`, model `spawn-admission`). The cap is for
   agent-launched work. A spawn the user makes from the window — the window's own connection, with no
-  terminal's token, acting for nobody (`onBehalfOf`) and not a launcher (`launch`) — books its hold the
+  terminal's token, acting for nobody (`onBehalfOf`), and for a launch (`launch`: a template, a rerun) marked
+  `byUser: true`, which the window sets on a click and the daemon never sets — books its hold the
   same way but starts at once (`AdmitAgentAsync(waits: false)`, the spawn reply's `fleet.note`
   `user-starts-at-once`). Its hold stays in tman's line until a slot frees, bound to the terminal and
   released when it exits, so the queue counts it and agent-launched work waits behind it; the host may
   go over its slots meanwhile. Everything else waits as above: a terminal's `bctl` or MCP call (its
   token proves which terminal; one this daemon did not issue still counts as a terminal), a relay through
-  the window for one, op start, a template, a Checks rerun. A caller cannot claim the user's rule: a
+  the window for one, a launch the daemon makes by itself (a backlog drain, an operation re-run after a
+  replace). The window's claim is unverified (security requirement 6): a same-user process posing as the window
+  could skip the wait. A caller cannot claim the user's rule: a
   token marks its connection a terminal's, which is never a window.
 - **A slot names where its terminal came from.** Each agent hold carries an `origin=<host>/<processId>`
   label (`OriginStamp`): the spawning terminal its token proves, else the tab the command was typed in
