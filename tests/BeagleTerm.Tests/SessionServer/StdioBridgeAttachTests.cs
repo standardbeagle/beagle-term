@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -12,8 +13,6 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class StdioBridgeAttachTests : IDisposable
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
-
     private readonly string _dir = Directory.CreateTempSubdirectory("bt-at-").FullName;
     private readonly string _socketPath;
     private readonly Socket _listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -39,8 +38,8 @@ public sealed class StdioBridgeAttachTests : IDisposable
         using var stdout = new MemoryStream();
         var serving = ServeOneAsync(daemon);
         var exitCode = await StdioBridge.RunAsync(_socketPath, () => new NeverEndingStream(), () => stdout, stderr, ct)
-            .WaitAsync(Bound);
-        await serving.WaitAsync(Bound);
+            .WaitAsync(TestTimeouts.Hang);
+        await serving.WaitAsync(TestTimeouts.Hang);
         return (exitCode, stderr.ToString(), Encoding.UTF8.GetString(stdout.ToArray()));
     }
 
@@ -63,9 +62,9 @@ public sealed class StdioBridgeAttachTests : IDisposable
         await File.WriteAllTextAsync(_socketPath + ".key", new string('k', 4 * 1024 * 1024));
         using var stderr = new StringWriter();
         var attach = StdioBridge.RunAsync(_socketPath, () => new NeverEndingStream(), () => new MemoryStream(), stderr, default);
-        (await _listener.AcceptAsync().WaitAsync(Bound)).Dispose();
+        (await _listener.AcceptAsync().WaitAsync(TestTimeouts.Hang)).Dispose();
 
-        Assert.Equal(1, await attach.WaitAsync(Bound));
+        Assert.Equal(1, await attach.WaitAsync(TestTimeouts.Hang));
         Assert.StartsWith("The daemon closed the connection during authentication", stderr.ToString());
     }
 
