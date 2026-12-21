@@ -22,7 +22,8 @@ internal static class PtyHostRouting
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
-        public string LockPath => Path.Combine(InstallRoot, PipeName + ".lock");
+        // The label, not the endpoint: on Unix the endpoint is a socket path (HostPipeEndpoint).
+        public string LockPath => Path.Combine(InstallRoot, HostPipeEndpoint.Label(PipeName) + ".lock");
     }
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -47,7 +48,7 @@ internal static class PtyHostRouting
         var installRoot = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
         var pipe = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
             ? p
-            : PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName);
+            : HostPipeEndpoint.For(PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName));
         return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
             Path.Combine(installRoot, "ptyhost.log"), []);
     }

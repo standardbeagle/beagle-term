@@ -86,7 +86,8 @@ internal static class RunspaceHostProtocol
 
     /// <summary>
     /// A host's pipe: <c>bpsh-v&lt;major&gt;-&lt;10 hex of user and instance&gt;-&lt;host id&gt;</c>. Short, because on
-    /// Unix it becomes a socket path (<c>$TMPDIR/CoreFxPipe_&lt;name&gt;</c>, bounded by <c>sun_path</c>);
+    /// Unix the launcher turns it into a socket in the private runtime directory (<see cref="BeagleTerm.Utilities.HostPipeEndpoint"/>,
+    /// bounded by <c>sun_path</c>);
     /// the user is in it because pipe names are machine-wide on Windows (the pipe is current-user-only
     /// as well).
     /// </summary>
