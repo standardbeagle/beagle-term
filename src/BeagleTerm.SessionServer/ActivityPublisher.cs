@@ -93,18 +93,31 @@ internal sealed class ActivityPublisher : IDisposable
 
     /// <summary>
     /// When the process's current turn began — the moment it went from idle or waiting on the user to working — or
-    /// null when it is not working. What "time on task" is measured from (docs/design/terminal-names.md).
+    /// null when it is not working, or when nobody knows: the turn was already running when a live upgrade brought the
+    /// terminal here from a daemon that did not say since when. What "time on task" is measured from (docs/design/terminal-names.md).
     /// </summary>
     internal DateTime? TurnStartedAt(string processId)
     {
-        lock (_turnsLock) return _turns.TryGetValue(processId, out var t) ? t.WorkingSince : null;
+        lock (_turnsLock) return _turns.TryGetValue(processId, out var t) && !t.SinceUnknown ? t.WorkingSince : null;
     }
 
     private sealed class Turn
     {
+        /// <summary>The state last tracked; null before the first.</summary>
+        public string? State;
         public DateTime? WorkingSince;
+        /// <summary>
+        /// Adopted from a daemon that did not say whether a turn ran: one seen working before anything else began at a time
+        /// nobody here knows, so <see cref="WorkingSince"/> is only when it was first seen.
+        /// </summary>
+        public bool SinceUnknown;
+        /// <summary>When this daemon adopted it not knowing: a turn the agent reports beginning after that began here, seen.</summary>
+        public DateTime? UnknownAt;
         public TurnOutcome? Outcome;
     }
+
+    /// <summary>The lifecycle source of the agent's own report that a turn begins (Claude Code's UserPromptSubmit).</summary>
+    internal const string TurnBeginsSource = "hook:UserPromptSubmit";
 
     /// <summary>The daemon's event bus, once wired; null emits nothing.</summary>
     internal Events.EventBus? Bus { get; set; }
@@ -115,7 +128,8 @@ internal sealed class ActivityPublisher : IDisposable
 
     // processId -> (state, outcome) last EMITTED as an event. Independent of owners: an event is about the
     // process, and is raised once per change whether or not any window is attached.
-    private readonly Dictionary<string, (string State, TurnOutcome? Outcome)> _emitted = new();
+    // Concurrent, because an adoption seeds it (Restore): what the last daemon emitted is not news from this one.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string State, TurnOutcome? Outcome)> _emitted = new();
 
     private readonly object _turnsLock = new();
     private readonly Dictionary<string, Turn> _turns = new();
@@ -137,6 +151,81 @@ internal sealed class ActivityPublisher : IDisposable
         processes.ActivityNudge = Nudge;
         processes.SettleOutcome = Settle;
         processes.OutcomeOf = OutcomeOf;
+        processes.DescribeTurn = Describe;
+        processes.RestoreTurn = Restore;
+    }
+
+    /// <summary>What this daemon keeps of a terminal's turns, for the daemon a live upgrade hands it to; null when never seen.</summary>
+    internal LiveUpgrade.HandedTurn? Describe(string processId)
+    {
+        var totals = Ledger?.Get(processId);
+        lock (_turnsLock)
+        {
+            if (!_turns.TryGetValue(processId, out var turn)) return null;
+            return new LiveUpgrade.HandedTurn
+            {
+                State = turn.State,
+                StateSince = totals?.StateSince,
+                LastNeedsInputAt = totals?.LastNeedsInputAt,
+                WorkingSince = turn.WorkingSince,
+                WorkingSinceUnknown = turn.SinceUnknown,
+                Outcome = turn.Outcome is { } o ? new LiveUpgrade.HandedOutcome(o.At, o.Said) : null,
+            };
+        }
+    }
+
+    /// <summary>
+    /// The adopter's half, under <see cref="HoldTicks"/> and before the terminal is indexed. A null <paramref name="handed"/>
+    /// is a donor that says nothing of turns: what it was doing began at a time this daemon does not know, and says so.
+    /// </summary>
+    internal void Restore(string processId, LiveUpgrade.HandedTurn? handed, DateTime now)
+    {
+        var outcome = handed?.Outcome is { } o ? new TurnOutcome(o.At, o.Said) : null;
+        lock (_turnsLock)
+            _turns[processId] = new Turn
+            {
+                State = handed?.State,
+                WorkingSince = handed?.WorkingSince,
+                SinceUnknown = handed is null || handed.WorkingSinceUnknown,
+                UnknownAt = handed is null || handed.WorkingSinceUnknown ? now : null,
+                Outcome = outcome,
+            };
+        // No state and nothing unknown: the donor had not seen it yet, so this daemon is the first to.
+        if (handed is null || handed.State is not null || handed.WorkingSinceUnknown) Ledger?.Restore(processId, handed?.State, handed?.StateSince, handed?.LastNeedsInputAt, now);
+        if (handed?.State is { } state && (state != ActivityClassifier.Unknown || outcome is not null)) _emitted[processId] = (state, outcome);
+    }
+
+    /// <summary>How long an adoption waits for a running tick.</summary>
+    private static readonly TimeSpan HoldWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// No tick runs until the result is disposed. A tick lists the terminals first and forgets at its end what it did
+    /// not list, so one already running when terminals are adopted would drop what they were handed with.
+    /// </summary>
+    /// <param name="bound">Test seam: how long it waits (default <see cref="HoldWait"/>).</param>
+    internal IDisposable HoldTicks(TimeSpan? bound = null)
+    {
+        var until = Environment.TickCount64 + (long)(bound ?? HoldWait).TotalMilliseconds;
+        while (Interlocked.Exchange(ref _polling, 1) == 1)
+        {
+            if (Environment.TickCount64 >= until)
+            {
+                ServerLog.Log("Activity tick still running; terminals are adopted beside it");
+                return new TickHold(null);
+            }
+            Thread.Sleep(1);
+        }
+        return new TickHold(this);
+    }
+
+    private sealed class TickHold(ActivityPublisher? held) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (held is null) return;
+            Volatile.Write(ref held._polling, 0);
+            held.Nudge();
+        }
     }
 
     /// <summary>
@@ -172,17 +261,25 @@ internal sealed class ActivityPublisher : IDisposable
         lock (_turnsLock)
         {
             if (!_turns.TryGetValue(processId, out var turn)) _turns[processId] = turn = new Turn();
+            turn.State = verdict.State;
             switch (verdict.State)
             {
                 case ActivityClassifier.Working:
                     // A new turn supersedes the outcome of the last one.
                     turn.Outcome = null;
                     turn.WorkingSince ??= now;
+                    // The agent said a turn began, after this daemon took the terminal over: that start is known.
+                    if (turn.SinceUnknown && verdict is { Source: TurnBeginsSource, ReportedAt: { } prompted } && prompted >= turn.UnknownAt)
+                    {
+                        turn.WorkingSince = prompted;
+                        turn.SinceUnknown = false;
+                    }
                     break;
                 case ActivityClassifier.NeedsInput:
                     // So does a question it is blocked on: that is the row now, and it is not "finished".
                     turn.Outcome = null;
                     turn.WorkingSince = null;
+                    turn.SinceUnknown = false;
                     break;
                 case ActivityClassifier.Idle:
                     if (turn.WorkingSince is { } began && now - began >= MinTurn)
@@ -191,6 +288,7 @@ internal sealed class ActivityPublisher : IDisposable
                         turn.Outcome = new TurnOutcome(now, string.IsNullOrEmpty(said) ? null : said);
                     }
                     turn.WorkingSince = null;
+                    turn.SinceUnknown = false;
                     break;
             }
             return turn.Outcome;
@@ -423,7 +521,7 @@ internal sealed class ActivityPublisher : IDisposable
             }
             Ledger?.Retain(seen);
             _processes.Waits.Retain(seen);
-            foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.Remove(id);
+            foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.TryRemove(id, out _);
             foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)
             {

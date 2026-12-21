@@ -203,6 +203,32 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         => ids.RoutingSessionId ?? _registry.DefaultSessionManagerId;
 
     /// <summary>
+    /// A command names the session manager its tab is bound to, and the tab's badge names that manager's host. A
+    /// manager this backend no longer knows (retired after its daemon said it does not hold it, or replaced with its
+    /// daemon) must not reach the LOCAL route, which is where <see cref="SessionManagerBridgeResolver.RouteFor"/> sends
+    /// an unknown id: an SSH tab's <c>cd /tmp; Get-Location</c> then ran on this computer and printed <c>C:\tmp</c>
+    /// under a badge that still named the host. Spawn, input and resize already refused it; exec did not.
+    ///
+    /// <para>
+    /// It is answered <c>session-manager-gone</c>, the refusal the page recovers from by itself: it reconnects the
+    /// tab under its own session key (on the tab's own host, from its source) and sends the command again, once.
+    /// Nothing ran, so sending it again is safe. A local manager this backend forgot in a restart takes the same
+    /// path: the reconnect reattaches the runspace the local daemon still holds.
+    /// </para>
+    /// </summary>
+    /// <returns>True when the request was answered here.</returns>
+    private bool RefuseUnknownForCommand(string? sessionManagerId, ReplyScope scope)
+    {
+        if (string.IsNullOrEmpty(sessionManagerId)) return false;
+        var route = _pipeline.RouteFor(sessionManagerId);
+        if (route.IsKnown) return false;
+        DiagnosticLog.Log($"[SmHandler] refused exec: session manager {sessionManagerId} is not registered"
+            + (route.RetiredWithDaemon is not null ? " (retired with its daemon)" : "") + "; the tab reconnects and sends it again");
+        scope.Error("The session this tab ran on has ended; reconnecting", BridgeRefusals.SessionManagerGoneCode);
+        return true;
+    }
+
+    /// <summary>
     /// An <c>sm:exec</c>'s failures go to <c>sm:exec:error</c> — the event the pending execution
     /// listens on, and the one the daemon's own <c>sm.error</c> notification maps to — with its
     /// <c>{ executionId, sessionId, error }</c> shape (<c>sessionId</c> here IS the session-manager
@@ -220,6 +246,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var sessionManagerId = ResolveSessionManagerId(ids);
         // Bridge failures before the request is even validated still reach the pending execution.
         var scope = ReplyScope.On(_sender, "sm:exec:error", ids).WithErrorContext("sessionId", sessionManagerId);
+        if (RefuseUnknownForCommand(sessionManagerId, scope)) return;
         var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
         if (bridge is null) return;
 

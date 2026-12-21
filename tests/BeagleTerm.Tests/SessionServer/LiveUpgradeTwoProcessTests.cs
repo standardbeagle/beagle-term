@@ -1,0 +1,219 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// A live upgrade between two real session-server processes, as a deploy makes it: the built daemon runs with agents in its
+/// terminals, the built <c>--upgrade-daemon</c> asks it to hand over, and the daemon it starts is asked what the first
+/// one was asked. What is compared is what no output says again, so a daemon that makes a value up at its start is
+/// caught here whatever the field: everything two daemons in one test process could share by accident is separate.
+///
+/// Its own HOME, runtime and temp directories (as ProcessTitleTests): it reaches no developer daemon, socket or file.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("LiveUpgrade")]
+public sealed class LiveUpgradeTwoProcessTests : IDisposable
+{
+    private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
+
+    /// <summary>What a window shows of a terminal and only the daemon knows.</summary>
+    private static readonly string[] Compared =
+    [
+        "state", "phase", "evidence", "turnStartedAt", "outcome", "background", "lastOutputAt", "startedAt", "status", "progress",
+        "progressState", "programStatus", "badges", "title", "mail", "name", "tags",
+    ];
+
+    private readonly DirectoryInfo _root = TestTemp.CreateSubdirectory("lu2p-");
+    // Short: the socket path counts against sun_path's 108 bytes.
+    private readonly string _runtime = Path.Combine(Path.GetTempPath(), "bt-2p-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly StringBuilder _stderr = new();
+
+    private string SocketPath => Path.Combine(_runtime, "session-server.sock");
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_runtime, recursive: true); } catch (IOException) { }
+        try { _root.Delete(recursive: true); } catch (IOException) { }
+    }
+
+    [SkippableFact]
+    public async Task WhatTheDaemonKnowsOfAnAgentsTurn_IsTheSameAfterTheUpgrade()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade by descriptors is Linux-only");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var dir in new[] { "home", "tmp" }) _root.CreateSubdirectory(dir);
+        Directory.CreateDirectory(_runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        using var first = Start("--daemon");
+        var successor = 0;
+        try
+        {
+            string working, finished;
+            Dictionary<string, string> workingBefore, finishedBefore;
+            await using (var client = await ConnectAsync(first))
+            {
+                var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                (working, var workingToken) = await StartAgentAsync(client, smId, "working");
+                (finished, var finishedToken) = await StartAgentAsync(client, smId, "finished");
+
+                await HookAsync(client, working, workingToken, "UserPromptSubmit", ActivityClassifier.Working, null);
+                await HookAsync(client, finished, finishedToken, "UserPromptSubmit", ActivityClassifier.Working, null);
+                LiveUpgradeTests.Result(await client.RequestAsync("process.reportActivity",
+                    new { processId = working, callerToken = workingToken, status = "Running the tests", progressState = "normal" }), "status");
+                LiveUpgradeTests.Result(await client.RequestAsync("msg.send",
+                    new { to = working, text = "for later", callerToken = finishedToken }), "msg.send");
+                await RowWhenAsync(client, finished, r => r["turnStartedAt"] != "null", "the turn to be seen");
+                // A turn shorter than this ends without an outcome.
+                await Task.Delay(ActivityPublisher.MinTurn + TimeSpan.FromSeconds(1));
+                await HookAsync(client, finished, finishedToken, "Stop", ActivityClassifier.Idle, "All tests pass");
+
+                finishedBefore = await RowWhenAsync(client, finished, r => r["outcome"] != "null", "the turn's outcome");
+                workingBefore = await RowWhenAsync(client, working, r => r["turnStartedAt"] != "null" && r["mail"] == "{\"unread\":1}", "the turn and the mail");
+            }
+
+            using (var upgrade = Start("--upgrade-daemon", readOutput: true))
+            {
+                var said = await upgrade.StandardOutput.ReadToEndAsync().WaitAsync(TestTimeouts.Hang);
+                await upgrade.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+                var ok = System.Text.RegularExpressions.Regex.Match(said, @"BEAGLE_UPGRADE=OK pid=(\d+) moved=2");
+                Assert.True(ok.Success, $"the upgrade did not move both terminals: {said}\n{Errors()}");
+                successor = int.Parse(ok.Groups[1].Value);
+            }
+            Assert.NotEqual(first.Id, successor);
+            // Not WaitForExitAsync: with its output redirected that also waits for the pipe's end, and the successor holds it.
+            await UntilAsync(() => Task.FromResult(first.HasExited), "the first daemon to exit");
+
+            await using (var client = await ConnectAsync(null))
+            {
+                var health = LiveUpgradeTests.Result(await client.RequestAsync("health", new { }), "health");
+                Assert.NotEmpty(health.GetProperty("predecessorInstanceIds").EnumerateArray());
+                // Twice: what it was handed, and what its own ticks make of it.
+                for (var round = 0; round < 2; round++)
+                {
+                    Assert.Equal(workingBefore, await RowAsync(client, working));
+                    Assert.Equal(finishedBefore, await RowAsync(client, finished));
+                    await Task.Delay(ActivityPublisher.PollInterval * 2);
+                }
+                foreach (var id in new[] { working, finished })
+                    await client.RequestAsync("process.kill", new { processId = id });
+            }
+        }
+        finally
+        {
+            Stop(first.Id);
+            if (successor > 0) Stop(successor);
+        }
+    }
+
+    /// <summary>A program called <c>claude</c> that draws once and waits, and the token the daemon gave its terminal.</summary>
+    private async Task<(string ProcessId, string Token)> StartAgentAsync(DaemonWireClient client, string smId, string name)
+    {
+        var dir = _root.CreateSubdirectory(name).FullName;
+        var (program, tokenFile) = (Path.Combine(dir, "claude"), Path.Combine(dir, "token"));
+        await File.WriteAllTextAsync(program,
+            $"#!/bin/bash\nprintf '\\033]0;{name} session\\007{name} is here\\r\\n'\nprintf '%s' \"$BEAGLE_PROCESS_TOKEN\" > '{tokenFile}.new' && mv '{tokenFile}.new' '{tokenFile}'\ncat > /dev/null\n");
+        if (OperatingSystem.IsLinux()) File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn",
+            new { sessionManagerId = smId, command = program, args = Array.Empty<string>(), cols = 80, rows = 24 }), "process.spawn");
+        var id = spawned.GetProperty("processId").GetString()!;
+        await UntilAsync(() => Task.FromResult(File.Exists(tokenFile)), $"{name} to start");
+        await RowWhenAsync(client, id, r => r["title"].Contains(name), $"{name}'s title");
+        return (id, await File.ReadAllTextAsync(tokenFile));
+    }
+
+    private static async Task HookAsync(DaemonWireClient client, string processId, string token, string hook, string state, string? evidence)
+    {
+        var reply = LiveUpgradeTests.Result(await client.RequestAsync("process.reportActivity", new
+        {
+            processId, callerToken = token, hook = ClaudeHookScope.Agent, state, evidence, lifecycle = "hook:" + hook, @event = hook,
+        }), hook);
+        Assert.False(reply.TryGetProperty("ignored", out var ignored), $"{hook} was ignored: {ignored}");
+    }
+
+    private static async Task<Dictionary<string, string>> RowAsync(DaemonWireClient client, string processId)
+    {
+        var list = LiveUpgradeTests.Result(await client.RequestAsync("process.listActivity", new { window = true }), "process.listActivity");
+        var row = list.GetProperty("processes").EnumerateArray().Single(p => p.GetProperty("processId").GetString() == processId);
+        return Compared.ToDictionary(f => f, f => row.TryGetProperty(f, out var v) ? v.GetRawText() : "null");
+    }
+
+    private async Task<Dictionary<string, string>> RowWhenAsync(DaemonWireClient client, string processId,
+        Func<Dictionary<string, string>, bool> done, string what)
+    {
+        var row = await RowAsync(client, processId);
+        await UntilAsync(async () => done(row = await RowAsync(client, processId)), what,
+            () => string.Join(", ", row.Select(f => $"{f.Key}={f.Value}")));
+        return row;
+    }
+
+    private async Task UntilAsync(Func<Task<bool>> done, string what, Func<string>? last = null)
+    {
+        var waited = Stopwatch.StartNew();
+        while (!await done())
+        {
+            if (waited.Elapsed > TestTimeouts.Hang) Assert.Fail($"timed out waiting for {what}\n{last?.Invoke()}\n{Errors()}");
+            await Task.Delay(50);
+        }
+    }
+
+    private async Task<DaemonWireClient> ConnectAsync(Process? starting)
+    {
+        await UntilAsync(() => starting is { HasExited: true }
+            ? throw new InvalidOperationException($"the daemon exited before binding its socket:\n{Errors()}")
+            : Task.FromResult(File.Exists(SocketPath) && File.Exists(SocketPath + ".key")), "the daemon's socket");
+        var client = await DaemonWireClient.ConnectSocketAsync(SocketPath);
+        LiveUpgradeTests.Result(await client.RequestAsync("auth", new { key = (await File.ReadAllTextAsync(SocketPath + ".key")).Trim() }), "auth");
+        return client;
+    }
+
+    private string Errors() { lock (_stderr) return _stderr.ToString(); }
+
+    private Process Start(string mode, bool readOutput = false)
+    {
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { ServerDll, mode },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var setting in BeagleTerm.Utilities.PathSettings.All) psi.Environment.Remove(setting.Variable);
+        foreach (var name in new[] { "BEAGLETERM_INSTANCE", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })
+            psi.Environment.Remove(name);
+        psi.Environment["HOME"] = Path.Combine(_root.FullName, "home");
+        psi.Environment["TMPDIR"] = Path.Combine(_root.FullName, "tmp");
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = _runtime;
+        psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(_root.FullName, "server.log");
+        psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        psi.Environment["BEAGLE_PTY_HOST"] = "off";
+
+        var p = Process.Start(psi)!;
+        p.ErrorDataReceived += (_, e) => { if (e.Data is { } line) lock (_stderr) _stderr.AppendLine(line); };
+        p.BeginErrorReadLine();
+        if (!readOutput)
+        {
+            p.OutputDataReceived += (_, _) => { };
+            p.BeginOutputReadLine();
+        }
+        return p;
+    }
+
+    private static void Stop(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            p.Kill(entireProcessTree: true);
+            p.WaitForExit(TestTimeouts.Hang);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { /* it is gone */ }
+    }
+}

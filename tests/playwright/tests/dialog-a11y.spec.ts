@@ -118,7 +118,9 @@ test.describe('dialog accessibility', () => {
     // singleton, so drive it through the dev server's own module graph — the same instance the
     // app reads.
     await page.evaluate(async () => {
-      const mod = await import('/src/lib/stores/server-replace-prompt.svelte.ts');
+      const mod = (await import('/src/lib/stores/server-replace-prompt.svelte.ts' as string)) as {
+        serverReplacePromptStore: { request(prompt: Record<string, unknown>): void };
+      };
       mod.serverReplacePromptStore.request({
         requestId: 'e2e-replace-1',
         connectionKey: 'ssh://fixture',
