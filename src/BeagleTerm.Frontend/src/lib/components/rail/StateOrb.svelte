@@ -139,18 +139,21 @@
   .on-fill { fill: var(--on-attention); }
   .on-stroke { stroke: var(--on-attention); }
 
-  /* The group turns about the centre of its own box; the start angle stays on the arc inside. */
-  .spin {
-    transform-box: fill-box;
+  /* The whole <svg> turns, not the arc's group inside it: the svg is a box the compositor can turn on its own, while a
+     transform on an element INSIDE an svg is repainted on the main thread — measured in the E2E perf spec, one turning
+     orb was ~30 style recalcs and layouts a second (~45 ms of main-thread work a second) for as long as it turned. The
+     track is a full circle and the arc is concentric with it, so turning the box looks the same. */
+  .orb.flow,
+  .orb[data-s='background'] {
     transform-origin: center;
   }
 
-  .orb.flow .spin {
+  .orb.flow {
     animation: orb-spin 1.1s var(--orb-turn-timing, linear) infinite;
   }
 
   /* Background work turns at a third of the speed: alive, and plainly not the live turn beside it. */
-  .orb[data-s='background'] .spin.slow {
+  .orb[data-s='background'] {
     animation: orb-spin 3.3s linear infinite;
   }
 
@@ -189,7 +192,7 @@
 
   /* One rule set stops the loops (§7.6): reduced motion and a page nobody can see. */
   @media (prefers-reduced-motion: reduce) {
-    .orb.flow .spin, .orb[data-s='background'] .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
+    .orb.flow, .orb[data-s='background'], .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
     /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
     .orb.flow .still-dot, .orb[data-s='background'] .still-dot { display: inline; }
@@ -197,17 +200,17 @@
 
   /* Motion tiers (motion.svelte.ts): calm holds the working arc where it is; static stops everything, as reduced motion
      does — the arc still, with its centre dot, so working and idle differ by shape. */
-  :global(:root[data-motion='calm']) .orb.flow .spin,
-  :global(:root[data-motion='calm']) .orb[data-s='background'] .spin { animation-play-state: paused; }
-  :global(:root[data-motion='static']) .orb.flow .spin,
-  :global(:root[data-motion='static']) .orb[data-s='background'] .spin,
+  :global(:root[data-motion='calm']) .orb.flow,
+  :global(:root[data-motion='calm']) .orb[data-s='background'] { animation-play-state: paused; }
+  :global(:root[data-motion='static']) .orb.flow,
+  :global(:root[data-motion='static']) .orb[data-s='background'],
   :global(:root[data-motion='static']) .orb.halo,
   :global(:root[data-motion='static']) .orb[data-s='running'] .breathe { animation: none; }
   :global(:root[data-motion='static']) .orb.flow .still-dot,
   :global(:root[data-motion='static']) .orb[data-s='background'] .still-dot { display: inline; }
 
-  :global(:root[data-dormant]) .orb.flow .spin,
-  :global(:root[data-dormant]) .orb[data-s='background'] .spin,
+  :global(:root[data-dormant]) .orb.flow,
+  :global(:root[data-dormant]) .orb[data-s='background'],
   :global(:root[data-dormant]) .orb.halo,
   :global(:root[data-dormant]) .orb[data-s='running'] .breathe {
     animation: none;
