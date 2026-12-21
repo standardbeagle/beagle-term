@@ -3041,9 +3041,7 @@ internal sealed class ServerClient : IAsyncDisposable
                 pending ??= new StringBuilder();
                 if (pending.Length + available.Length > MaxFrameChars)
                 {
-                    Console.Error.WriteLine(
-                        $"Client {Id}: frame exceeded {MaxFrameChars} chars without a newline; dropping connection");
-                    MarkFaulted();
+                    MarkFaulted($"a frame exceeded {MaxFrameChars} chars without a newline");
                     return null;
                 }
 
@@ -3132,6 +3130,19 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
+        // A frame larger than the whole budget could never be queued: that is this frame's fault, not a backlog's,
+        // so it alone is refused and said. It used to fault the client, cutting every terminal and chat on the
+        // connection for one oversized notification.
+        if (serialize is null && retainedBytes > PendingWriteByteBudget)
+        {
+            var method = FrameMethod(line, utf8);
+            Console.Error.WriteLine($"Client {Id}: a {method ?? "frame"} of {retainedBytes} bytes is over the " +
+                $"{PendingWriteByteBudget}-byte write budget; sent {FrameTooLargeMethod} in its place");
+            await WriteCoreAsync(null, JsonRpcProtocol.SerializeNotification(FrameTooLargeMethod,
+                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, 0, cancellationToken);
+            return;
+        }
+
         var count = Interlocked.Increment(ref _pendingWrites);
         var bytes = Interlocked.Add(ref _pendingWriteBytes, retainedBytes);
         var lockTaken = false;
@@ -3139,9 +3150,7 @@ internal sealed class ServerClient : IAsyncDisposable
         {
             if (count > MaxPendingWrites || bytes > PendingWriteByteBudget)
             {
-                Console.Error.WriteLine($"Client {Id}: outbound backlog exceeded " +
-                    $"({count} writes, {bytes} bytes); dropping connection");
-                MarkFaulted();
+                MarkFaulted($"outbound backlog exceeded ({count} writes, {bytes} bytes)");
                 return;
             }
 
@@ -3187,15 +3196,15 @@ internal sealed class ServerClient : IAsyncDisposable
         catch (OperationCanceledException) when (lockTaken)
         {
             // Only the send timeout can cancel once the lock is held.
-            MarkFaulted();
+            MarkFaulted($"a write did not finish within {SendTimeout.TotalSeconds:0}s");
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            MarkFaulted();
+            MarkFaulted($"a write failed: {ex.GetType().Name}: {ex.Message}");
         }
         catch (ObjectDisposedException)
         {
-            MarkFaulted();
+            MarkFaulted("its transport was closed during a write");
         }
         finally
         {
@@ -3207,6 +3216,19 @@ internal sealed class ServerClient : IAsyncDisposable
                 try { _writeLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    /// <summary>Sent in place of a frame too large to send: <c>{method, bytes, limit}</c>, bytes as held while queued.</summary>
+    internal const string FrameTooLargeMethod = "$/frameTooLarge";
+
+    /// <summary>The <c>method</c> a frame's head names, if it names one: for saying which frame was refused.</summary>
+    internal static string? FrameMethod(string? line, ReadOnlyMemory<byte> utf8)
+    {
+        var head = line is not null
+            ? line[..Math.Min(line.Length, 512)]
+            : System.Text.Encoding.UTF8.GetString(utf8.Span[..Math.Min(utf8.Length, 512)]);
+        var m = System.Text.RegularExpressions.Regex.Match(head, "\"method\"\\s*:\\s*\"([^\"\\\\]{1,128})\"");
+        return m.Success ? m.Groups[1].Value : null;
     }
 
     /// <summary>
@@ -3236,11 +3258,16 @@ internal sealed class ServerClient : IAsyncDisposable
     /// (<c>client.supersede</c>). The same as a dead transport: the read loop unwinds and the
     /// disconnect cleanup releases — never closes — what it held.
     /// </summary>
-    internal void Supersede() => MarkFaulted();
+    internal void Supersede() => MarkFaulted("superseded by a newer connection from its window");
 
-    private void MarkFaulted()
+    /// <summary>
+    /// Gives up on this client, says why in the daemon log, and closes its connection BOTH ways, so the peer reads an end
+    /// at once rather than silence: whatever it is waiting for fails now, as a closed connection.
+    /// </summary>
+    private void MarkFaulted(string why)
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 1) return;
+        ServerLog.Log($"client {Id[..8]}: {why}; its connection is closed");
 
         if (_socket is not null)
         {
@@ -3249,9 +3276,15 @@ internal sealed class ServerClient : IAsyncDisposable
         }
         else
         {
-            // Stream-backed (in-process test) client with no socket: dispose the reader to unblock
-            // the pending ReadLineAsync so the read loop can unwind the same way.
+            // Stream-backed (in-process) client with no socket: dispose the reader to unblock the
+            // pending ReadLineAsync so the read loop can unwind the same way, and the writer's
+            // stream so the peer reads an end. With the reader alone the peer saw silence: a
+            // faulted test window waited out 2 minutes for a reply that would never come
+            // (FaultedClientClosesTests). The stream, not the StreamWriter: disposing a writer
+            // with a write in flight throws instead of closing. A frame in flight fails on it,
+            // which is already the fault being handled.
             try { _reader.Dispose(); } catch { }
+            try { _rawOut.Dispose(); } catch { }
         }
     }
 

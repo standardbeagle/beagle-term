@@ -27,6 +27,13 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     /// <summary>Longest accepted line before authentication: only an auth request fits here.</summary>
     public const int MaxUnauthenticatedLineChars = 16 * 1024;
 
+    /// <summary>
+    /// How long one write may take before the client is dropped. A client that stops reading fills its socket
+    /// buffer, and a write without a deadline then waited for as long as it stalled, holding every event fan-out
+    /// that included it.
+    /// </summary>
+    public static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>How long an unauthenticated client may stay silent before it is dropped.</summary>
     public static readonly TimeSpan UnauthenticatedSilenceTimeout = TimeSpan.FromSeconds(30);
 
@@ -41,11 +48,20 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     public bool IsAuthenticated => Volatile.Read(ref _authenticated) == 1;
 
     private readonly TimeSpan _unauthenticatedSilence;
+    private readonly TimeSpan _writeTimeout;
 
-    public TerminalSocketClient(Socket socket, string? connectionId = null, TimeSpan? unauthenticatedSilence = null)
+    /// <summary>Where a dropped client is reported. This assembly has no logger; the GUI passes <c>DiagnosticLog.Log</c>.</summary>
+    public static Action<string>? Log { get; set; }
+
+    /// <summary>Whether a write failed and the connection is being ended.</summary>
+    internal bool IsFaulted => Volatile.Read(ref _faulted) == 1;
+
+    public TerminalSocketClient(Socket socket, string? connectionId = null, TimeSpan? unauthenticatedSilence = null,
+        TimeSpan? writeTimeout = null)
     {
         _socket = socket;
         _unauthenticatedSilence = unauthenticatedSilence ?? UnauthenticatedSilenceTimeout;
+        _writeTimeout = writeTimeout ?? WriteTimeout;
         ConnectionId = connectionId ?? Guid.NewGuid().ToString("N");
         _stream = new NetworkStream(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
@@ -93,7 +109,16 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
         try
         {
-            var line = await ReadBoundedLineAsync(deadline.Token);
+            string? line;
+            try { line = await ReadBoundedLineAsync(deadline.Token); }
+            catch (LineTooLongException tooLong)
+            {
+                // Said before the connection ends: a bare close reads as the terminal going away.
+                await WriteErrorAsync(null, JsonRpcProtocol.InvalidRequest,
+                    $"Request too large: a line is at most {tooLong.Limit} chars{(IsAuthenticated ? "" : " before authentication")}",
+                    new { reason = "too-large", limit = tooLong.Limit }, CancellationToken.None);
+                return null;
+            }
             if (line is null)
                 return null;
 
@@ -115,7 +140,8 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
     /// <summary>
     /// Frames a line by hand so a newline-less stream cannot grow the accumulation without bound
-    /// (<c>StreamReader.ReadLineAsync</c> has no limit). An over-long line ends the connection.
+    /// (<c>StreamReader.ReadLineAsync</c> has no limit). An over-long line throws <see cref="LineTooLongException"/>:
+    /// the caller answers it and ends the connection.
     /// </summary>
     private async Task<string?> ReadBoundedLineAsync(CancellationToken cancellationToken)
     {
@@ -136,7 +162,7 @@ public sealed class TerminalSocketClient : IAsyncDisposable
             }
 
             if (sb.Length >= limit)
-                return null;
+                throw new LineTooLongException(limit);
             sb.Append(one[0]);
         }
     }
@@ -182,7 +208,16 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
-            await _writer.WriteLineAsync(line.AsMemory(), cancellationToken);
+            if (Volatile.Read(ref _faulted) == 1) return;
+            // The caller's token waits for the lock only: once bytes are on the wire, a cancel would leave half a
+            // line there. The deadline does end a write, and the connection with it, since the line is then torn.
+            using var deadline = new CancellationTokenSource(_writeTimeout);
+            await _writer.WriteLineAsync(line.AsMemory(), deadline.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            Log?.Invoke($"terminal socket {ConnectionId}: a write outlasted {_writeTimeout.TotalSeconds:0.#}s; the client is dropped");
+            Fault();
         }
         catch (IOException)
         {
@@ -220,5 +255,11 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         try { _socket.Shutdown(SocketShutdown.Both); } catch { /* ignore */ }
         try { _socket.Dispose(); } catch { /* ignore */ }
         _writeLock.Dispose();
+    }
+
+    /// <summary>A request line longer than the connection's limit.</summary>
+    internal sealed class LineTooLongException(int limit) : Exception($"a line is over {limit} chars")
+    {
+        public int Limit { get; } = limit;
     }
 }

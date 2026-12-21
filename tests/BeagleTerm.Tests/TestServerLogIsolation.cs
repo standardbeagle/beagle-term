@@ -20,58 +20,22 @@ internal static class TestServerLogIsolation
 {
     internal const string PathOverrideEnvVar = "BEAGLE_SERVER_LOG";
 
-    /// <summary>A file this host will never be writing to any more is stale after this.</summary>
-    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(1);
-
-    private static string? _ownLogPath;
-
+    /// <summary>
+    /// The file, in a directory of this test host's own under <see cref="TestTemp.Root"/>, which
+    /// goes when the run ends (or, for a host started outside the wrapper, when it exits; a host
+    /// killed outright leaves it to the next run's sweep). It used to be <c>server-&lt;pid&gt;.log</c>
+    /// in one <c>%TEMP%\beagle-test-server-log</c> shared by every host on the machine, with an
+    /// age sweep of the others' files in it. The file is only evidence while the host is alive (a
+    /// failing run's evidence is the TRX under test-results/), and the daemons a test starts inherit
+    /// the variable, so they write here too.
+    /// </summary>
     [ModuleInitializer]
     internal static void Redirect()
     {
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PathOverrideEnvVar)))
             return;
 
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-test-server-log");
-        Directory.CreateDirectory(dir);
-        SweepStale(dir);
-        _ownLogPath = Path.Combine(dir, $"server-{Environment.ProcessId}.log");
-        Environment.SetEnvironmentVariable(PathOverrideEnvVar, _ownLogPath);
-
-        // Several hosts per gate, one file each, and nothing deleted them — green runs included.
-        // The file is only evidence while the host is alive (a failing run's evidence is the TRX
-        // under test-results/, not this), so it goes with the host.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteOwn();
-    }
-
-    private static void DeleteOwn()
-    {
-        if (_ownLogPath is null) return;
-        try { File.Delete(_ownLogPath); }
-        catch (IOException) { /* still held by the logger's stream on this platform; the sweep gets it */ }
-        catch (UnauthorizedAccessException) { }
-    }
-
-    /// <summary>
-    /// Removes files left by hosts that died without running ProcessExit (a crashed or killed
-    /// test host). Age-based rather than pid-based: a pid is recycled, a day-old log is not
-    /// being written by anything this run cares about.
-    /// </summary>
-    private static void SweepStale(string dir)
-    {
-        var cutoff = DateTime.UtcNow - StaleAfter;
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(dir, "server-*.log"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        var dir = TestTemp.CreateSubdirectory("server-log-").FullName;
+        Environment.SetEnvironmentVariable(PathOverrideEnvVar, Path.Combine(dir, "server.log"));
     }
 }
