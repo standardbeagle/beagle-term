@@ -1342,7 +1342,7 @@ export async function resetAppState(page: Page): Promise<void> {
   // Get-Location` printed C:\tmp in ssh-configs, whenever the restored layout had more than one desktop.
   // Every other page keeps the first desktop: a spec that left a REMOTE desktop in front of the shared local
   // page must not hand it to the next spec as "a usable local desktop".
-  const keepIndex = remoteUriIn(page.url())
+  let keepIndex = remoteUriIn(page.url())
     ? await tabs(page).evaluateAll((els) => els.findIndex((el) => el.classList.contains("active"))).catch(() => -1)
     : -1;
   let tabCount = await tabs(page).count();
@@ -1365,14 +1365,17 @@ export async function resetAppState(page: Page): Promise<void> {
       .catch(() => false);
     if (!closed) break;
     tabCount--;
+    // A tab closed before the kept one moves it one place left: follow it, or a third pass closes it.
+    if (closeIndex < keepIndex) keepIndex--;
     if (tabCount > 1) {
       await expect(tabs(page)).toHaveCount(tabCount, {
         timeout: 3_000,
       });
     }
   }
-  // Always click the remaining tab to ensure it's the active desktop.
-  await tabs(page).first().click();
+  // Always click the tab being kept (the first when none is) to ensure it's the active desktop. After a
+  // close that gave up above, more than one tab is left, and the first may not be the kept one.
+  await tabs(page).nth(keepIndex >= 0 && keepIndex < tabCount ? keepIndex : 0).click();
 
   // ── Step 1b: shut down desktops earlier tests DETACHED ──────────────────────
   // Closing a tab above is a detach, not a shutdown: the desktop keeps its processes and moves
