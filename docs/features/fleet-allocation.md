@@ -341,6 +341,12 @@ Efficiency section (`fleet:stats`) render it.
   --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
   (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
   has `launch`.
+- **Long-lived launches book as services.** One decision, `LaunchBooking.IsLongLived`: the starter declared it
+  (`process.spawn {longLived: true}` — `bctl op start --service`, run_command `long_lived`, `bctl serve run` /
+  serve_run), or it is a server the serve detector recognises (`python3 -m http.server`, `npx serve`, a serve-like
+  entry of its folder). Such a launch adds `--service --cores 0.05 --mem 64` (where tman has the flags): it never
+  queues and holds nearly nothing until tman's own measurement raises the floor. A served folder booked as a finite
+  run held 1 core and 1 GB of a 2-core queue for 35 hours. Every other launch keeps the booking tman measures.
 - `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
 - **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
   `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine

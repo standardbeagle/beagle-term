@@ -172,10 +172,11 @@ Usage:
   bctl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
                                     you review it and pick where it goes. With no window, prints a GitHub issue link
   bctl send <type> <json>      Send an arbitrary message
-  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--service] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;
                                 "--end-with-parent" ends it with its parent instead; "--once": never re-run
-                                after a server replace cuts it off - deploys, pushes)
+                                after a server replace cuts it off - deploys, pushes; "--service": it never ends - a
+                                watcher, a feed, a local server - so tman books it as a service, not a queued run)
   bctl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   bctl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,

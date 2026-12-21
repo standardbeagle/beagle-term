@@ -112,8 +112,9 @@ internal sealed partial class ProcessRpcHandler
         if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
-            var server = Capabilities.Serve.ServeDetector.IsServer(request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
-            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, server) is { } w)
+            var longLived = LaunchBooking.IsLongLived(request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
+                request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, longLived) is { } w)
                 return new FleetAdmission
                 {
                     Command = w.Command,
@@ -121,7 +122,7 @@ internal sealed partial class ProcessRpcHandler
                     Wrapped = true,
                     WrapToken = token,
                     Fleet = fleet,
-                    Wire = new { kind = w.Kind, queue = w.Queue, host = fleet.LocalMachine, wrapped = true },
+                    Wire = new { kind = w.Kind, queue = w.Queue, host = fleet.LocalMachine, wrapped = true, longLived },
                 };
         }
         return FleetAdmission.Plain(command, args);
