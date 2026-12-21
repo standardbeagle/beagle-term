@@ -92,21 +92,19 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
       await expect(tabOf(page, 'surface')).toContainText('AI usage');
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'false');
+      await expect(tabOf(page, 'cli'), 'the CLI tab is named by its path, not its program').toContainText('usage-fake');
+      await expect(tabOf(page, 'cli')).not.toContainText('/');
       await expect(frameHeading()).toHaveText(`AI usage ${token}`, { timeout: 15_000 });
       // The group that draws the bar (an outer group around split panes draws none).
       const root = page.locator(`${active} [data-testid="pane-tabs-root"]:has(> [data-testid="pane-tabs"])`);
       const [rootBox, viewBox] = [await root.boundingBox(), await panelView(page).boundingBox()];
       expect(viewBox!.height, 'the panel did not get its pane').toBeGreaterThan(rootBox!.height * 0.85);
       await shoot('1-panel-takes-the-pane');
-      // DIAG (temporary): what paints the panel's area.
-      console.log('[pane-tabs diag]', JSON.stringify(await page.evaluate(() => {
-        const v = document.querySelector('.desktop-content:not(.hidden) [data-testid="pane-panel-view"]')!.getBoundingClientRect();
-        const stack = document.elementsFromPoint(v.left + v.width / 2, v.top + v.height * 0.8).slice(0, 10)
-          .map((e) => `${e.tagName}.${String((e as HTMLElement).className).slice(0, 60)} bg=${getComputedStyle(e).backgroundColor} op=${getComputedStyle(e).opacity}`);
-        const sel = getSelection();
-        return { stack, selRanges: sel?.rangeCount ?? 0, selType: sel?.type, active: document.activeElement?.tagName,
-          scheme: getComputedStyle(document.documentElement).colorScheme };
-      })));
+      // The page sits on the window's own background: no colour of a meter or a badge behind it.
+      expect(await panelView(page).evaluate((v) => {
+        const card = v.querySelector<HTMLElement>('section.surface');
+        return card ? getComputedStyle(card).backgroundColor === getComputedStyle(v).backgroundColor : false;
+      }), 'the panel is painted a colour that is not the window\'s background').toBe(true);
 
       await tabOf(page, 'cli').click();
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
