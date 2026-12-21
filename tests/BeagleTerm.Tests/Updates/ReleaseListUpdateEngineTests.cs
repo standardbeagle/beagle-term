@@ -95,15 +95,12 @@ public class ReleaseListUpdateEngineTests
     [Fact]
     public void IsPackagedInstall_OnlyForAPackageDirectory_NotADevTree()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-pkg-").FullName;
-        try
-        {
-            Assert.False(ReleaseListUpdateEngine.IsPackagedInstall(dir, _ => false));
-            File.WriteAllText(Path.Combine(dir, "BeagleTerm.SessionServer.dll"), "");
-            Assert.True(ReleaseListUpdateEngine.IsPackagedInstall(dir, _ => false));
-            Assert.False(ReleaseListUpdateEngine.IsPackagedInstall(dir, p => p.EndsWith(Path.Combine("BeagleTerm.SessionServer", "bin"))));
-        }
-        finally { Directory.Delete(dir, true); }
+        using var dirTemp = TestTempDir.Create("pkg");
+        var dir = dirTemp.Path;
+        Assert.False(ReleaseListUpdateEngine.IsPackagedInstall(dir, _ => false));
+        File.WriteAllText(Path.Combine(dir, "BeagleTerm.SessionServer.dll"), "");
+        Assert.True(ReleaseListUpdateEngine.IsPackagedInstall(dir, _ => false));
+        Assert.False(ReleaseListUpdateEngine.IsPackagedInstall(dir, p => p.EndsWith(Path.Combine("BeagleTerm.SessionServer", "bin"))));
     }
 
     [Fact]

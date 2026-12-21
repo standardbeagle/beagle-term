@@ -17,7 +17,7 @@ namespace BeagleTerm.Tests.SmartCd;
 [Collection("ProcessEnvironment")]
 public sealed class SmartCdFallbackTests : IDisposable
 {
-    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("smartcd-fallback-");
+    private readonly TestTempDir _root = TestTempDir.Create("smartcd-fallbac");
     private readonly SmartCdEngine _engine;
     private readonly PowerShellHost _host;
     private readonly string _base, _localProj, _frecentProj, _elsewhere;
@@ -25,11 +25,11 @@ public sealed class SmartCdFallbackTests : IDisposable
 
     public SmartCdFallbackTests()
     {
-        _base = Directory.CreateDirectory(Path.Combine(_root.FullName, "base")).FullName;
+        _base = Directory.CreateDirectory(Path.Combine(_root.Path, "base")).FullName;
         _localProj = Directory.CreateDirectory(Path.Combine(_base, "proj")).FullName;
-        _frecentProj = Directory.CreateDirectory(Path.Combine(_root.FullName, "far", "proj")).FullName;
-        _elsewhere = Directory.CreateDirectory(Path.Combine(_root.FullName, "far", "agnt")).FullName;
-        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.FullName, "no-bin"), home: "/nohome");
+        _frecentProj = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "proj")).FullName;
+        _elsewhere = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "agnt")).FullName;
+        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome");
         // The record knows both "proj" (elsewhere) and "agnt": a lookup for either would succeed.
         _engine.Store.Add(_frecentProj);
         _engine.Store.Add(_frecentProj);
@@ -46,7 +46,7 @@ public sealed class SmartCdFallbackTests : IDisposable
         _host.Dispose();
         _engine.Dispose();
         Environment.CurrentDirectory = _processCwd;
-        try { _root.Delete(recursive: true); } catch (IOException) { }
+        _root.Dispose();
     }
 
     private async Task<(List<string> Output, List<string> Errors)> RunAsync(string command, bool bash)
@@ -162,12 +162,12 @@ public sealed class SmartCdFallbackTests : IDisposable
     [InlineData(true)]
     public async Task Options_AreThePlainCdsOwn(bool bash)
     {
-        await SetLocation(_root.FullName);
+        await SetLocation(_root.Path);
         await RunAsync("cd base", bash);
         Assert.Equal(_base, Here());
         var (_, errors) = await RunAsync("cd -", bash);
         Assert.True(errors.Count == 0, string.Join("\n", errors));
-        Assert.Equal(Path.TrimEndingDirectorySeparator(_root.FullName), Here());
+        Assert.Equal(Path.TrimEndingDirectorySeparator(_root.Path), Here());
     }
 
     [Fact]

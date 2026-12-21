@@ -18,7 +18,8 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     private const string Canary = "canary-value-55aa77bb99cc";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-rpc-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("secret-rpc-tests");
+    private string _dir => _dirTemp.Path;
     private readonly MemoryStream _output = new();
     private readonly ServerClient _client;
     private long _id;
@@ -32,7 +33,7 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await _client.DisposeAsync();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     private async Task<JsonElement> Call(SecretRpcHandler handler, string method, object args)

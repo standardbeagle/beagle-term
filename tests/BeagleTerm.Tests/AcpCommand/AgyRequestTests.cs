@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.AcpCommand;
 /// </summary>
 public sealed class AgyRequestTests : IDisposable
 {
-    private readonly string _base = Path.Combine(Path.GetTempPath(), "bt-agyreq-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _baseTemp = TestTempDir.Create("agyreq");
+    private string _base => _baseTemp.Path;
     private readonly string _root;
     private static readonly JsonElement Requests = JsonDocument.Parse(File.ReadAllText(
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "agy-permission-requests.json")))).RootElement.GetProperty("requests");
@@ -27,7 +28,7 @@ public sealed class AgyRequestTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "notes.txt"), "hello");
     }
 
-    public void Dispose() { try { Directory.Delete(_base, recursive: true); } catch (IOException) { } }
+    public void Dispose() => _baseTemp.Dispose();
 
     private static JsonElement Request(string shape, string path, string command = "ls") => JsonDocument.Parse(Requests.GetProperty(shape).GetRawText()
         .Replace("{PATH}", JsonEncodedText.Encode(path).ToString()).Replace("TITLE", "File " + JsonEncodedText.Encode(Path.GetFileName(path)))
@@ -57,7 +58,7 @@ public sealed class AgyRequestTests : IDisposable
     [InlineData("../elsewhere/outside.txt")]
     [InlineData("src/../../elsewhere/outside.txt")]
     [InlineData("/etc/hosts")]
-    [InlineData("/tmp/x")]
+    [InlineData("/var/x")]
     // git and its hooks, wherever its config says they are, and other repositories
     [InlineData(".git/hooks/pre-commit")]
     [InlineData(".git/config")]
@@ -171,7 +172,7 @@ public sealed class AgyRequestTests : IDisposable
     public void AFolderThatIsNoProject_HasNoOrdinaryFiles()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        foreach (var cwd in new[] { home, Path.GetPathRoot(_root)!, Path.GetDirectoryName(home)!, OperatingSystem.IsWindows() ? @"C:\Windows" : "/tmp", Path.Combine(home, ".config"), Path.Combine(home, ".ssh"), Path.Combine(_base, "missing") })
+        foreach (var cwd in new[] { home, Path.GetPathRoot(_root)!, Path.GetDirectoryName(home)!, OperatingSystem.IsWindows() ? @"C:\Windows" : "/var", Path.Combine(home, ".config"), Path.Combine(home, ".ssh"), Path.Combine(_base, "missing") })
             Assert.False(Answered("write_file", Path.Combine(cwd, "notes.txt"), cwd: cwd), cwd);
     }
 

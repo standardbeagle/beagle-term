@@ -10,11 +10,12 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretGrantsAndUsageTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("secret-tests");
+    private string _dir => _dirTemp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     private SecretVault Open() => SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());

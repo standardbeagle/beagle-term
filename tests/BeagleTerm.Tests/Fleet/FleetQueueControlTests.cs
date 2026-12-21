@@ -262,55 +262,51 @@ public sealed class FleetQueueControlTests : IDisposable
     [Fact]
     public async Task ProjectPrio_MovesEveryWaiter_OnEveryMachine_AndTheHubKeepsItForFutureRuns()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-queue-inv-");
-        try
+        using var dir = TestTempDir.Create("queue-inv");
+        var inv = Path.Combine(dir.Path, "fleet.kdl");
+        await File.WriteAllTextAsync(inv, "machine \"build-a\" { ssh \"build-a\"; role \"hub\"; host \"build-a\"; os \"linux\"; surface \"native\" }\n");
+        var calls = new List<(string Machine, IReadOnlyList<string> Args)>();
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "testbox", isMe: _ => false);
+        foreach (var p in alloc.Pollers)
         {
-            var inv = Path.Combine(dir.FullName, "fleet.kdl");
-            await File.WriteAllTextAsync(inv, "machine \"build-a\" { ssh \"build-a\"; role \"hub\"; host \"build-a\"; os \"linux\"; surface \"native\" }\n");
-            var calls = new List<(string Machine, IReadOnlyList<string> Args)>();
-            using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
-                transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "testbox", isMe: _ => false);
-            foreach (var p in alloc.Pollers)
+            var machine = p.Machine;
+            p.Run = (_, args, _, _) =>
             {
-                var machine = p.Machine;
-                p.Run = (_, args, _, _) =>
+                lock (calls) calls.Add((machine, args));
+                return Task.FromResult(args[0] switch
                 {
-                    lock (calls) calls.Add((machine, args));
-                    return Task.FromResult(args[0] switch
-                    {
-                        "queue" => new TmanResult(0, Queue(), "", false, false),
-                        "ls" => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
-                        "prio" when machine == "build-a" => new TmanResult(3, "", "", false, false),   // nothing of it waiting there
-                        "prio" => new TmanResult(0, """{"changed":[{"id":"w-false","queue":"default","priority":-4}]}""", "", false, false),
-                        _ => new TmanResult(0, "", "", false, false),
-                    });
-                };
-                await p.PollOnceAsync(CancellationToken.None);
-            }
-            using var h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), _live.Contains, pid => "name of " + pid, allocations: alloc);
-            var programs = new List<(string Machine, string Program, IReadOnlyList<string> Args)>();
-            h.RunProgram = (t, program, args, _, _) =>
-            {
-                lock (programs) programs.Add((t.Machine, program, args));
-                return Task.FromResult(new TmanResult(0, """{"changed":[]}""", "", false, false));
+                    "queue" => new TmanResult(0, Queue(), "", false, false),
+                    "ls" => new TmanResult(0, "{\"runs\":[],\"holds\":[]}", "", false, false),
+                    "prio" when machine == "build-a" => new TmanResult(3, "", "", false, false),   // nothing of it waiting there
+                    "prio" => new TmanResult(0, """{"changed":[{"id":"w-false","queue":"default","priority":-4}]}""", "", false, false),
+                    _ => new TmanResult(0, "", "", false, false),
+                });
             };
-            var window = NewWindow();
-
-            Assert.Equal("force-required", Reason(await Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -4 })));
-            Assert.Equal("bad-request", Reason(await Call(h, window, "fleet.prio", new { repo = "a=b", priority = -4, force = "user" })));
-            var reply = (await Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -4, force = "user" })).GetProperty("result");
-
-            var prios = calls.Where(c => c.Args[0] == "prio").ToList();
-            Assert.Equal(2, prios.Count);
-            Assert.All(prios, c => Assert.Equal(new[] { "prio", "--label", "repo=proj-a", "-4", "--json" }, c.Args));
-            var hub = Assert.Single(programs);
-            Assert.Equal(("build-a", "fleet-run"), (hub.Machine, hub.Program));
-            Assert.Equal(new[] { "prio", "--project", "proj-a", "-4", "--json" }, hub.Args);
-            Assert.True(reply.GetProperty("future").GetBoolean());
-            Assert.Equal("testbox", reply.GetProperty("changed")[0].GetProperty("machine").GetString());
-
+            await p.PollOnceAsync(CancellationToken.None);
         }
-        finally { dir.Delete(recursive: true); }
+        using var h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), _live.Contains, pid => "name of " + pid, allocations: alloc);
+        var programs = new List<(string Machine, string Program, IReadOnlyList<string> Args)>();
+        h.RunProgram = (t, program, args, _, _) =>
+        {
+            lock (programs) programs.Add((t.Machine, program, args));
+            return Task.FromResult(new TmanResult(0, """{"changed":[]}""", "", false, false));
+        };
+        var window = NewWindow();
+
+        Assert.Equal("force-required", Reason(await Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -4 })));
+        Assert.Equal("bad-request", Reason(await Call(h, window, "fleet.prio", new { repo = "a=b", priority = -4, force = "user" })));
+        var reply = (await Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -4, force = "user" })).GetProperty("result");
+
+        var prios = calls.Where(c => c.Args[0] == "prio").ToList();
+        Assert.Equal(2, prios.Count);
+        Assert.All(prios, c => Assert.Equal(new[] { "prio", "--label", "repo=proj-a", "-4", "--json" }, c.Args));
+        var hub = Assert.Single(programs);
+        Assert.Equal(("build-a", "fleet-run"), (hub.Machine, hub.Program));
+        Assert.Equal(new[] { "prio", "--project", "proj-a", "-4", "--json" }, hub.Args);
+        Assert.True(reply.GetProperty("future").GetBoolean());
+        Assert.Equal("testbox", reply.GetProperty("changed")[0].GetProperty("machine").GetString());
+
     }
 
     /// <summary>The project's only waiter (w-false) with its priority, and btproc.</summary>
@@ -436,14 +432,14 @@ public sealed class FleetQueueControlTests : IDisposable
     /// <summary>One machine, the hub, with a fake tman and fleet-run; <c>priorities</c> is its file's text (null: unreadable).</summary>
     private sealed class HubRig : IDisposable
     {
-        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("bt-queue-hub-");
+        private readonly TestTempDir _dir = TestTempDir.Create("queue-hub");
         private FleetAllocations _alloc = null!;
         internal FleetRpcHandler Handler { get; private set; } = null!;
 
         internal static async Task<HubRig> New(HashSet<string> live, Func<string> queue, Func<string?> priorities, List<IReadOnlyList<string>> calls)
         {
             var rig = new HubRig();
-            var inv = Path.Combine(rig._dir.FullName, "fleet.kdl");
+            var inv = rig._dir.File("fleet.kdl");
             await File.WriteAllTextAsync(inv, "machine \"testbox\" { ssh \"testbox\"; role \"hub\"; host \"testbox\"; os \"linux\"; surface \"native\" }\n");
             rig._alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
                 transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "testbox", isMe: s => s == "testbox");
@@ -483,7 +479,7 @@ public sealed class FleetQueueControlTests : IDisposable
         {
             Handler.Dispose();
             _alloc.Dispose();
-            _dir.Delete(recursive: true);
+            _dir.Dispose();
         }
     }
 

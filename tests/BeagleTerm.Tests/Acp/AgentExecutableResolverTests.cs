@@ -54,24 +54,18 @@ public class AgentExecutableResolverTests : IDisposable
             "shell PATH resolution is Unix-only");
 
         // A directory the process PATH does not contain — exactly the ~/.opencode/bin case.
-        var dir = Directory.CreateTempSubdirectory("beagle-acp-resolver").FullName;
-        try
-        {
-            var name = "beagle-fake-agent";
-            var full = Path.Combine(dir, name);
-            File.WriteAllText(full, "#!/bin/sh\nexit 0\n");
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(full, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var dirTemp = TestTempDir.Create("acp-resolver");
+        var dir = dirTemp.Path;
+        var name = "beagle-fake-agent";
+        var full = Path.Combine(dir, name);
+        File.WriteAllText(full, "#!/bin/sh\nexit 0\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(full, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            Assert.Equal(name, AgentExecutableResolver.Resolve(name));   // not yet visible
+        Assert.Equal(name, AgentExecutableResolver.Resolve(name));   // not yet visible
 
-            AgentExecutableResolver.SetCacheForTest([dir]);              // now on the shell PATH
-            Assert.Equal(full, AgentExecutableResolver.Resolve(name));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        AgentExecutableResolver.SetCacheForTest([dir]);              // now on the shell PATH
+        Assert.Equal(full, AgentExecutableResolver.Resolve(name));
     }
 
     [Fact]
@@ -93,40 +87,28 @@ public class AgentExecutableResolverTests : IDisposable
     [Fact]
     public void FindOnPath_ReturnsFirstMatchInOrder()
     {
-        var first = Directory.CreateTempSubdirectory("beagle-acp-first").FullName;
-        var second = Directory.CreateTempSubdirectory("beagle-acp-second").FullName;
-        try
-        {
-            WriteExecutable(Path.Combine(first, "dupe"));
-            WriteExecutable(Path.Combine(second, "dupe"));
+        using var firstTemp = TestTempDir.Create("acp-first");
+        var first = firstTemp.Path;
+        using var secondTemp = TestTempDir.Create("acp-second");
+        var second = secondTemp.Path;
+        WriteExecutable(Path.Combine(first, "dupe"));
+        WriteExecutable(Path.Combine(second, "dupe"));
 
-            Assert.Equal(
-                Path.Combine(first, "dupe"),
-                AgentExecutableResolver.FindOnPath("dupe", [first, second]));
-        }
-        finally
-        {
-            try { Directory.Delete(first, recursive: true); } catch { }
-            try { Directory.Delete(second, recursive: true); } catch { }
-        }
+        Assert.Equal(
+            Path.Combine(first, "dupe"),
+            AgentExecutableResolver.FindOnPath("dupe", [first, second]));
     }
 
     [Fact]
     public void FindOnPath_SkipsMalformedEntriesInsteadOfThrowing()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-acp-malformed").FullName;
-        try
-        {
-            WriteExecutable(Path.Combine(dir, "agent"));
+        using var dirTemp = TestTempDir.Create("acp-malformed");
+        var dir = dirTemp.Path;
+        WriteExecutable(Path.Combine(dir, "agent"));
 
-            // A junk PATH entry must not take down the whole spawn.
-            var found = AgentExecutableResolver.FindOnPath("agent", ["\0bad\0entry", dir]);
-            Assert.Equal(Path.Combine(dir, "agent"), found);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        // A junk PATH entry must not take down the whole spawn.
+        var found = AgentExecutableResolver.FindOnPath("agent", ["\0bad\0entry", dir]);
+        Assert.Equal(Path.Combine(dir, "agent"), found);
     }
 
     /// <summary>Writes an empty file that the OS may execute (a no-op on Windows, where the extension decides).</summary>
@@ -143,29 +125,24 @@ public class AgentExecutableResolverTests : IDisposable
     public void FindOnPath_SkipsANonExecutableFileShadowingARealOne()
     {
         if (OperatingSystem.IsWindows()) return;
-        var shadow = Directory.CreateTempSubdirectory("beagle-acp-shadow").FullName;
-        var real = Directory.CreateTempSubdirectory("beagle-acp-real").FullName;
-        try
-        {
-            var dud = Path.Combine(shadow, "tool");
-            File.WriteAllText(dud, "");
-            File.SetUnixFileMode(dud, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            WriteExecutable(Path.Combine(real, "tool"));
+        using var shadowTemp = TestTempDir.Create("acp-shadow");
+        var shadow = shadowTemp.Path;
+        using var realTemp = TestTempDir.Create("acp-real");
+        var real = realTemp.Path;
+        var dud = Path.Combine(shadow, "tool");
+        File.WriteAllText(dud, "");
+        File.SetUnixFileMode(dud, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        WriteExecutable(Path.Combine(real, "tool"));
 
-            Assert.Equal(Path.Combine(real, "tool"), AgentExecutableResolver.FindOnPath("tool", [shadow, real]));
-            Assert.Null(AgentExecutableResolver.FindOnPath("tool", [shadow]));
-        }
-        finally
-        {
-            try { Directory.Delete(shadow, recursive: true); } catch { }
-            try { Directory.Delete(real, recursive: true); } catch { }
-        }
+        Assert.Equal(Path.Combine(real, "tool"), AgentExecutableResolver.FindOnPath("tool", [shadow, real]));
+        Assert.Null(AgentExecutableResolver.FindOnPath("tool", [shadow]));
     }
 
     [Fact]
     public void FindOnPath_ReturnsNullWhenAbsent()
     {
-        Assert.Null(AgentExecutableResolver.FindOnPath("nope", [Path.GetTempPath()]));
+        using var empty = TestTempDir.Create("acp-empty");
+        Assert.Null(AgentExecutableResolver.FindOnPath("nope", [empty.Path]));
     }
 
     // --- Windows executable suffixes -----------------------------------------------------
@@ -178,21 +155,15 @@ public class AgentExecutableResolverTests : IDisposable
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
 
-        var dir = Directory.CreateTempSubdirectory("beagle-acp-pathext").FullName;
-        try
-        {
-            var exe = Path.Combine(dir, "beagle-fake-agent.exe");
-            File.WriteAllText(exe, "");
+        using var dirTemp = TestTempDir.Create("acp-pathext");
+        var dir = dirTemp.Path;
+        var exe = Path.Combine(dir, "beagle-fake-agent.exe");
+        File.WriteAllText(exe, "");
 
-            // Case-insensitive: the suffix comes from PATHEXT, which is conventionally
-            // uppercase, and Windows paths do not distinguish case anyway.
-            Assert.Equal(exe, AgentExecutableResolver.FindInDirectory("beagle-fake-agent", dir),
-                ignoreCase: true);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        // Case-insensitive: the suffix comes from PATHEXT, which is conventionally
+        // uppercase, and Windows paths do not distinguish case anyway.
+        Assert.Equal(exe, AgentExecutableResolver.FindInDirectory("beagle-fake-agent", dir),
+            ignoreCase: true);
     }
 
     [SkippableFact]
@@ -200,26 +171,20 @@ public class AgentExecutableResolverTests : IDisposable
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
 
-        var dir = Directory.CreateTempSubdirectory("beagle-acp-exact").FullName;
-        try
-        {
-            // npm's layout: an extensionless sh script beside the .cmd shim. Only the shim can be
-            // started on Windows; the exact-name match used to win and fail to start.
-            File.WriteAllText(Path.Combine(dir, "agent"), "#!/bin/sh\n");
-            var shim = Path.Combine(dir, "agent.cmd");
-            File.WriteAllText(shim, "@echo off\r\n");
+        using var dirTemp = TestTempDir.Create("acp-exact");
+        var dir = dirTemp.Path;
+        // npm's layout: an extensionless sh script beside the .cmd shim. Only the shim can be
+        // started on Windows; the exact-name match used to win and fail to start.
+        File.WriteAllText(Path.Combine(dir, "agent"), "#!/bin/sh\n");
+        var shim = Path.Combine(dir, "agent.cmd");
+        File.WriteAllText(shim, "@echo off\r\n");
 
-            Assert.Equal(shim, AgentExecutableResolver.FindInDirectory("agent", dir), ignoreCase: true);
+        Assert.Equal(shim, AgentExecutableResolver.FindInDirectory("agent", dir), ignoreCase: true);
 
-            // A name that already has an extension is still taken as given.
-            var exact = Path.Combine(dir, "tool.exe");
-            File.WriteAllText(exact, "");
-            Assert.Equal(exact, AgentExecutableResolver.FindInDirectory("tool.exe", dir));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        // A name that already has an extension is still taken as given.
+        var exact = Path.Combine(dir, "tool.exe");
+        File.WriteAllText(exact, "");
+        Assert.Equal(exact, AgentExecutableResolver.FindInDirectory("tool.exe", dir));
     }
 
     [Fact]
@@ -252,27 +217,21 @@ public class AgentExecutableResolverTests : IDisposable
         // Reproduces the real case: installed after the process started, so the directory is
         // in the User PATH (registry) but not in the inherited process PATH. The scope is
         // injected: this test used to write the developer's real User PATH to the registry.
-        var dir = Directory.CreateTempSubdirectory("beagle-acp-userpath").FullName;
+        using var dirTemp = TestTempDir.Create("acp-userpath");
+        var dir = dirTemp.Path;
         string? userPath = null;
         string? ReadScope(EnvironmentVariableTarget target) =>
             target == EnvironmentVariableTarget.User ? userPath : null;
-        try
-        {
-            var exe = Path.Combine(dir, "beagle-fake-user-agent.exe");
-            File.WriteAllText(exe, "");
+        var exe = Path.Combine(dir, "beagle-fake-user-agent.exe");
+        File.WriteAllText(exe, "");
 
-            Assert.Equal("beagle-fake-user-agent",
-                AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope));
+        Assert.Equal("beagle-fake-user-agent",
+            AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope));
 
-            userPath = $@"C:\nowhere-beagle{Path.PathSeparator}{dir}";
+        userPath = $@"C:\nowhere-beagle{Path.PathSeparator}{dir}";
 
-            Assert.Equal(exe, AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope),
-                ignoreCase: true);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        Assert.Equal(exe, AgentExecutableResolver.Resolve("beagle-fake-user-agent", null, ReadScope),
+            ignoreCase: true);
     }
 
     [SkippableFact]
@@ -282,22 +241,16 @@ public class AgentExecutableResolverTests : IDisposable
 
         // The order the resolver has always used, User then Machine, pinned so that routing the
         // scopes through a seam cannot silently swap them.
-        var user = Directory.CreateTempSubdirectory("beagle-acp-user").FullName;
-        var machine = Directory.CreateTempSubdirectory("beagle-acp-machine").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(user, "beagle-fake-scoped-agent.exe"), "");
-            File.WriteAllText(Path.Combine(machine, "beagle-fake-scoped-agent.exe"), "");
+        using var userTemp = TestTempDir.Create("acp-user");
+        var user = userTemp.Path;
+        using var machineTemp = TestTempDir.Create("acp-machine");
+        var machine = machineTemp.Path;
+        File.WriteAllText(Path.Combine(user, "beagle-fake-scoped-agent.exe"), "");
+        File.WriteAllText(Path.Combine(machine, "beagle-fake-scoped-agent.exe"), "");
 
-            var resolved = AgentExecutableResolver.Resolve("beagle-fake-scoped-agent", null,
-                target => target == EnvironmentVariableTarget.User ? user : machine);
+        var resolved = AgentExecutableResolver.Resolve("beagle-fake-scoped-agent", null,
+            target => target == EnvironmentVariableTarget.User ? user : machine);
 
-            Assert.Equal(Path.Combine(user, "beagle-fake-scoped-agent.exe"), resolved, ignoreCase: true);
-        }
-        finally
-        {
-            try { Directory.Delete(user, recursive: true); } catch { }
-            try { Directory.Delete(machine, recursive: true); } catch { }
-        }
+        Assert.Equal(Path.Combine(user, "beagle-fake-scoped-agent.exe"), resolved, ignoreCase: true);
     }
 }

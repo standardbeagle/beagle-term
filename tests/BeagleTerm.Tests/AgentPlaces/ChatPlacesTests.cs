@@ -18,17 +18,16 @@ namespace BeagleTerm.Tests.AgentPlaces;
 /// </summary>
 public sealed class ChatPlacesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-chat-place-" + Guid.NewGuid().ToString("N"));
-
-    public ChatPlacesTests() => Directory.CreateDirectory(_root);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("chat-place");
+    private string _root => _rootTemp.Path;
 
     public void Dispose()
     {
-        if (!Directory.Exists(_root)) return;
         // Loose objects under .git/objects are read-only; Windows refuses those on delete.
-        foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
-            File.SetAttributes(file, FileAttributes.Normal);
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        if (Directory.Exists(_root))
+            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+        _rootTemp.Dispose();
     }
 
     // ── The one parse of `git status --porcelain=v2 --branch` ──────────────────────────────────

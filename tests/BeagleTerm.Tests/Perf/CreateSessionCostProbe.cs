@@ -21,7 +21,7 @@ namespace BeagleTerm.Tests.Perf;
 /// per call — the 6.6–10.9s per tab the installed app logged. Reported, never asserted: the value
 /// is the number, and a timing threshold here would be a flake generator. Run it explicitly:
 /// <c>tman testf "FullyQualifiedName~CreateSessionCostProbe"</c>; the numbers are written to the
-/// test output and to <c>%TEMP%/beagle-createSession-probe.txt</c>.
+/// test output and to <c>test-results/perf/beagle-createSession-probe.txt</c>.
 /// </para>
 /// </summary>
 [Trait("Category", "Perf")]
@@ -62,7 +62,7 @@ public class CreateSessionCostProbe
 
         lines.Add($"GUI PowerShell sessions held afterwards: {sm.ListSessions().Count}");
         foreach (var line in lines) _out.WriteLine(line);
-        File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-createSession-probe.txt"),
+        ProbeReport.Append("beagle-createSession-probe.txt",
             [$"--- {DateTime.Now:O}", .. lines]);
     }
 }

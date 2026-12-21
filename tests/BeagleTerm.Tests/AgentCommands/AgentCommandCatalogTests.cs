@@ -10,7 +10,8 @@ namespace BeagleTerm.Tests.AgentCommands;
 /// </summary>
 public sealed class AgentCommandCatalogTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-agentcmd-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("agentcmd");
+    private string _root => _rootTemp.Path;
     private string Home => Path.Combine(_root, "home");
     private AgentHomes Homes => AgentHomes.ForHome(Home);
 
@@ -18,7 +19,7 @@ public sealed class AgentCommandCatalogTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        _rootTemp.Dispose();
     }
 
     private void Write(string relative, string text)

@@ -9,9 +9,11 @@ namespace BeagleTerm.Tests.CodeIntel;
 /// <summary>A real temp directory to resolve a <see cref="CodeRoot"/> against. Deleted on dispose.</summary>
 internal sealed class TempProject : IDisposable
 {
+    private readonly TestTempDir _dir = TestTempDir.Create("codeintel");
+
     public TempProject()
     {
-        Directory = System.IO.Directory.CreateTempSubdirectory("beagle-codeintel-").FullName;
+        Directory = _dir.Path;
         System.IO.Directory.CreateDirectory(System.IO.Path.Combine(Directory, "src"));
         File.WriteAllText(System.IO.Path.Combine(Directory, "src", "app.py"), "def helper(name):\n    return name\n");
         Root = CodeRoot.Resolve(Directory);
@@ -25,7 +27,7 @@ internal sealed class TempProject : IDisposable
 
     public void Dispose()
     {
-        try { System.IO.Directory.Delete(Directory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dir.Dispose();
     }
 }
 

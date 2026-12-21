@@ -20,7 +20,8 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-mcp-h-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("acp-mcp-h");
+    private string _root => _rootTemp.Path;
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private TranscriptStore _store = null!;
     private AcpRpcHandler _handler = null!;
@@ -47,7 +48,7 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
         foreach (var c in _clients.Values) await c.DisposeAsync();
         try { await _store.FlushAsync().WaitAsync(Bound); } catch (Exception ex) when (ex is not TimeoutException) { }
         await _store.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static string MockScript => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));

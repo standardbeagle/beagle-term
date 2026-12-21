@@ -118,8 +118,8 @@ public class ClaudeTurnTailTests
 
     private sealed class Root : IDisposable
     {
-        public readonly string Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "bt-turntail-" + Guid.NewGuid().ToString("N"));
-        public Root() => Directory.CreateDirectory(Path);
+        private readonly TestTempDir _dir = TestTempDir.Create("turntail");
+        public string Path => _dir.Path;
         public string Write(string project, string name, params string[] lines)
         {
             var dir = System.IO.Path.Combine(Path, project);
@@ -128,7 +128,7 @@ public class ClaudeTurnTailTests
             File.WriteAllText(file, string.Join("\n", lines) + "\n");
             return file;
         }
-        public void Dispose() { try { Directory.Delete(Path, recursive: true); } catch { } }
+        public void Dispose() => _dir.Dispose();
     }
 
     [Fact]
@@ -206,6 +206,9 @@ public class ClaudeTurnTailTests
     }
 
     [Fact]
-    public void Read_AMissingRoot_IsUnknown() =>
-        Assert.Equal(TurnAtCut.Unknown, ClaudeTurnTail.Read(Path.Combine(Path.GetTempPath(), "bt-none-" + Guid.NewGuid()), new(Sid, false), null, DateTime.UtcNow, out _));
+    public void Read_AMissingRoot_IsUnknown()
+    {
+        using var root = new Root();
+        Assert.Equal(TurnAtCut.Unknown, ClaudeTurnTail.Read(Path.Combine(root.Path, "none"), new(Sid, false), null, DateTime.UtcNow, out _));
+    }
 }

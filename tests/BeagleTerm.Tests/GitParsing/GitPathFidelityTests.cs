@@ -17,7 +17,8 @@ public sealed class GitPathFidelityTests : IDisposable
     // (Windows forbids the quote in a file name; there the non-ASCII byte alone forces quoting.)
     private static readonly string Awkward = OperatingSystem.IsWindows() ? "é q.txt" : "é \"q\".txt";
 
-    private readonly string _repo = Directory.CreateTempSubdirectory("git-fidelity-").FullName;
+    private readonly TestTempDir _repoTemp = TestTempDir.Create("git-fidelity");
+    private string _repo => _repoTemp.Path;
 
     public GitPathFidelityTests()
     {
@@ -26,14 +27,14 @@ public sealed class GitPathFidelityTests : IDisposable
 
     public void Dispose()
     {
+        // Loose objects under .git/objects are read-only; Windows refuses those on delete.
         try
         {
             foreach (var f in Directory.EnumerateFiles(_repo, "*", SearchOption.AllDirectories))
                 File.SetAttributes(f, FileAttributes.Normal);
-            Directory.Delete(_repo, recursive: true);
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        _repoTemp.Dispose();
     }
 
     private string Git(params string[] args)

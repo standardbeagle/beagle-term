@@ -13,11 +13,12 @@ namespace BeagleTerm.Tests.Events;
 /// </summary>
 public sealed class EventLogTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-eventlog-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("eventlog");
+    private string _dir => _dirTemp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (DirectoryNotFoundException) { }
+        _dirTemp.Dispose();
     }
 
     private static BeagleEvent Event(long seq, DateTimeOffset at, string type = EventTypes.Custom, string? pid = null) =>

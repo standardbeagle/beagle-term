@@ -15,8 +15,9 @@ namespace BeagleTerm.Tests.Backlog;
 /// adapter's settings; the daemon resolves the project, the core and the adapter judge the settings, a subscribed window
 /// hears the change, and an imported item carries its source and lease on the wire (never the lease's grant).
 /// </summary>
-public sealed class BacklogSourceRpcTests
+public sealed class BacklogSourceRpcTests : IDisposable
 {
+    private readonly TestTempDir _home = TestTempDir.Create("src-rpc-home");
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 9, 9, 0, 0, TimeSpan.Zero));
     private readonly BacklogRpcHandler _handler;
 
@@ -36,9 +37,11 @@ public sealed class BacklogSourceRpcTests
         public string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease) => null;
     }
 
+    public void Dispose() => _home.Dispose();
+
     public BacklogSourceRpcTests()
     {
-        var projects = new ProjectRegistry(null, _time, home: Path.Combine(Path.GetTempPath(), "bt-src-rpc-home"));
+        var projects = new ProjectRegistry(null, _time, home: _home.Path);
         projects.Record("/w/bt", new RepoIdentity(RepoIdentityStates.Repo, "/w/bt", "/w/bt", "main", false, "github.com/acme/beagle-term"), opened: false);
         var service = new BacklogService(new BacklogStore(null), _time, maxRunning: 2) { NudgeOnChange = false };
         var sources = new BacklogSources(service, [new OneItemSource()], _time) { PullOnAdd = false };

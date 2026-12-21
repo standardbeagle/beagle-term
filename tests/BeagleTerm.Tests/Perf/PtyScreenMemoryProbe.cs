@@ -18,7 +18,7 @@ namespace BeagleTerm.Tests.Perf;
 /// <code>
 /// tman testf "FullyQualifiedName~PtyScreenMemoryProbe"
 /// </code>
-/// The numbers are also written to <c>%TEMP%\xterm-memory-probe.txt</c>, because a passing test's
+/// The numbers are also written to <c>test-results/perf/xterm-memory-probe.txt</c>, because a passing test's
 /// output is not shown by every runner.
 /// </summary>
 [Trait("Category", "Perf")]
@@ -58,7 +58,7 @@ public class PtyScreenMemoryProbe
         Line($"allocated, {stream.Length:N0} B tui redraw   {allocated,12:N0} bytes " +
              $"({(double)allocated / stream.Length:F2} B per input byte)");
 
-        File.WriteAllText(Path.Combine(Path.GetTempPath(), "xterm-memory-probe.txt"), report.ToString());
+        ProbeReport.Replace("xterm-memory-probe.txt", report.ToString());
     }
 
     /// <summary>

@@ -12,13 +12,14 @@ namespace BeagleTerm.Tests.Secrets;
 public sealed class SecretE2eUnlockTests : IDisposable
 {
     private const string Passphrase = "beagle-e2e-test-vault-not-a-secret";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-e2e-unlock", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("e2e-unlock");
+    private string _dir => _dirTemp.Path;
 
     public SecretE2eUnlockTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     private static Func<string, string?> Env(string? passphrase) =>

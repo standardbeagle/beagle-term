@@ -475,24 +475,20 @@ public class AutoContinueTests
     [Fact]
     public void Evidence_KeysOnTheClaudeSessionId_ElseOnTheCommandLineAndDirectory()
     {
-        var root = Path.Combine(Path.GetTempPath(), "bt-ac-ev-" + Guid.NewGuid().ToString("N"));
-        var dir = Path.Combine(root, "p");
-        Directory.CreateDirectory(dir);
+        using var temp = TestTempDir.Create("ac-ev");
+        var root = temp.Path;
+        var dir = temp.Directory("p");
         const string sid = "0f8b3c1e-6a2d-4e5f-9b7a-1c2d3e4f5a6b";
-        try
-        {
-            File.WriteAllText(Path.Combine(dir, sid + ".jsonl"),
-                """{"type":"user","message":{"role":"user","content":"go"}}""" + "\n");
-            var ev = AutoContinue.Evidence(root, "claude", ["--resume", sid.ToUpperInvariant()], "/w", DateTime.UtcNow);
-            // FromArgv holds the id to a UUID; the file name decides the key's case.
-            Assert.Equal(TurnAtCut.Open, ev.Turn);
-            Assert.Equal("claude:" + sid, ev.ConversationKey);
+        File.WriteAllText(Path.Combine(dir, sid + ".jsonl"),
+            """{"type":"user","message":{"role":"user","content":"go"}}""" + "\n");
+        var ev = AutoContinue.Evidence(root, "claude", ["--resume", sid.ToUpperInvariant()], "/w", DateTime.UtcNow);
+        // FromArgv holds the id to a UUID; the file name decides the key's case.
+        Assert.Equal(TurnAtCut.Open, ev.Turn);
+        Assert.Equal("claude:" + sid, ev.ConversationKey);
 
-            var other = AutoContinue.Evidence(root, "codex", ["resume"], "/w", DateTime.UtcNow);
-            Assert.Equal(TurnAtCut.Unknown, other.Turn);
-            Assert.StartsWith("argv:", other.ConversationKey);
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        var other = AutoContinue.Evidence(root, "codex", ["resume"], "/w", DateTime.UtcNow);
+        Assert.Equal(TurnAtCut.Unknown, other.Turn);
+        Assert.StartsWith("argv:", other.ConversationKey);
     }
 }
 

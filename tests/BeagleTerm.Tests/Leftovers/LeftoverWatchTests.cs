@@ -342,32 +342,28 @@ public class LeftoverWatchTests
     [Fact]
     public async Task Keep_CoversTheRootsFutureChildren_AndSurvivesARestart()
     {
-        var dir = Directory.CreateTempSubdirectory("leftover-keep-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "leftovers.json");
-            var (watch, host, time, store) = MakeWithNotices(path);
-            host.Add(Proc(90, 1, "node", session: 90, start: 60));
-            await watch.SweepAsync(CancellationToken.None);
-            Assert.Single(FoundNotices(store));
+        using var dir = TestTempDir.Create("leftover-keep");
+        var path = Path.Combine(dir.Path, "leftovers.json");
+        var (watch, host, time, store) = MakeWithNotices(path);
+        host.Add(Proc(90, 1, "node", session: 90, start: 60));
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Single(FoundNotices(store));
 
-            await watch.ChooseAsync(HostNotices.ActKeepLeftovers);
-            Assert.Empty(FoundNotices(store));
-            host.Add(Proc(91, 90, "node", session: 90, start: 70));
-            time.Advance(LeftoverWatch.Interval);
-            await watch.SweepAsync(CancellationToken.None);
-            Assert.Empty(watch.List());
-            Assert.Empty(FoundNotices(store));
+        await watch.ChooseAsync(HostNotices.ActKeepLeftovers);
+        Assert.Empty(FoundNotices(store));
+        host.Add(Proc(91, 90, "node", session: 90, start: 70));
+        time.Advance(LeftoverWatch.Interval);
+        await watch.SweepAsync(CancellationToken.None);
+        Assert.Empty(watch.List());
+        Assert.Empty(FoundNotices(store));
 
-            // A restarted server reads the kept root back, and the default mode is not pinned by having saved it.
-            for (var i = 0; i < 50 && !File.Exists(path); i++) await Task.Delay(20);
-            var again = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default",
-                settingsPath: path, time: time);
-            host.Add(Proc(92, 90, "node", session: 90, start: 80));
-            Assert.Empty(again.List());
-            Assert.DoesNotContain("\"mode\"", await File.ReadAllTextAsync(path));
-        }
-        finally { dir.Delete(recursive: true); }
+        // A restarted server reads the kept root back, and the default mode is not pinned by having saved it.
+        for (var i = 0; i < 50 && !File.Exists(path); i++) await Task.Delay(20);
+        var again = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default",
+            settingsPath: path, time: time);
+        host.Add(Proc(92, 90, "node", session: 90, start: 80));
+        Assert.Empty(again.List());
+        Assert.DoesNotContain("\"mode\"", await File.ReadAllTextAsync(path));
     }
 
     [Fact]
@@ -390,17 +386,13 @@ public class LeftoverWatchTests
     [Fact]
     public async Task TheModeIsSavedAndReadBack()
     {
-        var dir = Directory.CreateTempSubdirectory("leftover-mode-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "leftovers.json");
-            var host = new FakeHost();
-            var first = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
-            Assert.Equal(LeftoverMode.Auto, first.Mode);
-            Assert.True(await first.SetModeAsync(LeftoverMode.Report));
-            var second = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
-            Assert.Equal(LeftoverMode.Report, second.Mode);
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("leftover-mode");
+        var path = Path.Combine(dir.Path, "leftovers.json");
+        var host = new FakeHost();
+        var first = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
+        Assert.Equal(LeftoverMode.Auto, first.Mode);
+        Assert.True(await first.SetModeAsync(LeftoverMode.Report));
+        var second = new LeftoverWatch(host, () => new HashSet<string>(), () => new HashSet<int>(), instance: "default", settingsPath: path);
+        Assert.Equal(LeftoverMode.Report, second.Mode);
     }
 }

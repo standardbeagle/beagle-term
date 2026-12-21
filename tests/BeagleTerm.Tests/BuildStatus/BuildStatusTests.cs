@@ -58,11 +58,12 @@ public sealed class BuildInfoTests
 
 public sealed class DeployStatusFileTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-deploy-status-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("deploy-status");
+    private string _dir => _dirTemp.Path;
     private string PathOf(string name) => Path.Combine(_dir, name);
 
     public DeployStatusFileTests() => Directory.CreateDirectory(_dir);
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch { /* temp */ } }
+    public void Dispose() => _dirTemp.Dispose();
 
     private const string Sample = """
         {
@@ -169,11 +170,12 @@ public sealed class DeployStatusFileTests : IDisposable
 
 public sealed class BuildStatusRpcHandlerTests : IDisposable
 {
-    private readonly string _file = Path.Combine(Path.GetTempPath(), "bt-build-status-" + Guid.NewGuid().ToString("N") + ".json");
+    private readonly TestTempDir _fileTemp = TestTempDir.Create("build-status");
+    private string _file => _fileTemp.File("build-status.json");
     private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-13T16:00:00Z"));
     private static readonly BuildInfo Running = BuildInfo.Parse("1.4.1+217f0a234d0605d085356f5441935bf10192a721", "2026-12-13T09:00:00Z");
 
-    public void Dispose() { try { File.Delete(_file); } catch { /* temp */ } }
+    public void Dispose() => _fileTemp.Dispose();
 
     private JsonElement Answer(BuildInfo? build = null)
     {

@@ -18,7 +18,8 @@ public partial class SurfaceRpcTests
 {
     private sealed class PostsFile : IDisposable
     {
-        private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-unheard-" + Guid.NewGuid().ToString("N")[..12]);
+        private readonly TestTempDir _dirTemp = TestTempDir.Create("unheard");
+        private string _dir => _dirTemp.Path;
         public string Db => Path.Combine(_dir, "posts.db");
         public PostStore Open() => new(Db);
         public Rig Rig() => NewRig(posts: Open());
@@ -40,7 +41,7 @@ public partial class SurfaceRpcTests
 
         public void Dispose()
         {
-            try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            _dirTemp.Dispose();
         }
     }
 

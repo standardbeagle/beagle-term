@@ -391,7 +391,8 @@ public sealed class FleetRunHistoryTests
 /// <summary>The run history on disk (<see cref="FleetRunHistoryFile"/>): staged, verified, bounded, and never lost to a bad read.</summary>
 public sealed class FleetRunHistoryFileTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-history-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("fleet-history");
+    private string _dir => _dirTemp.Path;
     private string PathOf => Path.Combine(_dir, "fleet-run-history.json");
 
     private static List<FleetRunHour> SomeHours()
@@ -468,14 +469,15 @@ public sealed class FleetRunHistoryFileTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 }
 
 /// <summary>Reading a machine's records (<see cref="FleetRunCollector"/>): counted once, saved, a failure said and not counted.</summary>
 public sealed class FleetRunCollectorTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-collect-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("fleet-collect");
+    private string _dir => _dirTemp.Path;
 
     private sealed class Transport(string machine) : ITmanTransport
     {
@@ -536,6 +538,6 @@ public sealed class FleetRunCollectorTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 }

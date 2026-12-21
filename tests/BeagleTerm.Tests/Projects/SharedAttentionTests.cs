@@ -18,21 +18,21 @@ namespace BeagleTerm.Tests.Projects;
 /// </summary>
 public sealed class SharedAttentionTests : IDisposable
 {
-    private readonly string _root;
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("attention");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
     private const string Agent = "p-agent";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
     public SharedAttentionTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "bt-attention-" + Guid.NewGuid().ToString("N")[..12]);
         Directory.CreateDirectory(Path.Combine(_root, "app", ".git"));
         File.WriteAllText(Path.Combine(_root, "app", ".git", "HEAD"), "ref: refs/heads/main\n");
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Cwd => Path.Combine(_root, "app");

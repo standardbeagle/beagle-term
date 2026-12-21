@@ -43,45 +43,33 @@ public class MotionFactSourceTests
     [Fact]
     public void LinuxSupplies_ADischargingSystemBatteryIsOnBattery_APeripheralsIsNot()
     {
-        var root = Directory.CreateTempSubdirectory("bt-motion-ps-").FullName;
-        try
+        using var rootTemp = TestTempDir.Create("motion-ps");
+        var root = rootTemp.Path;
+        void Supply(string name, params (string File, string Text)[] files)
         {
-            void Supply(string name, params (string File, string Text)[] files)
-            {
-                var dir = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
-                foreach (var (file, text) in files) File.WriteAllText(Path.Combine(dir, file), text + "\n");
-            }
-            Supply("AC", ("type", "Mains"), ("online", "1"));
-            Supply("BAT0", ("type", "Battery"), ("status", "Charging"), ("capacity", "64"));
-            Supply("hidpp_battery_0", ("type", "Battery"), ("scope", "Device"), ("status", "Discharging"), ("capacity", "5"));
-            Assert.Equal((false, 64), MotionFactSource.LinuxBattery(root));
+            var dir = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+            foreach (var (file, text) in files) File.WriteAllText(Path.Combine(dir, file), text + "\n");
+        }
+        Supply("AC", ("type", "Mains"), ("online", "1"));
+        Supply("BAT0", ("type", "Battery"), ("status", "Charging"), ("capacity", "64"));
+        Supply("hidpp_battery_0", ("type", "Battery"), ("scope", "Device"), ("status", "Discharging"), ("capacity", "5"));
+        Assert.Equal((false, 64), MotionFactSource.LinuxBattery(root));
 
-            File.WriteAllText(Path.Combine(root, "AC", "online"), "0\n");
-            File.WriteAllText(Path.Combine(root, "BAT0", "status"), "Discharging\n");
-            Assert.Equal((true, 64), MotionFactSource.LinuxBattery(root));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        File.WriteAllText(Path.Combine(root, "AC", "online"), "0\n");
+        File.WriteAllText(Path.Combine(root, "BAT0", "status"), "Discharging\n");
+        Assert.Equal((true, 64), MotionFactSource.LinuxBattery(root));
     }
 
     [Fact]
     public void LinuxSupplies_ADesktopWithMainsOnly_IsNotOnBattery_AndNoSuppliesSaysNothing()
     {
-        var root = Directory.CreateTempSubdirectory("bt-motion-ps-").FullName;
-        try
-        {
-            Assert.Equal(((bool?)null, (int?)null), MotionFactSource.LinuxBattery(root));
-            var ac = Directory.CreateDirectory(Path.Combine(root, "AC")).FullName;
-            File.WriteAllText(Path.Combine(ac, "type"), "Mains\n");
-            File.WriteAllText(Path.Combine(ac, "online"), "1\n");
-            Assert.Equal(((bool?)false, (int?)null), MotionFactSource.LinuxBattery(root));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        using var rootTemp = TestTempDir.Create("motion-ps");
+        var root = rootTemp.Path;
+        Assert.Equal(((bool?)null, (int?)null), MotionFactSource.LinuxBattery(root));
+        var ac = Directory.CreateDirectory(Path.Combine(root, "AC")).FullName;
+        File.WriteAllText(Path.Combine(ac, "type"), "Mains\n");
+        File.WriteAllText(Path.Combine(ac, "online"), "1\n");
+        Assert.Equal(((bool?)false, (int?)null), MotionFactSource.LinuxBattery(root));
     }
 
     [Fact]

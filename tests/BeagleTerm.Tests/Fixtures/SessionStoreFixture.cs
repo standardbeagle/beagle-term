@@ -13,6 +13,7 @@ namespace BeagleTerm.Tests.Fixtures;
 /// </summary>
 public sealed class SessionStoreFixture : IDisposable
 {
+    private readonly TestTempDir _dir;
     private SessionStore? _store;
     private bool _disposed;
 
@@ -31,13 +32,15 @@ public sealed class SessionStoreFixture : IDisposable
     /// </summary>
     public SessionStoreFixture()
     {
-        DbPath = NewTempDbPath();
+        _dir = TestTempDir.Create("fixture");
+        DbPath = _dir.File("sessions.db");
         _store = new SessionStore(DbPath);
     }
 
-    private SessionStoreFixture(string dbPath)
+    private SessionStoreFixture(TestTempDir dir)
     {
-        DbPath = dbPath;
+        _dir = dir;
+        DbPath = dir.File("sessions.db");
         _store = null;
     }
 
@@ -52,9 +55,17 @@ public sealed class SessionStoreFixture : IDisposable
         if (version < 0)
             throw new ArgumentOutOfRangeException(nameof(version));
 
-        var path = NewTempDbPath();
-        ApplyMigrationsUpTo(path, version);
-        return new SessionStoreFixture(path);
+        var dir = TestTempDir.Create("fixture");
+        try
+        {
+            ApplyMigrationsUpTo(dir.File("sessions.db"), version);
+        }
+        catch
+        {
+            dir.Dispose();
+            throw;
+        }
+        return new SessionStoreFixture(dir);
     }
 
     /// <summary>
@@ -142,17 +153,10 @@ public sealed class SessionStoreFixture : IDisposable
         // Every connection to DbPath is unpooled (the store's and our raw ones), so closing them
         // released the file. Never ClearAllPools() here: it reaches every pool in the process and
         // can dispose a handle another test is opening (hygiene rule R6).
-        TryDeleteDbAndSidecars(DbPath);
+        _dir.Dispose();
     }
 
     // -- Internals -----------------------------------------------------------
-
-    private static string NewTempDbPath()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagleterm-fixture-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        return Path.Combine(dir, "sessions.db");
-    }
 
     private SqliteConnection OpenRawConnection()
     {
@@ -259,22 +263,6 @@ public sealed class SessionStoreFixture : IDisposable
                 throw new ArgumentException(
                     $"unsafe identifier '{name}' — only [A-Za-z0-9_] allowed", nameof(name));
         }
-    }
-
-    private static void TryDeleteDbAndSidecars(string dbPath)
-    {
-        var dir = Path.GetDirectoryName(dbPath);
-        // Best-effort: WAL + SHM sidecar files share the prefix.
-        foreach (var p in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" })
-        {
-            try { if (File.Exists(p)) File.Delete(p); } catch { }
-        }
-        try
-        {
-            if (dir is not null && Directory.Exists(dir))
-                Directory.Delete(dir, recursive: true);
-        }
-        catch { /* file still locked on Windows — leave it; CI cleans temp */ }
     }
 
     private void ThrowIfDisposed()

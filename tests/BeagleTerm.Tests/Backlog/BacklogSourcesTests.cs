@@ -13,7 +13,8 @@ namespace BeagleTerm.Tests.Backlog;
 /// </summary>
 public sealed class BacklogSourcesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-src-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backlog-src");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 9, 9, 0, 0, TimeSpan.Zero));
     private readonly HashSet<string> _live = [];
     /// <summary>The prompt each started item's terminal was given, by item id.</summary>
@@ -22,7 +23,7 @@ public sealed class BacklogSourcesTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     /// <summary>

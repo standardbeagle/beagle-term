@@ -246,13 +246,14 @@ public sealed class ProjectConfigParserTests
 
 public sealed class ProjectConfigFilesTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-pcfg-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("pcfg");
+    private string _dir => _dirTemp.Path;
 
     public ProjectConfigFilesTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     [Fact]
@@ -356,7 +357,8 @@ public sealed class ProjectConfigFilesTests : IDisposable
 
 public sealed class ProjectTrustStoreTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-ptrust-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("ptrust");
+    private string _dir => _dirTemp.Path;
     private static readonly string HashA = new('a', 64);
     private static readonly string HashB = new('b', 64);
 
@@ -364,7 +366,7 @@ public sealed class ProjectTrustStoreTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     [Fact]
@@ -400,7 +402,8 @@ public sealed class ProjectTrustStoreTests : IDisposable
 /// <summary>The trust flow end to end through the real handlers: project.config, the notice, the window's press.</summary>
 public sealed class ProjectConfigTrustTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-ptrustflow-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("ptrustflow");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 4, 9, 0, 0, TimeSpan.Zero));
     private const string Agent = "p-cfg-agent";
 
@@ -408,7 +411,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Repo(string name)

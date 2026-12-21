@@ -67,21 +67,15 @@ public sealed class CodeRootTests : IDisposable
     [Fact]
     public void Contain_RefusesAPathThroughASymlinkedSegment()
     {
-        var target = Directory.CreateTempSubdirectory("beagle-codeintel-target-").FullName;
-        try
+        using var targetTemp = TestTempDir.Create("codeintel-target");
+        var target = targetTemp.Path;
+        var link = Path.Combine(_project.Directory, "linked");
+        try { Directory.CreateSymbolicLink(link, target); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            var link = Path.Combine(_project.Directory, "linked");
-            try { Directory.CreateSymbolicLink(link, target); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-            {
-                return; // Windows without the symlink privilege: nothing to test.
-            }
-            Assert.Throws<CodeIntelRequestException>(() => _project.Root.Contain("linked/secret.txt", "path"));
+            return; // Windows without the symlink privilege: nothing to test.
         }
-        finally
-        {
-            Directory.Delete(target, recursive: true);
-        }
+        Assert.Throws<CodeIntelRequestException>(() => _project.Root.Contain("linked/secret.txt", "path"));
     }
 
     [Fact]

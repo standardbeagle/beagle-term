@@ -6,7 +6,8 @@ namespace BeagleTerm.Tests.Review;
 /// <summary>A project folder on disk with a fake git: the file system is real (links are followed), what changed is told.</summary>
 public sealed class ReviewProject : IDisposable
 {
-    public string Base { get; } = Path.Combine(Path.GetTempPath(), "bt-review-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly TestTempDir _base = TestTempDir.Create("review");
+    public string Base => _base.Path;
     public string Root { get; }
     internal FakeProbe Probe { get; } = new();
     public bool Links { get; }
@@ -49,7 +50,7 @@ public sealed class ReviewProject : IDisposable
     /// <summary>How this machine names paths: real ones are only read that way.</summary>
     internal static ReviewShell Host => OperatingSystem.IsWindows() ? ReviewShell.Windows : ReviewShell.Posix;
 
-    public void Dispose() { try { Directory.Delete(Base, recursive: true); } catch (IOException) { } }
+    public void Dispose() => _base.Dispose();
 
     internal sealed class FakeProbe : IProjectProbe
     {

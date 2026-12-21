@@ -98,13 +98,10 @@ public class AcpAgentChoiceTests
 /// <summary>The daemon's record of each project's last agent: persisted, bounded, and never fatal.</summary>
 public sealed class AcpLastAgentStoreTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-last-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("acp-last");
+    private string _root => _rootTemp.Path;
 
-    public void Dispose()
-    {
-        try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
-        catch (IOException) { /* a scanner holding a just-closed file; a stray temp dir is not a finding */ }
-    }
+    public void Dispose() => _rootTemp.Dispose();
 
     [Fact]
     public void ARecordSurvivesTheDaemon()
@@ -178,7 +175,8 @@ public sealed class AcpLastAgentStoreTests : IDisposable
 [Collection("ProcessEnvironment")]
 public sealed class AcpAgentPickerRpcTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-picker-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("acp-picker");
+    private string _root => _rootTemp.Path;
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly string? _priorEnv = Environment.GetEnvironmentVariable(AcpAgentChoice.EnvVar);
     private TranscriptStore _transcripts = null!;
@@ -205,8 +203,7 @@ public sealed class AcpAgentPickerRpcTests : IAsyncLifetime
         await _handler.DisposeAsync();
         foreach (var c in _clients.Values) await c.DisposeAsync();
         await _transcripts.DisposeAsync();
-        try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
-        catch (IOException) { /* see AcpLastAgentStoreTests.Dispose */ }
+        _rootTemp.Dispose();
     }
 
     private ServerClient Client(out MemoryStream output)
@@ -247,7 +244,7 @@ public sealed class AcpAgentPickerRpcTests : IAsyncLifetime
         Assert.Equal(["copilot", "agy", "opencode", "codex", "cursor"], ids);
 
         // Another project on this host has its own (none yet): the default is preselected.
-        var other = await Agents(Path.GetTempPath());
+        var other = await Agents(_rootTemp.Directory("other-project"));
         Assert.False(other.TryGetProperty("lastAgentId", out var none) && none.ValueKind != JsonValueKind.Null);
         Assert.Equal(AcpService.DefaultAgentCommand, other.GetProperty("preselect").GetString());
     }

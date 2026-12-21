@@ -11,7 +11,8 @@ namespace BeagleTerm.Tests.HttpRequests;
 public sealed class HttpClientStoreTests : IDisposable
 {
     private const string HeldValue = "held-secret-value-42";
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-http-store-").FullName;
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("http-store");
+    private string _root => _rootTemp.Path;
     private readonly HttpClientStore _store;
 
     public HttpClientStoreTests()
@@ -19,7 +20,7 @@ public sealed class HttpClientStoreTests : IDisposable
         _store = new HttpClientStore(_root, text => text.Contains(HeldValue, StringComparison.Ordinal));
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => _rootTemp.Dispose();
 
     private static HttpCollection Collection(string name, int items = 1) => new()
     {

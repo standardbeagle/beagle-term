@@ -6,16 +6,15 @@ namespace BeagleTerm.Tests.Plugins;
 
 public class PluginServiceTests : IDisposable
 {
-    private readonly string _tempDir;
+    private readonly TestTempDir _tempDir = TestTempDir.Create("plugin-tests");
     private readonly string _pluginsDir;
     private readonly string _configPath;
     private readonly PluginService _service;
 
     public PluginServiceTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "beagle-plugin-tests-" + Guid.NewGuid().ToString("N")[..8]);
-        _pluginsDir = Path.Combine(_tempDir, "plugins");
-        _configPath = Path.Combine(_tempDir, "plugins.kdl");
+        _pluginsDir = Path.Combine(_tempDir.Path, "plugins");
+        _configPath = Path.Combine(_tempDir.Path, "plugins.kdl");
 
         Directory.CreateDirectory(_pluginsDir);
 
@@ -26,8 +25,7 @@ public class PluginServiceTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_tempDir))
-            Directory.Delete(_tempDir, recursive: true);
+        _tempDir.Dispose();
     }
 
     private static void SetPrivateField(object obj, string fieldName, string value)
@@ -81,7 +79,7 @@ public class PluginServiceTests : IDisposable
     [Fact]
     public void ScanPlugins_NonExistentDirectory_ReturnsNoPlugins()
     {
-        SetPrivateField(_service, "_pluginsDir", Path.Combine(_tempDir, "does-not-exist"));
+        SetPrivateField(_service, "_pluginsDir", Path.Combine(_tempDir.Path, "does-not-exist"));
 
         _service.ScanPlugins();
 

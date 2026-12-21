@@ -19,7 +19,8 @@ namespace BeagleTerm.Tests.ProgramQuestion;
 /// </summary>
 public sealed class ProgramQuestionConformanceTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-pq-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("pq");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 15, 0, 0, TimeSpan.Zero));
     private readonly HashSet<string> _live = ["p-a", "p-b"];
     private readonly Dictionary<int, ulong?> _pids = new();
@@ -48,7 +49,7 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
     public void Dispose()
     {
         _pq.Dispose();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private int _id;
@@ -607,12 +608,13 @@ public sealed class ProgramQuestionListenerTests
     {
         if (OperatingSystem.IsWindows()) return; // the pipe transport is the same ServeAsync over a NamedPipeServerStream
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var home = Path.Combine(Path.GetTempPath(), "bt-pql-" + Guid.NewGuid().ToString("N")[..8]);
+        using var dir = TestTempDir.Create("pql");
+        var home = dir.File("home");
         var posts = new PostRpcHandler(new PostStore(null, time),
             new ProjectRpcHandler(new ProjectRegistry(null, time, home: home)))
         { DescribeProcess = pid => pid == "p-a" ? ("bash", null, null) : null };
         using var pq = new ProgramQuestionService(posts, time) { OwnerOf = t => t == "tok-a" ? "p-a" : null };
-        var endpoint = Path.Combine(Path.GetTempPath(), $"pq-{Guid.NewGuid().ToString("N")[..8]}.sock");
+        var endpoint = dir.File("pq.sock");
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heard = posts.RoundChanged;
         posts.RoundChanged = p => { heard?.Invoke(p); if (RoundState.IsClosed(p)) closed.TrySetResult(); };
@@ -637,6 +639,5 @@ public sealed class ProgramQuestionListenerTests
         }
         await closed.Task.WaitAsync(TestTimeouts.Hang);
         Assert.Equal("owner-gone", RoundState.Of(posts.Store.List(filter: p => p.Round is not null).Single()));
-        try { Directory.Delete(home, true); } catch (IOException) { }
     }
 }

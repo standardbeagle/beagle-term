@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Backlog;
 /// </summary>
 public sealed class BacklogServiceTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backlog");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
     private readonly List<string> _started = [];
     private readonly HashSet<string> _live = [];
@@ -22,7 +23,7 @@ public sealed class BacklogServiceTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Db => Path.Combine(_root, "backlog.db");

@@ -121,12 +121,12 @@ public class PsRemoteSafetyTests
     [Fact]
     public void Ssh_BuildsAnSshConnection_ToTheSubsystem()
     {
-        var c = (PsRemoteTransportConfig)TransportConfig.Parse("psremote://alice@srv:2222?transport=ssh&keyfile=%2Ftmp%2Fk")!;
+        var c = (PsRemoteTransportConfig)TransportConfig.Parse("psremote://alice@srv:2222?transport=ssh&keyfile=%2Fwork%2Fk")!;
         var info = Assert.IsType<SSHConnectionInfo>(PsRemoteConnector.BuildConnectionInfo(c, null));
         Assert.Equal("alice", info.UserName);
         Assert.Equal("srv", info.ComputerName);
         Assert.Equal(2222, info.Port);
-        Assert.Equal("/tmp/k", info.KeyFilePath);
+        Assert.Equal("/work/k", info.KeyFilePath);
         Assert.Equal("powershell", info.Subsystem);
     }
 
@@ -292,44 +292,31 @@ public class PsRemoteSafetyTests
     [Fact]
     public void Ledger_RemembersAcrossInstances_AndIsBounded()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "bt-psremote-ledger-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var id = Guid.NewGuid();
-            PsRemoteLedger.In(dir).Record("key-a", id);
-            Assert.Equal(id, PsRemoteLedger.In(dir).Lookup("key-a"));
+        using var temp = TestTempDir.Create("psremote-ledger");
+        var dir = temp.File("ledger");
+        var id = Guid.NewGuid();
+        PsRemoteLedger.In(dir).Record("key-a", id);
+        Assert.Equal(id, PsRemoteLedger.In(dir).Lookup("key-a"));
 
-            var ledger = PsRemoteLedger.In(dir);
-            for (var i = 0; i < PsRemoteLedger.MaxEntries + 5; i++) ledger.Record($"k{i}", Guid.NewGuid());
-            var reread = PsRemoteLedger.In(dir);
-            Assert.Null(reread.Lookup("key-a"));
-            Assert.NotNull(reread.Lookup($"k{PsRemoteLedger.MaxEntries + 4}"));
+        var ledger = PsRemoteLedger.In(dir);
+        for (var i = 0; i < PsRemoteLedger.MaxEntries + 5; i++) ledger.Record($"k{i}", Guid.NewGuid());
+        var reread = PsRemoteLedger.In(dir);
+        Assert.Null(reread.Lookup("key-a"));
+        Assert.NotNull(reread.Lookup($"k{PsRemoteLedger.MaxEntries + 4}"));
 
-            reread.Forget($"k{PsRemoteLedger.MaxEntries + 4}");
-            Assert.Null(PsRemoteLedger.In(dir).Lookup($"k{PsRemoteLedger.MaxEntries + 4}"));
-            // Instance ids only: nothing in the file that could be a secret or a host's internals.
-            Assert.DoesNotContain("password", File.ReadAllText(Path.Combine(dir, "psremote-sessions.json")), StringComparison.OrdinalIgnoreCase);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        reread.Forget($"k{PsRemoteLedger.MaxEntries + 4}");
+        Assert.Null(PsRemoteLedger.In(dir).Lookup($"k{PsRemoteLedger.MaxEntries + 4}"));
+        // Instance ids only: nothing in the file that could be a secret or a host's internals.
+        Assert.DoesNotContain("password", File.ReadAllText(Path.Combine(dir, "psremote-sessions.json")), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public void Ledger_AnUnreadableFile_IsEmpty_NotFatal()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "bt-psremote-ledger-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            File.WriteAllText(Path.Combine(dir, "psremote-sessions.json"), "{ not json");
-            Assert.Null(PsRemoteLedger.In(dir).Lookup("x"));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        using var temp = TestTempDir.Create("psremote-ledger");
+        var dir = temp.Path;
+        File.WriteAllText(Path.Combine(dir, "psremote-sessions.json"), "{ not json");
+        Assert.Null(PsRemoteLedger.In(dir).Lookup("x"));
     }
 
     private static SecureString Secure(string value)

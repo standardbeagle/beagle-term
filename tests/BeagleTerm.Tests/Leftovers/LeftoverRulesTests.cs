@@ -50,7 +50,7 @@ public class LeftoverRulesTests
     {
         // claude (pid 50) ran in terminal t1 and exited; its Monitor's tail and ugrep were reparented to init.
         var shell = P(10, 1, "/bin/bash", start: 10);
-        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/tmp/claude-1000/p/s/tasks/x.output"],
+        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/work/claude-1000/p/s/tasks/x.output"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);
         var ugrep = P(71, 1, "ugrep", start: 60, args: ["-G", "--line-buffered", "ready"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);

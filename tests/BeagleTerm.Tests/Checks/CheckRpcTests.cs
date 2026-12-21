@@ -49,23 +49,19 @@ public class CheckRpcTests
     [Fact]
     public async Task AReportFile_IsParsedByTheDaemon_AndARelativeOneIsRefused()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-check-rpc-");
-        try
-        {
-            var h = new CheckRpcHandler(new CheckTracker(new CheckStore()));
-            var (c, sink) = Client();
-            var file = Path.Combine(dir.FullName, "junit.xml");
-            File.WriteAllText(file, "<testsuite><testcase name=\"a\"/><testcase name=\"b\"><failure/></testcase></testsuite>");
-            await Call(h, c, "check.report", $$"""{"kind":"test","tool":"x","state":"failed","file":{{JsonSerializer.Serialize(file)}}}""");
-            var run = Assert.Single(h.Store.List(null));
-            Assert.Equal((1, 1, CheckSources.Report), (run.Counts.Passed, run.Counts.Failed, run.Source));
+        using var dir = TestTempDir.Create("check-rpc");
+        var h = new CheckRpcHandler(new CheckTracker(new CheckStore()));
+        var (c, sink) = Client();
+        var file = Path.Combine(dir.Path, "junit.xml");
+        File.WriteAllText(file, "<testsuite><testcase name=\"a\"/><testcase name=\"b\"><failure/></testcase></testsuite>");
+        await Call(h, c, "check.report", $$"""{"kind":"test","tool":"x","state":"failed","file":{{JsonSerializer.Serialize(file)}}}""");
+        var run = Assert.Single(h.Store.List(null));
+        Assert.Equal((1, 1, CheckSources.Report), (run.Counts.Passed, run.Counts.Failed, run.Source));
 
-            await Call(h, c, "check.report", """{"kind":"test","tool":"x","file":"relative.xml"}""");
-            Assert.Contains("bad-file", Text(sink));
-            await Call(h, c, "check.report", """{"kind":"deploy","tool":"x"}""");
-            Assert.Contains("bad-request", Text(sink));
-        }
-        finally { dir.Delete(recursive: true); }
+        await Call(h, c, "check.report", """{"kind":"test","tool":"x","file":"relative.xml"}""");
+        Assert.Contains("bad-file", Text(sink));
+        await Call(h, c, "check.report", """{"kind":"deploy","tool":"x"}""");
+        Assert.Contains("bad-request", Text(sink));
     }
 
     [Fact]

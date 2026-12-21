@@ -13,7 +13,8 @@ namespace BeagleTerm.Tests.AcpMcp;
 /// </summary>
 public sealed class AcpMcpOfferTests : IDisposable
 {
-    private readonly string _tools = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-mcp-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _toolsTemp = TestTempDir.Create("acp-mcp");
+    private string _tools => _toolsTemp.Path;
 
     public AcpMcpOfferTests()
     {
@@ -23,7 +24,7 @@ public sealed class AcpMcpOfferTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_tools, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _toolsTemp.Dispose();
     }
 
     private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();

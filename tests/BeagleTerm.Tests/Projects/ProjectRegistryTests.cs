@@ -18,20 +18,20 @@ namespace BeagleTerm.Tests.Projects;
 /// </summary>
 public sealed class ProjectRegistryTests : IDisposable
 {
-    private readonly string _root;
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("projects");
+    private string _root => _rootTemp.Path;
     private readonly string _home;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
 
     public ProjectRegistryTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "bt-projects-" + Guid.NewGuid().ToString("N")[..12]);
         _home = Path.Combine(_root, "home");
         Directory.CreateDirectory(_home);
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Db => Path.Combine(_root, "data", "projects.db");

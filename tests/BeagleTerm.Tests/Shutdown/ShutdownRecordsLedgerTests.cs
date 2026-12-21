@@ -142,7 +142,7 @@ public sealed class ShutdownRecordsLedgerTests
             var restart = await after.RequestAsync("process.spawn", new
             {
                 sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24,
-                cwd = Path.GetTempPath(), continueOf = processId,
+                cwd = root, continueOf = processId,
             });
             Assert.False(restart.TryGetProperty("error", out var e3), $"process.spawn: {e3}");
             Assert.Equal(moved, restart.GetProperty("result").GetProperty("cwd").GetString());

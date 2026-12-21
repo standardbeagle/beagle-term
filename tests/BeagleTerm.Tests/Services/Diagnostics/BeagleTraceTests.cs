@@ -15,16 +15,14 @@ namespace BeagleTerm.Tests.Services.Diagnostics;
 [Collection("BeagleTrace")]
 public sealed class BeagleTraceTests : IDisposable
 {
-    private readonly string _tempDir;
+    private readonly TestTempDir _tempDir = TestTempDir.Create("trace-tests");
 
     public BeagleTraceTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "beagle-trace-tests-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_tempDir);
         BeagleTrace.ResetForTests();
         BeagleTrace.EnvReaderForTests = () => null;
         BeagleTrace.FilePathFactoryForTests = (pid, utc) =>
-            Path.Combine(_tempDir, $"beagle-trace-{pid}-{utc:yyyyMMdd}.jsonl");
+            Path.Combine(_tempDir.Path, $"beagle-trace-{pid}-{utc:yyyyMMdd}.jsonl");
     }
 
     public void Dispose()
@@ -32,7 +30,7 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.EnvReaderForTests = null;
         BeagleTrace.FilePathFactoryForTests = null;
         BeagleTrace.ResetForTests();
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best effort */ }
+        _tempDir.Dispose();
     }
 
     [Fact]
@@ -129,7 +127,7 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "test2", new { bar = "baz" });
 
         Assert.Null(BeagleTrace.CurrentFilePathForTests);
-        Assert.Empty(Directory.GetFiles(_tempDir));
+        Assert.Empty(Directory.GetFiles(_tempDir.Path));
     }
 
     [Fact]
@@ -141,7 +139,7 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Routing, "bridge_notification",
             new { sessionId = "s1", executionId = "x1", method = "sm.output" });
 
-        var files = Directory.GetFiles(_tempDir);
+        var files = Directory.GetFiles(_tempDir.Path);
         Assert.Single(files);
 
         var content = File.ReadAllText(files[0]).TrimEnd('\n');
@@ -167,7 +165,7 @@ public sealed class BeagleTraceTests : IDisposable
 
         BeagleTrace.Emit(BeagleTrace.Category.Pty, "pty_op", new { sessionId = "s1" });
 
-        Assert.Empty(Directory.GetFiles(_tempDir));
+        Assert.Empty(Directory.GetFiles(_tempDir.Path));
     }
 
     [Fact]
@@ -180,7 +178,7 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Routing, "op2");
         BeagleTrace.Emit(BeagleTrace.Category.Routing, "op3");
 
-        var files = Directory.GetFiles(_tempDir);
+        var files = Directory.GetFiles(_tempDir.Path);
         Assert.Single(files);
         var lines = File.ReadAllLines(files[0]);
         Assert.Equal(3, lines.Length);
@@ -198,7 +196,7 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Routing, "real_op",
             new { op = "fake_op", pid = -1, category = "fake_cat", ts = "fake_ts", extra = "keep" });
 
-        var file = Directory.GetFiles(_tempDir).Single();
+        var file = Directory.GetFiles(_tempDir.Path).Single();
         using var doc = JsonDocument.Parse(File.ReadAllText(file).TrimEnd('\n'));
         var root = doc.RootElement;
 
@@ -227,7 +225,7 @@ public sealed class BeagleTraceTests : IDisposable
             commandLength = 42,
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("routing", doc.RootElement.GetProperty("category").GetString());
         Assert.Equal("sm_execute_start", doc.RootElement.GetProperty("op").GetString());
@@ -251,7 +249,7 @@ public sealed class BeagleTraceTests : IDisposable
             rows = 24,
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("process_spawn", doc.RootElement.GetProperty("op").GetString());
         Assert.Equal("corr-9", doc.RootElement.GetProperty("correlationId").GetString());
@@ -272,7 +270,7 @@ public sealed class BeagleTraceTests : IDisposable
             sessionPid = 4242,
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("pty", doc.RootElement.GetProperty("category").GetString());
         Assert.Equal("pty_create", doc.RootElement.GetProperty("op").GetString());
@@ -291,7 +289,7 @@ public sealed class BeagleTraceTests : IDisposable
             exitCode = (int?)0,
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("pty_exit", doc.RootElement.GetProperty("op").GetString());
         Assert.Equal(0, doc.RootElement.GetProperty("exitCode").GetInt32());
@@ -310,7 +308,7 @@ public sealed class BeagleTraceTests : IDisposable
             attempt = (int?)null,
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("transport", doc.RootElement.GetProperty("category").GetString());
         Assert.Equal("connection_state", doc.RootElement.GetProperty("op").GetString());
@@ -330,7 +328,7 @@ public sealed class BeagleTraceTests : IDisposable
             host = "host",
         });
 
-        var content = File.ReadAllText(Directory.GetFiles(_tempDir).Single()).TrimEnd('\n');
+        var content = File.ReadAllText(Directory.GetFiles(_tempDir.Path).Single()).TrimEnd('\n');
         using var doc = JsonDocument.Parse(content);
         Assert.Equal("auth", doc.RootElement.GetProperty("category").GetString());
         Assert.Equal("auth_prompt", doc.RootElement.GetProperty("op").GetString());
@@ -349,16 +347,24 @@ public sealed class BeagleTraceTests : IDisposable
         BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new { connectionKey = "k" });
         BeagleTrace.Emit(BeagleTrace.Category.Auth, "auth_prompt", new { connectionKey = "k" });
 
-        Assert.Empty(Directory.GetFiles(_tempDir));
+        Assert.Empty(Directory.GetFiles(_tempDir.Path));
     }
 
     [Fact]
     public void DefaultFilePath_UsesTempPidDatePattern()
     {
-        var path = BeagleTrace.DefaultFilePath(12345, new DateTime(2026, 4, 23, 0, 0, 0, DateTimeKind.Utc));
+        // The temp directory the product asks the OS for, pointed at this test's own (the collection runs alone,
+        // so no other test reads the variable meanwhile).
+        var variable = OperatingSystem.IsWindows() ? "TMP" : "TMPDIR";
+        var prior = Environment.GetEnvironmentVariable(variable);
+        var temp = _tempDir.Directory("tmp");
+        string path;
+        Environment.SetEnvironmentVariable(variable, temp);
+        try { path = BeagleTrace.DefaultFilePath(12345, new DateTime(2026, 4, 23, 0, 0, 0, DateTimeKind.Utc)); }
+        finally { Environment.SetEnvironmentVariable(variable, prior); }
         var name = Path.GetFileName(path);
         Assert.Equal("beagle-trace-12345-20260423.jsonl", name);
-        Assert.Equal(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+        Assert.Equal(temp.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
             Path.GetDirectoryName(path)!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
     }
 }

@@ -16,12 +16,13 @@ namespace BeagleTerm.Tests.Shutdown;
 /// </summary>
 public sealed class ShutdownLedgerTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-ledger-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("ledger-tests");
+    private string _dir => _dirTemp.Path;
     private string PathOf => Path.Combine(_dir, ShutdownLedger.FileName);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        _dirTemp.Dispose();
     }
 
     private ShutdownLedger Daemon(string instance, TimeProvider? time = null) =>

@@ -97,31 +97,28 @@ public class ProvenanceProbeTests
     public async Task Chain_Script_WalksAFixtureProcTree()
     {
         Skip.If(OperatingSystem.IsWindows(), "the probe is a POSIX sh script");
-        var root = Directory.CreateTempSubdirectory("proc-fixture-").FullName;
-        try
+        using var rootTemp = TestTempDir.Create("proc-fixture");
+        var root = rootTemp.Path;
+        void Proc(int pid, int ppid, string comm, params string[] env)
         {
-            void Proc(int pid, int ppid, string comm, params string[] env)
-            {
-                var d = Directory.CreateDirectory(Path.Combine(root, pid.ToString())).FullName;
-                // The command name may hold spaces and parentheses; the parent is the 2nd field after the LAST ") ".
-                File.WriteAllText(Path.Combine(d, "stat"), $"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1");
-                File.WriteAllText(Path.Combine(d, "comm"), comm + "\n");
-                File.WriteAllText(Path.Combine(d, "environ"), string.Join('\0', env.Append("HOME=/x").Append("BEAGLE_PROCESS_TOKEN=nope")) + "\0");
-            }
-            Proc(500, 400, "make (x) y", "SSH_CLIENT=10.0.0.1 40002 22", "SSH_CONNECTION=10.0.0.1 40002 10.0.0.3 22");
-            Proc(400, 300, "bash", "TMAN_LABELS=origin=hub/p6");
-            Proc(300, 1, "sshd");
-
-            var chains = await ProcChain.ReadLocalAsync([500], CancellationToken.None, root);
-            var c = Assert.Single(chains);
-            Assert.Equal([500, 400, 300], c.Select(s => s.Pid));
-            Assert.Equal("make (x) y", c[0].Comm);
-            Assert.Equal("10.0.0.1 40002 10.0.0.3 22", c[0].Get("SSH_CONNECTION"));
-            Assert.Null(c[0].Get("HOME"));
-            Assert.Null(c[0].Get("BEAGLE_PROCESS_TOKEN"));
-            Assert.Equal("origin=hub/p6", c[1].Get("TMAN_LABELS"));
+            var d = Directory.CreateDirectory(Path.Combine(root, pid.ToString())).FullName;
+            // The command name may hold spaces and parentheses; the parent is the 2nd field after the LAST ") ".
+            File.WriteAllText(Path.Combine(d, "stat"), $"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1");
+            File.WriteAllText(Path.Combine(d, "comm"), comm + "\n");
+            File.WriteAllText(Path.Combine(d, "environ"), string.Join('\0', env.Append("HOME=/x").Append("BEAGLE_PROCESS_TOKEN=nope")) + "\0");
         }
-        finally { Directory.Delete(root, recursive: true); }
+        Proc(500, 400, "make (x) y", "SSH_CLIENT=10.0.0.1 40002 22", "SSH_CONNECTION=10.0.0.1 40002 10.0.0.3 22");
+        Proc(400, 300, "bash", "TMAN_LABELS=origin=hub/p6");
+        Proc(300, 1, "sshd");
+
+        var chains = await ProcChain.ReadLocalAsync([500], CancellationToken.None, root);
+        var c = Assert.Single(chains);
+        Assert.Equal([500, 400, 300], c.Select(s => s.Pid));
+        Assert.Equal("make (x) y", c[0].Comm);
+        Assert.Equal("10.0.0.1 40002 10.0.0.3 22", c[0].Get("SSH_CONNECTION"));
+        Assert.Null(c[0].Get("HOME"));
+        Assert.Null(c[0].Get("BEAGLE_PROCESS_TOKEN"));
+        Assert.Equal("origin=hub/p6", c[1].Get("TMAN_LABELS"));
     }
 
     [SkippableFact]
@@ -167,24 +164,21 @@ public class ProvenanceProbeTests
     public void Socket_FixtureProcRoot_FindsTheOwner_ByPortAndAddress()
     {
         Skip.If(OperatingSystem.IsWindows(), "symlinks");
-        var root = Directory.CreateTempSubdirectory("proc-net-").FullName;
-        try
+        using var rootTemp = TestTempDir.Create("proc-net");
+        var root = rootTemp.Path;
+        Directory.CreateDirectory(Path.Combine(root, "net"));
+        File.WriteAllText(Path.Combine(root, "net", "tcp"), Tcp);
+        File.WriteAllText(Path.Combine(root, "net", "tcp6"), "header\n");
+        foreach (var (pid, inode) in new[] { (900, 22222L), (901, 33333L) })
         {
-            Directory.CreateDirectory(Path.Combine(root, "net"));
-            File.WriteAllText(Path.Combine(root, "net", "tcp"), Tcp);
-            File.WriteAllText(Path.Combine(root, "net", "tcp6"), "header\n");
-            foreach (var (pid, inode) in new[] { (900, 22222L), (901, 33333L) })
-            {
-                var fd = Directory.CreateDirectory(Path.Combine(root, pid.ToString(), "fd")).FullName;
-                File.CreateSymbolicLink(Path.Combine(fd, "3"), $"socket:[{inode}]");
-            }
-            // Same local port, two servers: the server address tells them apart.
-            Assert.Equal(900, SocketOwner.FindPid(41490, 22, "100.64.0.22", "100.168.135.3", root));
-            Assert.Equal(901, SocketOwner.FindPid(41490, 22, null, "100.168.135.4", root));
-            Assert.Null(SocketOwner.FindPid(41490, 2222, null, null, root));
-            Assert.Null(SocketOwner.FindPid(8080, null, null, null, root)); // listening, not established
+            var fd = Directory.CreateDirectory(Path.Combine(root, pid.ToString(), "fd")).FullName;
+            File.CreateSymbolicLink(Path.Combine(fd, "3"), $"socket:[{inode}]");
         }
-        finally { Directory.Delete(root, recursive: true); }
+        // Same local port, two servers: the server address tells them apart.
+        Assert.Equal(900, SocketOwner.FindPid(41490, 22, "100.64.0.22", "100.168.135.3", root));
+        Assert.Equal(901, SocketOwner.FindPid(41490, 22, null, "100.168.135.4", root));
+        Assert.Null(SocketOwner.FindPid(41490, 2222, null, null, root));
+        Assert.Null(SocketOwner.FindPid(8080, null, null, null, root)); // listening, not established
     }
 
     /// <summary>A real loopback TCP pair: the client end's local port finds THIS process.</summary>

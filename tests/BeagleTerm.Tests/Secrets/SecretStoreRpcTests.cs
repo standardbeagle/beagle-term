@@ -20,7 +20,8 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
     private const string Canary = "canary-store-0011223344";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-store-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("secret-store-tes");
+    private string _dir => _dirTemp.Path;
     private readonly Peer _caller = new();
     private readonly Peer _window = new();
     private readonly Peer _otherWindow = new();
@@ -54,7 +55,7 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         await _caller.DisposeAsync();
         await _window.DisposeAsync();
         await _otherWindow.DisposeAsync();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     private Task Send(SecretRpcHandler handler, Peer peer, string method, object args) =>

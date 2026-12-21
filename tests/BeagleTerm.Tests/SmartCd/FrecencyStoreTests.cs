@@ -120,34 +120,26 @@ public class FrecencyStoreTests
     [Fact]
     public void Persists_AcrossARestart()
     {
-        var dir = Directory.CreateTempSubdirectory("smartcd-store-");
-        try
-        {
-            var file = Path.Combine(dir.FullName, "smart-cd.json");
-            var (store, _) = NewStore(file);
-            store.Add(P("kept"));
-            store.Add(P("kept"));
-            Assert.True(store.Flush(TestTimeouts.Hang));
-            var (reloaded, _) = NewStore(file);
-            Assert.Equal(1, reloaded.Count);
-            Assert.Equal(8, reloaded.ScoreOfPath(P("kept")));
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("smartcd-store");
+        var file = Path.Combine(dir.Path, "smart-cd.json");
+        var (store, _) = NewStore(file);
+        store.Add(P("kept"));
+        store.Add(P("kept"));
+        Assert.True(store.Flush(TestTimeouts.Hang));
+        var (reloaded, _) = NewStore(file);
+        Assert.Equal(1, reloaded.Count);
+        Assert.Equal(8, reloaded.ScoreOfPath(P("kept")));
     }
 
     [Fact]
     public void AnOversizedOrUnreadableFile_IsReadAsEmpty()
     {
-        var dir = Directory.CreateTempSubdirectory("smartcd-store-");
-        try
-        {
-            var big = Path.Combine(dir.FullName, "big.json");
-            File.WriteAllText(big, new string(' ', (int)FrecencyStore.MaxBytes + 1));
-            Assert.Equal(0, NewStore(big).Store.Count);
-            var junk = Path.Combine(dir.FullName, "junk.json");
-            File.WriteAllText(junk, "{not json");
-            Assert.Equal(0, NewStore(junk).Store.Count);
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("smartcd-store");
+        var big = Path.Combine(dir.Path, "big.json");
+        File.WriteAllText(big, new string(' ', (int)FrecencyStore.MaxBytes + 1));
+        Assert.Equal(0, NewStore(big).Store.Count);
+        var junk = Path.Combine(dir.Path, "junk.json");
+        File.WriteAllText(junk, "{not json");
+        Assert.Equal(0, NewStore(junk).Store.Count);
     }
 }

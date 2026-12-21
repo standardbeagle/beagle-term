@@ -14,12 +14,13 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretRecoveryBackupTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-backup-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backup-tests");
+    private string _root => _rootTemp.Path;
     private const string Canary = "canary-backup-5d1e7a9c3b2f";
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Dir(string name) => Path.Combine(_root, name);

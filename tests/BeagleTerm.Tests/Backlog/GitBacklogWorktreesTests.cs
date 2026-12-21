@@ -10,12 +10,13 @@ namespace BeagleTerm.Tests.Backlog;
 /// </summary>
 public sealed class GitBacklogWorktreesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-git-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backlog-git");
+    private string _root => _rootTemp.Path;
     private readonly GitBacklogWorktrees _worktrees = new();
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static async Task<string> Git(string dir, params string[] args)

@@ -20,13 +20,10 @@ public sealed class FleetInventoryReloadTests : IDisposable
          "queues":[{"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}
         """;
 
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("bt-fleet-inv-reload-");
-    private string Inventory => Path.Combine(_dir.FullName, "machines.kdl");
+    private readonly TestTempDir _dir = TestTempDir.Create("fleet-inv-reload");
+    private string Inventory => _dir.File("machines.kdl");
 
-    public void Dispose()
-    {
-        try { _dir.Delete(recursive: true); } catch (IOException) { }
-    }
+    public void Dispose() => _dir.Dispose();
 
     private const string Buildhost3 = "machine \"buildhost3\" { ssh \"buildhost3\"; role \"runner\"; host-cores 16 }\n";
     private const string Buildhost4 = "machine \"buildhost4\" { ssh \"buildhost4\"; role \"runner\"; host-cores 24 }\n";

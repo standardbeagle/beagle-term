@@ -58,7 +58,8 @@ public sealed class ProcessRunnerSecurityTests
         Skip.If(OperatingSystem.IsWindows(),
             "The patch runner hard-codes 'git'; safely substituting an instrumented executable is POSIX-only");
 
-        var root = Directory.CreateTempSubdirectory("patch-stdin-cancel-").FullName;
+        using var rootTemp = TestTempDir.Create("patch-stdin-canc");
+        var root = rootTemp.Path;
         var fakeGit = Path.Combine(root, "git");
         var stdinConsumed = Path.Combine(root, "stdin-consumed.txt");
         var delayedMarker = Path.Combine(root, "escaped.txt");
@@ -107,7 +108,6 @@ public sealed class ProcessRunnerSecurityTests
             finally
             {
                 Environment.SetEnvironmentVariable("PATH", originalPath);
-                Directory.Delete(root, recursive: true);
             }
         }
     }
@@ -131,25 +131,19 @@ public sealed class ProcessRunnerSecurityTests
         [Fact]
         public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
         {
-            var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
+            using var rootTemp = TestTempDir.Create("process-runner-c");
+            var root = rootTemp.Path;
             var marker = Path.Combine(root, "escaped.txt");
             var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
             var script = "Start-Sleep -Milliseconds 1500; [IO.File]::WriteAllText($args[0], 'escaped')";
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
 
-            try
-            {
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                    ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command", script, marker],
-                        cts.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command", script, marker],
+                    cts.Token));
 
-                await Task.Delay(TimeSpan.FromSeconds(2));
-                Assert.False(File.Exists(marker), "The cancelled process survived and performed a delayed write");
-            }
-            finally
-            {
-                Directory.Delete(root, recursive: true);
-            }
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            Assert.False(File.Exists(marker), "The cancelled process survived and performed a delayed write");
         }
     }
 }

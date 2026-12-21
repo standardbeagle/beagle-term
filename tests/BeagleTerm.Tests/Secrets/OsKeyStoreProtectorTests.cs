@@ -10,13 +10,14 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class OsKeyStoreProtectorTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-oskey-tests", Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("oskey-tests");
+    private string _dir => _dirTemp.Path;
 
     public OsKeyStoreProtectorTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 
     private sealed class FakeStore(bool available = true, bool keeps = true) : IOsKeyStore
