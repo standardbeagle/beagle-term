@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler,
     ];
 
     /// <summary>
@@ -239,6 +239,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
+    /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (Fleet/HubStepGuard).</summary>
+    private readonly Fleet.HubStepGuardRpcHandler _hubStepGuardHandler = new();
     // Status-bar items (docs/features/status-items.md): pushed by terminals, and the window's configured commands.
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;

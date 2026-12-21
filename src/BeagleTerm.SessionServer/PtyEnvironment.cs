@@ -115,6 +115,8 @@ internal static class PtyEnvironment
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
+        // Where tman holds runs small: an agent's build and test steps go through the daemon first (Fleet/HubStepGuard).
+        Fleet.HubStepGuard.ApplyEnvironment(env, overlay, toolDir ?? ServerImage.ToolDirectory);
         ClaudeRendererEnvironment.Apply(env, overlay, claudeTui);
 
         return env;

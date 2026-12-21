@@ -254,5 +254,39 @@ public class HubStepGuardTests
         finally { Directory.Delete(root, true); }
     }
 
+    // ---- the RPC: who started the step is read, never claimed --------------------------------------------------
+
+    private static string AnswerJson(HubStepGuardRpcHandler h, string tool, string[] args, int pid) =>
+        System.Text.Json.JsonSerializer.Serialize(h.Answer(tool, "/b/" + tool, args, pid, "/b/tman"));
+
+    private static HubStepGuardRpcHandler Rpc(Dictionary<string, string>? environ = null) => new(
+        lookup: Table(
+            new ProcInfo(100, 1, "dotnet", []),
+            new ProcInfo(200, 100, "bash", []),
+            new ProcInfo(300, 200, "codex", []),
+            new ProcInfo(400, 300, "bctl", ["guard", "run", "go"]),
+            new ProcInfo(450, 200, "bctl", ["guard", "run", "go"])),
+        environ: _ => environ ?? new Dictionary<string, string>(),
+        config: () => Hub,
+        daemonPid: 100);
+
+    [Fact]
+    public void The_rpc_refuses_an_agents_heavy_step_with_the_refused_exit_code()
+    {
+        var json = AnswerJson(Rpc(), "go", ["test", "./..."], 400);
+        Assert.Contains("\"action\":\"refuse\"", json);
+        Assert.Contains("\"exitCode\":126", json);
+        Assert.Contains("\"exec\":null", json);
+    }
+
+    [Fact]
+    public void The_rpc_runs_the_users_step_and_an_overridden_agent_step_as_they_are()
+    {
+        Assert.Contains("\"action\":\"run\"", AnswerJson(Rpc(), "go", ["test", "./..."], 450));
+        var over = AnswerJson(Rpc(new Dictionary<string, string> { ["FLEET_HUB_OK"] = "1" }), "go", ["test", "./..."], 400);
+        Assert.Contains("\"action\":\"run\"", over);
+        Assert.Contains("\"exec\":[\"/b/go\",\"test\",\"./...\"]", over);
+    }
+
     private static string[] Split(string args) => args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 }
