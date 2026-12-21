@@ -11,7 +11,7 @@
  * a flick that scrolled the list was a scroll. (The browser cancels the pointer once it pans, so the
  * upward flick is read from the touch's own start and end, which it does not cancel.) On a long list
  * that means an upward flick on the body of a card scrolls; the card's grip (`[data-swipe-handle]`,
- * the panel's title, `touch-action: none`) is where a drag in any direction is always the swipe's. While dragging sideways the panel follows the finger; released short of the threshold it
+ * the panel's title, `touch-action: none`) is where a drag in any direction is always the swipe's, at any speed. While dragging sideways the panel follows the finger; released short of the threshold it
  * springs back. Never from an option, a button, a link or a text field, and never while text is
  * selected. With `prefers-reduced-motion` nothing slides: the swap is instant.
  *
@@ -28,7 +28,7 @@ export const SWIPE_FRACTION = 0.25;
 /** A quick flick pages at a shorter distance: px per ms. */
 export const SWIPE_FLICK_VELOCITY = 0.5;
 export const SWIPE_FLICK_MIN_PX = 30;
-/** Upward: this far and at least this fast (a slower drag up is a scroll). */
+/** Upward: this far, and from the panel's body at least this fast (a slower drag up there is a scroll). */
 export const SWIPE_UP_MIN_PX = 60;
 export const SWIPE_UP_VELOCITY = 0.4;
 
@@ -49,6 +49,8 @@ export interface SwipeRelease {
   width: number;
   /** The axis the drag was read as. */
   axis: SwipeAxis;
+  /** It started on the panel's grip, where nothing scrolls: a drag up needs no speed to tell it from a scroll. */
+  grip?: boolean;
 }
 
 /** What a released drag was, or null (it springs back / it was a scroll). */
@@ -63,7 +65,7 @@ export function classifySwipe(r: SwipeRelease): SwipeDirection | null {
   }
   if (r.axis === 'y' && r.dy < 0) {
     const up = -r.dy;
-    return up >= SWIPE_UP_MIN_PX && up / ms >= SWIPE_UP_VELOCITY && Math.abs(r.dx) < up ? 'up' : null;
+    return up >= SWIPE_UP_MIN_PX && (r.grip || up / ms >= SWIPE_UP_VELOCITY) && Math.abs(r.dx) < up ? 'up' : null;
   }
   return null;
 }
@@ -133,7 +135,7 @@ export function swipePanel(node: HTMLElement, options: SwipePanelOptions) {
     // Vertical is the touch handler's (below) — the pointer may or may not have been cancelled — except from
     // the grip, where nothing scrolls and the pointer sees the whole drag.
     const dir = axis === 'x' || (axis === 'y' && d.handle)
-      ? classifySwipe({ dx, dy: e.clientY - d.y, ms: (e.timeStamp || performance.now()) - d.t, width: node.offsetWidth, axis })
+      ? classifySwipe({ dx, dy: e.clientY - d.y, ms: (e.timeStamp || performance.now()) - d.t, width: node.offsetWidth, axis, grip: d.handle })
       : null;
     if (!dir || selecting()) {
       settle(axis === 'x');

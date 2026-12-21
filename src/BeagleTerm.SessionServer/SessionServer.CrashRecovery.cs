@@ -121,7 +121,7 @@ public sealed partial class SessionServer
             Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
             Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
             Manager = manager,
-            Process = _processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0)),
+            Process = WithoutDraft(_processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0))),
         };
         var facts = WithoutOutputTime(note).Write();
         if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
@@ -136,9 +136,26 @@ public sealed partial class SessionServer
         _crashNotes[p.Id] = new WrittenNote(host.Session, facts, screen, offset);
     }
 
-    /// <summary>When output last arrived changes with every chunk and the next server learns it from the replay: not a reason to write.</summary>
-    private static CrashNote WithoutOutputTime(CrashNote note) => note.Process is not { Activity: { } activity } p ? note
-        : note with { Process = p with { Activity = activity with { LastOutputAt = null } } };
+    /// <summary>
+    /// When output last arrived changes with every chunk and the next server learns it from the replay; when it last needed
+    /// input moves with every tick of a wait: neither is a reason to write.
+    /// </summary>
+    private static CrashNote WithoutOutputTime(CrashNote note) => note.Process is not { } p ? note
+        : note with
+        {
+            Process = p with
+            {
+                Activity = p.Activity is { } activity ? activity with { LastOutputAt = null } : null,
+                Turn = p.Turn is { } turn ? turn with { LastNeedsInputAt = null } : null,
+            },
+        };
+
+    /// <summary>
+    /// The user's unsent line moves with every key and is gone by the time a crash is over; and how long it is may be how
+    /// long a password is, which no note keeps.
+    /// </summary>
+    private static HandedProcess WithoutDraft(HandedProcess p) =>
+        p.Activity is { Draft: not null } activity ? p with { Activity = activity with { Draft = null } } : p;
 
     /// <summary>
     /// Called once this server owns the socket and before it accepts a client: the terminals the last server left

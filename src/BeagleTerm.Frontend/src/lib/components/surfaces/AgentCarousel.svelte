@@ -253,7 +253,7 @@
         {@const interview = interviewOf(shown)}
         {@const page = !interview && shown.kind === 'surface' && shown.surface.kind === 'frame'}
         <div class="viewport" class:page use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
-          style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33vh - 28px))` : null}>
+          style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33 * var(--room-vh, 1vh) - 28px))` : null}>
           {#key shown.key}
             <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} class:page role="group" aria-roledescription="slide"
               aria-label={`${index + 1} of ${items.length}: ${labelOf(shown)}`}
@@ -287,7 +287,7 @@
     display: flex;
     flex-direction: column;
     /* Its natural height up to a third of the window; the card scrolls inside, the terminal keeps the rest. */
-    max-height: 33vh;
+    max-height: calc(33 * var(--room-vh, 1vh));
     min-height: 0;
   }
   .carousel:focus-within {

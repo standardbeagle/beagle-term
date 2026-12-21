@@ -14,6 +14,8 @@ fails when a page and its model are out of step.
 
 - [answer-ack-race](answer-ack-race.md): An acknowledgement against a wait that is reading the file (SurfaceStore.SyncLocked and Heard).
 
+- [answer-twice-race](answer-twice-race.md): Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer).
+
 - [answers](answers.md): The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers, AnswerDelivery, SurfaceStore).
 
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
@@ -31,6 +33,10 @@ fails when a page and its model are out of step.
 - [follow-recovery-race](follow-recovery-race.md): A conversation is resumed while the daemon is still taking back the terminals the last daemon left running (SessionServer.CrashRecovery; ConversationFollow).
 
 - [follow-resumed-agent](follow-resumed-agent.md): What waits for an agent follows the agent when it is closed and resumed (docs/features/process-messaging.md, "An agent that is closed and resumed"; AgentConversations, ConversationFollow).
+
+- [handover-requests-race](handover-requests-race.md): A request that reaches the old daemon of a live upgrade (HandoverGate, SessionServer.LiveUpgrade).
+
+- [handover-turn-times](handover-turn-times.md): When an agent's turn began, and the ended turn nobody has read, across live upgrades (ActivityPublisher.Describe and Restore, HandoverManifest's HandedTurn).
 
 - [host-connection](host-connection.md): The life of one WSL or SSH host's connection as the window keeps it (RemoteConnectionManagerBase, AwayHostPolicy; AGENTS.md, Transports).
 
@@ -59,8 +65,6 @@ fails when a page and its model are out of step.
 - [mailbox](mailbox.md): A terminal's mailbox and the idle ping (docs/features/process-messaging.md, "Mailbox" and "Idle ping").
 
 - [mailbox-durable](mailbox-durable.md): A terminal's mailbox on disk (docs/features/process-messaging.md, "Delivery"; MailboxStore, ProcessMailboxes).
-
-- [mailbox-handover-race](mailbox-handover-race.md): A message sent to a daemon that is handing over (ProcessMailboxes.Freeze, SessionServer.LiveUpgrade).
 
 - [mailbox-ids](mailbox-ids.md): Message ids across daemon lifetimes (ProcessMailboxes.NextId).
 
@@ -91,6 +95,8 @@ fails when a page and its model are out of step.
 - [overuse-escalation-race](overuse-escalation-race.md): An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply, TryAnswer).
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
+
+- [question-panel-placement](question-panel-placement.md): Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags its resize handle (NoticeFrame, notice-placement.ts).
 
 - [replaced-loop-waiter](replaced-loop-waiter.md): A connect that waits on a host's reconnect loop, when "Reconnect now" replaces that loop, once or twice, and the last loop connects or the user ends it: "Stop trying" or a disconnect (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, CancelReconnect, Disconnect).
 
