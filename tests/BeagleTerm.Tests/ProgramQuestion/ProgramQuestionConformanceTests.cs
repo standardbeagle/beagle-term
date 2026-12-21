@@ -608,7 +608,7 @@ public sealed class ProgramQuestionListenerTests
     {
         if (OperatingSystem.IsWindows()) return; // the pipe transport is the same ServeAsync over a NamedPipeServerStream
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        using var dir = TestTempDir.Create("pql");
+        using var dir = ShortSocketDir.Create("pql"); // it binds pq.sock
         var home = dir.File("home");
         var posts = new PostRpcHandler(new PostStore(null, time),
             new ProjectRpcHandler(new ProjectRegistry(null, time, home: home)))

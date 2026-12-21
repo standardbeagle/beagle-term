@@ -162,7 +162,7 @@ public sealed class ProcessTitleTests
         public string Home => Path.Combine(_root.FullName, "home");
         public string Temp => Path.Combine(_root.FullName, "tmp");
         public string ServerLog => Path.Combine(_root.FullName, "server.log");
-        private readonly TestTempDir _runtime = TestTempDir.Create("rt");
+        private readonly ShortSocketDir _runtime = ShortSocketDir.Create("rt"); // a runtime directory holds sockets: keep it short
         public string Runtime => _runtime.Path;
 
         public IsolatedDirs()
