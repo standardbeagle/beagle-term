@@ -28,6 +28,7 @@ public sealed partial class FleetOveruseTests
         public string State = "running";
         public string Queue = "default";
         public bool Hold;
+        public bool Service;             // booked with tman run --service: it skips the queue
         public string Kind = "build";
         public string Source = "tman";
         public Dictionary<string, string> Labels = new(StringComparer.Ordinal);
@@ -167,7 +168,7 @@ public sealed partial class FleetOveruseTests
                     name == Box ? Measured : null)], null, Pressure: name == Box ? Pressure : null);
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
-                r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, false, false, r.Source, TmanId: r.Id,
+                r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, r.Service, false, r.Source, TmanId: r.Id,
                 CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
                 TmanParentId: r.Parent, RunnerPid: r.RunnerPid)).ToList();
             allocs.AddRange(Holds.Select(h => new FleetAllocationWire(h.Id, h.Machine, "default", "other", "running", "hold", null,
