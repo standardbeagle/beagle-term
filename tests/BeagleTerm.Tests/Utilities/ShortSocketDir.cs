@@ -14,8 +14,9 @@ namespace BeagleTerm.Tests;
 /// 0700, so the shared directory holds only a private, randomly named directory of this process's. On Windows it
 /// is a <see cref="TestTempDir"/>.</para>
 ///
-/// <para>Either way the directory is named <c>btt-*</c> and carries an <c>owner.json</c> (pid, start time,
-/// machine): a test host the runner kills never runs <see cref="Dispose"/>, so the first <see cref="Create"/> in
+/// <para>Either way it is a <c>btt-*</c> directory carrying an <c>owner.json</c> (pid, start time, machine), and
+/// <see cref="Path"/> is the empty <c>s</c> inside it, so a test that lists its directory sees only what it made.
+/// A test host the runner kills never runs <see cref="Dispose"/>, so the first <see cref="Create"/> in
 /// each host sweeps the <c>btt-*</c> directories whose owner is provably gone — the rule of the run root
 /// (<see cref="TestTemp.SweepDeadOwnedDirectories"/>). Nothing else empties a runtime directory before logout.</para>
 /// </summary>
@@ -27,12 +28,21 @@ public sealed class ShortSocketDir : IDisposable
     private static readonly HashSet<string> Swept = new(StringComparer.Ordinal);
 
     private readonly TestTempDir? _fallback;
+    private readonly string _owned;
     private int _disposed;
 
     private ShortSocketDir(string path, TestTempDir? fallback)
     {
         Path = path;
+        _owned = path;
         _fallback = fallback;
+    }
+
+    /// <summary>The empty, private <c>s</c> inside an owned <c>btt-*</c> directory.</summary>
+    private ShortSocketDir(string owned)
+    {
+        _owned = owned;
+        Path = TestTemp.CreatePrivateDirectory(System.IO.Path.Combine(owned, "s")).FullName;
     }
 
     /// <summary>The directory's full path.</summary>
@@ -53,7 +63,7 @@ public sealed class ShortSocketDir : IDisposable
             try
             {
                 SweepOnce(runtime);
-                return new ShortSocketDir(TestTemp.CreateOwnedDirectory(runtime, $"{Prefix}{safe}-"), null);
+                return new ShortSocketDir(TestTemp.CreateOwnedDirectory(runtime, $"{Prefix}{safe}-"));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -62,7 +72,7 @@ public sealed class ShortSocketDir : IDisposable
         }
         var temp = System.IO.Path.GetTempPath();
         SweepOnce(temp);
-        return new ShortSocketDir(TestTemp.CreateOwnedDirectory(temp, $"{Prefix}{safe}-"), null);
+        return new ShortSocketDir(TestTemp.CreateOwnedDirectory(temp, $"{Prefix}{safe}-"));
     }
 
     private static void SweepOnce(string parent)
@@ -91,7 +101,7 @@ public sealed class ShortSocketDir : IDisposable
         }
         try
         {
-            if (Directory.Exists(Path)) Directory.Delete(Path, recursive: true);
+            if (Directory.Exists(_owned)) Directory.Delete(_owned, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
