@@ -298,6 +298,8 @@ internal static class InstanceDirSweeper
         var lockDir = Path.Combine(home, dirName + ".deploy.lock");
         if (Directory.Exists(lockDir)) Try(lockDir, () => Directory.Delete(lockDir, recursive: true));
 
+        // The startup log now lives in the install directory and goes with it; these are where builds before that kept
+        // it, left behind on hosts they deployed to.
         var uid = new LinuxRuntimeTempHost().EffectiveUid.ToString(CultureInfo.InvariantCulture);
         foreach (var log1 in new[] { $"/tmp/beagle-term-daemon-{uid}-{instance}.log", $"/tmp/beagle-term-daemon-{uid}-{instance}.log.1" })
             if (File.Exists(log1)) Try(log1, () => File.Delete(log1));

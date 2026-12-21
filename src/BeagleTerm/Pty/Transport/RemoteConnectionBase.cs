@@ -1198,18 +1198,21 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
     /// <summary>
     /// Where a daemon start captures the daemon's own startup output on the host — a SHELL
-    /// EXPRESSION (it expands <c>$(id -u)</c>), so it is always used double-quoted. Kept after the
+    /// EXPRESSION (it expands <c>$HOME</c>), so it is always used double-quoted. Kept after the
     /// start, so a crash can be read back (WSL's <c>TryReadDaemonLogAsync</c>) and reported.
     ///
-    /// <para>Scoped by uid and instance. It was a fixed <c>/tmp/beagle-term-daemon.log</c>,
-    /// shared by every user, instance and checkout on the host and <c>rm -f</c>'d by every start:
-    /// one instance's start erased the crash log another was about to read, and another user's
-    /// file made ours unwritable. SSH used a <c>mktemp</c> file it deleted at once, so its crash
-    /// detail was whatever five lines survived into the error. The instance name is normalised to
+    /// <para>In the instance's own install directory (<see cref="RemoteHostLayout.ServerDirName"/>), which only this user
+    /// can write and which a redeploy clears except for its <c>*.log</c> files. It was a fixed
+    /// <c>/tmp/beagle-term-daemon.log</c>, then <c>/tmp/beagle-term-daemon-&lt;uid&gt;-&lt;instance&gt;.log</c>: still a
+    /// predictable name in a directory every user can write, so another user could make it first, read the startup
+    /// output, or point it at a file of ours the start then appended to. The instance name is normalised to
     /// <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
     /// </summary>
     internal static string DaemonLogPathFor(string instanceName)
-        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
+        => $"$HOME/{Utilities.BeagleTermPaths.ServerDirNameFor(instanceName)}/{DaemonStartLogFileName}";
+
+    /// <summary>The file name of <see cref="DaemonLogPathFor"/> inside the install directory.</summary>
+    internal const string DaemonStartLogFileName = "daemon-start.log";
 
     /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
     internal static string DaemonLogPath => RemoteHostLayout.Current.DaemonLogPath;
