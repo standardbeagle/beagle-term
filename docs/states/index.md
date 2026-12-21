@@ -14,6 +14,8 @@ fails when a page and its model are out of step.
 
 - [answer-ack-race](answer-ack-race.md): An acknowledgement against a wait that is reading the file (SurfaceStore.SyncLocked and Heard).
 
+- [answer-is-heard](answer-is-heard.md): The asker hears every answer (docs/features/process-messaging.md, "Answers reach the asker").
+
 - [answer-twice-race](answer-twice-race.md): Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer).
 
 - [answers](answers.md): The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers, AnswerDelivery, SurfaceStore).
@@ -45,6 +47,8 @@ fails when a page and its model are out of step.
 - [host-connection-ssh](host-connection-ssh.md): The life of one SSH host's connection as the window keeps it (WorkspaceConnectionManager over RemoteConnectionManagerBase): host-connection.kdl with SSH's own Reconnect now.
 
 - [host-drop-race](host-drop-race.md): A link that drops at the instant the user presses Disconnect (RemoteConnectionManagerBase: OnConnectionDisconnected, StartReconnect, Disconnect).
+
+- [host-join-replaced](host-join-replaced.md): A terminal's connect that waits on an away host's probe, when the user asks for the host and then presses Stop trying (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect, ReconnectAsync, CancelReconnect, AskedFor).
 
 - [host-stop-race](host-stop-race.md): A quiet probe finding its host at the moment the user presses Disconnect, Stop trying or Reconnect now (RemoteConnectionManagerBase: ReconnectAsync, PublishEstablished, Disconnect, CancelReconnect, AskedFor).
 
@@ -101,6 +105,8 @@ fails when a page and its model are out of step.
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
+
+- [typed-in-order](typed-in-order.md): What the user types while the program they started is on its way reaches it in the order it was typed (center-focus.svelte.ts, InlinePtyTerminal, pty-typeahead.ts).
 
 - [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive, and HostLinks for what the page shows).
 

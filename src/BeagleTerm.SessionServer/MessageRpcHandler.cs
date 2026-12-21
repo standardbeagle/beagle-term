@@ -996,6 +996,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             await HandOverAsync(client, request, peer.Address, max, wait, ct);
             return;
         }
+        if (render) TurnHook(peer.Address, request.GetStringParam("hook"));
         var messages = await Mailboxes.ReceiveAsync(peer.Address, max, peek: true, wait, ct);
         string? context = null;
         if (render)

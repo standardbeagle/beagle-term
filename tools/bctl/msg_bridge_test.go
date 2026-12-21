@@ -215,8 +215,8 @@ func TestMsgHook_PostToolUse_InjectsTheMail_ThenAcksExactlyIt(t *testing.T) {
 		t.Fatalf("calls %s", got)
 	}
 	recv, ack := s.calls[0].Params, s.calls[1].Params
-	if recv["render"] != "agent" || recv["peek"] != true {
-		t.Errorf("recv must peek the agent rendering: %v", recv)
+	if recv["render"] != "agent" || recv["peek"] != true || recv["hook"] != "post-tool-use" {
+		t.Errorf("recv must peek the agent rendering and say which hook it is: %v", recv)
 	}
 	if ids := ack["ids"].([]any); len(ids) != 1 || ids[0] != "m3" || ack["via"] != "hook" {
 		t.Errorf("ack %v", ack)
