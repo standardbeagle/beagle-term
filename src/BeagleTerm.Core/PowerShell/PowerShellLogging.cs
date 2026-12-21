@@ -108,7 +108,9 @@ public static class PowerShellLogging
                 return (null, $"{ConfigFileName} beside the app sets logging itself: left alone");
         }
 
+        // every key this owns is removed and added back in one order, so an unchanged decision gives the same text
         file.Remove(LogLevel);
+        file.Remove(ManagedKey);
         if (file[Policies] is JsonObject policies)
         {
             policies.Remove(ScriptBlockLogging);
