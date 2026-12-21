@@ -50,6 +50,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
 
+- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
+
 - `terminal-built-once`, which is the window's own state: `output-groups.test.ts`, `terminal-built-once.spec.ts`
 
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`

@@ -102,6 +102,8 @@ fails when a page and its model are out of step.
 
 - [question-panel-placement](question-panel-placement.md): Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags its resize handle (NoticeFrame, notice-placement.ts).
 
+- [spawn-admission](spawn-admission.md): Spawn admission (ProcessRpcHandler.AdmitThroughFleetAsync, SpawnAdmission, FleetAllocations.AdmitAgentAsync): an agent CLI asks for a slot in its host's tman `agents` queue before it starts.
+
 - [terminal-built-once](terminal-built-once.md): A terminal the user just started is built once, though its block's record changes while they look at it (InlinePtyTerminal, output-groups.ts, copy-on-write.ts).
 
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
