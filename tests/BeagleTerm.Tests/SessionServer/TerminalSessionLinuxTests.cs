@@ -243,11 +243,25 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Ends everything this test's terminal started, the detached jobs included (they are left running on purpose, and
+    /// asserted, by the close). One pass was not enough: a loop still alive when the list was read starts its next program
+    /// before its own kill lands, and that one outlived the test (the gate left two sleeps behind). So everything is
+    /// stopped first, so that nothing starts anything, then killed, until a fresh list is empty.
+    /// </summary>
     public void Dispose()
     {
         if (OperatingSystem.IsLinux())
-            foreach (var pid in Running())
-                if (ProcSessionTable.Instance.Read(pid) is { } m) ProcSessionTable.Instance.Signal(m, TerminalSession.SigKill);
+        {
+            var until = DateTime.UtcNow + TestTimeouts.Hang;
+            for (var left = Running(); left.Count > 0 && DateTime.UtcNow < until; left = Running())
+            {
+                var members = left.Select(p => ProcSessionTable.Instance.Read(p)).OfType<SessionMember>().ToList();
+                foreach (var m in members) ProcSessionTable.Instance.Signal(m, TerminalSession.SigStop);
+                foreach (var m in members) ProcSessionTable.Instance.Signal(m, TerminalSession.SigKill);
+                Thread.Sleep(20);
+            }
+        }
         Directory.Delete(_dir, recursive: true);
     }
 }
