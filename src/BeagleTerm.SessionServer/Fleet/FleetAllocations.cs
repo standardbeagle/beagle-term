@@ -563,15 +563,15 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <summary>
     /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
     /// <c>tman run --label kind=… --label owner=beagleterm --label btop=… -- cmd args</c>, or null to
-    /// run it as given (no tman here, the wrap is off, or the command is already a tman / fleet-run
-    /// booking). The caller binds <paramref name="token"/> to the process after the spawn.
+    /// run it as given (no tman here, the wrap is off, or the command's work is booked elsewhere —
+    /// <see cref="BookedElsewhere"/>). The caller binds <paramref name="token"/> to the process after the spawn.
     /// </summary>
     public (string Command, string[] Args, string Kind, string? Queue)? WrapForQueue(string command, string[]? args, string? statedKind,
         string? agentLabel, string? token, bool server = false)
     {
         if (!WrapEnabled) return null;
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
-        if (program is null or "tman" or "fleet-run" or "bt-e2e") return null;
+        if (program is null || BookedElsewhere(command, args)) return null;
         var caps = Poller(LocalMachine)?.Last.Caps;
         if (caps is not { HasTman: true }) return null;
         var kind = statedKind is not null && FleetKinds.All.Contains(statedKind) ? statedKind : FleetKinds.Infer(program, args);
@@ -592,6 +592,150 @@ internal sealed partial class FleetAllocations : IDisposable
         wrapped.Add(command);
         if (args is not null) wrapped.AddRange(args);
         return (TmanExec.LocalTman, wrapped.ToArray(), kind, queue);
+    }
+
+    /// <summary>The programs that book their own work: tman books it here under its own run, fleet-run and bt-e2e book it on
+    /// a runner and only wait for it here.</summary>
+    private static readonly HashSet<string> BookingClients = new(StringComparer.Ordinal) { "tman", "fleet-run", "bt-e2e" };
+
+    /// <summary>Shell words that do no work of their own: what a launch script wraps around a client (cd to the checkout, keep
+    /// the exit code, say it). A command made only of these and assignments costs nothing to book.</summary>
+    private static readonly HashSet<string> NoWork = new(StringComparer.Ordinal)
+    {
+        "cd", "echo", "printf", "exit", "true", "false", ":", "export", "test", "[", "set", "unset", "return",
+    };
+
+    private static readonly HashSet<string> Shells = new(StringComparer.Ordinal) { "sh", "bash", "dash", "zsh", "ksh" };
+
+    /// <summary>
+    /// Whether a launched command's work is booked somewhere else, so booking it here as well would hold a core of this
+    /// machine's queue for a process that only waits: a booking client itself (tman, fleet-run, bt-e2e), or a shell
+    /// <c>-c</c> script whose every command is one of those or a no-work shell word, with at least one client. This is
+    /// decided from the command alone and errs towards booking: a script file, a command substitution (it runs HERE,
+    /// before the client sees its output), a quote that does not close, or any other program makes it a local run.
+    /// 2026-12-21: <c>bash -c "fleet-run …"</c> from <c>bctl op start</c> held a core of the hub's 2-core default queue
+    /// while its fleet-run waited for a runner, and the next such op waited behind it.
+    /// </summary>
+    internal static bool BookedElsewhere(string command, IReadOnlyList<string>? args)
+    {
+        var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
+        if (program is null) return false;
+        if (BookingClients.Contains(program)) return true;
+        if (!Shells.Contains(program) || args is null) return false;
+        var i = 0;
+        while (i < args.Count && args[i].StartsWith('-') && !IsCommandFlag(args[i])) i++;
+        if (i >= args.Count || !IsCommandFlag(args[i]) || i + 1 >= args.Count) return false;
+        return ScriptOnlyStartsClients(args[i + 1]);
+
+        // -c, or a flag cluster ending in c (-lc, -ec)
+        static bool IsCommandFlag(string a) => a.Length >= 2 && a[0] == '-' && a[1] != '-' && a.EndsWith('c');
+    }
+
+    /// <summary>Every simple command of the script is a booking client or a no-work word, and one is a client.</summary>
+    internal static bool ScriptOnlyStartsClients(string script)
+    {
+        if (script.Length > 16 * 1024) return false;
+        var commands = SplitCommands(script);
+        if (commands is null) return false;
+        var client = false;
+        foreach (var words in commands)
+        {
+            var w = 0;
+            while (w < words.Count && IsAssignment(words[w])) w++;
+            while (w < words.Count && words[w] is "exec" or "time" or "command") w++;
+            if (w >= words.Count) continue;                              // only assignments: rc=$?
+            var name = words[w];
+            var slash = name.LastIndexOf('/');
+            if (slash >= 0) name = name[(slash + 1)..];
+            if (BookingClients.Contains(name)) client = true;
+            else if (!NoWork.Contains(name)) return false;
+        }
+        return client;
+
+        static bool IsAssignment(string word)
+        {
+            var eq = word.IndexOf('=');
+            return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
+        }
+    }
+
+    /// <summary>
+    /// The simple commands of a script as their words, quote-aware: separators (<c>; &amp; | ( ) { }</c>, newline) split
+    /// commands only outside quotes, and a redirection's target is dropped. Null when the script does something this cannot
+    /// see through: a command substitution or backquote outside single quotes, or a quote left open.
+    /// </summary>
+    private static List<List<string>>? SplitCommands(string script)
+    {
+        var commands = new List<List<string>>();
+        var words = new List<string>();
+        var word = new System.Text.StringBuilder();
+        var inWord = false;
+        var dropNext = false;
+        void EndWord()
+        {
+            if (!inWord) return;
+            if (dropNext) dropNext = false; else words.Add(word.ToString());
+            word.Clear();
+            inWord = false;
+        }
+        void EndCommand()
+        {
+            EndWord();
+            if (words.Count > 0) commands.Add(words);
+            words = [];
+        }
+        for (var i = 0; i < script.Length; i++)
+        {
+            var c = script[i];
+            switch (c)
+            {
+                case '\'':
+                    var close = script.IndexOf('\'', i + 1);
+                    if (close < 0) return null;
+                    word.Append(script, i + 1, close - i - 1);
+                    inWord = true;
+                    i = close;
+                    break;
+                case '"':
+                    i++;
+                    for (; i < script.Length && script[i] != '"'; i++)
+                    {
+                        if (script[i] == '\\' && i + 1 < script.Length) { word.Append(script[++i]); continue; }
+                        if (script[i] == '`' || (script[i] == '$' && i + 1 < script.Length && script[i + 1] == '(')) return null;
+                        word.Append(script[i]);
+                    }
+                    if (i >= script.Length) return null;
+                    inWord = true;
+                    break;
+                case '\\':
+                    if (i + 1 < script.Length) word.Append(script[++i]);
+                    inWord = true;
+                    break;
+                case '`':
+                    return null;
+                case '$' when i + 1 < script.Length && script[i + 1] == '(':
+                    return null;
+                case ';' or '&' or '|' or '(' or ')' or '{' or '}' or '\n':
+                    EndCommand();
+                    break;
+                case '<' or '>':
+                    // a redirection: its target is a file, not a command word ("2>&1" has none)
+                    EndWord();
+                    while (i + 1 < script.Length && script[i + 1] is '>' or '<') i++;
+                    if (i + 1 < script.Length && script[i + 1] == '&') { i++; while (i + 1 < script.Length && char.IsAsciiDigit(script[i + 1])) i++; }
+                    else dropNext = true;
+                    break;
+                case ' ' or '\t':
+                    EndWord();
+                    break;
+                default:
+                    word.Append(c);
+                    inWord = true;
+                    break;
+            }
+        }
+        EndCommand();
+        return commands;
     }
 
     public void BindWrapped(string token, string processId)
