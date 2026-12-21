@@ -2383,6 +2383,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id, help, cancellationToken);
     }
 
+    /// <summary>
+    /// How <c>sm.getChildren</c> reads a folder: the session's own read. Tests replace it to make the read fail as a
+    /// runspace host can (busy, an answer too large to send) without building a runspace and a folder of that size.
+    /// </summary>
+    internal Func<SessionManagerInstance, string, object> ReadChildren { get; set; } = static (sm, path) => sm.GetChildren(path);
+
     private async Task HandleSmGetChildren(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -2408,7 +2414,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         object children;
         try
         {
-            children = await Task.Run(() => sm.GetChildren(path), cancellationToken);
+            children = await Task.Run(() => ReadChildren(sm, path), cancellationToken);
         }
         catch (RunspaceBusyException)
         {
