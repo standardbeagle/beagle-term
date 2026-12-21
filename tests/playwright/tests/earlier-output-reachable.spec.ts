@@ -458,7 +458,16 @@ test.describe('output above a terminal stays reachable', () => {
       // A program started after the agents: nothing is full size, and its own header stays in view.
       await start(page, launcher(mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-')), 'viewer', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
       const viewer = blockOf(page, 'viewer');
-      await expect.poll(() => viewer.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(400);
+      // It is the focused card: 60 % of the list's view, at least 12 rows (console-cards.ts focusCeilingPx), never a
+      // 3-line glance and never the full view. A fixed pixel floor (it was "> 400", from the 500 px standard terminal
+      // the cards replaced) cannot hold: 60 % of a 480 px window's view is ~230 px.
+      const share = () => viewer.evaluate((el) => {
+        const view = el.closest('.pane, .output-container')!.getBoundingClientRect().height;
+        return { glance: !!el.querySelector('.inline-pty.card-glance'), share: el.getBoundingClientRect().height / view };
+      });
+      await expect.poll(async () => { const s = await share(); return !s.glance && s.share >= 0.5; }, { timeout: 30_000,
+        message: 'the newest terminal is not the focused card' }).toBe(true);
+      expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
       await expect(agentBlock(page)).toHaveCount(0);
       await expectBlocksReachable(page);
       await expect.poll(() => headerInView(viewer), { message: 'the header of the terminal in use is out of view' }).toBe(true);
