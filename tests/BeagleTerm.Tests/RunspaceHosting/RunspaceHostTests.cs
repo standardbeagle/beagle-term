@@ -235,13 +235,19 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     {
         var sm = await ManagerAsync();
         Assert.NotNull(sm.GetCompletions("Get-ChildIt", 11, CancellationToken.None));
-        // A directory of its own: the machine's temp directory is everyone's, and a CI runner's held thousands of
-        // entries, a listing over the link's frame limit (see AListingTooLargeToSend_IsAnsweredAtOnce_AndSaysSo).
-        var dir = TestTemp.CreateSubdirectory("pshost-children-");
-        File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
-        dir.CreateSubdirectory("two");
-        var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.FullName));
-        Assert.Equal(new[] { "one.txt", "two" }, children.Select(c => c.Properties["Name"]?.ToString()).Order(StringComparer.Ordinal));
+        // A directory of its own, not the machine's temp directory: what that holds is anyone's, and its
+        // size is what this read costs (HostedSession_AnAnswerLargerThanAFrame_ArrivesWhole covers a large one).
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-read-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+            var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.FullName));
+            Assert.Equal("one.txt", Assert.Single(children).DisplayName);
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
         Assert.NotNull(sm.GetCommandHelp("Get-ChildItem -Path ", 20, CancellationToken.None));
         Assert.NotNull(sm.ExplainLine("Get-ChildItem | Select-Object -First 1", CancellationToken.None));
         var form = sm.ReadCommandForm("Get-ChildItem", null, CancellationToken.None);
@@ -256,21 +262,72 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(sm.HostName));
     }
 
+    /// <summary>
+    /// A read whose answer is larger than one frame of the host link (<see cref="RunspaceHostProtocol.MaxFrameBytes"/>)
+    /// is answered whole, as the in-process session answers it. A directory of a few thousand entries is
+    /// such an answer: CI's shared temp directory grew past it (~4,500 entries) and the host dropped the
+    /// reply it could not frame, so the call sat unanswered until its deadline and read as a lost host.
+    /// </summary>
     [Fact]
-    public async Task AListingTooLargeToSend_IsAnsweredAtOnce_AndSaysSo()
+    public async Task HostedSession_AnAnswerLargerThanAFrame_ArrivesWhole()
     {
-        var sm = await ManagerAsync();
-        var dir = TestTemp.CreateSubdirectory("pshost-large-");
-        var name = new string('n', 100);
-        for (var i = 0; i < 8000; i++) File.WriteAllBytes(Path.Combine(dir.FullName, $"{name}{i:D5}"), []);
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-big-");
+        try
+        {
+            // Long names, so a few thousand entries are well past one frame however the rows are shaped.
+            var stem = new string('n', 200);
+            const int count = 3000;
+            for (var i = 0; i < count; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
+            var sm = await ManagerAsync();
 
-        // Its answer is over the link's 8 MB frame limit. The host used to send nothing at all, and the daemon waited out
-        // its read deadline and called the host lost; now it says what is wrong, and the session goes on.
-        var refused = Assert.Throws<RunspaceAnswerTooLargeException>(() => sm.GetChildren(dir.FullName));
-        Assert.Contains("too large to send", refused.Message);
-        Assert.Contains("8 MB", refused.Message);
-        Assert.Empty(Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.CreateSubdirectory("empty").FullName)));
-        dir.Delete(recursive: true);
+            var children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName));
+
+            Assert.Equal(count, children.Count);
+            Assert.Equal(count, children.Select(c => c.Path).Distinct().Count());
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(children, RunspaceHostProtocol.Json).Length;
+            Assert.True(bytes > RunspaceHostProtocol.MaxFrameBytes, $"the answer is {bytes} bytes: no larger than a frame, so this proves nothing");
+            // The link still answers after it.
+            Assert.Contains("ok", Text(await RunAsync(sm, "'ok'")));
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// A daemon that takes no reply parts (an older one) is told the answer is too large, at once: never
+    /// left waiting for a reply the host could not frame.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AnAnswerLargerThanAFrame_ToADaemonThatTakesNoParts_IsRefusedNotDropped()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-big-");
+        try
+        {
+            var stem = new string('n', 200);
+            for (var i = 0; i < 3000; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
+            var hosted = await LaunchAsync();
+            await using var older = await RunspaceHostClient.ConnectAsync(hosted.PipeName, 0, TimeSpan.FromSeconds(10),
+                TestTimeouts.Hang, CancellationToken.None, accepts: []).WaitAsync(TestTimeouts.Hang);
+            Assert.NotNull(older);
+
+            var ex = await Assert.ThrowsAsync<RunspaceHostCallException>(() =>
+                older!.CallAsync("children", new JsonObject { ["path"] = dir.FullName }, Timeout.InfiniteTimeSpan, CancellationToken.None)
+                    .WaitAsync(TestTimeouts.Hang));
+            Assert.Equal(RunspaceHostProtocol.Errors.TooLarge, ex.Code);
+            // The daemon reads it as a refusal it can show: typed, so sm.getChildren answers with it instead of the
+            // dispatcher's "Internal error", and naming the limit.
+            var shown = Assert.IsType<RunspaceAnswerTooLargeException>(HostedRunspace.MapCallError(ex));
+            Assert.Contains("too large to send", shown.Message);
+            Assert.Contains($"{RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB", shown.Message);
+            // This client took the host from its HostedRunspace, so it is the one to end it.
+            try { await older!.CallAsync("stop", null, HostedRunspace.StopDeadline, CancellationToken.None); } catch { }
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
     }
 
     [Fact]

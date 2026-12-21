@@ -475,6 +475,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
+        _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
         _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
@@ -501,7 +502,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = follow.Settled;
-        follow.OnSettled = _messageHandler.StartDeliveries;
+        follow.OnSettled = () =>
+        {
+            _messageHandler.StartDeliveries();
+            _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+        };
         follow.LetGo = pid =>
         {
             _noticeHandler.Delivery.OwnerGone(pid);
@@ -2807,7 +2812,14 @@ internal sealed class ServerClient : IAsyncDisposable
     /// authenticated client can make the daemon accumulate. Content that escapes pathologically
     /// (a max-size file of control characters) is refused at this layer; that is the trade.
     /// </summary>
-    internal const int MaxFrameChars = 128 * 1024 * 1024;
+    internal const int MaxFrameChars = JsonRpcProtocol.MaxFrameChars;
+
+    /// <summary>
+    /// The longest frame this client is SENT: the reader on the other end stops at <see cref="MaxFrameChars"/> and drops
+    /// the whole connection, so a longer reply is answered <see cref="JsonRpcProtocol.FrameTooLarge"/> for its request
+    /// instead, and a longer notification is left out and logged. A test narrows it.
+    /// </summary>
+    internal int MaxSendChars { get; init; } = MaxFrameChars;
 
     // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
     // the only caller, so no synchronization is needed.
@@ -3029,9 +3041,7 @@ internal sealed class ServerClient : IAsyncDisposable
                 pending ??= new StringBuilder();
                 if (pending.Length + available.Length > MaxFrameChars)
                 {
-                    Console.Error.WriteLine(
-                        $"Client {Id}: frame exceeded {MaxFrameChars} chars without a newline; dropping connection");
-                    MarkFaulted();
+                    MarkFaulted($"a frame exceeded {MaxFrameChars} chars without a newline");
                     return null;
                 }
 
@@ -3050,7 +3060,19 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
     {
-        await WriteCoreAsync(() => JsonRpcProtocol.SerializeResponse(id, result), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeResponse(id, result)), null, default, 0, cancellationToken);
+    }
+
+    /// <summary>
+    /// <paramref name="frame"/>, or a <see cref="JsonRpcProtocol.FrameTooLarge"/> error for <paramref name="id"/> when the
+    /// frame is longer than the other side reads. The caller learns at once, in words, and the connection carries on: the
+    /// reply used to be written whole, the reader threw on it, and the bridge went down with every request in flight.
+    /// </summary>
+    private string FitReply(object? id, string frame)
+    {
+        if (frame.Length <= MaxSendChars) return frame;
+        ServerLog.Log($"Client {Id}: reply to request {id} is {frame.Length} chars, over the {MaxSendChars}-char frame limit; answered too-large");
+        return JsonRpcProtocol.SerializeFrameTooLarge(id, "reply", frame.Length, MaxSendChars);
     }
 
     public async Task WriteErrorAsync(object? id, int code, string message,
@@ -3066,7 +3088,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message, object? data,
         CancellationToken cancellationToken)
     {
-        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeErrorResponse(id, code, message, data)), null, default, 0, cancellationToken);
     }
 
     // The reply forms: a JSON-RPC notification carries no id and must get no answer, so these
@@ -3108,6 +3130,19 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
+        // A frame larger than the whole budget could never be queued: that is this frame's fault, not a backlog's,
+        // so it alone is refused and said. It used to fault the client, cutting every terminal and chat on the
+        // connection for one oversized notification.
+        if (serialize is null && retainedBytes > PendingWriteByteBudget)
+        {
+            var method = FrameMethod(line, utf8);
+            Console.Error.WriteLine($"Client {Id}: a {method ?? "frame"} of {retainedBytes} bytes is over the " +
+                $"{PendingWriteByteBudget}-byte write budget; sent {FrameTooLargeMethod} in its place");
+            await WriteCoreAsync(null, JsonRpcProtocol.SerializeNotification(FrameTooLargeMethod,
+                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, 0, cancellationToken);
+            return;
+        }
+
         var count = Interlocked.Increment(ref _pendingWrites);
         var bytes = Interlocked.Add(ref _pendingWriteBytes, retainedBytes);
         var lockTaken = false;
@@ -3115,9 +3150,7 @@ internal sealed class ServerClient : IAsyncDisposable
         {
             if (count > MaxPendingWrites || bytes > PendingWriteByteBudget)
             {
-                Console.Error.WriteLine($"Client {Id}: outbound backlog exceeded " +
-                    $"({count} writes, {bytes} bytes); dropping connection");
-                MarkFaulted();
+                MarkFaulted($"outbound backlog exceeded ({count} writes, {bytes} bytes)");
                 return;
             }
 
@@ -3150,21 +3183,28 @@ internal sealed class ServerClient : IAsyncDisposable
             else
             {
                 line ??= serialize!();
+                if (line.Length > MaxSendChars)
+                {
+                    // Not a reply (those are fitted above): a notification nobody waits on. Sending it would end the
+                    // connection at the reader, so it is left out, and said where someone will look.
+                    ServerLog.Log($"Client {Id}: a {line.Length}-char notification is over the {MaxSendChars}-char frame limit; not sent");
+                    return;
+                }
                 await _writer.WriteLineAsync(line.AsMemory(), timeout);
             }
         }
         catch (OperationCanceledException) when (lockTaken)
         {
             // Only the send timeout can cancel once the lock is held.
-            MarkFaulted();
+            MarkFaulted($"a write did not finish within {SendTimeout.TotalSeconds:0}s");
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            MarkFaulted();
+            MarkFaulted($"a write failed: {ex.GetType().Name}: {ex.Message}");
         }
         catch (ObjectDisposedException)
         {
-            MarkFaulted();
+            MarkFaulted("its transport was closed during a write");
         }
         finally
         {
@@ -3176,6 +3216,19 @@ internal sealed class ServerClient : IAsyncDisposable
                 try { _writeLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    /// <summary>Sent in place of a frame too large to send: <c>{method, bytes, limit}</c>, bytes as held while queued.</summary>
+    internal const string FrameTooLargeMethod = "$/frameTooLarge";
+
+    /// <summary>The <c>method</c> a frame's head names, if it names one: for saying which frame was refused.</summary>
+    internal static string? FrameMethod(string? line, ReadOnlyMemory<byte> utf8)
+    {
+        var head = line is not null
+            ? line[..Math.Min(line.Length, 512)]
+            : System.Text.Encoding.UTF8.GetString(utf8.Span[..Math.Min(utf8.Length, 512)]);
+        var m = System.Text.RegularExpressions.Regex.Match(head, "\"method\"\\s*:\\s*\"([^\"\\\\]{1,128})\"");
+        return m.Success ? m.Groups[1].Value : null;
     }
 
     /// <summary>
@@ -3205,11 +3258,16 @@ internal sealed class ServerClient : IAsyncDisposable
     /// (<c>client.supersede</c>). The same as a dead transport: the read loop unwinds and the
     /// disconnect cleanup releases — never closes — what it held.
     /// </summary>
-    internal void Supersede() => MarkFaulted();
+    internal void Supersede() => MarkFaulted("superseded by a newer connection from its window");
 
-    private void MarkFaulted()
+    /// <summary>
+    /// Gives up on this client, says why in the daemon log, and closes its connection BOTH ways, so the peer reads an end
+    /// at once rather than silence: whatever it is waiting for fails now, as a closed connection.
+    /// </summary>
+    private void MarkFaulted(string why)
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 1) return;
+        ServerLog.Log($"client {Id[..8]}: {why}; its connection is closed");
 
         if (_socket is not null)
         {
@@ -3218,9 +3276,15 @@ internal sealed class ServerClient : IAsyncDisposable
         }
         else
         {
-            // Stream-backed (in-process test) client with no socket: dispose the reader to unblock
-            // the pending ReadLineAsync so the read loop can unwind the same way.
+            // Stream-backed (in-process) client with no socket: dispose the reader to unblock the
+            // pending ReadLineAsync so the read loop can unwind the same way, and the writer's
+            // stream so the peer reads an end. With the reader alone the peer saw silence: a
+            // faulted test window waited out 2 minutes for a reply that would never come
+            // (FaultedClientClosesTests). The stream, not the StreamWriter: disposing a writer
+            // with a write in flight throws instead of closing. A frame in flight fails on it,
+            // which is already the fault being handled.
             try { _reader.Dispose(); } catch { }
+            try { _rawOut.Dispose(); } catch { }
         }
     }
 

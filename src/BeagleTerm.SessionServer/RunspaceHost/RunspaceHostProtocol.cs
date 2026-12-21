@@ -32,6 +32,25 @@ internal static class RunspaceHostProtocol
     /// <summary>A frame larger than this is a broken peer (the PTY host's limit).</summary>
     public const int MaxFrameBytes = BeagleTerm.PtyHost.Protocol.PtyHostProtocol.MaxFrameBytes;
 
+    /// <summary>
+    /// The largest reply a host sends, in <see cref="Ops.ReplyPart"/> frames when it is over one frame: the
+    /// daemon's own client frame bound (<see cref="ServerClient.MaxFrameChars"/>), so a hosted session can
+    /// answer whatever the daemon could pass on. Past it the call is answered <see cref="Errors.TooLarge"/>.
+    /// </summary>
+    public const int MaxReplyBytes = ServerClient.MaxFrameChars;
+
+    /// <summary>The reply bytes one <see cref="Ops.ReplyPart"/> carries (base64: a third more, well inside a frame).</summary>
+    public const int ReplyPartBytes = 4 * 1024 * 1024;
+
+    /// <summary>What a daemon can take, sent in <c>hello {accepts}</c>; a host uses one only when it is listed.</summary>
+    public static class Accepts
+    {
+        /// <summary>A reply over one frame comes as <see cref="Ops.ReplyPart"/> frames.</summary>
+        public const string ReplyParts = "reply-parts";
+
+        public static readonly string[] All = [ReplyParts];
+    }
+
     /// <summary>What a version-1 host can do beyond the core calls.</summary>
     public static class Features
     {
@@ -54,6 +73,8 @@ internal static class RunspaceHostProtocol
         public const string Welcome = "welcome";
         public const string Call = "call";
         public const string Reply = "reply";
+        /// <summary>One slice of a reply too large for a frame: <c>{id, data (base64), last}</c>, in order.</summary>
+        public const string ReplyPart = "replyPart";
         public const string Cancel = "cancel";
         public const string Event = "event";
         public const string Gap = "gap";
@@ -82,7 +103,7 @@ internal static class RunspaceHostProtocol
         public const string BadRequest = "bad-request";
         public const string Internal = "internal";
         public const string Cancelled = "cancelled";
-        /// <summary>The answer is over <see cref="MaxFrameBytes"/>; an older host sends nothing at all for it.</summary>
+        /// <summary>The answer is larger than this link carries (<see cref="MaxReplyBytes"/>, or one frame for a daemon that takes no parts).</summary>
         public const string TooLarge = "too-large";
     }
 

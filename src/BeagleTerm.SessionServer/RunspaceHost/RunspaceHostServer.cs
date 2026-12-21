@@ -241,6 +241,7 @@ internal sealed class RunspaceHostServer
         private readonly CancellationTokenSource _closed = new();
         private long _cursor = -1; // < 0 until hello: nothing of the stream is sent before
         private int _displaced;
+        private volatile bool _replyParts; // hello {accepts} listed reply-parts
 
         public async Task RunAsync(CancellationToken serverStop)
         {
@@ -283,31 +284,6 @@ internal sealed class RunspaceHostServer
 
         public void Send(JsonObject message) => _control.Writer.TryWrite(RunspaceFrames.Control(message));
 
-        /// <summary>
-        /// Every call is answered. An answer over the frame limit (a listing of a few thousand entries) is answered with
-        /// <see cref="RunspaceHostProtocol.Errors.TooLarge"/>: it used to throw here, after the call, on a task nobody
-        /// observed, so the daemon heard nothing, waited out its read deadline and reported the host as not answering.
-        /// </summary>
-        private void SendReply(long id, string method, JsonObject reply)
-        {
-            byte[] frame;
-            try { frame = RunspaceFrames.Control(reply); }
-            catch (ArgumentException)
-            {
-                ServerLog.Log($"ps-host: the answer to {method} is over the {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB frame limit; answered too-large", "ps-host");
-                frame = RunspaceFrames.Control(new JsonObject
-                {
-                    ["op"] = RunspaceHostProtocol.Ops.Reply, ["id"] = id,
-                    ["error"] = new JsonObject
-                    {
-                        ["code"] = RunspaceHostProtocol.Errors.TooLarge,
-                        ["message"] = $"the answer is {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB or more",
-                    },
-                });
-            }
-            _control.Writer.TryWrite(frame);
-        }
-
         private async Task HandleAsync(JsonObject message, CancellationToken ct)
         {
             var op = message["op"]?.GetValue<string>();
@@ -334,11 +310,7 @@ internal sealed class RunspaceHostServer
                         catch (Exception ex)
                         {
                             var (code, text) = Describe(method, ex);
-                            reply = new JsonObject
-                            {
-                                ["op"] = RunspaceHostProtocol.Ops.Reply, ["id"] = id,
-                                ["error"] = new JsonObject { ["code"] = code, ["message"] = text },
-                            };
+                            reply = ErrorReply(id, code, text);
                         }
                         finally
                         {
@@ -355,8 +327,57 @@ internal sealed class RunspaceHostServer
             }
         }
 
+        /// <summary>
+        /// Every call is answered. A reply over one frame goes in <see cref="RunspaceHostProtocol.Ops.ReplyPart"/>
+        /// frames to a daemon that takes them, else as <see cref="RunspaceHostProtocol.Errors.TooLarge"/>. It used
+        /// to be framed by <see cref="Send"/>, whose "frame too large" threw out of the call's task: the reply
+        /// was never sent, and the daemon waited out its deadline and took the host for lost. A directory of a
+        /// few thousand entries is such a reply (CI's shared temp directory, ~4,500).
+        /// </summary>
+        private void SendReply(long id, string method, JsonObject reply)
+        {
+            byte[] json;
+            try { json = Encoding.UTF8.GetBytes(reply.ToJsonString(RunspaceHostProtocol.Json)); }
+            catch (Exception ex)
+            {
+                var (code, text) = Internal(method, ex);
+                Send(ErrorReply(id, code, text));
+                return;
+            }
+            if (RunspaceFrames.Fits(json.Length))
+            {
+                _control.Writer.TryWrite(RunspaceFrames.Wrap(json));
+                return;
+            }
+            if (_replyParts && json.Length <= RunspaceHostProtocol.MaxReplyBytes)
+            {
+                // In order, from this one thread: parts of concurrent replies may interleave, each carries its id.
+                for (var offset = 0; offset < json.Length; offset += RunspaceHostProtocol.ReplyPartBytes)
+                {
+                    var length = Math.Min(RunspaceHostProtocol.ReplyPartBytes, json.Length - offset);
+                    Send(new JsonObject
+                    {
+                        ["op"] = RunspaceHostProtocol.Ops.ReplyPart, ["id"] = id,
+                        ["data"] = Convert.ToBase64String(json, offset, length),
+                        ["last"] = offset + length >= json.Length,
+                    });
+                }
+                return;
+            }
+            ServerLog.Log($"ps-host: the answer to {method} is {json.Length} bytes, more than this link carries", "ps-host");
+            Send(ErrorReply(id, RunspaceHostProtocol.Errors.TooLarge, "the answer is too large to send"));
+        }
+
+        private static JsonObject ErrorReply(long id, string code, string message) => new()
+        {
+            ["op"] = RunspaceHostProtocol.Ops.Reply, ["id"] = id,
+            ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+        };
+
         private async Task HelloAsync(JsonObject hello, CancellationToken ct)
         {
+            _replyParts = hello["accepts"] is JsonArray accepts
+                && accepts.Any(a => a?.GetValueKind() == JsonValueKind.String && a.GetValue<string>() == RunspaceHostProtocol.Accepts.ReplyParts);
             var min = hello["minProtocol"]?.GetValue<int>() ?? 1;
             var max = hello["maxProtocol"]?.GetValue<int>() ?? 1;
             // Answered once the runspace exists: welcome is also "ready", and it carries what the
@@ -771,7 +792,10 @@ internal static class RunspaceFrames
         return Wrap(buffer.WrittenSpan);
     }
 
-    private static byte[] Wrap(ReadOnlySpan<byte> json)
+    /// <summary>True when <paramref name="jsonBytes"/> of JSON fit one frame.</summary>
+    public static bool Fits(int jsonBytes) => 1 + jsonBytes <= RunspaceHostProtocol.MaxFrameBytes;
+
+    public static byte[] Wrap(ReadOnlySpan<byte> json)
     {
         var length = 1 + json.Length;
         if (length > RunspaceHostProtocol.MaxFrameBytes) throw new ArgumentException("frame too large");

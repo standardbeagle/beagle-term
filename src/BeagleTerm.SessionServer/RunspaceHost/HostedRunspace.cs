@@ -185,7 +185,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         };
     }
 
-    private static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
+    internal static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
     {
         RunspaceHostProtocol.Errors.Busy => new RunspaceBusyException(),
         RunspaceHostProtocol.Errors.Stopping => new InvalidOperationException(SessionManagerInstance.StoppingMessage),
@@ -547,13 +547,14 @@ internal sealed class HostedRunspace : IAsyncDisposable
 }
 
 /// <summary>
-/// A read whose answer is over the runspace link's frame limit (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>).
-/// Its message is safe to show a client and names the limit: callers answer with it rather than
-/// letting the dispatcher scrub it to "Internal error", which said nothing about why a folder did not open.
+/// A read whose answer is larger than the runspace link carries (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>:
+/// over <see cref="RunspaceHostProtocol.MaxReplyBytes"/>, which this daemon takes in parts). Its message is safe to
+/// show a client and names the limit: callers answer with it rather than letting the dispatcher scrub it to
+/// "Internal error", which said nothing about why a folder did not open.
 /// </summary>
 internal sealed class RunspaceAnswerTooLargeException : InvalidOperationException
 {
     public static readonly string UserMessage =
-        $"The answer is too large to send from the session's runspace host: {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB is the most one answer can carry";
+        $"The answer is too large to send from the session's runspace host: {RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB is the most one answer can carry";
     public RunspaceAnswerTooLargeException() : base(UserMessage) { }
 }
