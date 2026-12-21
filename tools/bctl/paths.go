@@ -194,18 +194,26 @@ func currentSocketInputs(s pathSettings) socketInputs {
 
 // userTag is the daemon's `UID ?? Environment.UserName`.
 func userTag() string {
-	if uid := os.Getenv("UID"); uid != "" {
+	account := ""
+	if u, err := user.Current(); err == nil {
+		account = u.Username
+	}
+	return userTagFrom(os.Getenv, account)
+}
+
+// userTagFrom is the user part of a fallback socket directory, from the environment and the OS account name.
+func userTagFrom(getenv func(string) string, account string) string {
+	if uid := getenv("UID"); uid != "" {
 		return uid
 	}
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		name := u.Username
-		if i := strings.LastIndexAny(name, `\`); i >= 0 { // DOMAIN\user on Windows
-			name = name[i+1:]
+	if account != "" {
+		if i := strings.LastIndexAny(account, `\`); i >= 0 { // DOMAIN\user on Windows
+			account = account[i+1:]
 		}
-		return name
+		return account
 	}
 	for _, v := range []string{"USERNAME", "USER"} {
-		if n := os.Getenv(v); n != "" {
+		if n := getenv(v); n != "" {
 			return n
 		}
 	}

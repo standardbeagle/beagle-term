@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and bctl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation. 'instances': an instance name as BEAGLETERM_INSTANCE gives it -> its normalised name (BeagleTermPaths.Normalize: ASCII letters, digits, '.', '_', '-' kept, every other UTF-16 code unit a '-', trimmed of '-'/'.', lowercased, at most 24), the server directory every host uses (ServerDirNameFor; RemoteHostLayout publishes it, bctl's relay reads it) and InstanceDirectory under 'instanceRoot' (data, state).",
+  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and bctl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation. 'instances': an instance name as BEAGLETERM_INSTANCE gives it -> its normalised name (BeagleTermPaths.Normalize: ASCII letters, digits, '.', '_', '-' kept, every other UTF-16 code unit a '-', trimmed of '-'/'.', lowercased, at most 24), the server directory every host uses (ServerDirNameFor; RemoteHostLayout publishes it, bctl's relay reads it) and InstanceDirectory under 'instanceRoot' (data, state). 'userTags': the user part of the temp-fallback socket directory (beagle-term-<user>) and of the bt-<digest> folder, from the environment and the account name the OS reports for the effective uid (id -un). It is the account name, always: a UID or USER in the environment never changes it, because the host prologue uses id -un and an exported UID made the daemon and the prologue name different directories. Only a host that reports no account name falls back to USERNAME, then USER.",
   "home": "/home/u",
   "maxSocketPathBytes": 100,
   "settings": [
@@ -381,6 +381,56 @@
       "normalized": "aaaaaaaaaaaaaaaaaaaaaaa",
       "serverDirName": ".beagle-term-aaaaaaaaaaaaaaaaaaaaaaa",
       "instanceDirectory": "/r/instances/aaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "userTags": [
+    {
+      "name": "account name",
+      "env": {},
+      "account": "beagle",
+      "expected": "beagle"
+    },
+    {
+      "name": "a Windows DOMAIN\\user account is the user",
+      "env": {},
+      "account": "CORP\\beagle",
+      "expected": "beagle"
+    },
+    {
+      "name": "exported UID is ignored",
+      "env": {
+        "UID": "1000"
+      },
+      "account": "beagle",
+      "expected": "beagle"
+    },
+    {
+      "name": "USER that disagrees is ignored",
+      "env": {
+        "USER": "someone-else",
+        "UID": "1000"
+      },
+      "account": "beagle",
+      "expected": "beagle"
+    },
+    {
+      "name": "no account name falls back to USERNAME",
+      "env": {
+        "USERNAME": "winuser",
+        "USER": "unixuser",
+        "UID": "1000"
+      },
+      "account": null,
+      "expected": "winuser"
+    },
+    {
+      "name": "no account name falls back to USER",
+      "env": {
+        "USER": "unixuser",
+        "UID": "1000"
+      },
+      "account": null,
+      "expected": "unixuser"
     }
   ]
 }

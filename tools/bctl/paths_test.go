@@ -49,6 +49,12 @@ type pathVectors struct {
 		ServerDirName     string `json:"serverDirName"`
 		InstanceDirectory string `json:"instanceDirectory"`
 	} `json:"instances"`
+	UserTags []struct {
+		Name     string            `json:"name"`
+		Env      map[string]string `json:"env"`
+		Account  *string           `json:"account"`
+		Expected string            `json:"expected"`
+	} `json:"userTags"`
 }
 
 // The vectors BeagleTerm.Core's PathSettingsTests are held to: the two implementations agree or
@@ -228,5 +234,23 @@ func TestStateDirectoryIsPerInstance(t *testing.T) {
 	t.Setenv("BEAGLE_STATE_DIR", "")
 	if got := slashes(getInfoPath()); got != "/xdg/beagle-term/instances/e2e/control.json" {
 		t.Fatalf("control.json for a named instance: %q", got)
+	}
+}
+
+func TestUserTagsMatchTheSharedVectors(t *testing.T) {
+	v := loadPathVectors(t)
+	if len(v.UserTags) == 0 {
+		t.Fatal("no user tag vectors")
+	}
+	for _, c := range v.UserTags {
+		t.Run(c.Name, func(t *testing.T) {
+			account := ""
+			if c.Account != nil {
+				account = *c.Account
+			}
+			if got := userTagFrom(func(k string) string { return c.Env[k] }, account); got != c.Expected {
+				t.Errorf("userTagFrom: %q, want %q", got, c.Expected)
+			}
+		})
 	}
 }

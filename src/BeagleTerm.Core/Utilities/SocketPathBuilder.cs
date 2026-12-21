@@ -83,7 +83,11 @@ public static class SocketPathBuilder
             BeagleTermPaths.InstanceName);
     }
 
-    private static string UserTag() => Environment.GetEnvironmentVariable("UID") ?? Environment.UserName;
+    private static string UserTag() => UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName);
+
+    /// <summary>The user part of a fallback socket directory, from the environment and the OS account name.</summary>
+    internal static string UserTagFrom(Func<string, string?> environment, string? account) =>
+        environment("UID") ?? (string.IsNullOrEmpty(account) ? environment("USERNAME") ?? environment("USER") ?? "" : account[(account.LastIndexOf('\\') + 1)..]);
 
     /// <summary>
     /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the
