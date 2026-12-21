@@ -547,13 +547,18 @@ internal sealed class PtyOutputPump
             }
             AppendLocked(bytes);
             seq = _ring.NewestSeq;
+            StampOutputLocked();
         }
-        // Stamped AFTER the feed: the activity classifier caches its screen read against this value,
-        // so a stamp that led the feed let a poll in between pair the new time with the old screen
-        // and keep that wrong verdict until the next chunk.
-        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
         return seq;
     }
+
+    /// <summary>
+    /// When output arrived, AFTER the feed and under the same lock. The activity classifier caches its screen read against this
+    /// value: a stamp that led the feed let a poll in between pair the new time with the old screen and keep that wrong verdict until
+    /// the next chunk. One that came after the lock was released let a reader see the first screen of a program that had, by this
+    /// value, written nothing yet, for as long as this thread was not scheduled.
+    /// </summary>
+    private void StampOutputLocked() => Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
 
     /// <summary>Receives each chunk exactly as the ring stored it. Called under <see cref="_lock"/>; must not block.</summary>
     internal delegate void StoredChunkSink(ReadOnlySpan<byte> bytes);
@@ -590,8 +595,8 @@ internal sealed class PtyOutputPump
             if (!_redactor.HasHeld) return;
             var bytes = _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction);
             if (bytes.Length > 0) AppendLocked(bytes);
+            StampOutputLocked();
         }
-        Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
         _ = DeliverAsync();
     }
 

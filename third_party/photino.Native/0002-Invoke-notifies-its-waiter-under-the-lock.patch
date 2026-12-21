@@ -1,0 +1,14 @@
+--- a/Photino.Native/Photino.Windows.cpp
++++ b/Photino.Native/Photino.Windows.cpp
+@@ -422,8 +422,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ 		{
+ 			std::lock_guard<std::mutex> guard(invokeLockMutex);
+ 			waitInfo->isCompleted = true;
++			// BeagleTerm patch (upstream issue 185): notify before the lock is released. waitInfo is on the
++			// stack of Invoke's caller, which returns as soon as it can take the lock and see isCompleted.
++			waitInfo->completionNotifier.notify_one();
+ 		}
+-		waitInfo->completionNotifier.notify_one();
+ 		//delete waitInfo; ?
+ 		return 0;
+ 	}
