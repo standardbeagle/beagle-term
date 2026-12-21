@@ -2798,7 +2798,10 @@ internal sealed class ServerClient : IAsyncDisposable
 
     // One send-timeout source per client, re-armed per write under _writeLock, instead of a new
     // CancellationTokenSource and timer for every frame. Replaced only once it has fired.
-    private CancellationTokenSource _sendTimeout = new();
+    private CancellationTokenSource? _sendTimeout;
+
+    /// <summary>The clock the send timeout runs on. A test replaces it to stall a write past the timeout without waiting it out.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Ceiling on a single newline-delimited frame. Sized to clear the largest legitimate inbound
@@ -3186,7 +3189,7 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     private CancellationToken ArmSendTimeout()
     {
-        if (!_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource();
+        if (_sendTimeout is null || !_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource(Timeout.InfiniteTimeSpan, Time);
         _sendTimeout.CancelAfter(SendTimeout);
         return _sendTimeout.Token;
     }
