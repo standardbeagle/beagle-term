@@ -85,6 +85,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -136,6 +139,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
       - name: POSIX sh syntax
         run: for s in scripts/install.sh scripts/install-bctl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
       - name: install.sh
