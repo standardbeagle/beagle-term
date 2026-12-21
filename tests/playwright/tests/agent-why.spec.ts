@@ -61,12 +61,20 @@ function makeFake(base: string): string {
   return exe;
 }
 
+/** What these tests read of the page's process-activity store (imported inside the page, so tsc cannot see it). */
+type ProcessActivityModule = {
+  processActivity: {
+    all(): [string, { agent?: string; why?: { detail?: string } }][];
+    get(id: string): { why?: { detail?: string } } | undefined;
+  };
+};
+
 /** The daemon process id of the terminal running the fake, once the daemon has described it with a why-line. */
 async function fakeAgentId(page: Page): Promise<string> {
   let id: string | null = null;
   await expect.poll(async () => {
     id = await page.evaluate(async () => {
-      const { processActivity } = await import('/src/lib/stores/process-activity.svelte.ts');
+      const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as ProcessActivityModule;
       return processActivity.all().find(([, a]) => a.agent === 'claude' && a.why)?.[0] ?? null;
     });
     return id;
@@ -77,7 +85,14 @@ async function fakeAgentId(page: Page): Promise<string> {
 /** A fleet run queued on a full machine for that terminal, in the window's allocation snapshot, kept fed. */
 async function queueFakeRun(page: Page, processId: string): Promise<void> {
   await page.evaluate(async (pid) => {
-    const { fleetAllocationStore } = await import('/src/lib/stores/fleet-allocation.svelte.ts');
+    const { fleetAllocationStore } = (await import('/src/lib/stores/fleet-allocation.svelte.ts' as string)) as {
+      fleetAllocationStore: {
+        start(): () => void;
+        refresh(): Promise<void>;
+        snapshot: { rev?: number; instanceId?: string } | null;
+        apply(snapshot: never): void;
+      };
+    };
     (window as unknown as { __stopFleetE2E?: () => void }).__stopFleetE2E = fleetAllocationStore.start();
     await fleetAllocationStore.refresh();
     const held = fleetAllocationStore.snapshot;
@@ -107,7 +122,7 @@ test('a working agent waiting on a queued fleet run says so, in the hover and th
   const expected = 'waiting on 1 fleet run queued on build-a (memory full, #4 in line)';
   // The daemon decided it from the reported run and its own reading of the screen.
   await expect.poll(async () => page.evaluate(async (id) => {
-    const { processActivity } = await import('/src/lib/stores/process-activity.svelte.ts');
+    const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as ProcessActivityModule;
     return processActivity.get(id)?.why?.detail ?? '';
   }, pid), { message: 'the daemon never named the queued run in its why-line', timeout: 30_000 }).toContain(expected);
 
@@ -131,7 +146,7 @@ test('a working agent waiting on a queued fleet run says so, in the hover and th
   // The Agents list in the Fleet panel: the same words, and the run with its place in line.
   await page.mouse.move(5, 5);
   await page.evaluate(async () => {
-    const { fleetPanel } = await import('/src/lib/stores/fleet-allocation.svelte.ts');
+    const { fleetPanel } = (await import('/src/lib/stores/fleet-allocation.svelte.ts' as string)) as { fleetPanel: { open(): void } };
     fleetPanel.open();
   });
   const agentRow = page.locator(`[data-testid="agent-row"][data-process-id="${pid}"]`);

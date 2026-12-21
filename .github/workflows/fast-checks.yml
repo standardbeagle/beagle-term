@@ -92,13 +92,24 @@ jobs:
         with:
           node-version: "22"
           cache: pnpm
-          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            src/BeagleTerm.Frontend/pnpm-lock.yaml
+            tests/playwright/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: svelte-check
         run: pnpm --dir src/BeagleTerm.Frontend check
+
+      # Playwright strips the specs' types and runs them; it never checks them, and svelte-check
+      # covers the app only. So a wrong type, or a name that no longer exists, in a spec reached
+      # main unseen until that line ran. --ignore-scripts: the package's install script downloads
+      # Chromium, which a type check does not need.
+      - name: Playwright specs type-check
+        run: |
+          pnpm --dir tests/playwright install --frozen-lockfile --ignore-scripts
+          pnpm --dir tests/playwright typecheck
 
       - name: vitest
         run: pnpm --dir src/BeagleTerm.Frontend test

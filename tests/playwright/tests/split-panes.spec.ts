@@ -4,7 +4,7 @@
  * each lands in its own pane.
  */
 import { test, expect } from '../fixtures/shared';
-import { leaveOneShell, resetAppState, textarea, runCommand } from '../fixtures';
+import { leaveOneShell, resetAppState, textarea, runCommand, statusMenu } from '../fixtures';
 
 /** The rail starts folded after a reload; unfold the active desktop so its process rows exist. */
 async function unfoldActiveDesktop(page: import('@playwright/test').Page) {
@@ -81,8 +81,8 @@ async function addSecondProcess(page: import('@playwright/test').Page) {
   // The app state outlives a test, so count what is there rather than assume one terminal.
   // The taskbar is hidden while there is a single terminal, so 0 tabs means 1 terminal.
   const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
-  // Shift+Alt+N opens the new-process popup; `local` in its autocomplete adds a local terminal.
-  await page.keyboard.press('Shift+Alt+N');
+  // New session… opens the connection picker; `local` in its autocomplete adds a local terminal.
+  await statusMenu(page, 'new');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');

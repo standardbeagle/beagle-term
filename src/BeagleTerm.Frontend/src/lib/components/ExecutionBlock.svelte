@@ -362,12 +362,19 @@
   const assistable = $derived(!hasPty && !!execution.endTime && !!execution.command.trim() && !execution.command.trim().startsWith('/'));
   const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
 
+  let hoveringCommand = $state(false);
   function hoverCommand(on: boolean) {
+    hoveringCommand = on;
     clearTimeout(helpTimer);
-    if (!on) { helpTimer = setTimeout(() => { showHelpCard = false; }, 250); return; }
-    if (!assistable || !assistOn(assistHoverHelp)) return;
-    helpTimer = setTimeout(() => { showHelpCard = true; }, 600);
+    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 250);
   }
+  // The card is for a pointer resting on the command, including one that arrived while the block was still running:
+  // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
+  $effect(() => {
+    if (!hoveringCommand || showHelpCard || !assistable || !assistOn(assistHoverHelp)) return;
+    const show = setTimeout(() => { showHelpCard = true; }, 600);
+    return () => clearTimeout(show);
+  });
 
   // Grid asks every object result in the block to show its grid (a result may be on Styled or Text), then focuses
   // the first grid's filter once it is drawn.
@@ -576,7 +583,7 @@
     <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
-        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
+        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
       {/if}
     </span>
     {#if collapsed && lastLine && !failureTail.length}
