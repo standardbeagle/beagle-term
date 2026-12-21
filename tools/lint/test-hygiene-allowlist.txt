@@ -211,9 +211,6 @@ R9::tests/BeagleTerm.Tests/Updates/ReleaseListUpdateEngineTests.cs::class Releas
 R9::tests/BeagleTerm.Tests/Wsl/WslCliTests.cs::class WslCliTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Helpers/PrivatePaths.cs::class PrivatePaths  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
 R9::tests/BeagleTerm.Tests/HubGuard/HubStepGuardTests.cs::class HubStepGuardTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
-R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class CwdAfterCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
-R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class PsCancelNamesItsCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
-R9::tests/BeagleTerm.Tests/Sessions/ClientSocketProofTests.cs::class ClientSocketProofTests  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ChatPlaceChip.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ExecutionBlock.header.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
