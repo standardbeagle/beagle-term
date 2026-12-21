@@ -273,7 +273,9 @@
     // binds — unless the user has moved on by then (center-focus claimSpawn).
     // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
     const submitter = target?.processId ?? null;
-    typingAhead = submitter && target?.desktopId ? { processId: submitter, desktopId: target.desktopId, at: Date.now() } : null;
+    typingAhead = submitter && target?.desktopId
+      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
+      : null;
     centerFocus.noteSubmit(target?.desktopId, submitter ? {
       read: () => desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
@@ -1197,7 +1199,9 @@
   function keptForNewProgram(target: HTMLTextAreaElement, value: string): boolean {
     const ahead = typingAhead;
     const front = desktopStore.activeForegroundProcess?.id;
-    const verdict = typingAheadVerdict(ahead, { front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now() });
+    const verdict = typingAheadVerdict(ahead, {
+      front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
+    });
     if (verdict === 'spent') typingAhead = null;
     if (verdict !== 'submitter' || !ahead) return false;
     desktopStore.setInputOf(ahead.processId, desktopStore.inputOf(ahead.processId) + value);

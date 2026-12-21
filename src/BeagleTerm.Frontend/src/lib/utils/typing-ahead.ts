@@ -14,6 +14,8 @@ export interface TypingAhead {
   desktopId: string;
   /** `Date.now()` at the submit. */
   at: number;
+  /** centerFocus.userAskedSeq at the submit. */
+  asked: number;
 }
 
 export interface TypingAheadNow {
@@ -24,6 +26,8 @@ export interface TypingAheadNow {
   /** The desktop the field belongs to. */
   desktopId: string | undefined;
   now: number;
+  /** centerFocus.userAskedSeq now: the user asked for the keyboard somewhere when it moved on. */
+  asked: number;
 }
 
 /**
@@ -35,6 +39,10 @@ export type TypingAheadVerdict = 'submitter' | 'own' | 'spent';
 export function typingAheadVerdict(ahead: TypingAhead | null, s: TypingAheadNow): TypingAheadVerdict {
   if (!ahead || !s.front || s.front === ahead.processId) return 'own';
   if (s.now - ahead.at > SPAWN_SETTLE_MS || s.desktopId !== ahead.desktopId) return 'spent';
+  // The user went somewhere since the submit (a session picked, a pane chosen): the new front is where they went,
+  // not the submit's program, and its keys are its own. Kept for the submitter, a command typed into a shell just
+  // opened went into the previous shell's buffer and the field was emptied under the user.
+  if (s.asked !== ahead.asked) return 'spent';
   if (s.frontInput !== '') return 'own';
   return 'submitter';
 }
