@@ -131,12 +131,12 @@ func TestActionPathIsMadeAbsoluteHereAndLeftToTheRemoteHost(t *testing.T) {
 
 func TestActionResultPayloads(t *testing.T) {
 	req := mustParseAction(t, "result", "--toast", "12 Go files", "--tone", "info")
-	if req.method != "action.result" || paramsJSON(t, req.params) != `{"tone":"info","toast":"12 Go files"}` {
+	if req.method != "action.result" || paramsJSON(t, req.params) != `{"toast":"12 Go files","tone":"info"}` {
 		t.Fatalf("toast: %s %s", req.method, paramsJSON(t, req.params))
 	}
-	req = mustParseAction(t, "result", "--toast", "Worktree /w on b", "--tone", "ok", "--message", "Started claude",
+	req = mustParseAction(t, "result", "--toast", "Worktree /w on b", "--tone", "ok",
 		"--open-terminal", "--cwd", "/w", "--title", "claude · w", "--placement", "desktop", "--", "claude", "fix it")
-	want := `{"message":"Started claude","open":{"argv":["claude","fix it"],"cwd":"/w","placement":"desktop","title":"claude · w"},"tone":"ok","toast":"Worktree /w on b"}`
+	want := `{"open":{"argv":["claude","fix it"],"cwd":"/w","placement":"desktop","title":"claude · w"},"toast":"Worktree /w on b","tone":"ok"}`
 	if got := paramsJSON(t, req.params); got != want {
 		t.Fatalf("open\n got %s\nwant %s", got, want)
 	}
@@ -154,7 +154,7 @@ func TestActionResultPayloads(t *testing.T) {
 		{[]string{"--toast", "x", "--tone", "red"}, "ok, info, warn or bad"},
 		{[]string{"--toast", strings.Repeat("t", 201)}, "200"},
 		{[]string{"--toast", "two\nlines"}, "one line"},
-		{[]string{"--message", strings.Repeat("m", 2001)}, "2000"},
+		{[]string{"--message", "hi"}, "unknown flag"},
 		{[]string{"--open-terminal"}, "--cwd"},
 		{[]string{"--open-terminal", "--cwd", "/w", "--placement", "window"}, "tile or desktop"},
 		{[]string{"--toast", "x", "--cwd", "/w"}, "--open-terminal"},
