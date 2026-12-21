@@ -136,6 +136,18 @@ public sealed class PtyHostTests : IAsyncLifetime
         return max;
     }
 
+    /// <summary>Whether <paramref name="pid"/> exists and is not a zombie (an ended process nobody has reaped yet).</summary>
+    private static bool Runs(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length > 0 && fields[0] is not ("Z" or "X");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private static bool IsAlive(int pid)
     {
         try
@@ -144,6 +156,45 @@ public sealed class PtyHostTests : IAsyncLifetime
             return !p.HasExited;
         }
         catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>
+    /// Ending a terminal ends everything it runs, however the program arranged its process groups. Under the
+    /// job-control parent (<see cref="JobControlParent"/>) the PTY's session leader is <c>bash -m</c> and the program is
+    /// its job; when the program is itself an interactive shell running a command, that command's group holds the
+    /// terminal and the shell is in neither the leader's group nor the foreground one. Neither the hangup of a closed
+    /// PTY (it signals the leader and the foreground group) nor a tree kill that starts at the leader (the leader dies
+    /// first and its children go to init) reached it: CrashRecoveryTests left six such shells looping on a deleted
+    /// /dev/pts, one for each terminal it closed.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("close")]
+    [InlineData("kill")]
+    public async Task EndingATerminal_EndsAShellRunningACommand_UnderTheJobControlParent(string how)
+    {
+        Skip.IfNot(JobControlParent.FindBash() is not null, "the job-control parent is Linux with bash");
+        var (_, client) = await StartHostAsync();
+        var bash = JobControlParent.FindBash()!;
+        var env = new Dictionary<string, string>();
+        var (app, args) = JobControlParent.Wrap(bash, bash, ["--norc", "--noprofile"], env);
+        var connection = (HostPtyConnection)await client.SpawnAsync(new PtyOptions
+        {
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
+            App = app, CommandLine = args, Environment = env,
+        }, CancellationToken.None);
+        await connection.WriterStream.WriteAsync(Encoding.UTF8.GetBytes("i=0; while :; do echo tick-$i; i=$((i+1)); sleep 0.1; done\n"));
+        await connection.WriterStream.FlushAsync();
+        await ReadUntilAsync(connection, new StringBuilder(), s => MaxTick(s) >= 3, "the loop to run");
+        var shell = JobControlParent.ProgramOf(connection.Pid);
+        Assert.True(shell is > 0, "the program runs as the job-control parent's job");
+
+        if (how == "close") connection.Dispose();
+        else await connection.KillAsync(entireProcessTree: true, grace: TimeSpan.FromSeconds(1));
+
+        var sw = Stopwatch.StartNew();
+        while (Runs(shell!.Value) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+        Assert.False(Runs(shell.Value), $"the shell (pid {shell}) outlived its terminal's {how}");
+        if (how != "close") connection.Dispose();
     }
 
     [Fact]
