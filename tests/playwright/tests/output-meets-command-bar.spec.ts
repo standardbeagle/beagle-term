@@ -1,0 +1,232 @@
+/**
+ * Nothing renders between a pane's output and its command bar: the output's last line sits directly on the bar.
+ *
+ * Reported as "there shouldn't be ui elements between the cli content and the cli command bar". The rows that sat
+ * there — the "Running… / Background / Stop all" line at the end of the list, the console's live strip, and (with the
+ * entry at the top) the headers stacked between the entry and the list — are gone from that position: duplicates are
+ * removed, the rest float in the output area's corner (PaneCorner), and an error tints the bar itself.
+ *
+ * Each case puts the pane in one state and asks the page, geometrically, what is between the output's edge and the
+ * bar's edge: no in-flow element may be there, and the scroller's own last in-flow child must be list content. A
+ * screenshot of every state goes to `test-results/output-meets-command-bar/` at the repository root.
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
+
+const active = '.desktop-content:not(.hidden)';
+const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar');
+
+async function shoot(page: Page, name: string): Promise<void> {
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+}
+
+/** A program that prints a few lines and then stays running: an inline terminal that is live for the whole case. */
+function longProgram(): string {
+  const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-cmdbar-'));
+  const js = join(dir, 'longrun.js');
+  writeFileSync(js, `for (let i = 1; i <= 5; i++) process.stdout.write('pty-row-' + i + '\\r\\n');
+setInterval(() => {}, 60000);\n`);
+  const path = join(dir, isWindows ? 'longrun.cmd' : 'longrun');
+  writeFileSync(path, isWindows ? `@node "${js}"\r\n` : `#!/bin/sh\nexec node "${js}"\n`);
+  if (!isWindows) chmodSync(path, 0o755);
+  return path.replace(/\\/g, '/');
+}
+
+/**
+ * What lies between the output and the command bar, in words; empty when the output meets the bar.
+ *
+ * - the band between the scroller's edge and the bar's edge is at most the bar's own margin, and no in-flow element
+ *   outside the two is drawn in it;
+ * - scrolled to its end, the scroller's last in-flow child is list content, not a status row.
+ */
+async function between(page: Page): Promise<string[]> {
+  return page.evaluate((sel) => {
+    const problems: string[] = [];
+    const root = document.querySelector(sel);
+    const bar = root?.querySelector<HTMLElement>('.command-input');
+    const out = root?.querySelector<HTMLElement>('.output-container');
+    if (!root || !bar || !out) return ['no output or no command bar on the active desktop'];
+    const name = (el: Element) => {
+      const id = el.getAttribute('data-testid');
+      const cls = typeof el.className === 'string' && el.className.trim() ? `.${el.className.trim().split(/\s+/).join('.')}` : '';
+      return `${el.tagName.toLowerCase()}${id ? `[data-testid=${id}]` : ''}${cls} "${(el.textContent ?? '').trim().slice(0, 40)}"`;
+    };
+    const floats = (el: Element) => {
+      for (let e: Element | null = el; e && e !== root; e = e.parentElement) {
+        const p = getComputedStyle(e).position;
+        if (p === 'absolute' || p === 'fixed') return true;
+      }
+      return false;
+    };
+    const shown = (el: Element) => {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    };
+
+    const b = bar.getBoundingClientRect();
+    const o = out.getBoundingClientRect();
+    const atTop = b.top < o.top;
+    const [from, to] = atTop ? [b.bottom, o.top] : [o.bottom, b.top];
+    if (to - from > 12) problems.push(`${Math.round(to - from)}px between the output and the command bar`);
+
+    for (const el of root.querySelectorAll('*')) {
+      if (bar.contains(el) || el.contains(bar) || out.contains(el) || el.contains(out)) continue;
+      if (!shown(el) || floats(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom > from + 0.5 && r.top < to - 0.5) problems.push(`between the output and the bar: ${name(el)}`);
+    }
+
+    // The scroller's own end: its last in-flow child (display:contents slots flattened) is list content.
+    out.scrollTop = atTop ? 0 : out.scrollHeight;
+    const kids: Element[] = [];
+    const flat = (parent: Element) => {
+      for (const c of parent.children) {
+        if (getComputedStyle(c).display === 'contents') flat(c);
+        else if (shown(c) && !floats(c) && getComputedStyle(c).position !== 'sticky') kids.push(c);
+      }
+    };
+    flat(out);
+    if (!out.classList.contains('split') && kids.length > 0) {
+      const edge = atTop
+        ? kids.reduce((a, c) => (c.getBoundingClientRect().top < a.getBoundingClientRect().top ? c : a))
+        : kids.reduce((a, c) => (c.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? c : a));
+      const content = edge.matches('.execution-block, .stub-row, .waiting-row, .earlier-fold, .pane-interruption')
+        || !!edge.querySelector('.execution-block');
+      if (!content) problems.push(`the output ends with ${name(edge)}, not with its content`);
+    }
+    return problems;
+  }, active);
+}
+
+async function expectMeets(page: Page, state: string): Promise<void> {
+  await page.waitForTimeout(400);
+  await shoot(page, state);
+  // Soft: every state is shot and judged, so one failing state does not hide the next one's.
+  expect.soft(await between(page), `${state}: the output's last line must sit directly on the command bar`).toEqual([]);
+}
+
+async function setEntryAtTop(page: Page, top: boolean): Promise<void> {
+  await page.evaluate(async (v) => {
+    const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as {
+      settingsStore: { setInputPosition(v: 'top' | 'bottom'): void };
+    };
+    m.settingsStore.setInputPosition(v ? 'top' : 'bottom');
+  }, top);
+}
+
+async function open(page: Page, width = 1280, height = 820): Promise<void> {
+  await closeAllSessions();
+  await page.setViewportSize({ width, height });
+  await waitForSession(page, '/?auto-session');
+  await setEntryAtTop(page, false);
+}
+
+/** Two sleeps: one running, one queued behind it, so the pane is busy with a queue to stop. */
+async function startBusy(page: Page): Promise<void> {
+  for (const cmd of ['Start-Sleep -Seconds 60', 'Start-Sleep -Seconds 61']) {
+    await textarea(page).fill(cmd);
+    await textarea(page).press('Enter');
+  }
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Running|queued/i, { timeout: 15_000 });
+  await page.waitForTimeout(600); // past the 300 ms debounce of the busy indicator
+}
+
+async function startLongPty(page: Page): Promise<void> {
+  await runCommand(page, `/x ${longProgram()}`);
+  const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+  await expect(block).toContainText('pty-row-5', { timeout: 30_000 });
+  // Back to the prompt, so the shot shows the bar, not the terminal holding the keyboard.
+  await textarea(page).focus();
+}
+
+test.describe('the output meets the command bar', () => {
+  test.setTimeout(150_000);
+  test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
+
+  test('idle, after a command finished', async ({ page }) => {
+    await open(page);
+    await runCommand(page, "1..40 | ForEach-Object { \"idle-line-$_\" }");
+    await expectMeets(page, 'idle');
+  });
+
+  test('a command running with another queued behind it', async ({ page }) => {
+    await open(page);
+    await runCommand(page, "1..40 | ForEach-Object { \"before-busy-$_\" }");
+    await startBusy(page);
+    await expectMeets(page, 'running');
+    // The queue's controls are still reachable, out of the way in the output's corner: Background and Stop all.
+    await expect(page.locator(`${active} [data-testid="pane-corner"] [data-testid="queue-stop"]`)).toBeVisible();
+    await expect(page.locator(`${active} [data-testid="pane-corner"] .background-btn`)).toBeVisible();
+    await page.locator(`${active} [data-testid="queue-stop"]`).click();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+  });
+
+  test('a long-running inline terminal', async ({ page }) => {
+    await open(page);
+    await startLongPty(page);
+    await expectMeets(page, 'long-pty');
+    // The live list is still one press away, from the console header's count.
+    await page.locator(`${active} [data-testid="console-header-count"]`).click();
+    await expect(page.locator(`${active} [data-testid="live-list"]`)).toBeVisible();
+    await shoot(page, 'long-pty-live-list');
+  });
+
+  test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
+    await open(page);
+    await runCommand(page, 'cd /no/such/folder-for-cmdbar-spec');
+    await expect(page.locator(`${active} [data-testid="command-failed"]`)).toBeVisible({ timeout: 10_000 });
+    await expectMeets(page, 'failed-cd');
+  });
+
+  test('a pane whose session the daemon restarted', async ({ page }) => {
+    await open(page);
+    await runCommand(page, "1..20 | ForEach-Object { \"recovered-line-$_\" }");
+    // The interruption store is what a real restart feeds (restore reports each casualty there).
+    await page.evaluate(async () => {
+      const { interruptions } = (await import('/src/lib/stores/interruptions.svelte.ts' as string)) as {
+        interruptions: { report(i: { sessionManagerId: string; sessionIds: string[]; reason: string; ownerProcessId?: string }): void };
+      };
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { activeForegroundProcess?: { id: string; sessionId?: string; sessionManagerId?: string } };
+      };
+      const fg = desktopStore.activeForegroundProcess!;
+      interruptions.report({ sessionManagerId: fg.sessionManagerId ?? 'sm', sessionIds: [fg.sessionId ?? fg.id], reason: 'daemon-restarted', ownerProcessId: fg.id });
+    });
+    await expect(page.locator(`${active} [data-testid="pane-interruption"]`)).toBeVisible({ timeout: 10_000 });
+    await expectMeets(page, 'recovered');
+  });
+
+  test('phone width, running and with a live terminal', async ({ page }) => {
+    await open(page, 390, 844);
+    await runCommand(page, "1..30 | ForEach-Object { \"phone-line-$_\" }");
+    await expectMeets(page, 'phone-idle');
+    await startLongPty(page);
+    await expectMeets(page, 'phone-long-pty');
+    await startBusy(page);
+    await expectMeets(page, 'phone-running');
+    await page.locator(`${active} [data-testid="queue-stop"]`).click();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+  });
+
+  test('entry at the top: nothing between the entry and the list either', async ({ page }) => {
+    await open(page);
+    await setEntryAtTop(page, true);
+    try {
+      await runCommand(page, "1..30 | ForEach-Object { \"top-line-$_\" }");
+      await startLongPty(page);
+      await expectMeets(page, 'entry-top-long-pty');
+      await startBusy(page);
+      await expectMeets(page, 'entry-top-running');
+      await page.locator(`${active} [data-testid="queue-stop"]`).click();
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+    } finally {
+      await setEntryAtTop(page, false);
+    }
+  });
+});
