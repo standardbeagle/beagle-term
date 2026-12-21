@@ -139,21 +139,32 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
             throw new SourceUnreachableException($"{serverName} could not be started ({psi.FileName} is not installed here, or not runnable)", ex);
         }
         // Its log lines: read and dropped, so a full stderr pipe never stalls it. The last few go to the daemon log on exit.
-        var tail = new Queue<string>();
         _ = Task.Run(async () =>
         {
-            try
-            {
-                while (await process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
-                {
-                    if (tail.Count == 5) tail.Dequeue();
-                    tail.Enqueue(line.Length > 300 ? line[..300] : line);
-                }
-            }
-            catch (Exception) { /* the process is gone */ }
+            var tail = await StderrTailAsync(process.StandardError).ConfigureAwait(false);
             ServerLog.Log($"backlog: {serverName} MCP server ended{(tail.Count > 0 ? ": " + string.Join(" | ", tail) : "")}");
         });
         return new Connection(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, process);
+    }
+
+    /// <summary>The last <see cref="StderrTailLines"/> lines of <paramref name="stderr"/>, each cut to <see cref="StderrLineChars"/>.</summary>
+    internal const int StderrTailLines = 5;
+    internal const int StderrLineChars = 300;
+
+    /// <summary>Reads <paramref name="stderr"/> to its end and keeps its last lines, each cut short.</summary>
+    internal static async Task<IReadOnlyList<string>> StderrTailAsync(TextReader stderr)
+    {
+        var tail = new Queue<string>();
+        try
+        {
+            while (await stderr.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                if (tail.Count == StderrTailLines) tail.Dequeue();
+                tail.Enqueue(line.Length > StderrLineChars ? line[..StderrLineChars] : line);
+            }
+        }
+        catch (Exception) { /* the process is gone */ }
+        return [.. tail];
     }
 
     public async Task<McpToolResult> CallToolAsync(string name, object arguments, CancellationToken ct)
