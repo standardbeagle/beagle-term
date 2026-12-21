@@ -158,11 +158,25 @@ internal sealed class ProgramQuestionService : IDisposable
         internal PqError? Error { get; } = error;
     }
 
-    /// <summary>The largest reply line sent, newline included.</summary>
+    /// <summary>
+    /// The largest reply line sent, newline included: what bctl's reader takes (<c>pqMaxLine</c>). Nothing this
+    /// terminal answers comes near it today (an inline edit is at most <see cref="EditFiles.MaxInlineBytes"/>,
+    /// six times that if every character were escaped), so this is the line that says so if that changes.
+    /// </summary>
     internal const int MaxReplyBytes = 4 * 1024 * 1024;
 
-    /// <summary>The reply for <paramref name="id"/> as it is.</summary>
-    internal static string FitReply(JsonElement? id, string reply, int maxBytes = MaxReplyBytes) => reply;
+    /// <summary>
+    /// The reply for <paramref name="id"/>, or a <c>too-large</c> error for the same id when the reply would not fit
+    /// <paramref name="maxBytes"/>: a client stops reading at its limit, and the connection would end with nothing
+    /// naming why.
+    /// </summary>
+    internal static string FitReply(JsonElement? id, string reply, int maxBytes = MaxReplyBytes)
+    {
+        var bytes = Encoding.UTF8.GetByteCount(reply) + 1;
+        if (bytes <= maxBytes) return reply;
+        ServerLog.Log($"program question: a {bytes}-byte reply is over the {maxBytes}-byte limit; answered too-large");
+        return Error(id, new PqError(PqError.TooLarge, $"The reply is {bytes} bytes, over the {maxBytes}-byte reply limit"));
+    }
 
     private static string Error(JsonElement? id, PqError e)
     {
