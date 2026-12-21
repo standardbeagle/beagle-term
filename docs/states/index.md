@@ -20,6 +20,8 @@ fails when a page and its model are out of step.
 
 - [answers](answers.md): The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers, AnswerDelivery, SurfaceStore).
 
+- [cancel-names-its-command](cancel-names-its-command.md): A cancel and the command it was meant for (the window's Stop and Ctrl+C, BridgeSessionContext.Cancel, SmRpcHandler.HandleSmCancel, PsRpcHandler.HandlePsCancel).
+
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
 
 - [command-host](command-host.md): A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync, RefuseUnknownForCommand).
