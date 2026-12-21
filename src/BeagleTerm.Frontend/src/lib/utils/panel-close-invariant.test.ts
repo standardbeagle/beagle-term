@@ -30,16 +30,7 @@ const ALLOWED: Record<string, string> = {
   'lib/components/ConsoleTarget.svelte::Close':
     'deliberate: a row act in the console picker that ends one machine\'s shell, not a panel\'s ×; its one inline question names the shell',
   "lib/components/ConsoleTarget.svelte::Close ${m.label}'s shell":
-    'deliberate: as above, the row\'s ✕ that asks that question',
-  'lib/components/FileEditor.svelte::Close (Ctrl+Q — has unsaved changes)':
-    'debt: asks before dropping the draft instead of keeping it; fixed by "the editor keeps its draft" (PR 3)',
-  'lib/components/viewers/ViewerOverlay.svelte::Close':
-    'debt: Close walks back through the folders a file was opened from instead of closing; PR 3',
-  'lib/components/viewers/ViewerOverlay.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/MarkdownViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/MediaViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/TextViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/TreeViewer.svelte::Close (Esc)': 'debt: as above; PR 3'
+    'deliberate: as above, the row\'s ✕ that asks that question'
 };
 
 interface Button {
