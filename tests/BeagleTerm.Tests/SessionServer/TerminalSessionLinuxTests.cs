@@ -8,7 +8,8 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// Closing a terminal whose interactive bash runs a loop, with the hangup made to arrive at a chosen instant inside bash:
-/// a preloaded library holds bash right before one libc call until the hangup is there, then lets it make the call.
+/// a preloaded library holds bash right before one libc call until the hangup is there (kept pending meanwhile, so it is
+/// seen wherever the close stops the shell), then hands it to bash's handler and lets it make the call.
 /// No load and no repetition: each order happens every time.
 /// </summary>
 public sealed class TerminalSessionLinuxTests : IDisposable
@@ -32,13 +33,18 @@ public sealed class TerminalSessionLinuxTests : IDisposable
             if (done || !want || !arm || !held || strcmp(want, call) || getpid() != getpgrp() || getpid() == getsid(0) == !!getenv("HOLD_JOB") || access(arm, F_OK)) return;
             done = 1;
             int yield = !!getenv("HOLD_YIELD");        /* wait in user space, as a process preempted between two sleeps is */
+            /* The hangup is kept pending while held, and handed to bash's own handler here, at the chosen instant. Left
+               unblocked, one delivered between two sleeps (the close stops the shell wherever it is) interrupted no sleep and
+               was pending no more, so the hold missed it and kept bash for its whole bound. */
+            sigset_t hup, was; sigemptyset(&hup); sigaddset(&hup, SIGHUP);
+            sigprocmask(SIG_BLOCK, &hup, &was);
             close(open(held, O_CREAT | O_WRONLY, 0600));
-            for (double until = now() + 20; now() < until;) {   /* the hangup is here once it waits, or its handler ran */
+            for (double until = now() + 20; now() < until;) {
                 sigset_t p; struct timespec t = { 0, 5000000 };
-                if (!sigpending(&p) && sigismember(&p, SIGHUP)) return;
-                if (yield) sched_yield();
-                else if (nanosleep(&t, 0) && errno == EINTR) return;
+                if (!sigpending(&p) && sigismember(&p, SIGHUP)) break;
+                if (yield) sched_yield(); else nanosleep(&t, 0);
             }
+            sigprocmask(SIG_SETMASK, &was, 0);
         }
         #define NEXT(ret, name, ...) static ret (*next)(__VA_ARGS__); if (!next) next = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
         pid_t waitpid(pid_t p, int *s, int o) { NEXT(pid_t, "waitpid", pid_t, int *, int); if (!(o & 1)) at("waitpid"); return next(p, s, o); }
