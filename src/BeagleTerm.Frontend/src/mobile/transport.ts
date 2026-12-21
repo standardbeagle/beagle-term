@@ -17,6 +17,7 @@
  * host's MessageGate decides what a device may ask (W3), and the daemon decides everything else.
  */
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
+import { loadWithRetry } from '$lib/utils/load-retry';
 
 export type LinkStatus = 'connecting' | 'connected' | 'disconnected';
 
@@ -73,7 +74,7 @@ export function wireTransport(
     name,
     start: () =>
       start(async () => {
-        wire ??= await import('./wire');
+        wire ??= await loadWithRetry(() => import('./wire'));
         return wire;
       }),
     request: (method, payload = {}, options = {}) => (wire ?? notStarted()).tryRequest(method, payload, options),
@@ -89,6 +90,6 @@ export function wireTransport(
  * path to the unauthenticated socket at all.
  */
 export async function chooseTransport(): Promise<MobileTransport> {
-  if (import.meta.env.DEV) return (await import('./dev-transport')).devTransport();
-  return (await import('./paired-transport')).pairedTransport();
+  if (import.meta.env.DEV) return (await loadWithRetry(() => import('./dev-transport'))).devTransport();
+  return (await loadWithRetry(() => import('./paired-transport'))).pairedTransport();
 }

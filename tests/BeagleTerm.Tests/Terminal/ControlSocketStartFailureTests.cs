@@ -1,5 +1,6 @@
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Terminal;
 
@@ -18,7 +19,6 @@ namespace BeagleTerm.Tests.Terminal;
 /// this pins the same contract for <c>ControlSocket</c>, plus a queryable outcome so the caller can
 /// decline to advertise a socket that never came up.
 /// </summary>
-[Collection("ControlDiscoverySerial")]
 public class ControlSocketStartFailureTests
 {
     [Fact]
@@ -31,7 +31,7 @@ public class ControlSocketStartFailureTests
 
         try
         {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
+            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
 
             // Fire-and-forget callers cannot observe an exception, so it must not escape...
             await socket.StartAsync();
@@ -48,24 +48,14 @@ public class ControlSocketStartFailureTests
     [Fact]
     public async Task StartAsync_OnSuccess_ReportsListening()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-ctl-ok-{Guid.NewGuid():N}");
-        // ControlSocketInfo writes to a FIXED per-user discovery path. Redirect it, or starting a
-        // socket here would overwrite the real running app's control.json with this fake path.
-        var priorStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", Path.Combine(dir, "state"));
-        try
-        {
-            await using var socket = new ControlSocket(Path.Combine(dir, "control.sock"));
+        // The discovery file goes under the test's own paths, never the running app's control.json.
+        using var paths = PrivatePaths.Create();
+        await using var socket = new ControlSocket(Path.Combine(paths.Root, "control.sock"), paths: paths);
 
-            await socket.StartAsync();
+        await socket.StartAsync();
 
-            Assert.True(socket.IsListening);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("XDG_STATE_HOME", priorStateHome);
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        Assert.True(socket.IsListening);
+        Assert.NotNull(ControlSocketInfo.Read(paths: paths));
     }
 
     [Fact]
@@ -76,7 +66,7 @@ public class ControlSocketStartFailureTests
 
         try
         {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
+            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
             await socket.StartAsync();
 
             // Disposing a never-started socket must also be clean (the failure path leaves no

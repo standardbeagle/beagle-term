@@ -22,6 +22,7 @@ type startOptions struct {
 	reportTo      string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
 	endWithParent bool     // the daemon ends this one when its (proven) parent goes; parent = reportTo, else this terminal
 	once          bool     // not safe to run twice: a server replace that cuts it off does not start it again
+	longLived     bool     // --service: never ends (a watcher, a feed, a local server); booked as a tman service
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
 	command       []string
@@ -86,6 +87,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.endWithParent = true
 		case a == "--once":
 			opts.once = true
+		case a == "--service" || a == "--long-lived":
+			opts.longLived = true
 		case a == "--secret" && i+1 < len(args):
 			i++
 			opts.secrets = append(opts.secrets, args[i])
@@ -123,6 +126,7 @@ type spawnSpec struct {
 	env           map[string]string
 	endWithParent bool
 	once          bool
+	longLived     bool
 	tags          []string
 	secrets       []string
 }
@@ -194,6 +198,11 @@ func startSpawn(client caller, spec spawnSpec) (opID, processID string, err erro
 	if spec.once {
 		params["once"] = true
 	}
+	// A fact for the daemon's booking decision (LaunchBooking): this never ends, so where tman runs work it is
+	// booked as a service at a floor of nearly nothing instead of holding a core of the queue. An older daemon ignores it.
+	if spec.longLived {
+		params["longLived"] = true
+	}
 	spawned, err := client.Call("process.spawn", params)
 	if err != nil {
 		return "", "", err
@@ -232,7 +241,7 @@ func cmdOpStart(args []string, host string) {
 	defer client.Close()
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
-		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, once: opts.once,
+		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, once: opts.once, longLived: opts.longLived,
 		tags: opts.tags, secrets: opts.secrets})
 	if err != nil {
 		fatal(err.Error())
