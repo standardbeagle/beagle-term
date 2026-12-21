@@ -430,7 +430,10 @@ public class TestHygieneInvariantTests
     // (`os.MkdirTemp(t.TempDir(), "x")`, `mkdtempSync(join(dir.path, "x-"))`) is not shared temp, so
     // mkdtemp is only flagged where its parent is the shared one (Go's `""`; TS's tmpdir()/e2eTmpdir() are
     // caught as names).
-    private sealed record TempPatterns(Regex Names, Regex Literals);
+    // NamesInCode: match NAMES with strings kept (C#/TS: an interpolation hole is part of its literal, so a
+    // `$"{Path.GetTempPath()}"` would vanish from the skeleton); Go has no interpolation, so its names are
+    // matched against the skeleton and a skip message that merely says "os.TempDir" is not code.
+    private sealed record TempPatterns(Regex Names, Regex Literals, bool NamesInCode = true);
 
     private static readonly TempPatterns CsSharedTemp = new(
         // A method group (`Func<string> f = Path.GetTempPath;`) counts as much as a call.
@@ -445,10 +448,11 @@ public class TestHygieneInvariantTests
     private static readonly TempPatterns GoSharedTemp = new(
         new Regex(@"\b(?<what>os\.TempDir)\b"),
         new Regex(@"\b(?<what>os\.MkdirTemp|os\.CreateTemp|ioutil\.TempDir|ioutil\.TempFile)\s*\(\s*""""\s*,|(?<what>[""`]/tmp)(?=[/""`])" +
-                  @"|\bos\.(?:Getenv|LookupEnv)\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"));
+                  @"|\bos\.(?:Getenv|LookupEnv)\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"),
+        NamesInCode: false);
 
     private static IEnumerable<Match> SharedTempMatches(TempPatterns patterns, SourceFile file) =>
-        patterns.Names.Matches(file.Code).Concat(patterns.Literals.Matches(file.Code)).OrderBy(m => m.Index);
+        patterns.Names.Matches(patterns.NamesInCode ? file.Code : file.Skeleton).Concat(patterns.Literals.Matches(file.Code)).OrderBy(m => m.Index);
 
     /// <summary>The one place per tree that may touch the shared temp directory: the helper that makes private ones.</summary>
     private static readonly string[] TempHelpers =
