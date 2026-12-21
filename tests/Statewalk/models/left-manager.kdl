@@ -1,0 +1,53 @@
+// A session manager of a crashed server, as a window sees it after it has connected to the server that replaced it
+// (SmConnectHandler.RetireSuperseded, SessionManagerRetirement.AskAsync). The window drops the id of a manager that is
+// gone and tells the page that its terminals were lost. The page marks them so, and offers to start them again.
+//
+// The terminal `t` ran under the manager `m`. The new server takes it over when its host answers, or finds it ended. Until
+// then its answers say that something still runs (`stillRunning`), and it does not hold the manager.
+//
+// Safety: a terminal that runs is never called lost (`a-running-terminal-keeps-its-manager`): while the server still has
+// terminals to take over, "I do not hold that manager" proves nothing, and the window asks again.
+// The unprotected variant (unprotected/left-manager.kdl) takes that answer as proof, as before: statewalk check finds
+// retire alone.
+// Checked only: SmHandlerNoResultTests, GuiBackendGrowthTests and CrashRecoveryTests drive it.
+model "left-manager"
+fixture "one-terminal-left"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Terminal" {
+    state "Left" initial=#true observe="it runs in the host; stillRunning names it, or says that one it cannot name may run"
+    state "Held" terminal=#true observe="the new server holds it, and its manager"
+    state "Ended" terminal=#true observe="it has ended; stillRunning does not name it"
+    instance "t"
+
+    action "adopt" description="its host answers: taken over with its manager" {
+        move from="Left" to="Held"
+        roles "daemon"
+    }
+    action "end" description="it is found to have ended" {
+        move from="Left" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Manager" {
+    state "Open" initial=#true observe="registered in the window under the crashed server"
+    state "Kept" terminal=#true observe="registered in the window under the new server"
+    state "Retired" terminal=#true observe="not registered; the page was told sm:retired"
+    instance "m"
+
+    action "restamp" description="the new server says it holds the manager" {
+        move from="Open" to="Kept"
+        roles "window"
+        requires "t is Held"
+    }
+    action "retire" description="the new server says it does not hold the manager" {
+        move from="Open" to="Retired"
+        roles "window"
+        requires "t is Ended"
+    }
+}
+
+invariant "a-running-terminal-keeps-its-manager" "not (m is Retired and t in (Left, Held))"

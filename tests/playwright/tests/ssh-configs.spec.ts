@@ -13,6 +13,7 @@ import {
   checkWorkspaceServer,
   focusXterm,
   readXtermContent,
+  closeAllSessions,
 } from '../fixtures';
 
 // All describe groups run serially; each manages its own context/page.
@@ -23,9 +24,9 @@ async function expectXtermText(page: Page, text: string, timeout = 15_000): Prom
 }
 
 /**
- * Helper: connect to a workspace URI with a 20s timeout, return the page.
- * Uses waitForSession directly (no closeAllSessions) to avoid killing the shared
- * worker-scoped local session.
+ * Helper: connect to a workspace URI with a 45s timeout, return the page.
+ * Starts from a fresh layout (closeAllSessions), as ssh-pty's groups do: the shared worker-scoped local
+ * page this invalidates is re-established by the next resetAppState on it (reestablishSessionIfClosed).
  *
  * Throws on failure — callers must only invoke this when the fixture is confirmed
  * available. If the fixture is unavailable, use test.skip() BEFORE calling this.
@@ -36,19 +37,45 @@ async function connectWorkspace(
   browser: import('@playwright/test').Browser,
   uri: string,
 ): Promise<{ context: BrowserContext; page: Page }> {
+  // A fresh layout for each group. The E2E instance keeps its layout, so every group's page used to restore the tabs of
+  // the groups before it and reconnect each one: the direct-IP group's tab (127.0.0.1, no key) asked for a password again
+  // on every later page, and the "PTY over workspace session" page got an "Authentication required" dialog over its clicks.
+  await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
+  // A connect that needs a credential the fixture's keys cannot give (the direct-IP group: no key for 127.0.0.1) asks
+  // for a password and waits for an answer, for the prompt's full three minutes. Closing this page does not end that
+  // connect: the backend re-asks the question of the next page that mounts (auth:resync, so a reload never loses one),
+  // and the next group's page got an "Authentication required" dialog over everything it clicked. So a question is
+  // answered here, with Cancel, which ends the connect — and it ends the wait at once instead of after 45s.
+  const authDialog = page.locator('.overlay[aria-label="Authentication required"]');
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('workspace connection timeout')), 45_000)
-      ),
+      authDialog.waitFor({ state: 'visible', timeout: 0 }).then(() => {
+        throw new Error('workspace connection asked for a credential');
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('workspace connection timeout')), 45_000);
+      }),
     ]);
     return { context, page };
   } catch (err) {
+    await cancelCredentialPrompts(page);
     await context.close();
     throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Answers every credential question on the page with Cancel, so no connect is left waiting on one. */
+async function cancelCredentialPrompts(page: Page): Promise<void> {
+  const authDialog = page.locator('.overlay[aria-label="Authentication required"]');
+  for (let i = 0; i < 3 && (await authDialog.isVisible().catch(() => false)); i++) {
+    await authDialog.locator('.cancel-btn').first().click({ timeout: 2_000 }).catch(() => {});
+    await expect(authDialog).toBeHidden({ timeout: 2_000 }).catch(() => {});
   }
 }
 
