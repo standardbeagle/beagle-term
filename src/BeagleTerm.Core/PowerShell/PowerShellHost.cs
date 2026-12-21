@@ -489,6 +489,17 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public string GetCurrentDirectory() => _executionEngine.GetCurrentDirectory();
 
+    /// <inheritdoc cref="PowerShellExecutionEngine.LocationReadFailure"/>
+    public string? LocationReadFailure => _executionEngine.LocationReadFailure;
+
+    /// <inheritdoc cref="PowerShellExecutionEngine.RereadLocation"/>
+    public void RereadLocation() => _executionEngine.RereadLocation();
+
+    internal Action? BeforeLocationReadForTest
+    {
+        set => _executionEngine.BeforeLocationReadForTest = value;
+    }
+
     /// <summary>
     /// Set the current working directory. Used to sync CWD from the client
     /// when the remote host's directory may have drifted (e.g., after a PTY session).

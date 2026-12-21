@@ -245,6 +245,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(async () => (await terminalNow(term)).text.replace(/\n/g, ''), { timeout: 20_000, message: 'the answer given beside never reached the terminal' })
       .toMatch(new RegExp(`answer-${token}=b\\|because of speed.*answer-${token}=b(?!\\|because)`));
     await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible();
+    // Nothing left: it goes by itself (question-panel-close).
+    await expect(panel).toHaveCount(0, { timeout: 10_000 });
 
     // ---- the terminal is the one from the start, and takes typing -------------------------------------------------------
     expect((await terminalNow(term)).resizes, 'the terminal was remounted').toBeGreaterThan(0);
@@ -254,6 +256,13 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 20_000 }).toContain(`typed-${token}`);
 
     // ---- a tall surface of the terminal's own, under the panel: the terminal keeps its rows ------------------------------
+    // The panel went with the last answer, so a third question opens it again; it is withdrawn at the end.
+    await page.keyboard.type(`${ask('three')} | Out-Null; Write-Host 'asked3-${token}'`);
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await terminalNow(term)).text, { timeout: 30_000 }).toContain(`asked3-${token}`);
+    await page.locator(active).getByTestId('post-marker').first().click();
+    await expect(card).toContainText(`Which store for three ${token}?`, { timeout: 15_000 });
+    await term.click();
     const data = join(dir, 'tall.json');
     writeFileSync(data, JSON.stringify({ markdown: Array.from({ length: 60 }, (_, i) => `${i + 1}. step ${i + 1}`).join('\n') }));
     await page.keyboard.type(`Get-Content -Raw ${psQuote(data)} | & ${psQuote(bc)} surface post tall-${token} --kind markdown --title Steps --placement panel --data -`);
@@ -266,5 +275,8 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await shoot('700x900-top-with-surface');
     const [room, shown] = [await box(tiles), await box(strip)];
     expect(room.y + room.height - (shown.y + shown.height), 'the surface left the terminal no room').toBeGreaterThan(160);
+    await term.click();
+    await page.keyboard.type(`& ${psQuote(bc)} notice withdraw --key ${token}-three`);
+    await page.keyboard.press('Enter');
   });
 });

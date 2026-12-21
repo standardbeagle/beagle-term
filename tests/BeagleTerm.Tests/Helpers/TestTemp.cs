@@ -11,7 +11,11 @@ namespace BeagleTerm.Tests;
 /// passes it as <c>BEAGLE_TEST_TEMP_ROOT</c>, and removes it when the run ends, pass or fail. A test
 /// host started some other way (a raw <c>dotnet test</c>, an IDE) makes its own
 /// <c>beagle-run-testhost-&lt;pid&gt;</c> with the same <c>owner.json</c> (pid, process start time,
-/// machine), removes it at exit, and the next wrapped run's sweep removes it if that exit never ran.
+/// machine) and removes it at exit. That exit does not always run: a test host the runner kills, or
+/// one that does not finish exiting before vstest gives up on it, keeps its root, and the CI Linux jobs
+/// left one per job in the runners' shared /tmp. So each test host also sweeps, at start, the
+/// <c>beagle-run-testhost-*</c> roots whose owner is provably gone (<see cref="SweepDeadTestHostRoots"/>,
+/// the rule <c>scripts/run-temp.ps1</c> applies to every run root), and a wrapped run's sweep takes the rest.
 /// Before this, <see cref="TempStore"/> alone left ~500 <c>beagle-test-*.db</c> files per day on a
 /// Windows box, which does not empty its temp directory on its own.
 /// </para>
@@ -24,6 +28,10 @@ namespace BeagleTerm.Tests;
 internal static class TestTemp
 {
     internal const string RootEnvVar = "BEAGLE_TEST_TEMP_ROOT";
+    internal const string TestHostPrefix = "beagle-run-testhost-";
+
+    /// <summary>A root with no owner that can be checked (unreadable owner.json, another machine's) is left this long.</summary>
+    private static readonly TimeSpan UnownedMaxAge = TimeSpan.FromHours(24);
 
     private static readonly Lazy<string> RootValue = new(Resolve);
 
@@ -44,7 +52,8 @@ internal static class TestTemp
 
         try
         {
-            var root = Path.Combine(Path.GetTempPath(), $"beagle-run-testhost-{Environment.ProcessId}");
+            SweepDeadTestHostRoots(Path.GetTempPath());
+            var root = Path.Combine(Path.GetTempPath(), $"{TestHostPrefix}{Environment.ProcessId}");
             Directory.CreateDirectory(root);
             using var self = Process.GetCurrentProcess();
             File.WriteAllText(Path.Combine(root, "owner.json"), JsonSerializer.Serialize(new
@@ -68,5 +77,75 @@ internal static class TestTemp
         {
             return Path.GetTempPath();
         }
+    }
+
+    /// <summary>
+    /// Removes the test-host roots under <paramref name="tempDir"/> whose owner is provably gone: its pid
+    /// has no process, or belongs to a process started at another time (a reused pid). A root whose owner
+    /// cannot be checked is removed only past <see cref="UnownedMaxAge"/>. Never this process's own root,
+    /// never a live owner's. Returns how many were removed.
+    /// </summary>
+    internal static int SweepDeadTestHostRoots(string tempDir)
+    {
+        var removed = 0;
+        IEnumerable<string> roots;
+        try { roots = Directory.EnumerateDirectories(tempDir, TestHostPrefix + "*").ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        foreach (var root in roots)
+        {
+            var state = OwnerStateOf(root);
+            var stale = state == OwnerState.Dead
+                || (state == OwnerState.Unknown && IsOlderThan(root, UnownedMaxAge));
+            if (!stale) continue;
+            try
+            {
+                Directory.Delete(root, recursive: true);
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* in use: a later sweep */ }
+        }
+        return removed;
+    }
+
+    internal enum OwnerState { Alive, Dead, Unknown }
+
+    /// <summary>The owner rule of <c>scripts/run-temp.ps1</c> (Get-RunTempOwnerState): pid + start time on this machine.</summary>
+    internal static OwnerState OwnerStateOf(string root)
+    {
+        int pid;
+        long? startTicks;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "owner.json")));
+            var o = doc.RootElement;
+            if (!o.TryGetProperty("pid", out var p) || !p.TryGetInt32(out pid)) return OwnerState.Unknown;
+            if (!o.TryGetProperty("machine", out var m) || m.GetString() != Environment.MachineName) return OwnerState.Unknown;
+            startTicks = o.TryGetProperty("startTicks", out var t) && t.TryGetInt64(out var ticks) ? ticks : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return OwnerState.Unknown;
+        }
+        if (pid == Environment.ProcessId) return OwnerState.Alive;
+        DateTime started;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            started = process.StartTime.ToUniversalTime();
+        }
+        catch (ArgumentException) { return OwnerState.Dead; }            // no such process
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return OwnerState.Unknown;                                  // alive, but its start cannot be read
+        }
+        if (startTicks is null) return OwnerState.Unknown;
+        // Whole seconds of slack: some platforms report the start time rounded.
+        return Math.Abs((started.Ticks - startTicks.Value) / (double)TimeSpan.TicksPerSecond) <= 2 ? OwnerState.Alive : OwnerState.Dead;
+    }
+
+    private static bool IsOlderThan(string dir, TimeSpan age)
+    {
+        try { return DateTime.UtcNow - Directory.GetLastWriteTimeUtc(dir) > age; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 }

@@ -15,12 +15,20 @@ namespace BeagleTerm.Tests;
 /// R1 hygiene rule for that reason); an explicitly-set value is respected. The variable name is
 /// duplicated rather than referenced so nothing here forces the logger's static constructor.
 /// </para>
+///
+/// <para>
+/// The directory is this test host's own, under <see cref="TestTemp.Root"/>. It used to be one
+/// <c>%TEMP%\beagle-test-debug-log</c> for every host on the machine, which the logger prunes as
+/// one set (the newest ten, then a week under 64 MB): hosts side by side (the suite in batches, two
+/// worktrees) pruned each other's files, and every host's log stayed there for a week. The run's
+/// temp root goes when the run ends; a host killed outright leaves it to the next run's sweep.
+/// </para>
 /// </summary>
 internal static class TestDebugLogIsolation
 {
     internal const string DirectoryOverrideEnvVar = "BEAGLE_DEBUG_LOG_DIR";
 
-    /// <summary>Where this run's GUI debug logs go: one shared temp directory, pruned by the logger itself.</summary>
+    /// <summary>Where this test host's GUI debug logs go: a directory no other host writes, pruned by the logger itself.</summary>
     internal static string Directory { get; private set; } = string.Empty;
 
     [ModuleInitializer]
@@ -33,8 +41,7 @@ internal static class TestDebugLogIsolation
             return;
         }
 
-        Directory = Path.Combine(Path.GetTempPath(), "beagle-test-debug-log");
-        System.IO.Directory.CreateDirectory(Directory);
+        Directory = TestTemp.CreateSubdirectory("debug-log-").FullName;
         Environment.SetEnvironmentVariable(DirectoryOverrideEnvVar, Directory);
     }
 }
