@@ -1,0 +1,158 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+/**
+ * A pane as a tab group (model `pane-tabs`): no panel, no bar — the pane is its CLI. A posted panel takes the
+ * pane and the CLI becomes the tab beside it, kept mounted behind it (so its terminal keeps its rows). A tab's
+ * × closes in one press; the console's CLI has none; ⇱ opens the move-out menu.
+ */
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const h = vi.hoisted(() => ({
+  panels: [] as unknown[],
+  processes: [] as Record<string, unknown>[],
+  closePanelView: vi.fn(),
+  closeCliTab: vi.fn(),
+  peelTab: vi.fn(() => 'panel-1'),
+  peelCli: vi.fn()
+}));
+
+vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {} }));
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: { get desktops() { return [{ id: 'd1', processes: h.processes }]; } }
+}));
+vi.mock('$lib/stores/panel-views.svelte', () => ({
+  panelsOfPane: () => h.panels,
+  closePanelView: h.closePanelView
+}));
+vi.mock('$lib/stores/pane-tab-peel', () => ({
+  cliCanLeave: (id: string) => h.processes.find((p) => p.id === id)?.cliRole !== 'cli',
+  closeCliTab: h.closeCliTab,
+  peelCli: h.peelCli,
+  peelTab: h.peelTab,
+  putBack: vi.fn(),
+  PEEL_TARGETS: [
+    { id: 'pane-right', label: 'Pane right', key: 'r' },
+    { id: 'dock', label: 'Dock', key: 'd' }
+  ]
+}));
+vi.mock('$lib/stores/process-drag-live', () => ({
+  processDrag: { current: null, press: vi.fn(), registerZone: () => () => {} }
+}));
+vi.mock('./surfaces/SurfaceCard.svelte', () => ({ default: () => {} }));
+vi.mock('./widgets/WidgetPanelView.svelte', () => ({ default: () => {} }));
+
+import { createRawSnippet, mount, unmount, flushSync } from 'svelte';
+import PaneTabs from './PaneTabs.svelte';
+import { paneTabs } from '$lib/stores/pane-tabs.svelte';
+import { surfaceTabKey } from '$lib/utils/pane-tabs';
+
+const usageKey = surfaceTabKey('proc-1', 'usage');
+const usage = { kind: 'surface', key: usageKey, title: 'AI usage', surface: { id: 'usage', state: 'live' } };
+
+let target: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+const cli = createRawSnippet(() => ({ render: () => '<div data-testid="the-cli">cli</div>' }));
+
+function render() {
+  target = document.createElement('div');
+  document.body.appendChild(target);
+  mounted = mount(PaneTabs, { target, props: { desktopId: 'd1', hostId: 'tile-1', owners: ['proc-1'], children: cli } });
+  flushSync();
+  return target;
+}
+
+const tabs = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[data-testid="pane-tab"]')];
+
+beforeEach(() => {
+  paneTabs.reset();
+  h.panels = [];
+  h.processes = [{ id: 'tile-1', name: 'ai-usage', type: 'pty' }];
+  vi.clearAllMocks();
+});
+
+afterEach(async () => {
+  if (mounted) { await unmount(mounted); mounted = null; }
+  target?.remove();
+  target = null;
+});
+
+describe('PaneTabs', () => {
+  it('with no panel there is no bar: the pane is its CLI', () => {
+    const el = render();
+    expect(el.querySelector('[data-testid="pane-tabs"]')).toBeNull();
+    expect(el.querySelector('[data-testid="the-cli"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="pane-cli-view"]')!.hasAttribute('inert')).toBe(false);
+  });
+
+  it('a posted panel takes the pane; the CLI is the tab beside it, kept mounted behind it', () => {
+    h.panels = [usage];
+    const el = render();
+    const [cliTab, panelTab] = tabs(el);
+    expect(cliTab.dataset.tabKey).toBe('cli');
+    expect(cliTab.textContent).toContain('ai-usage');
+    expect(panelTab.getAttribute('aria-selected')).toBe('true');
+    expect(el.querySelector('[data-testid="pane-panel-view"]')!.getAttribute('data-tab-key')).toBe(usageKey);
+    const cliView = el.querySelector('[data-testid="pane-cli-view"]')!;
+    expect(cliView.hasAttribute('inert')).toBe(true);
+    expect(cliView.querySelector('[data-testid="the-cli"]')).not.toBeNull();
+  });
+
+  it('one click switches; arrows move between tabs', () => {
+    h.panels = [usage];
+    const el = render();
+    tabs(el)[0].click();
+    flushSync();
+    expect(tabs(el)[0].getAttribute('aria-selected')).toBe('true');
+    expect(el.querySelector('[data-testid="pane-panel-view"]')).toBeNull();
+    tabs(el)[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    flushSync();
+    expect(tabs(el)[1].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it("a panel tab's × closes the panel in one press, and nothing else", () => {
+    h.panels = [usage];
+    const el = render();
+    tabs(el)[1].querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!.click();
+    expect(h.closePanelView).toHaveBeenCalledWith(usageKey, ['d1']);
+    expect(h.closeCliTab).not.toHaveBeenCalled();
+  });
+
+  it("the CLI tab's × closes its view through closeCliTab (the command runs on), never the panel", () => {
+    h.panels = [usage];
+    const el = render();
+    const x = tabs(el)[0].querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!;
+    expect(x.hasAttribute('data-panel-close')).toBe(true);
+    x.click();
+    expect(h.closeCliTab).toHaveBeenCalledWith('d1', 'tile-1', [usageKey]);
+    expect(h.closePanelView).not.toHaveBeenCalled();
+  });
+
+  it("the desktop console's CLI tab has no × and no ⇱: its panels leave instead", () => {
+    h.processes = [{ id: 'tile-1', name: 'pwsh', type: 'powershell', cliRole: 'cli' }];
+    h.panels = [usage];
+    const el = render();
+    expect(tabs(el)[0].textContent).toContain('Console');
+    expect(tabs(el)[0].querySelector('[data-testid="pane-tab-close"]')).toBeNull();
+    expect(tabs(el)[1].querySelector('[data-testid="pane-tab-peel"]')).not.toBeNull();
+  });
+
+  it('⇱ opens the move-out menu, and a target peels the tab there', () => {
+    h.panels = [usage];
+    const el = render();
+    tabs(el)[1].querySelector<HTMLElement>('[data-testid="pane-tab-peel"]')!.click();
+    flushSync();
+    const item = document.querySelector<HTMLElement>('[data-testid="pane-tab-peel-dock"]');
+    expect(item).not.toBeNull();
+    item!.click();
+    flushSync();
+    expect(h.peelTab).toHaveBeenCalledWith('d1', 'tile-1', usageKey, 'dock');
+  });
+});

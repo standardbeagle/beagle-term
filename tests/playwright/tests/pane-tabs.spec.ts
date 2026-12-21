@@ -1,0 +1,160 @@
+/**
+ * A command's panel takes its pane, and its command line is the tab beside it (model `pane-tabs`).
+ *
+ * The user's report: running `ai-usage --open` drew its page as a band above the terminal, the terminal squeezed
+ * under it — "a soup sandwich". Now a program's panel (a surface posted with placement `panel`) is a tab of the
+ * program's pane, in front, filling the pane; the program's terminal is the tab beside it. Any tab can be peeled
+ * out into a panel of its own and put back, and every choice survives a reload.
+ *
+ * A fake program in a tile (a second desktop exists, so nothing here leans on there being only one) posts a
+ * `frame` panel with bctl and keeps running:
+ *
+ *   1. the panel takes the pane: the tab bar shows the terminal's tab and the panel's, the panel in front and
+ *      filling the pane; one click (or Ctrl+Alt+O) switches;
+ *   2. the CLI chosen, a reload keeps it in front (the tab record is the desktop's, kept by its daemon);
+ *   3. ⇱ → Pane right peels the panel into a panel of its own beside the terminal; a reload keeps it; Put back
+ *      makes it the pane's tab again, in front;
+ *   4. at a phone size the bar is a plain segmented switch: no ⇱, no ×;
+ *   5. the terminal tab's × closes its VIEW only: the panel stays as a panel of its own and the program keeps
+ *      running on the dock; the panel's own Close then closes the panel in one press.
+ *
+ * bctl is built from source (question-advance.spec.ts). Screenshots go to `test-results/pane-tabs-shots/`.
+ */
+import { test, expect, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { addDesktop, closeAllSessions, textarea, runCommand } from '../fixtures';
+import { e2eTmpdir } from '../fixtures/temp';
+
+const active = '.desktop-content:not(.hidden)';
+const cliDir = resolve(__dirname, '../../../tools/bctl');
+const SHOTS = resolve(__dirname, '../../../test-results/pane-tabs-shots');
+
+/** A usage page like ai-usage's: a heading and rows, tall enough to want the space. */
+function usagePage(token: string): string {
+  const rows = Array.from({ length: 30 }, (_, i) => `<tr><td>model-${i}</td><td>${(i * 37) % 1000} tokens</td></tr>`).join('');
+  return `<h2 id="h">AI usage ${token}</h2><table>${rows}</table>`;
+}
+
+function writeFake(dir: string, bc: string, id: string, token: string): string {
+  const data = join(dir, 'usage.json');
+  writeFileSync(data, JSON.stringify({ html: usagePage(token) }));
+  const f = join(dir, 'usage-fake');
+  writeFileSync(f, ['#!/bin/sh', `printf 'usage-cli-${token}\\n'`,
+    `'${bc}' surface post ${id} --kind frame --placement panel --title 'AI usage' --data - < '${data}'`,
+    `echo posted-${token}`, 'while :; do sleep 60; done', ''].join('\n'));
+  chmodSync(f, 0o755);
+  return f;
+}
+
+const tabBar = (page: Page) => page.locator(`${active} [data-testid="pane-tabs"]`);
+const tabOf = (page: Page, kind: 'cli' | 'surface') => tabBar(page).locator(`[data-testid="pane-tab"][data-tab-kind="${kind}"]`);
+const panelView = (page: Page) => page.locator(`${active} [data-testid="pane-panel-view"]`);
+const panelHost = (page: Page) => page.locator(`${active} [data-testid="panel-host"]`);
+
+test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
+  test.setTimeout(300_000);
+  test.afterEach(async () => {
+    await closeAllSessions().catch(() => {});
+  });
+
+  test('tabs, switch, reload, peel out, put back, phone switch, CLI × detaches, panel × closes', async ({ page }, testInfo) => {
+    mkdirSync(SHOTS, { recursive: true });
+    const token = randomUUID().slice(0, 8);
+    const id = `usage-${token}`;
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-pane-tabs-${token}-`));
+    const bc = join(dir, 'bctl');
+    execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
+    const fake = writeFake(dir, bc, id, token);
+    const shoot = async (name: string) => {
+      const path = join(SHOTS, `${name}.png`);
+      await page.screenshot({ path }).catch(() => {});
+      await testInfo.attach(name, { path, contentType: 'image/png' }).catch(() => {});
+    };
+    const frameHeading = () => page.frameLocator(`${active} [data-testid="surface-${id}"] iframe`).locator('#h');
+
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    // Two desktops: the record is per desktop, and nothing may lean on there being one.
+    await addDesktop(page);
+
+    try {
+      await runCommand(page, `/tile ${fake}`);
+
+      // ---- 1. the panel takes the pane; the CLI is the tab beside it ---------------------------------------------
+      await expect(tabBar(page), 'no tab bar: the panel did not become its pane\'s tab').toBeVisible({ timeout: 45_000 });
+      await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
+      await expect(tabOf(page, 'surface')).toContainText('AI usage');
+      await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'false');
+      await expect(frameHeading()).toHaveText(`AI usage ${token}`, { timeout: 15_000 });
+      const root = page.locator(`${active} [data-testid="pane-tabs-root"]`).filter({ has: tabBar(page) });
+      const [rootBox, viewBox] = [await root.boundingBox(), await panelView(page).boundingBox()];
+      expect(viewBox!.height, 'the panel did not get its pane').toBeGreaterThan(rootBox!.height * 0.85);
+      await shoot('1-panel-takes-the-pane');
+
+      await tabOf(page, 'cli').click();
+      await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
+      await expect(panelView(page)).toHaveCount(0);
+      await shoot('1-cli-tab');
+      await page.keyboard.press('Control+Alt+O');
+      await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
+
+      // ---- 2. the CLI chosen survives a reload -------------------------------------------------------------------
+      await tabOf(page, 'cli').click();
+      await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
+      await page.reload();
+      await expect(tabBar(page), 'the tab group did not come back').toBeVisible({ timeout: 60_000 });
+      await expect(tabOf(page, 'surface')).toHaveCount(1);
+      await expect(tabOf(page, 'cli'), 'a reload took the front back from the user').toHaveAttribute('aria-selected', 'true');
+
+      // ---- 3. peel out, reload, put back -------------------------------------------------------------------------
+      await tabOf(page, 'surface').hover();
+      await tabOf(page, 'surface').getByTestId('pane-tab-peel').click();
+      await page.getByTestId('pane-tab-peel-pane-right').click();
+      await expect(panelHost(page), 'the peeled panel has no pane of its own').toBeVisible({ timeout: 10_000 });
+      await expect(panelHost(page).locator(`[data-testid="surface-${id}"]`)).toHaveCount(1);
+      await expect(tabBar(page), 'the peeled panel is still a tab too').toHaveCount(0);
+      await shoot('3-peeled-out');
+      await page.reload();
+      await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
+      await expect(frameHeading()).toHaveText(`AI usage ${token}`, { timeout: 30_000 });
+      await panelHost(page).getByTestId('panel-put-back').click();
+      await expect(panelHost(page)).toHaveCount(0, { timeout: 10_000 });
+      await expect(tabOf(page, 'surface'), 'Put back did not bring it to the front').toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+
+      // ---- 4. phone size: a segmented switch, nothing to peel or close ------------------------------------------
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(tabBar(page)).toBeVisible({ timeout: 10_000 });
+      await expect(tabOf(page, 'surface').getByTestId('pane-tab-peel')).toBeHidden();
+      await expect(tabOf(page, 'surface').getByTestId('pane-tab-close')).toBeHidden();
+      await tabOf(page, 'cli').click();
+      await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
+      await shoot('4-phone-switch');
+      await tabOf(page, 'surface').click();
+      await page.setViewportSize({ width: 1500, height: 900 });
+
+      // ---- 5. the CLI's × detaches it; the panel's × closes the panel -------------------------------------------
+      const close = tabOf(page, 'cli').getByTestId('pane-tab-close');
+      await expect(close).toHaveAttribute('data-panel-close', '');
+      await tabOf(page, 'cli').hover();
+      await close.click();
+      await expect(panelHost(page), 'closing the CLI tab lost the panel').toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('[data-testid="dock-card"]').filter({ hasText: 'usage-fake' }),
+        'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
+      await shoot('5-cli-detached');
+      const hostPane = panelHost(page).locator('xpath=ancestor::*[contains(@class,"pane-col")][1]');
+      await hostPane.getByTestId('pane-more').click();
+      await page.getByTestId('pane-menu-close').click();
+      await expect(panelHost(page), 'the panel took more than one press to close').toHaveCount(0, { timeout: 10_000 });
+      await expect(page.locator('[data-testid="dock-card"]').filter({ hasText: 'usage-fake' }),
+        'closing the panel ended the program').toHaveCount(1);
+    } catch (error) {
+      await shoot('failure');
+      throw error;
+    }
+  });
+});
