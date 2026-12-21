@@ -36,6 +36,8 @@ compares the whole text, where statewalk is installed.
 Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
 alphabetical order with a blank line between, so that branches that add one merge:
 
+- `addon-lifecycle`: `AddonSupervisorTests`
+
 - `command-host`: `SmExecRoutingTests`
 
 - `file-stage-race`

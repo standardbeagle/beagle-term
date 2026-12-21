@@ -320,6 +320,15 @@ live work, never yours to clean up. The user is asked once per job, as one entry
 `bctl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
 belongs in `bctl op start` or a tman run, which own their processes.
 
+## Add-ons: something that starts with the session server
+
+A program that should run whenever this host's session server runs - a status-bar feed (`bctl status set` in a loop),
+a watcher - is an add-on, not an op you start by hand after every restart: `bctl addon add <name> -- <command> [args]`.
+The server starts it once (a copy still running after a restart or live upgrade is kept, never doubled), as a tman
+service booking where tman runs work, restarts it after a crash (5 s up to 5 min), and stops it after three crashes in
+ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
+`remove` do the rest; every one takes `--host`. Adding one raises a notice, so tell the user why you added it.
+
 ## Shutdown alerts: the session server is about to stop or be replaced
 
 Replacing or stopping a session server (the window's Replace now, `tman stop-daemon`, `--stop-local`, a redeploy) ends

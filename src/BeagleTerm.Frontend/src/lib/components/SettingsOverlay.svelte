@@ -19,6 +19,7 @@
   import PreferenceList from './settings/PreferenceList.svelte';
   import ObjectStyleSettings from './settings/ObjectStyleSettings.svelte';
   import StatusBarSettings from './settings/StatusBarSettings.svelte';
+  import AddonsSettings from './settings/AddonsSettings.svelte';
 
   interface Props {
     onClose: () => void;
@@ -44,6 +45,8 @@
     { id: 'objects', label: 'Object styles', icon: '▤' },
     // Commands whose last line is shown on the status bar, each on its host (docs/features/status-items.md).
     { id: 'statusbar', label: 'Status bar', icon: '▁' },
+    // Programs that start with each host's session server and keep running (docs/features/addons.md).
+    { id: 'addons', label: 'Add-ons', icon: '⊕' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
   ];
@@ -190,6 +193,8 @@
           <ObjectStyleSettings />
         {:else if active === 'statusbar'}
           <StatusBarSettings />
+        {:else if active === 'addons'}
+          <AddonsSettings />
         {:else if active === 'commands'}
           <PreferenceList bind:query={prefQuery} />
         {/if}

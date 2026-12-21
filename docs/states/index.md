@@ -12,6 +12,8 @@ fails when a page and its model are out of step.
 
 - [activity-quiet](activity-quiet.md): When a working agent terminal is "quiet" — the window's "no output for a while" (ActivityQuiet, ManagedProcess.QuietOf).
 
+- [addon-lifecycle](addon-lifecycle.md): An add-on's lifecycle (Addons/AddonSupervisor, docs/features/addons.md): a program a host's addons.kdl says starts with the session server and keeps running - the status-bar feed `ai-usage --status`, which was started by hand as an operation and had to be started again by hand after every restart.
+
 - [answer-ack-race](answer-ack-race.md): An acknowledgement against a wait that is reading the file (SurfaceStore.SyncLocked and Heard).
 
 - [answer-twice-race](answer-twice-race.md): Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer).

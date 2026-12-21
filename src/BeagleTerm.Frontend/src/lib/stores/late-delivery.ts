@@ -51,7 +51,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'sm:connect', 'connection:attach', 'desktop:restore', 'desktop:reattach',
 
   // Reads.
-  'acp:agents', 'acp:queue', 'acp:reviewRules', 'backlog:list', 'backlog:listSources', 'bashMode:status',
+  'acp:agents', 'acp:queue', 'acp:reviewRules', 'addon:list', 'backlog:list', 'backlog:listSources', 'bashMode:status',
   'browser:proxy', 'build:status', 'chat:list', 'chat:terminalRead', 'check:get', 'check:list',
   'connection:getLocalHolder', 'connection:getLocalServer', 'connection:listSessions',
   'connection:disconnects', 'connection:replaceFlows', 'connection:replacePreview', 'connection:resolve',

@@ -64,6 +64,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl shutdown announce|cancel: warn every terminal and start (or end) the countdown before a stop or replacement; the user's and the operator's, refused to a terminal"},
 	{name: "procs.leftover", verb: "procs", method: "leftover.list",
 		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended (a tail -F whose agent is gone), and ending them"},
+	{name: "addons", verb: "addon", method: "addon.list",
+		desc: "bctl addon list|add|remove|enable|disable|restart: programs that start with this host's session server, once, restarted after a crash and stopped after a crash loop"},
 }
 
 // capabilitiesReport is what `bctl capabilities --json` prints and the MCP tool returns.

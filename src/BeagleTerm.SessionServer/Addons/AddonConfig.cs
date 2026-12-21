@@ -1,0 +1,184 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer.Kdl;
+
+namespace BeagleTerm.SessionServer.Addons;
+
+/// <summary>
+/// One add-on: a program that starts with the session server and runs for as long as it does (docs/features/addons.md).
+/// Declared in <c>addons.kdl</c> (<see cref="BeagleTerm.Utilities.BeagleTermPaths.AddonsConfigPathFor"/>):
+/// <code>
+/// addon "ai-usage" {
+///     command "~/.local/bin/ai-usage"
+///     args "--status"
+///     host "local"          // or this machine's name; default local
+///     enabled #true         // default #true
+///     service cores=0.05 mem=128   // its booking where tman runs work; "service #false" starts it directly
+/// }
+/// </code>
+/// </summary>
+internal sealed record AddonEntry(
+    string Name,
+    string Command,
+    IReadOnlyList<string> Args,
+    string Host = AddonEntry.LocalHost,
+    bool Enabled = true,
+    bool Service = true,
+    double Cores = AddonEntry.DefaultCores,
+    int MemoryMb = AddonEntry.DefaultMemoryMb)
+{
+    public const string LocalHost = "local";
+    public const double DefaultCores = 0.05;
+    public const int DefaultMemoryMb = 128;
+    public const int MaxArgs = 64;
+    public const int MaxAddons = 32;
+
+    /// <summary>1-48 letters, digits, '.', '_' or '-', starting with a letter or digit: it becomes a process tag and a tman run name.</summary>
+    private static readonly Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._\-]{0,47}$", RegexOptions.CultureInvariant);
+
+    public static bool IsValidName(string? name) => name is not null && NamePattern.IsMatch(name);
+
+    /// <summary>
+    /// What the daemon would start, in one string: a change to any of it is a new configuration, which is what lets a
+    /// stopped add-on (missing command, crash loop) try again. <see cref="Enabled"/> is not part of it: turning an add-on
+    /// off and on is its own act.
+    /// </summary>
+    public string Fingerprint
+    {
+        get
+        {
+            var text = string.Join("\u001f", new[] { Name, Command, Host, Service ? "service" : "direct",
+                Cores.ToString("R", CultureInfo.InvariantCulture), MemoryMb.ToString(CultureInfo.InvariantCulture) }.Concat(Args));
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16].ToLowerInvariant();
+        }
+    }
+
+    /// <summary>The command line as the user wrote it, for Settings and the log.</summary>
+    public string CommandLine => string.Join(' ', new[] { Command }.Concat(Args).Select(Quote));
+
+    private static string Quote(string s) => s.Length > 0 && s.All(c => !char.IsWhiteSpace(c) && c is not '"' and not '\'') ? s : "\"" + s.Replace("\"", "\\\"") + "\"";
+
+    /// <summary>
+    /// Whether this daemon runs it: <c>local</c> means the host whose file it is; a machine name (any case) lets one file
+    /// shared across machines say where each add-on runs.
+    /// </summary>
+    public bool RunsOn(string machineName) =>
+        string.Equals(Host, LocalHost, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Host, machineName, StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>What <see cref="AddonConfigFile.Parse"/> read: the entries, and a problem per entry (or for the file) it could not use.</summary>
+internal sealed record AddonConfig(IReadOnlyList<AddonEntry> Entries, IReadOnlyList<string> Problems)
+{
+    public static readonly AddonConfig Empty = new([], []);
+}
+
+/// <summary>Reads and writes <c>addons.kdl</c>. The daemon is its only writer (<c>addon.add</c>, <c>addon.enable</c> …).</summary>
+internal static class AddonConfigFile
+{
+    /// <summary>The file is the user's, read whole: a bound on its size, so a mistake cannot exhaust the daemon.</summary>
+    internal const int MaxBytes = 256 * 1024;
+
+    public static AddonConfig Parse(string text)
+    {
+        List<KdlNode> nodes;
+        try { nodes = new KdlTreeReader(text).ReadDocument(); }
+        catch (FormatException ex) { return new AddonConfig([], [$"addons.kdl: {ex.Message}"]); }
+
+        var entries = new List<AddonEntry>();
+        var problems = new List<string>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in nodes)
+        {
+            if (node.Name != "addon") { problems.Add($"line {node.Line}: unknown node '{node.Name}' (expected addon \"<name>\" {{ … }})"); continue; }
+            var name = node.Args.FirstOrDefault() as string;
+            if (!AddonEntry.IsValidName(name)) { problems.Add($"line {node.Line}: an add-on's name is 1-48 letters, digits, '.', '_' or '-'"); continue; }
+            if (!names.Add(name!)) { problems.Add($"line {node.Line}: add-on '{name}' is declared twice; the first one is used"); continue; }
+            if (entries.Count >= AddonEntry.MaxAddons) { problems.Add($"line {node.Line}: at most {AddonEntry.MaxAddons} add-ons; '{name}' is ignored"); continue; }
+            if (node.Value("command") is not string { Length: > 0 } command) { problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
+
+            var args = node.Child("args")?.Args.Select(a => Convert.ToString(a, CultureInfo.InvariantCulture) ?? "").ToList() ?? [];
+            if (args.Count > AddonEntry.MaxArgs) { problems.Add($"line {node.Line}: add-on '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
+            var host = node.Value("host") as string is { Length: > 0 } h ? h : AddonEntry.LocalHost;
+            var enabled = node.Value("enabled") is not false;
+
+            var service = true;
+            var cores = AddonEntry.DefaultCores;
+            var mem = AddonEntry.DefaultMemoryMb;
+            if (node.Child("service") is { } svc)
+            {
+                if (svc.Args.FirstOrDefault() is false) service = false;
+                if (svc.Props.TryGetValue("cores", out var c) && c is double cd && cd > 0 && cd <= 64) cores = cd;
+                if (svc.Props.TryGetValue("mem", out var m) && m is double md && md >= 16 && md <= 65536) mem = (int)md;
+            }
+            entries.Add(new AddonEntry(name!, command, args, host, enabled, service, cores, mem));
+        }
+        return new AddonConfig(entries, problems);
+    }
+
+    /// <summary>The file's text for <paramref name="entries"/>: every value quoted, so it reads back exactly.</summary>
+    public static string Format(IReadOnlyList<AddonEntry> entries)
+    {
+        var sb = new StringBuilder();
+        sb.Append("// Add-ons: programs BeagleTerm's session server starts with it and keeps running (docs/features/addons.md).\n");
+        sb.Append("// Edit here, in Settings > Add-ons, or with bctl addon add|enable|disable|remove.\n");
+        foreach (var e in entries)
+        {
+            sb.Append('\n').Append("addon ").Append(Str(e.Name)).Append(" {\n");
+            sb.Append("    command ").Append(Str(e.Command)).Append('\n');
+            if (e.Args.Count > 0) sb.Append("    args ").Append(string.Join(' ', e.Args.Select(Str))).Append('\n');
+            if (!string.Equals(e.Host, AddonEntry.LocalHost, StringComparison.OrdinalIgnoreCase)) sb.Append("    host ").Append(Str(e.Host)).Append('\n');
+            sb.Append("    enabled ").Append(e.Enabled ? "#true" : "#false").Append('\n');
+            if (!e.Service) sb.Append("    service #false\n");
+            else if (e.Cores != AddonEntry.DefaultCores || e.MemoryMb != AddonEntry.DefaultMemoryMb)
+                sb.Append("    service cores=").Append(e.Cores.ToString("R", CultureInfo.InvariantCulture))
+                  .Append(" mem=").Append(e.MemoryMb.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append("}\n");
+        }
+        return sb.ToString();
+    }
+
+    private static string Str(string s)
+    {
+        var sb = new StringBuilder("\"");
+        foreach (var c in s)
+            sb.Append(c switch { '"' => "\\\"", '\\' => "\\\\", '\n' => "\\n", '\t' => "\\t", '\r' => "\\r", _ => c.ToString() });
+        return sb.Append('"').ToString();
+    }
+
+    /// <summary>Reads the file; a missing file is no add-ons, never an error.</summary>
+    public static AddonConfig Read(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return AddonConfig.Empty;
+            if (info.Length > MaxBytes) return new AddonConfig([], [$"addons.kdl is larger than {MaxBytes / 1024} KB; nothing in it is started"]);
+            return Parse(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new AddonConfig([], [$"addons.kdl could not be read: {ex.GetType().Name}"]);
+        }
+    }
+
+    /// <summary>What identifies the file's current contents, cheaply: a change means read it again.</summary>
+    public static (long Length, DateTime WrittenUtc)? Stamp(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? (info.Length, info.LastWriteTimeUtc) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Replaces the file (temp file, flush, rename), creating its directory: never a half-written file.</summary>
+    public static async Task WriteAsync(string path, IReadOnlyList<AddonEntry> entries, CancellationToken ct)
+    {
+        if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+        await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, Format(entries), ct).ConfigureAwait(false);
+    }
+}

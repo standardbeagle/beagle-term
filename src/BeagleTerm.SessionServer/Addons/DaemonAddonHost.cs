@@ -1,0 +1,113 @@
+using System.Text.Json;
+
+namespace BeagleTerm.SessionServer.Addons;
+
+/// <summary>
+/// The daemon side of <see cref="IAddonHost"/>. An add-on is started the way the daemon re-runs a cut-off operation
+/// (<see cref="Shutdown.OperationRelaunch"/>): as the daemon itself, through its own <c>sm.connect</c> and
+/// <c>process.spawn</c>, so every rule a spawn gets applies (its terminal token, its operation record, the drain), and
+/// then let go of, the way <c>bctl op start</c> lets go when it exits — released, never ended.
+/// </summary>
+internal sealed class DaemonAddonHost(
+    ProcessRpcHandler processes,
+    OperationStore operations,
+    Func<Func<Func<string, object, Task<JsonElement>>, Task<string>>, Task<string>> withSelfClient,
+    Func<bool> stopping,
+    Func<bool> draining,
+    Posts.HostNotices notices,
+    Shutdown.ShutdownLedger? ledger) : IAddonHost
+{
+    /// <summary>The session manager the daemon's add-ons are spawned on.</summary>
+    internal const string SessionKey = "beagleterm-addons";
+
+    private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LostRecordPoll = TimeSpan.FromSeconds(15);
+
+    public string MachineName => Posts.PostRpcHandler.HostName();
+    public string Instance => BeagleTerm.Utilities.BeagleTermPaths.InstanceName;
+    public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    public bool Stopping => stopping();
+
+    public IReadOnlyList<AddonProcess> Tagged(string tag) =>
+        processes.LiveProcesses()
+            .Where(p => processes.TagsOf(p.Id).Contains(tag, StringComparer.Ordinal))
+            .Select(p => new AddonProcess(p.Id, p.Model.StartedAt))
+            .OrderBy(p => p.StartedAt).ThenBy(p => p.ProcessId, StringComparer.Ordinal)
+            .ToList();
+
+    public string? Resolve(string command) =>
+        AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(),
+            Environment.GetEnvironmentVariable("PATHEXT"));
+
+    /// <summary>tman (<c>BEAGLE_TMAN</c> names another), when it is on this host.</summary>
+    public string? Tman()
+    {
+        var name = Environment.GetEnvironmentVariable("BEAGLE_TMAN") is { Length: > 0 } t ? t : "tman";
+        return Resolve(name);
+    }
+
+    public async Task<string> SpawnAsync(string name, string command, string[] args, string tag, CancellationToken ct)
+    {
+        if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
+        // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
+        return await withSelfClient(async call =>
+        {
+            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
+            var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+            if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
+            var spawned = await call("process.spawn", new Dictionary<string, object?>
+            {
+                ["sessionManagerId"] = sessionManagerId,
+                ["command"] = command,
+                ["args"] = args,
+                ["cwd"] = Home,
+                ["tags"] = new[] { tag },
+                ["cols"] = 120,
+                ["rows"] = 40,
+                // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
+                ["jobControl"] = false,
+            }).ConfigureAwait(false);
+            var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
+            if (string.IsNullOrEmpty(processId)) throw new InvalidOperationException("no process id");
+            try { await call("process.rename", new { processId, name = "add-on " + name }).ConfigureAwait(false); }
+            catch (Exception ex) { ServerLog.Log($"addons: {name}: not named ({ex.GetType().Name})"); }
+            return processId;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var op = operations.Get(OperationStore.IdForProcess(processId));
+            if (op is not null && op.State != OperationStore.States.Lost)
+            {
+                await operations.WaitAsync(op, Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                if (op.State != OperationStore.States.Lost) return new AddonExit(op.ExitCode, op.Tail);
+            }
+            // No record (or one evicted while it runs): the process itself is the answer.
+            if (!processes.TryGetLiveProcess(processId, out _)) return new AddonExit(null, null);
+            await Task.Delay(LostRecordPoll, ct).ConfigureAwait(false);
+        }
+        ct.ThrowIfCancellationRequested();
+        return new AddonExit(null, null);
+    }
+
+    public async Task StopAsync(string processId)
+    {
+        if (!processes.TryGetLiveProcess(processId, out var managed)) return;
+        operations.RequestCancel(OperationStore.IdForProcess(processId));
+        await managed.TerminateAsync().ConfigureAwait(false);
+        var deadline = DateTime.UtcNow + StopWait;
+        while (processes.TryGetLiveProcess(processId, out _) && DateTime.UtcNow < deadline)
+            await Task.Delay(100).ConfigureAwait(false);
+    }
+
+    public void Notice(string name, string? title, string body) => notices.Addon(name, title, body);
+
+    public void ForgetCut(string processId)
+    {
+        try { ledger?.Take(processId); }
+        catch (Exception ex) { ServerLog.Log($"addons: the stop record of {processId} was not taken ({ex.GetType().Name})"); }
+    }
+}

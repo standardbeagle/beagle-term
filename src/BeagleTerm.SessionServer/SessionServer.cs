@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _addonHandler,
     ];
 
     /// <summary>
@@ -243,6 +243,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
+    private Addons.AddonSupervisor? _addons;
+    private Addons.AddonRpcHandler _addonHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -1062,6 +1064,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireBacklog();
         WireFleet();
         WireLeftovers();
+        WireAddons();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1100,6 +1103,52 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>
     internal void StartLeftoverWatch() => _leftovers?.Start();
+
+    /// <summary>
+    /// Add-ons (docs/features/addons.md): the programs this host's <c>addons.kdl</c> says start with the server. A test
+    /// daemon's file and state live in its private root, so no test reads the user's file or starts the user's add-ons;
+    /// nothing starts until <see cref="StartAddons"/>, which only Program calls, after a live upgrade's terminals are taken.
+    /// </summary>
+    private void WireAddons()
+    {
+        var settings = BeagleTerm.Utilities.PathSettings.Current;
+        var configPath = _isolatedStateRoot is { } root
+            ? Path.Combine(root, BeagleTermPaths.AddonsFileName)
+            : BeagleTermPaths.AddonsConfigPathFor(BeagleTermPaths.InstanceName, settings);
+        var statePath = _isolatedStateRoot is { } root2
+            ? Path.Combine(root2, BeagleTermPaths.AddonsStateFileName)
+            : BeagleTermPaths.AddonsStatePathFor(BeagleTermPaths.InstanceName, settings);
+        var host = new Addons.DaemonAddonHost(_processHandler, _operations, SpawnAsSelfAsync,
+            stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
+            draining: () => _shutdown?.Draining() is not null,
+            _hostNotices, _processHandler.Ledger);
+        _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
+        _addonHandler = new Addons.AddonRpcHandler(_addons, (name, commandLine) => _hostNotices.Addon(name + ".added",
+            $"A terminal added the add-on {name}",
+            $"It starts with this session server from now on: `{commandLine}`. Settings > Add-ons turns it off or removes it."));
+    }
+
+    /// <summary>One daemon client for <paramref name="work"/>'s requests to the daemon's own handlers, let go of afterwards.</summary>
+    private async Task<string> SpawnAsSelfAsync(Func<Func<string, object, Task<System.Text.Json.JsonElement>>, Task<string>> work)
+    {
+        var self = new Shutdown.DaemonSelfClient(_callers);
+        try
+        {
+            return await work(async (method, p) =>
+            {
+                var (request, reply) = self.Make(method, p);
+                await DispatchAsync(self.Client, request, _acceptCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                return reply();
+            }).ConfigureAwait(false);
+        }
+        finally { await CleanupDisconnectedClientAsync(self.Client).ConfigureAwait(false); }
+    }
+
+    /// <summary>Starts the add-ons (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
+    internal void StartAddons() => _addons?.Start();
+
+    /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
+    internal Addons.AddonSupervisor? AddonsForTests => _addons;
 
     private void WireChecks()
     {
@@ -2607,6 +2656,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
         _leftovers?.Dispose();
+        // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
+        _addons?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
         _idleTimer?.Dispose();

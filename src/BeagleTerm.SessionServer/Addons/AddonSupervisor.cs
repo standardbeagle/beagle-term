@@ -1,0 +1,567 @@
+using System.Collections.Concurrent;
+
+namespace BeagleTerm.SessionServer.Addons;
+
+/// <summary>A live process carrying an add-on's tag.</summary>
+internal sealed record AddonProcess(string ProcessId, DateTime StartedAt);
+
+/// <summary>How an add-on's process ended: its exit code (null when not known) and the end of its output.</summary>
+internal sealed record AddonExit(int? ExitCode, string? Tail);
+
+/// <summary>A start the server would not make now (it is draining for a replace): tried again later, never counted as a crash.</summary>
+internal sealed class AddonStartDeferred(string message) : Exception(message);
+
+/// <summary>
+/// What the supervisor needs of the daemon, and nothing more: the daemon's own implementation spawns through its own
+/// <c>process.spawn</c> (<see cref="DaemonAddonHost"/>); the tests' is a fake with a clock.
+/// </summary>
+internal interface IAddonHost
+{
+    string MachineName { get; }
+    string Instance { get; }
+    string Home { get; }
+    /// <summary>The live processes carrying <paramref name="tag"/>, oldest first.</summary>
+    IReadOnlyList<AddonProcess> Tagged(string tag);
+    /// <summary>The program a command names on this host, or null when it is not there.</summary>
+    string? Resolve(string command);
+    /// <summary>tman, where this host books work with it; null to start add-ons directly.</summary>
+    string? Tman();
+    /// <summary>Starts it, tagged; its process id. Throws <see cref="AddonStartDeferred"/> when the server starts nothing now.</summary>
+    Task<string> SpawnAsync(string name, string command, string[] args, string tag, CancellationToken ct);
+    /// <summary>Completes when the process has ended.</summary>
+    Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct);
+    /// <summary>Ends the process and waits (bounded) until it has.</summary>
+    Task StopAsync(string processId);
+    /// <summary>The server is stopping or handing its terminals over: an add-on that ends now is not a crash.</summary>
+    bool Stopping { get; }
+    /// <summary>Raises (or, with a null title, withdraws) the add-on's one host notice.</summary>
+    void Notice(string name, string? title, string body);
+    /// <summary>The record an earlier server's stop left for a process of ours: taken, since nothing else restarts an add-on.</summary>
+    void ForgetCut(string processId);
+}
+
+/// <summary>An add-on as <c>addon.list</c>, Settings and <c>bctl addon list</c> show it.</summary>
+internal sealed record AddonView(
+    string Name, string Command, string Host, bool Enabled, bool Service, string State, string? ProcessId,
+    DateTimeOffset? StartedAt, DateTimeOffset? RetryAt, string? LastError, DateTimeOffset? LastErrorAt, string? LastOutput,
+    int RecentCrashes)
+{
+    public object Wire() => new
+    {
+        name = Name, command = Command, host = Host, enabled = Enabled, service = Service, state = State,
+        processId = ProcessId, startedAt = StartedAt, retryAt = RetryAt, lastError = LastError, lastErrorAt = LastErrorAt,
+        lastOutput = LastOutput, recentCrashes = RecentCrashes,
+    };
+}
+
+/// <summary>Why a request about an add-on was refused, in a word the wire carries.</summary>
+internal sealed class AddonRefusal(string reason, string message) : Exception(message)
+{
+    public string Reason { get; } = reason;
+}
+
+/// <summary>
+/// The daemon's add-ons (docs/features/addons.md): it starts every enabled add-on of its host when it starts, and after a
+/// restart or a live upgrade, ONCE — a copy still running (a live upgrade's successor, a crash whose terminals the PTY
+/// host kept) is taken back, never started beside. It restarts a crashed one with a growing wait, stops one that crashes
+/// three times in ten minutes and says so with its last output, and says once that one cannot start because its command
+/// is missing, trying again only when its entry changes.
+///
+/// <para>
+/// <b>One owner, one lock.</b> Every decision — a pass over the file, an exit, the user's enable, restart or add — is made
+/// under one gate, and every start goes through <see cref="StartOrAdoptAsync"/>, which looks for a live process carrying the
+/// add-on's tag first. That is the protection the state model holds it to (tests/Statewalk/models/addon-lifecycle.kdl):
+/// without the look, a server that took over a running add-on starts a second one.
+/// </para>
+/// </summary>
+internal sealed class AddonSupervisor : IDisposable
+{
+    /// <summary>How often the file is looked at for a change made by hand.</summary>
+    internal static readonly TimeSpan ConfigPoll = TimeSpan.FromSeconds(5);
+
+    private sealed class Runtime(AddonEntry entry, AddonRecord record)
+    {
+        public AddonEntry Entry = entry;
+        public readonly AddonRecord Record = record;
+        public string State = AddonStates.Pending;
+        public string? ProcessId;
+        public DateTimeOffset? StartedAt;
+        public DateTimeOffset? RetryAt;
+        public List<DateTimeOffset> Crashes = [];
+        public int Consecutive;
+        public bool Adopted;
+    }
+
+    private readonly IAddonHost _host;
+    private readonly string _configPath;
+    private readonly AddonStateFile _stateFile;
+    private readonly TimeProvider _time;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Dictionary<string, Runtime> _addons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AddonRecord> _records;
+    private readonly ConcurrentQueue<(string ProcessId, AddonExit Exit)> _exits = new();
+    private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
+    private readonly CancellationTokenSource _cts = new();
+    private (long, DateTime)? _stamp;
+    private bool _readOnce;
+    private bool _forgotCuts;
+    private IReadOnlyList<string> _problems = [];
+    private Task? _loop;
+
+    public AddonSupervisor(IAddonHost host, string configPath, AddonStateFile stateFile, TimeProvider? time = null)
+    {
+        _host = host;
+        _configPath = configPath;
+        _stateFile = stateFile;
+        _time = time ?? TimeProvider.System;
+        _records = stateFile.Load();
+    }
+
+    public string ConfigPath => _configPath;
+
+    /// <summary>Exits seen and not yet decided on (tests wait for one before their next pass).</summary>
+    internal int PendingExitsForTests => _exits.Count;
+
+    /// <summary>Starts the loop: a pass now, then on every exit, request and file change, and when a wait is due.</summary>
+    public void Start() => _loop ??= Task.Run(LoopAsync);
+
+    private async Task LoopAsync()
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            try { await ReconcileAsync(_cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { return; }
+            catch (Exception ex) { ServerLog.Log($"addons: pass failed: {ex.GetType().Name}: {ex.Message}"); }
+
+            var wait = ConfigPoll;
+            var now = _time.GetUtcNow();
+            lock (_addons)
+                foreach (var rt in _addons.Values)
+                    if (rt.RetryAt is { } at && at - now < wait) wait = at - now;
+            if (wait < TimeSpan.FromMilliseconds(50)) wait = TimeSpan.FromMilliseconds(50);
+            try { await _wake.WaitAsync(wait, _cts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
+    /// <summary>Stops deciding: nothing is started or restarted after this. What runs is left to the server's own end.</summary>
+    public void Stop()
+    {
+        if (!_cts.IsCancellationRequested) _cts.Cancel();
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        _cts.Dispose();
+    }
+
+    /// <summary>One pass: exits seen, the file re-read when it changed, and every add-on brought to what its entry says.</summary>
+    public async Task ReconcileAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try { await ReconcileLockedAsync(force: false, ct).ConfigureAwait(false); }
+        finally { _gate.Release(); }
+    }
+
+    private async Task ReconcileLockedAsync(bool force, CancellationToken ct)
+    {
+        if (_cts.IsCancellationRequested) return;
+        while (_exits.TryDequeue(out var exited)) OnExit(exited.ProcessId, exited.Exit);
+
+        var stamp = AddonConfigFile.Stamp(_configPath);
+        if (force || !_readOnce || stamp != _stamp)
+        {
+            _stamp = stamp;
+            _readOnce = true;
+            Apply(AddonConfigFile.Read(_configPath));
+        }
+
+        if (!_forgotCuts)
+        {
+            _forgotCuts = true;
+            foreach (var record in _records.Values)
+                if (record.ProcessId is { } pid) _host.ForgetCut(pid);
+        }
+
+        List<Runtime> all;
+        lock (_addons) all = _addons.Values.ToList();
+        foreach (var rt in all)
+        {
+            if (_cts.IsCancellationRequested || _host.Stopping) break;
+            await StepAsync(rt, ct).ConfigureAwait(false);
+        }
+        Save();
+    }
+
+    /// <summary>Takes the file's entries in: new ones start pending, a changed one starts over, a removed one is stopped.</summary>
+    private void Apply(AddonConfig config)
+    {
+        _problems = config.Problems;
+        foreach (var p in config.Problems) ServerLog.Log($"addons: {p}");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in config.Entries)
+        {
+            seen.Add(entry.Name);
+            Runtime? rt;
+            lock (_addons) _addons.TryGetValue(entry.Name, out rt);
+            if (rt is null)
+            {
+                var record = _records.TryGetValue(entry.Name, out var r) ? r : new AddonRecord();
+                _records[entry.Name] = record;
+                rt = new Runtime(entry, record);
+                // A stop the last server made for this very configuration stands: it waits for a change, as before.
+                if (record.StoppedFingerprint == entry.Fingerprint && record.State is AddonStates.Missing or AddonStates.CrashLoop)
+                    rt.State = record.State;
+                lock (_addons) _addons[entry.Name] = rt;
+                continue;
+            }
+            if (rt.Entry.Fingerprint != entry.Fingerprint)
+            {
+                ServerLog.Log($"addons: {entry.Name}: its entry changed");
+                if (rt.State is AddonStates.Missing or AddonStates.CrashLoop) StartOver(rt);
+                rt.Entry = entry;
+                // A running copy keeps running what it was started as until the entry is restarted (Settings, bctl addon restart).
+            }
+            else rt.Entry = entry;
+        }
+
+        List<Runtime> removed;
+        lock (_addons) removed = _addons.Values.Where(rt => !seen.Contains(rt.Entry.Name)).ToList();
+        foreach (var rt in removed)
+        {
+            ServerLog.Log($"addons: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
+            if (rt.ProcessId is { } pid) _ = StopQuietlyAsync(pid);
+            lock (_addons) _addons.Remove(rt.Entry.Name);
+            _records.Remove(rt.Entry.Name);
+            _host.Notice(rt.Entry.Name, null, "");
+        }
+    }
+
+    /// <summary>Back to pending with a clean slate: the user's act (enable, restart, a changed entry) after a stop.</summary>
+    private void StartOver(Runtime rt)
+    {
+        rt.State = AddonStates.Pending;
+        rt.Crashes.Clear();
+        rt.Consecutive = 0;
+        rt.RetryAt = null;
+        rt.Record.StoppedFingerprint = null;
+        _host.Notice(rt.Entry.Name, null, "");
+    }
+
+    private async Task StepAsync(Runtime rt, CancellationToken ct)
+    {
+        var entry = rt.Entry;
+        if (!entry.RunsOn(_host.MachineName))
+        {
+            await StopIfRunningAsync(rt).ConfigureAwait(false);
+            rt.State = AddonStates.OtherHost;
+            return;
+        }
+        if (!entry.Enabled)
+        {
+            await StopIfRunningAsync(rt).ConfigureAwait(false);
+            rt.State = AddonStates.Disabled;
+            return;
+        }
+        switch (rt.State)
+        {
+            case AddonStates.Running:
+                EndExtras(rt);
+                return;
+            case AddonStates.Missing or AddonStates.CrashLoop:
+                return;
+            case AddonStates.Backoff or AddonStates.Waiting when rt.RetryAt is { } at && _time.GetUtcNow() < at:
+                return;
+            default:
+                await StartOrAdoptAsync(rt, ct).ConfigureAwait(false);
+                return;
+        }
+    }
+
+    /// <summary>
+    /// The one way an add-on is started: a live process carrying its tag is taken back (the oldest; any other is ended),
+    /// and only when there is none is one spawned. A missing command stops it until its entry changes, said once.
+    /// </summary>
+    private async Task StartOrAdoptAsync(Runtime rt, CancellationToken ct)
+    {
+        var entry = rt.Entry;
+        var tag = AddonRules.Tag(entry.Name);
+        var live = _host.Tagged(tag);
+        if (live.Count > 0)
+        {
+            var keep = live[0];
+            rt.ProcessId = keep.ProcessId;
+            rt.StartedAt = new DateTimeOffset(DateTime.SpecifyKind(keep.StartedAt, DateTimeKind.Utc));
+            rt.State = AddonStates.Running;
+            rt.RetryAt = null;
+            rt.Adopted = true;
+            rt.Record.ProcessId = keep.ProcessId;
+            ServerLog.Log($"addons: {entry.Name}: still running as {keep.ProcessId}; taken back, not started again");
+            Watch(keep.ProcessId);
+            EndExtras(rt);
+            return;
+        }
+
+        var program = _host.Resolve(AddonRules.ExpandHome(entry.Command, _host.Home));
+        if (program is null)
+        {
+            rt.State = AddonStates.Missing;
+            rt.RetryAt = null;
+            rt.Record.StoppedFingerprint = entry.Fingerprint;
+            SetError(rt, $"{entry.Command} is not on this host");
+            ServerLog.Log($"addons: {entry.Name}: {entry.Command} not found; not tried again until its entry changes");
+            if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Missing)
+            {
+                rt.Record.NotifiedFingerprint = entry.Fingerprint;
+                rt.Record.NotifiedState = AddonStates.Missing;
+                _host.Notice(entry.Name, $"Add-on {entry.Name} cannot start",
+                    $"Its command `{entry.Command}` is not on this host, so it was not started. It is not tried again until its "
+                    + $"entry changes (Settings > Add-ons, or `bctl addon restart {entry.Name}` once it is installed).");
+            }
+            return;
+        }
+
+        var (command, args) = AddonRules.Launch(entry, program, _host.Tman(), _host.Instance);
+        try
+        {
+            var pid = await _host.SpawnAsync(entry.Name, command, args, tag, ct).ConfigureAwait(false);
+            rt.ProcessId = pid;
+            rt.StartedAt = _time.GetUtcNow();
+            rt.State = AddonStates.Running;
+            rt.RetryAt = null;
+            rt.Adopted = false;
+            rt.Record.ProcessId = pid;
+            ServerLog.Log($"addons: {entry.Name}: started as {pid}: {command} {string.Join(' ', args)}");
+            if (rt.Record.NotifiedState == AddonStates.Missing)
+            {
+                rt.Record.NotifiedState = null;
+                _host.Notice(entry.Name, null, "");
+            }
+            Watch(pid);
+        }
+        catch (AddonStartDeferred ex)
+        {
+            rt.State = AddonStates.Waiting;
+            rt.RetryAt = _time.GetUtcNow() + AddonRules.DrainRetry;
+            ServerLog.Log($"addons: {entry.Name}: not started now ({ex.Message}); asked again in {AddonRules.DrainRetry.TotalSeconds:0} s");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            Crashed(rt, $"could not start: {ex.Message}", null);
+        }
+    }
+
+    /// <summary>Any other live process carrying the add-on's tag is a second copy: ended, so there is exactly one.</summary>
+    private void EndExtras(Runtime rt)
+    {
+        if (rt.ProcessId is not { } keep) return;
+        foreach (var extra in _host.Tagged(AddonRules.Tag(rt.Entry.Name)))
+        {
+            if (extra.ProcessId == keep) continue;
+            ServerLog.Log($"addons: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
+            _ = StopQuietlyAsync(extra.ProcessId);
+        }
+    }
+
+    private void Watch(string processId) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            var exit = await _host.WaitForExitAsync(processId, _cts.Token).ConfigureAwait(false);
+            _exits.Enqueue((processId, exit));
+            _wake.Release();
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex) { ServerLog.Log($"addons: watching {processId} failed: {ex.GetType().Name}"); }
+    });
+
+    /// <summary>An add-on's process ended. Not asked to and the server is not stopping: a crash.</summary>
+    private void OnExit(string processId, AddonExit exit)
+    {
+        Runtime? rt;
+        lock (_addons) rt = _addons.Values.FirstOrDefault(r => r.ProcessId == processId);
+        if (rt is null) return; // one it ended itself (a restart, a second copy, a removed entry)
+        rt.ProcessId = null;
+        rt.Record.ProcessId = null;
+        if (_host.Stopping || _cts.IsCancellationRequested)
+        {
+            // Not a crash; if this server goes on after all (a live upgrade that failed), it is simply started again.
+            rt.State = AddonStates.Pending;
+            return;
+        }
+        var what = exit.ExitCode is { } code ? $"exited with code {code}" : "ended";
+        Crashed(rt, what, exit.Tail);
+    }
+
+    private void Crashed(Runtime rt, string error, string? tail)
+    {
+        var now = _time.GetUtcNow();
+        if (rt.StartedAt is { } started && now - started >= AddonRules.StableRun) rt.Consecutive = 0;
+        rt.Crashes = AddonRules.InWindow(rt.Crashes.Append(now), now);
+        rt.Consecutive++;
+        rt.StartedAt = null;
+        SetError(rt, error);
+        if (AddonRules.LastLines(tail) is { } lines) rt.Record.LastOutput = lines;
+        var name = rt.Entry.Name;
+        if (AddonRules.IsLoop(rt.Crashes))
+        {
+            rt.State = AddonStates.CrashLoop;
+            rt.RetryAt = null;
+            rt.Record.StoppedFingerprint = rt.Entry.Fingerprint;
+            rt.Record.NotifiedFingerprint = rt.Entry.Fingerprint;
+            rt.Record.NotifiedState = AddonStates.CrashLoop;
+            ServerLog.Log($"addons: {name}: {error}; {rt.Crashes.Count} times in {AddonRules.CrashWindow.TotalMinutes:0} min, stopped");
+            var body = $"`{rt.Entry.CommandLine}` ended {rt.Crashes.Count} times in {AddonRules.CrashWindow.TotalMinutes:0} minutes "
+                + $"(last: {error}), so it was stopped. Fix it, then turn it on again or restart it (Settings > Add-ons, or "
+                + $"`bctl addon restart {name}`).";
+            if (rt.Record.LastOutput is { } output) body += "\n\nIts last output:\n```\n" + output + "\n```";
+            _host.Notice(name, $"Add-on {name} keeps crashing", body);
+            return;
+        }
+        rt.State = AddonStates.Backoff;
+        var wait = AddonRules.Backoff(rt.Consecutive);
+        rt.RetryAt = now + wait;
+        ServerLog.Log($"addons: {name}: {error}; started again in {wait.TotalSeconds:0} s");
+    }
+
+    private void SetError(Runtime rt, string error)
+    {
+        rt.Record.LastError = error.Length <= 500 ? error : error[..500];
+        rt.Record.LastErrorAt = _time.GetUtcNow();
+    }
+
+    private async Task StopIfRunningAsync(Runtime rt)
+    {
+        if (rt.ProcessId is not { } pid) return;
+        rt.ProcessId = null;
+        rt.Record.ProcessId = null;
+        rt.StartedAt = null;
+        ServerLog.Log($"addons: {rt.Entry.Name}: stopping {pid}");
+        await StopQuietlyAsync(pid).ConfigureAwait(false);
+    }
+
+    private async Task StopQuietlyAsync(string processId)
+    {
+        try { await _host.StopAsync(processId).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"addons: stopping {processId} failed: {ex.GetType().Name}"); }
+    }
+
+    private void Save()
+    {
+        lock (_addons)
+            foreach (var rt in _addons.Values) rt.Record.State = rt.State;
+        _stateFile.Save(_records);
+    }
+
+    // ---- what clients ask -------------------------------------------------------------------------------------------
+
+    public async Task<(IReadOnlyList<AddonView> Addons, IReadOnlyList<string> Problems)> ListAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_readOnce) await ReconcileLockedAsync(force: false, ct).ConfigureAwait(false);
+            var now = _time.GetUtcNow();
+            List<AddonView> views;
+            lock (_addons)
+                views = _addons.Values.OrderBy(r => r.Entry.Name, StringComparer.OrdinalIgnoreCase).Select(rt => new AddonView(
+                    rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State, rt.ProcessId,
+                    rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
+                    AddonRules.InWindow(rt.Crashes, now).Count)).ToList();
+            return (views, _problems);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Turns an add-on on or off in the file. On starts it over (a stop for a crash loop or missing command ends).</summary>
+    public Task<AddonView> SetEnabledAsync(string name, bool enabled, CancellationToken ct = default) =>
+        MutateAsync(name, async rt =>
+        {
+            var entries = Current().Select(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase) ? e with { Enabled = enabled } : e).ToList();
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct).ConfigureAwait(false);
+            if (enabled && rt is not null) StartOver(rt);
+        }, ct);
+
+    /// <summary>Ends the running copy (if any) and starts it again now, whatever stopped it.</summary>
+    public Task<AddonView> RestartAsync(string name, CancellationToken ct = default) =>
+        MutateAsync(name, async rt =>
+        {
+            if (rt is null) return;
+            if (!rt.Entry.Enabled) throw new AddonRefusal("disabled", $"Add-on '{name}' is turned off; turn it on to start it");
+            await StopIfRunningAsync(rt).ConfigureAwait(false);
+            StartOver(rt);
+        }, ct);
+
+    /// <summary>Adds an entry (or replaces one of that name when <paramref name="replace"/>).</summary>
+    public async Task<AddonView> AddAsync(AddonEntry entry, bool replace, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var entries = Current().ToList();
+            var at = entries.FindIndex(e => string.Equals(e.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
+            if (at >= 0 && !replace) throw new AddonRefusal("exists", $"Add-on '{entry.Name}' already exists (replace it, or remove it first)");
+            if (at < 0 && entries.Count >= AddonEntry.MaxAddons) throw new AddonRefusal("too-many", $"At most {AddonEntry.MaxAddons} add-ons");
+            if (at >= 0) entries[at] = entry; else entries.Add(entry);
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct).ConfigureAwait(false);
+            await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
+            return ViewOf(entry.Name) ?? throw new AddonRefusal("not-found", $"Add-on '{entry.Name}' was not read back");
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Removes an entry; its running copy is ended.</summary>
+    public async Task RemoveAsync(string name, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var entries = Current().ToList();
+            if (entries.RemoveAll(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) == 0)
+                throw new AddonRefusal("not-found", $"No add-on named '{name}'");
+            await AddonConfigFile.WriteAsync(_configPath, entries, ct).ConfigureAwait(false);
+            await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<AddonView> MutateAsync(string name, Func<Runtime?, Task> change, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_readOnce) await ReconcileLockedAsync(force: false, ct).ConfigureAwait(false);
+            if (!Current().Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new AddonRefusal("not-found", $"No add-on named '{name}'");
+            Runtime? rt;
+            lock (_addons) _addons.TryGetValue(name, out rt);
+            await change(rt).ConfigureAwait(false);
+            await ReconcileLockedAsync(force: true, ct).ConfigureAwait(false);
+            return ViewOf(name) ?? throw new AddonRefusal("not-found", $"No add-on named '{name}'");
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>The entries as the file has them now; a file that does not read is refused rather than overwritten.</summary>
+    private IReadOnlyList<AddonEntry> Current()
+    {
+        var config = AddonConfigFile.Read(_configPath);
+        if (config.Entries.Count == 0 && config.Problems.Count > 0 && File.Exists(_configPath))
+            throw new AddonRefusal("unreadable", $"{Path.GetFileName(_configPath)} has a problem, so it is not rewritten: {config.Problems[0]}");
+        return config.Entries;
+    }
+
+    private AddonView? ViewOf(string name)
+    {
+        lock (_addons)
+        {
+            if (!_addons.TryGetValue(name, out var rt)) return null;
+            return new AddonView(rt.Entry.Name, rt.Entry.CommandLine, rt.Entry.Host, rt.Entry.Enabled, rt.Entry.Service, rt.State,
+                rt.ProcessId, rt.StartedAt, rt.RetryAt, rt.Record.LastError, rt.Record.LastErrorAt, rt.Record.LastOutput,
+                AddonRules.InWindow(rt.Crashes, _time.GetUtcNow()).Count);
+        }
+    }
+}
