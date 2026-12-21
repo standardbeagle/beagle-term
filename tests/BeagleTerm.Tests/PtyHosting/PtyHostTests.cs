@@ -168,33 +168,42 @@ public sealed class PtyHostTests : IAsyncLifetime
     /// /dev/pts, one for each terminal it closed.
     /// </summary>
     [SkippableTheory]
-    [InlineData("close")]
-    [InlineData("kill")]
-    public async Task EndingATerminal_EndsAShellRunningACommand_UnderTheJobControlParent(string how)
+    [InlineData("host", "close")]
+    [InlineData("host", "kill")]
+    [InlineData("direct", "close")]
+    [InlineData("direct", "kill")]
+    public async Task EndingATerminal_EndsAShellRunningACommand_UnderTheJobControlParent(string where, string how)
     {
         Skip.IfNot(JobControlParent.FindBash() is not null, "the job-control parent is Linux with bash");
-        var (_, client) = await StartHostAsync();
         var bash = JobControlParent.FindBash()!;
         var env = new Dictionary<string, string>();
         var (app, args) = JobControlParent.Wrap(bash, bash, ["--norc", "--noprofile"], env);
-        var connection = (HostPtyConnection)await client.SpawnAsync(new PtyOptions
+        var options = new PtyOptions
         {
             Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = app, CommandLine = args, Environment = env,
-        }, CancellationToken.None);
+        };
+        // "direct" is the daemon's own PTY, as every Linux daemon runs its terminals unless the host is switched on.
+        IPtyConnection connection = where == "host"
+            ? await (await StartHostAsync()).Client.SpawnAsync(options, CancellationToken.None)
+            : await PortaPtySpawn.SpawnAsync(options, CancellationToken.None);
         await connection.WriterStream.WriteAsync(Encoding.UTF8.GetBytes("i=0; while :; do echo tick-$i; i=$((i+1)); sleep 0.1; done\n"));
         await connection.WriterStream.FlushAsync();
         await ReadUntilAsync(connection, new StringBuilder(), s => MaxTick(s) >= 3, "the loop to run");
         var shell = JobControlParent.ProgramOf(connection.Pid);
         Assert.True(shell is > 0, "the program runs as the job-control parent's job");
 
-        if (how == "close") connection.Dispose();
+        // The daemon ends its own terminals through PtyTermination, with the budgets of a close (ManagedProcess.Dispose)
+        // and of process.kill; the host ends its own on the "close" and "kill" ops.
+        if (where == "direct")
+            PtyTermination.Terminate(connection, TimeSpan.FromSeconds(how == "close" ? 1 : 3), how == "close" ? TimeSpan.Zero : TimeSpan.FromSeconds(7));
+        else if (how == "close") connection.Dispose();
         else await connection.KillAsync(entireProcessTree: true, grace: TimeSpan.FromSeconds(1));
 
         var sw = Stopwatch.StartNew();
         while (Runs(shell!.Value) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
         Assert.False(Runs(shell.Value), $"the shell (pid {shell}) outlived its terminal's {how}");
-        if (how != "close") connection.Dispose();
+        if (where == "direct" || how != "close") connection.Dispose();
     }
 
     [Fact]
