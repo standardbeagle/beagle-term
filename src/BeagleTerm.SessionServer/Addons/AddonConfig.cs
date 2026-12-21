@@ -40,14 +40,21 @@ internal sealed record AddonEntry(
 
     public static bool IsValidName(string? name) => name is not null && NamePattern.IsMatch(name);
 
-    /// <summary>A service booking's floor, in the bounds the booking itself takes (<see cref="Fleet.LaunchBooking.Service"/>).</summary>
-    public static bool CoresInBounds(double cores) => Fleet.LaunchBooking.Service.CoresInBounds(cores);
+    /// <summary>
+    /// A service booking's floor: the one bound addons.kdl, <c>addon.add</c>, <c>bctl addon add</c> and the spawn's
+    /// <c>service</c> param (LaunchBooking.Service, which reads these) all check, so a value one accepts is never dropped
+    /// unseen by another.
+    /// </summary>
+    public const double MinCores = 0.01, MaxCores = 4;
+    public const int MinMemoryMb = 16, MaxMemoryMb = 4096;
 
-    public static bool MemoryInBounds(int mb) => Fleet.LaunchBooking.Service.MemoryInBounds(mb);
+    public static bool CoresInBounds(double cores) => cores is >= MinCores and <= MaxCores;
 
-    public static string CoresBounds => FormattableString.Invariant($"{Fleet.LaunchBooking.Service.MinCores}-{Fleet.LaunchBooking.Service.MaxCores} cores");
+    public static bool MemoryInBounds(int mb) => mb is >= MinMemoryMb and <= MaxMemoryMb;
 
-    public static string MemoryBounds => FormattableString.Invariant($"{Fleet.LaunchBooking.Service.MinMemoryMb}-{Fleet.LaunchBooking.Service.MaxMemoryMb} MB");
+    public static string CoresBounds => FormattableString.Invariant($"{MinCores}-{MaxCores} cores");
+
+    public static string MemoryBounds => FormattableString.Invariant($"{MinMemoryMb}-{MaxMemoryMb} MB");
 
     /// <summary>
     /// What the daemon would start, in one string: a change to any of it is a new configuration, which is what lets a

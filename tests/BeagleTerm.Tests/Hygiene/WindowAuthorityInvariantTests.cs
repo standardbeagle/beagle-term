@@ -118,6 +118,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
                         "requires the verified device a remote window names (the IsLocalWindow site below)"),
+        [Ss + "Addons/AddonRpcHandler.cs::private static bool FromTheWindow(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request).IsWindow;"] =
+            (Needs.Any, "addon.add: an add from Settings, on the desktop or a phone, is the user's and is not told back to them; " +
+                        "every other caller's add is said in the Inbox. It grants nothing"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
