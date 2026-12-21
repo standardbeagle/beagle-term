@@ -409,7 +409,7 @@ public class TestHygieneInvariantTests
         "tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs",
         "src/BeagleTerm.Frontend/src/test-setup/temp-dir.ts",
         "tests/playwright/fixtures/temp.ts",
-        "tools/bctl/shortdir_test.go", // shortTempDir: t.TempDir() for sockets, short enough for sun_path
+        "tools/bctl/shortdir_test.go", // shortTempDir ALONE (its test is shortdir_fit_test.go, under the rule)
     ];
 
     private const string R9Remedy =
