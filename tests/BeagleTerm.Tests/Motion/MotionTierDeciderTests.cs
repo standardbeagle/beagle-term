@@ -151,9 +151,12 @@ public class MotionTierDeciderTests
         Assert.DoesNotContain("settling", d.Reasons);
         // And back to Auto: what the machine says, at once too.
         Assert.Equal(MotionTier.Static, d.Decide(busy, Auto, T0.AddSeconds(5)));
-        var quiet = Plugged;
-        Assert.Equal(MotionTier.Full, d.Decide(quiet, new MotionPageFacts(MotionPreference.Always), T0.AddSeconds(6)));
-        Assert.Equal(MotionTier.Full, d.Decide(quiet, Auto, T0.AddSeconds(7)));
+        // Always again, on a machine that has gone quiet: full at once. Back to Auto, the machine's own rules speak, and
+        // the busy rule still holds static for a minute after the CPU calms; that is its hold, never the interval's.
+        Assert.Equal(MotionTier.Full, d.Decide(Plugged, new MotionPageFacts(MotionPreference.Always), T0.AddSeconds(6)));
+        Assert.Equal(MotionTier.Static, d.Decide(Plugged, Auto, T0.AddSeconds(7)));
+        Assert.Contains("machine busy", d.Reasons);
+        Assert.DoesNotContain("settling", d.Reasons);
     }
 
     [Fact]
