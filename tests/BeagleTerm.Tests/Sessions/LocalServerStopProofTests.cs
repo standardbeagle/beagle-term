@@ -168,4 +168,67 @@ public sealed class LocalServerStopProofTests : IDisposable
         Assert.False(victim.HasExited);
         Assert.Contains(log, l => l.Contains("not stopping", StringComparison.Ordinal));
     }
+
+    /// <summary>A daemon proven ours that does not answer <c>server.shutdown</c> is killed, and the result says it was not graceful.</summary>
+    [SkippableFact]
+    public void Stop_KillsAProvenDaemonThatDoesNotAnswer_AndSaysItWasNotGraceful()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "the listener stands in through a Unix socket in a 0700 directory");
+        var victim = Victim();
+        var dir = Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
+        Assert.True(PrivateDirectory.TryEnsure(dir));
+        var socketPath = Path.Combine(dir, "local-server.sock");
+        // Something must be bound for the socket entry to exist; the kernel's word on WHO listens is stood in for, as
+        // a sleep cannot bind a socket. The real kernel path is WhyNotOurs_AcceptsThisProcessListeningOnItsOwnSocket.
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        listener.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(socketPath));
+        listener.Listen(4);
+        WriteInfo(dir, Path.GetFileName(LocalServerDiscovery.FilePath), victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id), socketPath);
+        LocalDaemonProof.PeerOverrideForTests = path => path == socketPath ? new LocalDaemonProof.Peer(victim.Id, SameUser: true) : null;
+        try
+        {
+            var entry = Assert.Single(LocalServerDiscovery.StopAll(reason: "test", immediately: true));
+            Assert.Equal(victim.Id, entry.Pid);
+            Assert.False(entry.Graceful);
+            Assert.True(victim.WaitForExit(TestTimeouts.Hang));
+        }
+        finally
+        {
+            LocalDaemonProof.PeerOverrideForTests = null;
+        }
+    }
+
+    /// <summary>The kernel's own answer: this test process, listening on a socket in a private directory, is proven.</summary>
+    [SkippableFact]
+    public void WhyNotOurs_AcceptsThisProcessListeningOnItsOwnSocket_AndRefusesAnotherPid()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "SO_PEERCRED / LOCAL_PEERCRED");
+        var dir = Private("k");
+        var socketPath = Path.Combine(dir, "s.sock");
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        listener.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(socketPath));
+        listener.Listen(4);
+        var self = new LocalServerDiscovery.Endpoint(socketPath, Environment.ProcessId, LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId));
+
+        Assert.Null(LocalDaemonProof.WhyNotOurs(self, infoPath: null));
+
+        var victim = Victim();
+        var other = new LocalServerDiscovery.Endpoint(socketPath, victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
+        Assert.Contains("not the recorded pid", LocalDaemonProof.WhyNotOurs(other, infoPath: null));
+    }
+
+    /// <summary>A directory that is a link is refused even when what it points at is private: the link is what can be swapped.</summary>
+    [SkippableFact]
+    public void WhyNotPrivateDirectory_RefusesASymbolicLink()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix links");
+        var target = Private("real");
+        var link = Path.Combine(_root, "link");
+        Directory.CreateSymbolicLink(link, target);
+
+        Assert.Null(LocalDaemonProof.WhyNotPrivateDirectory(target));
+        Assert.Contains("symbolic link", LocalDaemonProof.WhyNotPrivateDirectory(link));
+    }
 }
