@@ -112,7 +112,8 @@ internal sealed partial class ProcessRpcHandler
         if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
-            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token) is { } w)
+            var server = Capabilities.Serve.ServeDetector.IsServer(request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, server) is { } w)
                 return new FleetAdmission
                 {
                     Command = w.Command,
