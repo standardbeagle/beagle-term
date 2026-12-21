@@ -211,6 +211,29 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Null(alloc.WrapForQueue("fleet-run", ["--", "tman gate"], null, null, null));
     }
 
+    [Theory]
+    // A shell that only starts bookings made elsewhere waits on them: booked here too, it held a core of the hub's
+    // 2-core default queue while the fleet-run it started waited for a runner (2026-12-21).
+    [InlineData("bash", new[] { "--noprofile", "--norc", "-c", "fleet-run --name g -- 'tman testf \"X\" && (cd tools/bctl && go test ./...)'; echo \"exit $?\" >> /tmp/g.log" }, true)]
+    [InlineData("sh", new[] { "-c", "cd /w && rc=0; FOO=1 fleet-run --host b -- 'tman push-win t'; rc=$?; fleet-run done --name t; exit $rc" }, true)]
+    [InlineData("/bin/bash", new[] { "-lc", "bt-e2e abc123 --where linux" }, true)]
+    [InlineData("bash", new[] { "-c", "exec tman gate" }, true)]
+    // Anything that does its own work here is still booked: a build beside the client, a command substitution (it runs
+    // here before fleet-run sees it), a script file, an interactive shell, a script with no client at all.
+    [InlineData("bash", new[] { "-c", "make && fleet-run -- 'tman gate'" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- \"$(go test ./...)\"" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- `make`" }, false)]
+    [InlineData("bash", new[] { "-c", "cd /w; echo hi" }, false)]
+    [InlineData("bash", new[] { "build.sh" }, false)]
+    [InlineData("bash", new string[0], false)]
+    [InlineData("python3", new[] { "-c", "fleet-run" }, false)]
+    public async Task AShellThatOnlyStartsBookingsMadeElsewhere_IsNotBookedHere(string program, string[] args, bool bookedElsewhere)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        Assert.Equal(bookedElsewhere, FleetAllocations.BookedElsewhere(program, args));
+        Assert.Equal(bookedElsewhere, alloc.WrapForQueue(program, args, null, null, "tok1") is null);
+    }
+
     [Fact]
     public async Task ALaunchedServer_IsBookedAsAServiceAtAFloorOfNearlyNothing()
     {

@@ -563,7 +563,7 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (!WrapEnabled) return null;
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
-        if (program is null or "tman" or "fleet-run" or "bt-e2e") return null;
+        if (program is null || BookedElsewhere(command, args)) return null;
         var caps = Poller(LocalMachine)?.Last.Caps;
         if (caps is not { HasTman: true }) return null;
         var kind = statedKind is not null && FleetKinds.All.Contains(statedKind) ? statedKind : FleetKinds.Infer(program, args);
@@ -585,6 +585,10 @@ internal sealed partial class FleetAllocations : IDisposable
         if (args is not null) wrapped.AddRange(args);
         return (TmanExec.LocalTman, wrapped.ToArray(), kind, queue);
     }
+
+    /// <summary>RED stub.</summary>
+    internal static bool BookedElsewhere(string command, IReadOnlyList<string>? args) =>
+        ActivityClassifier.ProgramName(command)?.ToLowerInvariant() is "tman" or "fleet-run" or "bt-e2e";
 
     public void BindWrapped(string token, string processId)
     {
