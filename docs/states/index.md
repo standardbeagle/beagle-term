@@ -24,6 +24,8 @@ fails when a page and its model are out of step.
 
 - [command-host](command-host.md): A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync, RefuseUnknownForCommand).
 
+- [courier-stop](courier-stop.md): The end of a courier (DeliveryCourier.DisposeAsync): the window or the phone service closes while a pass carries messages between two hosts.
+
 - [desktops](desktops.md): A host's desktops as its daemon keeps them (AGENTS.md, "Closing a desktop detaches it; shutting one down ends its work" and "The window always has a tab is the WINDOW's promise, never a host's").
 
 - [file-stage-race](file-stage-race.md): Two daemons writing one fleet file during a live upgrade (FleetLeaseFile, FleetResourceFile, FleetRunHistoryFile — FleetFiles.StagePath).

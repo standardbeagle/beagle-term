@@ -38,6 +38,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `command-host`: `SmExecRoutingTests`
 
+- `courier-stop`: `MessageRpcTests.Delivery`, `MessageRelayTests`, `RemoteRouterCourierTests`
+
 - `file-stage-race`
 
 - `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
