@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -2417,6 +2418,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // retryable state rather than a broken session.
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                 RunspaceBusyException.UserMessage, cancellationToken);
+            return;
+        }
+        catch (RunspaceAnswerTooLargeException)
+        {
+            // Named, never scrubbed: the user sees why the folder did not open and what the limit is.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceAnswerTooLargeException.UserMessage, new { code = RunspaceHostProtocol.Errors.TooLarge }, cancellationToken);
             return;
         }
 

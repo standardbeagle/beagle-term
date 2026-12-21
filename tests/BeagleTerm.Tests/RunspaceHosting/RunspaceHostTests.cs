@@ -266,7 +266,7 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
 
         // Its answer is over the link's 8 MB frame limit. The host used to send nothing at all, and the daemon waited out
         // its read deadline and called the host lost; now it says what is wrong, and the session goes on.
-        var refused = Assert.Throws<InvalidOperationException>(() => sm.GetChildren(dir.FullName));
+        var refused = Assert.Throws<RunspaceAnswerTooLargeException>(() => sm.GetChildren(dir.FullName));
         Assert.Contains("too large to send", refused.Message);
         Assert.Contains("8 MB", refused.Message);
         Assert.Empty(Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.CreateSubdirectory("empty").FullName)));

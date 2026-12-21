@@ -24,10 +24,6 @@ internal sealed class HostedRunspace : IAsyncDisposable
     /// <summary>The deadline on a read beyond the host's own 2s runspace wait (<c>ReadWait</c>).</summary>
     internal static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(7);
 
-    /// <summary>A read whose answer is over the runspace link's frame limit (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>).</summary>
-    internal static readonly string TooLargeMessage =
-        $"The answer is too large to send from the session's runspace host ({RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB or more)";
-
     /// <summary><c>pty.resolve</c> waits up to 30s for a running command in the host; this is that and a margin.</summary>
     internal static readonly TimeSpan PtyResolveDeadline = TimeSpan.FromSeconds(35);
 
@@ -198,7 +194,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         // A host older than this daemon that lacks a read answers like a busy runspace: every caller
         // of a read already handles that, and says to try again.
         RunspaceHostProtocol.Errors.UnknownMethod => new RunspaceBusyException(),
-        RunspaceHostProtocol.Errors.TooLarge => new InvalidOperationException(TooLargeMessage),
+        RunspaceHostProtocol.Errors.TooLarge => new RunspaceAnswerTooLargeException(),
         _ => new InvalidOperationException("the runspace host failed the request"),
     };
 
@@ -548,4 +544,16 @@ internal sealed class HostedRunspace : IAsyncDisposable
         if (Volatile.Read(ref _detached) == 1) return;
         await StopAsync().ConfigureAwait(false);
     }
+}
+
+/// <summary>
+/// A read whose answer is over the runspace link's frame limit (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>).
+/// Its message is safe to show a client and names the limit: callers answer with it rather than
+/// letting the dispatcher scrub it to "Internal error", which said nothing about why a folder did not open.
+/// </summary>
+internal sealed class RunspaceAnswerTooLargeException : InvalidOperationException
+{
+    public static readonly string UserMessage =
+        $"The answer is too large to send from the session's runspace host: {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB is the most one answer can carry";
+    public RunspaceAnswerTooLargeException() : base(UserMessage) { }
 }
