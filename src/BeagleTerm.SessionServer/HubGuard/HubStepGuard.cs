@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using BeagleTerm.Utilities;
 
-namespace BeagleTerm.SessionServer.Fleet;
+namespace BeagleTerm.SessionServer.HubGuard;
 
 /// <summary>
 /// The hub step guard: on a host whose tman config sets a <c>run-ceiling</c> (tman's own statement that runs there are
@@ -37,7 +37,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// a PATH lookup can catch: one test file, or up to three named Go packages, is small; a suite, a build of a project,
 /// <c>make</c>, <c>cargo</c> and <c>dotnet</c> builds and tests are heavy; anything that is not a build or a test
 /// (<c>go env</c>, <c>npm install</c>, <c>pnpm dev</c>, <c>--version</c>) is not a step. <c>FLEET_HUB_OK=1</c> (the
-/// run-ceiling's <c>override-env</c>; <c>FLEET_RUN_LOCAL</c> the older spelling) lets a step that needs this machine run.
+/// run-ceiling's <c>override-env</c>, the variable tman lifts its ceiling for) lets a step that needs this machine run.
 /// </para>
 /// <para>
 /// <b>Limits, stated.</b> It is a guard against an agent's ordinary command line, not a sandbox: an absolute path
@@ -55,9 +55,6 @@ internal static class HubStepGuard
     public const string ShimDirName = "hub-guard";
     /// <summary>The exit status bctl gives a refused step: "found, but not run".</summary>
     public const int RefusedExitCode = 126;
-    public const string DefaultOverrideEnv = "FLEET_HUB_OK";
-    /// <summary>The override's older spelling, honoured as the PreToolUse hook honours it.</summary>
-    public const string LegacyOverrideEnv = "FLEET_RUN_LOCAL";
     public const string HubStepsQueue = "hub-steps";
 
     /// <summary>The tools a terminal's PATH sends through the guard.</summary>
@@ -68,7 +65,7 @@ internal static class HubStepGuard
     // ---- the host: is it one whose runs are held small? ------------------------------------------------------------
 
     /// <summary>What the guard reads from tman's machine config: the run-ceiling's override and advice, and the queue.</summary>
-    internal sealed record TmanConfig(string OverrideEnv, string? Advice, bool HasHubSteps)
+    internal sealed record TmanConfig(string? OverrideEnv, string? Advice, bool HasHubSteps)
     {
         private static readonly Regex Ceiling = new(@"^[ \t]*run-ceiling\b[^\n{]*\{(?<body>[^\n]*)\}", RegexOptions.Multiline);
         private static readonly Regex HubSteps = new(@"^[ \t]*queue[ \t]+""hub-steps""", RegexOptions.Multiline);
@@ -80,7 +77,8 @@ internal static class HubStepGuard
         {
             if (string.IsNullOrEmpty(text) || Ceiling.Match(text) is not { Success: true } m) return null;
             var body = m.Groups["body"].Value;
-            var overrideEnv = Override.Match(body) is { Success: true } o && o.Groups["v"].Value.Length > 0 ? o.Groups["v"].Value : DefaultOverrideEnv;
+            // the variable tman itself lifts the ceiling for: the same word lets a step past the guard; none named, none does
+            var overrideEnv = Override.Match(body) is { Success: true } o && o.Groups["v"].Value.Length > 0 ? o.Groups["v"].Value : null;
             var advice = AdviceText.Match(body) is { Success: true } a ? Regex.Unescape(a.Groups["v"].Value) : null;
             return new TmanConfig(overrideEnv, advice, HubSteps.IsMatch(text));
         }
@@ -232,10 +230,9 @@ internal static class HubStepGuard
         return env;
     }
 
-    /// <summary>Whether the asker's own environment carries the override (<c>=1</c>), under its name or the older one.</summary>
-    internal static bool HubOk(IReadOnlyDictionary<string, string> environ, string overrideEnv) =>
-        (environ.TryGetValue(overrideEnv, out var v) && v.Trim() == "1")
-        || (environ.TryGetValue(LegacyOverrideEnv, out var legacy) && legacy.Trim() == "1");
+    /// <summary>Whether the asker's own environment carries the run-ceiling's override variable as <c>1</c>.</summary>
+    internal static bool HubOk(IReadOnlyDictionary<string, string> environ, string? overrideEnv) =>
+        overrideEnv is { Length: > 0 } && environ.TryGetValue(overrideEnv, out var v) && v.Trim() == "1";
 
     // ---- the answer ------------------------------------------------------------------------------------------------
 
@@ -273,7 +270,8 @@ internal static class HubStepGuard
             ? a.Contains("<command>", StringComparison.Ordinal) ? a.Replace("<command>", line, StringComparison.Ordinal) : $"{a}: {line}"
             : $"run it on another machine: {line}";
         return $"`{line}` is a heavy build or test step, and this host keeps its agents' heavy steps off it ({agent} started this one). "
-             + $"{advice}\nA step that needs this machine itself (its GUI, a local daemon, a device): prefix {config.OverrideEnv}=1 and say why. "
+             + advice + (config.OverrideEnv is { Length: > 0 } o
+                 ? $"\nA step that needs this machine itself (its GUI, a local daemon, a device): prefix {o}=1 and say why. " : "\n")
              + "(BeagleTerm's hub step guard; a step you type at a terminal's prompt is never judged.)";
     }
 

@@ -659,7 +659,7 @@ feature code never branches on `IsRemote`/`IsLocal`. Enforced by
 and on `IsRemote`/`IsLocal`/`ConnectionKey` used as a condition, with comments stripped first
 (a DTO *property* named `IsRemote` is allowed; branching on one is not).
 
-**An agent's build and test steps on a hub are judged by the daemon, for every agent** (`Fleet/HubStepGuard`). Where
+**An agent's build and test steps on a hub are judged by the daemon, for every agent** (`HubGuard/HubStepGuard`). Where
 the host's tman config sets a `run-ceiling` (tman's statement that runs there are held small: the fleet's agent hub),
 every terminal gets `hub-guard/` first on PATH: one two-line `sh` shim per tool (`go`, `dotnet`, `npm`, `pnpm`, `yarn`,
 `bun`, `cargo`, `pytest`, `make`), written by the daemon, that execs `bctl guard run <tool> -- args`. bctl finds the
@@ -667,7 +667,7 @@ real tool past the shims and asks `guard.check`; the daemon walks the asker's pa
 step with an agent process (`AgentProcessDetector.Match`) above it is the agent's: heavy → refused with the
 run-ceiling's own `advice` naming the command (exit 126), small → run under tman's cap in `hub-steps`; the user's own
 step at a prompt, one that is not a build or test, and one whose asker's environment has the override
-(`override-env`, `FLEET_HUB_OK=1`) run as they are. bctl decides nothing and a daemon that does not answer runs the
+(the run-ceiling's `override-env`, on the hub `FLEET_HUB_OK=1`) run as they are. bctl decides nothing and a daemon that does not answer runs the
 tool. This replaced relying on per-agent hooks: Claude Code's PreToolUse hook covered Claude only, codex runs a hook
 only after a per-user trust step, opencode and agy have none, and on 2026-12-18 codex sessions ran raw `go test` /
 `go vet` on the hub at 80-86% CPU. It is a guard against an agent's ordinary command line, not a sandbox (an absolute

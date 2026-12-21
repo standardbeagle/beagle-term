@@ -1,6 +1,6 @@
 using BeagleTerm.Terminal;
 
-namespace BeagleTerm.SessionServer.Fleet;
+namespace BeagleTerm.SessionServer.HubGuard;
 
 /// <summary>
 /// <c>guard.check {tool, real, args[], pid, tman?}</c> → <c>{action: "run"|"capped"|"refuse", exec?: [...], message?,
@@ -66,7 +66,7 @@ internal sealed class HubStepGuardRpcHandler : RpcHandlerBase
             d = new HubStepGuard.Decision("run", [real, .. args], null);
         else
         {
-            config ??= new HubStepGuard.TmanConfig(HubStepGuard.DefaultOverrideEnv, null, false);
+            config ??= new HubStepGuard.TmanConfig(null, null, false);
             var agent = HubStepGuard.AgentAbove(pid, _daemonPid, _lookup);
             var hubOk = agent is not null && HubStepGuard.HubOk(_environ(pid), config.OverrideEnv);
             d = HubStepGuard.Decide(tool, real, args, tman, agent, hubOk, config);

@@ -242,8 +242,8 @@ static async Task<int> RunDaemonAsync(string[] args)
         return 4;
     }
 
-    // The real daemon writes the hub step guard's shims; a test daemon never does (Fleet/HubStepGuard.ShimRoot).
-    BeagleTerm.SessionServer.Fleet.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    // The real daemon writes the hub step guard's shims; a test daemon never does (HubGuard/HubStepGuard.ShimRoot).
+    BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
@@ -476,7 +476,7 @@ static async Task<int> RunLocalAsync(string[] args)
     }
 
     // The real daemon writes the hub step guard's shims; a test daemon (a nonzero seed) never does.
-    if (port == 0) BeagleTerm.SessionServer.Fleet.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     var server = new SessionServer(port)
     {
         CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,

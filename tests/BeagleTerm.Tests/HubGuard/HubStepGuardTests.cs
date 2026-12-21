@@ -1,9 +1,9 @@
 using BeagleTerm.SessionServer;
-using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.HubGuard;
 using Xunit;
 using ProcInfo = BeagleTerm.SessionServer.AgentProcessDetector.ProcInfo;
 
-namespace BeagleTerm.Tests.Fleet;
+namespace BeagleTerm.Tests.HubGuard;
 
 /// <summary>
 /// The hub step guard's rule (<see cref="HubStepGuard"/>): which build and test steps an AGENT may run on a host whose
@@ -126,7 +126,7 @@ public class HubStepGuardTests
         Assert.StartsWith("this is the agent hub", c.Advice);
         Assert.Null(HubStepGuard.TmanConfig.Parse("queue \"default\" { cores 4 }"));   // no run-ceiling: not a hub
         Assert.Null(HubStepGuard.TmanConfig.Parse("// run-ceiling { mem \"2g\" }"));    // a comment is not one
-        Assert.Equal("FLEET_HUB_OK", HubStepGuard.TmanConfig.Parse("run-ceiling { mem \"2g\" }")!.OverrideEnv);
+        Assert.Null(HubStepGuard.TmanConfig.Parse("run-ceiling { mem \"2g\" }")!.OverrideEnv);
     }
 
     [Theory]
@@ -141,7 +141,7 @@ public class HubStepGuardTests
     public void The_override_counts_only_as_1_in_the_askers_own_environment()
     {
         Assert.True(HubStepGuard.HubOk(new Dictionary<string, string> { ["FLEET_HUB_OK"] = "1" }, "FLEET_HUB_OK"));
-        Assert.True(HubStepGuard.HubOk(new Dictionary<string, string> { ["FLEET_RUN_LOCAL"] = "1" }, "FLEET_HUB_OK"));
+        Assert.False(HubStepGuard.HubOk(new Dictionary<string, string> { ["FLEET_HUB_OK"] = "1" }, null));   // tman names none: none counts
         Assert.False(HubStepGuard.HubOk(new Dictionary<string, string> { ["FLEET_HUB_OK"] = "0" }, "FLEET_HUB_OK"));
         Assert.False(HubStepGuard.HubOk(new Dictionary<string, string>(), "FLEET_HUB_OK"));
     }

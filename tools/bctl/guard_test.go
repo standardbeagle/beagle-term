@@ -64,8 +64,8 @@ func TestGuardExecsWhatTheDaemonAnswers(t *testing.T) {
 
 func TestGuardPrintsARefusalAndRunsNothing(t *testing.T) {
 	exit := 126
-	code, call, _, stderr := guardHarness(t, &guardAnswer{Action: "refuse", Message: "run it on a runner: fleet-run --dirty -- 'go test ./...'", ExitCode: &exit}, nil)
-	if code != 126 || call.ran || !strings.Contains(stderr, "fleet-run --dirty -- 'go test ./...'") {
+	code, call, _, stderr := guardHarness(t, &guardAnswer{Action: "refuse", Message: "run it elsewhere: build-elsewhere 'go test ./...'", ExitCode: &exit}, nil)
+	if code != 126 || call.ran || !strings.Contains(stderr, "build-elsewhere 'go test ./...'") {
 		t.Fatalf("code %d, ran %v, stderr %q", code, call.ran, stderr)
 	}
 }
