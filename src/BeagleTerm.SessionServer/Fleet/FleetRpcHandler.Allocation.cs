@@ -156,7 +156,8 @@ internal sealed partial class FleetRpcHandler
         if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
         var pid = CallerIdentity.Of(client, request).ProcessId;
         var by = pid is not null ? _nameOf(pid) ?? pid
-            : request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
+            // Believed from the desktop window only, as everywhere: anyone else could sign with another terminal's name.
+            : client.IsLocalWindow && request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
               && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
               && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
                 ? h.GetString() + "/" + p.GetString()
@@ -301,11 +302,7 @@ internal sealed partial class FleetRpcHandler
             && string.Equals(a.Machine, machine, StringComparison.OrdinalIgnoreCase));
         if (target is null) { await FailAsync(client, request, "not-found", ct); return; }
 
-        var mine = holder is not null && (
-            target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && holder.Host == FleetHolder.LocalHost && op == holder.ProcessId
-            || target.AgentSession is { } s && holder.Host == FleetHolder.LocalHost && alloc.SessionOf(holder.ProcessId) == s
-            // fleet-run stamps the starting terminal's id (btproc); only that terminal's token can claim it.
-            || target.Labels.TryGetValue("btproc", out var bp) && holder.Host == FleetHolder.LocalHost && bp == holder.ProcessId);
+        var mine = await IsCallersRunAsync(alloc, target, holder, ct).ConfigureAwait(false);
         if (!mine)
         {
             if (byWindow && !force) { await FailAsync(client, request, "force-required", ct); return; }

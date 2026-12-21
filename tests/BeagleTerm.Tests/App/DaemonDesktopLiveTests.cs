@@ -37,9 +37,13 @@ public sealed class DaemonDesktopLiveTests
 
         public List<(string Method, JsonElement Args)> Calls { get { lock (_gate) return [.. _calls]; } }
 
+        /// <summary>A method this daemon takes and never answers (a hung host daemon).</summary>
+        public string? HangsOn { get; set; }
+
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             lock (_gate) _calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
+            if (method == HangsOn) return new TaskCompletionSource<JsonRpcResponse>().Task;
             var result = method switch
             {
                 "desktop.list" => J($$"""{"daemonInstanceId":"d","rev":0,"desktops":{{DesktopsJson}}}"""),
@@ -645,6 +649,23 @@ public sealed class DaemonDesktopLiveTests
         var read = Assert.Single(remote.Calls, c => c.Method == "fleet.hostRead").Args;
         Assert.Equal("proc", read.GetProperty("what").GetString());
         Assert.Equal([4321, 4300], read.GetProperty("pids").EnumerateArray().Select(e => e.GetInt32()));
+    }
+
+    [Fact]
+    public async Task AHostDaemonThatDoesNotAnswerARead_IsReportedAsATimeout_SoTheAskerPauses()
+    {
+        var (backend, local, remote, _) = Make();
+        backend.FleetHostReadBudget = TimeSpan.FromMilliseconds(100);
+        remote.HangsOn = "fleet.hostRead";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        local.Raise("fleet.forwardRequested", Forward("h1", "fleet.hostRead", "host", """{"uri":"workspace://me@basehub","what":"queue"}"""));
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        var answer = ResultOf(local, "h1");
+        Assert.False(answer.GetProperty("ok").GetBoolean());
+        // Not "unreachable": the asker pauses only on a timeout, and would otherwise wait the whole budget on every poll.
+        Assert.Equal("timeout", answer.GetProperty("reason").GetString());
     }
 
     [Fact]

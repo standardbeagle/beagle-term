@@ -426,7 +426,7 @@ public class FileMessageHandlerTests : IDisposable
             Action<ObjectData> onObject, Action<string> onError,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
-        public void Cancel() => throw new NotSupportedException();
+        public void Cancel(string? executionId = null) => throw new NotSupportedException();
         public Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(string command, string? sessionManagerId = null, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default) => throw new NotSupportedException();

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace BeagleTerm.SessionServer.Fleet;
@@ -55,21 +56,23 @@ internal static class FleetHostRead
             : null;
 
     private static readonly (string What, string[] Args)[] Commands =
-        [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"])];
+        [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"]), ("run-help", ["help", "run"])];
 
     /// <summary>The name of the read that runs <paramref name="tmanArgs"/>; null for any other command.</summary>
     public static string? WhatOf(IReadOnlyList<string> tmanArgs) => Commands.FirstOrDefault(c => c.Args.SequenceEqual(tmanArgs)).What;
 
-    private static readonly ConcurrentDictionary<string, Lazy<Task<object>>> Running = new(StringComparer.Ordinal);
+    /// <summary>The reads in flight, per local transport: one daemon's, never another in-process daemon's (tests run several).</summary>
+    private static readonly ConditionalWeakTable<ITmanTransport, ConcurrentDictionary<string, Lazy<Task<object>>>> RunningBy = new();
 
-    /// <summary>Reads this host. Two windows asking at once share one read. Null for a name that is no read.</summary>
+    /// <summary>Reads this host. Two windows asking this daemon at once share one read. Null for a name that is no read.</summary>
     public static async Task<object?> HereAsync(string what, ITmanTransport local)
     {
         var args = Commands.FirstOrDefault(c => c.What == what).Args;
         if (args is null && what != Disk) return null;
-        var read = Running.GetOrAdd(what, _ => new Lazy<Task<object>>(() => args is null ? Task.FromResult(DiskHere()) : TmanHereAsync(local, args)));
+        var running = RunningBy.GetValue(local, _ => new ConcurrentDictionary<string, Lazy<Task<object>>>(StringComparer.Ordinal));
+        var read = running.GetOrAdd(what, _ => new Lazy<Task<object>>(() => args is null ? Task.FromResult(DiskHere()) : TmanHereAsync(local, args)));
         try { return await read.Value.ConfigureAwait(false); }
-        finally { Running.TryRemove(KeyValuePair.Create(what, read)); }
+        finally { running.TryRemove(KeyValuePair.Create(what, read)); }
     }
 
     private static async Task<object> TmanHereAsync(ITmanTransport local, string[] args)
@@ -109,12 +112,15 @@ internal static class FleetHostRead
 /// One machine's reads over the connection a window holds to it, when one does (<paramref name="ask"/>: the machine's URI and the read's name → the
 /// answer, or null). Null always means "ask it the other way": no window, no connection, a daemon too old, an answer that is not one. A window
 /// that takes the question and does not answer is not asked again for <see cref="QuietFor"/>, so a hung connection costs one
-/// wait and not one a poll. Model: tests/Statewalk/models/fleet-host-read.kdl.
+/// wait and not one a poll. "Does not answer" is the asker's own timeout, the window saying it gave up (<c>timeout</c>), or any
+/// failure that took <see cref="SlowFailure"/> or longer: a window that gives up inside the asker's ten seconds and says only
+/// <c>unreachable</c> (an older one) cost the same wait, and would cost it on every poll. Model: tests/Statewalk/models/fleet-host-read.kdl.
 /// </summary>
 internal sealed class FleetHostReader(string uri, Func<string, string, IReadOnlyList<int>?, CancellationToken, Task<WindowRequests.Answer?>> ask, TimeProvider time)
 {
     internal static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan QuietFor = TimeSpan.FromMinutes(2);
+    internal static readonly TimeSpan SlowFailure = TimeSpan.FromSeconds(5);
 
     private long _quietUntil;
 
@@ -147,8 +153,10 @@ internal sealed class FleetHostReader(string uri, Func<string, string, IReadOnly
     private async Task<JsonElement?> AskAsync(string what, IReadOnlyList<int>? pids, CancellationToken ct)
     {
         if (time.GetUtcNow().UtcTicks < Interlocked.Read(ref _quietUntil)) return null;
+        var started = time.GetUtcNow();
         var answer = await ask(uri, what, pids, ct).ConfigureAwait(false);
-        if (answer is { Ok: false, Reason: "timeout" }) Interlocked.Exchange(ref _quietUntil, (time.GetUtcNow() + QuietFor).UtcTicks);
+        if (answer is not { Ok: true } && (answer?.Reason == "timeout" || time.GetUtcNow() - started >= SlowFailure))
+            Interlocked.Exchange(ref _quietUntil, (time.GetUtcNow() + QuietFor).UtcTicks);
         return answer is { Ok: true, Result: { } result } ? result : null;
     }
 }

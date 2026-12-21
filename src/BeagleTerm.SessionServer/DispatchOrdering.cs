@@ -200,6 +200,8 @@ internal static class DispatchOrdering
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
+        // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.
+        Add(Unordered, HubGuard.HubStepGuard.Method);
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);

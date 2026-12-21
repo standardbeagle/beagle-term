@@ -117,6 +117,34 @@ internal static class ServeDetector
         return new ServeDetectResponse(full, full, true, staticServer, ordered, notes);
     }
 
+    /// <summary>
+    /// Whether a launched command is one of the servers this detector offers for <paramref name="cwd"/>: the static
+    /// server's shape (<c>python -m http.server</c>, <c>npx serve</c>, on any port, since its port is chosen each time),
+    /// or a serve-like command the folder's own configuration lists, exactly. The daemon asks it before booking a
+    /// launched command as a server; asking the detector, not the caller, is what keeps a build from being booked as one.
+    /// </summary>
+    internal static bool IsServer(string? cwd, string? program, IReadOnlyList<string>? args, ServeHost host)
+    {
+        if (program is null) return false;
+        var a = args ?? [];
+        // The module or package must come first: with python's -c, or npx's -p / --call, what follows is someone
+        // else's argv, and any code could be dressed as a server. Only py's version pick and npx's --yes may precede it.
+        if (program is "python" or "python3" or "py")
+        {
+            var rest = program == "py" && a.Count > 0 && a[0].StartsWith("-3", StringComparison.Ordinal) ? a.Skip(1).ToList() : a;
+            if (rest.Count >= 2 && rest[0] == "-m" && rest[1] == "http.server") return true;
+        }
+        if (program == "npx" && a.SkipWhile(x => x is "--yes" or "-y").FirstOrDefault() == "serve") return true;
+        if (string.IsNullOrEmpty(cwd) || !Path.IsPathFullyQualified(cwd) || !Directory.Exists(cwd)) return false;
+        try
+        {
+            return Detect(cwd, host).Commands.Any(c => c.ServeLike
+                && string.Equals(BeagleTerm.SessionServer.ActivityClassifier.ProgramName(c.Command), program, StringComparison.OrdinalIgnoreCase)
+                && c.Args.SequenceEqual(a, StringComparer.Ordinal));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
     internal static bool IsPage(string path) =>
         PageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
