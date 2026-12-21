@@ -202,6 +202,11 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   inline reverse search; both search the effective target's session history (`sm.historySearch`, ps-bash's
   `HistorySearch`), the same history `!!` expands against and `history` prints.
 - **`@` completion.** From two characters, `@bu` shows a ghost of the machine's label; `Tab` takes it.
+- **Path completion in bash mode.** `Tab` on a path completes it as bash does (ps-bash's `BashPathCompletion`, answered
+  by the daemon from the session's cwd, so it works while a command runs): any argument, a redirect target, `~` and
+  `~/x`; `my\ dir` escaped (or kept in the quote you opened); `/` after a directory, a space after a file. One match goes
+  straight in; several insert what they share and open the list. Command names, flags and variables still complete
+  through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`).
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether

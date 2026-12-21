@@ -14,6 +14,7 @@
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
+  import { bashTabAction } from '$lib/utils/bash-tab';
   import { fetchCommandHelp } from '$lib/stores/command-help';
   import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
@@ -28,7 +29,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
-  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { centerFocus, SPAWN_SETTLE_MS } from '$lib/stores/center-focus.svelte';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
   import ConsoleTarget from './ConsoleTarget.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
@@ -271,6 +272,7 @@
     // binds — unless the user has moved on by then (center-focus claimSpawn).
     // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
     const submitter = target?.processId ?? null;
+    typingAhead = submitter && target?.desktopId ? { processId: submitter, desktopId: target.desktopId, at: Date.now() } : null;
     centerFocus.noteSubmit(target?.desktopId, submitter ? {
       read: () => desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
@@ -785,7 +787,7 @@
     inFlightCompletion = null;
   }
 
-  async function requestCompletions() {
+  async function requestCompletions(fromTab = false) {
     const input = desktopStore.inputBuffer;
     const cursorPos = inputElement?.selectionStart ?? input.length;
 
@@ -838,7 +840,9 @@
         // sm:* calls route through the bridge registry keyed by sessionManagerId.
         // activeSessionId is the process .sessionId (a different id space on remote
         // channels) and would miss the registry → fall back to the local bridge.
-        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
+        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId,
+        // In bash mode the daemon completes a path the bash way (escaped names, ~, a / on directories).
+        bashMode: completeAsBash,
       },
       { resultTypes: ['completions:result'], signal: request.signal }
     );
@@ -853,6 +857,30 @@
       return;
     }
     applyCompletions(outcome.value.result);
+    // A Tab that had to ask acts on the answer when it lands, as readline's does.
+    // The list it opened is this Tab's own, so a first Tab never takes a row from it.
+    if (fromTab && completeAsBash && completions.length > 0) flushSync(() => bashTab(false));
+  }
+
+  // Bash mode's Tab (bash-tab.ts): one match goes in, several insert what they share and list.
+  function bashTab(listShown = showDropdown) {
+    const action = bashTabAction(desktopStore.inputBuffer, completionResult, selectedIndex, listShown);
+    switch (action.kind) {
+      case 'apply':
+        applyCompletion(action.index);
+        return;
+      case 'insert': {
+        desktopStore.setInput(action.line);
+        if (completionResult) completionResult = { ...completionResult, replacementLength: action.replacementLength };
+        showDropdown = true;
+        updatePhantomText();
+        tick().then(() => inputElement?.setSelectionRange(action.caret, action.caret));
+        return;
+      }
+      case 'list':
+        showDropdown = true;
+        return;
+    }
   }
 
   function applyCompletion(index: number = selectedIndex >= 0 ? selectedIndex : 0) {
@@ -921,11 +949,12 @@
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
 
       if (completions.length > 0) {
+        if (completeAsBash) bashTab();
         // Apply selected completion (works for single or multiple)
-        applyCompletion();
+        else applyCompletion();
       } else if (desktopStore.inputBuffer.trim()) {
         // Only request completions if there's input
-        requestCompletions();
+        requestCompletions(true);
       }
       return;
     }
@@ -1155,9 +1184,33 @@
     });
   }
 
+  /**
+   * The submit whose program may be coming to the front. The field shows the FOREGROUND's text, and once the new
+   * program is the foreground a key typed into the field (still on screen until its tile takes the place) was written
+   * to the program's own empty buffer, which nothing reads: the hand-over takes the submitter's (center-focus
+   * takeSubmitted). One key of every tile start was lost there. Such a key goes to the submitter's text instead.
+   */
+  let typingAhead: { processId: string; desktopId: string; at: number } | null = null;
+
+  /** Whether `value` is typing ahead into a program that just came to the front; if so it is kept for it. */
+  function keptForNewProgram(target: HTMLTextAreaElement, value: string): boolean {
+    const ahead = typingAhead;
+    const front = desktopStore.activeForegroundProcess?.id;
+    if (!ahead || !front || front === ahead.processId) return false;
+    if (Date.now() - ahead.at > SPAWN_SETTLE_MS || desktopId !== ahead.desktopId) {
+      typingAhead = null;
+      return false;
+    }
+    if (desktopStore.inputOf(front) !== '') return false;
+    desktopStore.setInputOf(ahead.processId, desktopStore.inputOf(ahead.processId) + value);
+    target.value = '';
+    return true;
+  }
+
   function handleInput(event: Event) {
     const target = event.target as HTMLTextAreaElement;
     const value = target.value;
+    if (keptForNewProgram(target, value)) return;
     desktopStore.setInput(value);
     historyKeys.noteInput(value);
     syncOverlayScroll();
@@ -1214,6 +1267,8 @@
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
   const bashWarning = $derived(bashMode && !psBashLoaded);
+  // The language the line is completed in: the console's shell on its CLI row (as runOnCliMachine runs it), else the toggle.
+  const completeAsBash = $derived(isCli && cli ? consoleStore.shellOf(cli, bashMode) === 'ps-bash' : bashMode);
   let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
   let announcement = $state('');
 
