@@ -20,6 +20,8 @@ fails when a page and its model are out of step.
 
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
 
+- [command-host](command-host.md): A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync, RefuseUnknownForCommand).
+
 - [desktops](desktops.md): A host's desktops as its daemon keeps them (AGENTS.md, "Closing a desktop detaches it; shutting one down ends its work" and "The window always has a tab is the WINDOW's promise, never a host's").
 
 - [file-stage-race](file-stage-race.md): Two daemons writing one fleet file during a live upgrade (FleetLeaseFile, FleetResourceFile, FleetRunHistoryFile — FleetFiles.StagePath).

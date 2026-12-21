@@ -38,6 +38,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
     {
         var sender = new MessageSender(_transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        // The routes' "sm-1" is a manager this backend connected (an exec naming an unknown one is refused before the bridge).
+        _registry.Register("sm-1", new LocalTransportConfig());
         _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), _registry);
         // The stub manager never announces a reconnect, so the dead-bridge path must fall
         // through to its plain re-acquire quickly rather than wait the production budget.
