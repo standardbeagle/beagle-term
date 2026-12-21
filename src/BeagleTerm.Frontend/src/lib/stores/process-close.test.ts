@@ -42,6 +42,7 @@ beforeEach(() => {
   state.processes = [];
   state.running = new Set();
   state.clear = null;
+  state.docked = false;
   killProcess.mockReset();
   dockProcess.mockReset();
   clearRun.mockReset();
@@ -77,6 +78,20 @@ describe('closeActFor', () => {
       expect(dockProcess).toHaveBeenCalledWith('d1', 'p1');
     });
   }
+
+  // Already docked, the view is already closed: Close is now the dock card's Shut down, one named question.
+  it('on a docked running process, Close ends it after one question instead of docking it again', () => {
+    state.processes = [proc({ type: 'agent' })];
+    state.running.add('p1');
+    state.docked = true;
+    const ask = vi.fn(() => true);
+    const act = closeActFor('d1', 'p1', ask)!;
+    expect(act.label).not.toBe('Close (keeps running on the dock)');
+    act.run();
+    expect(dockProcess).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(killProcess).toHaveBeenCalledWith('d1', 'p1');
+  });
 
   it('closes what holds nothing running without asking', () => {
     state.processes = [proc({ type: 'powershell' })];

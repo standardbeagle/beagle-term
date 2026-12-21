@@ -90,7 +90,8 @@ export function closeActFor(desktopId: string, processId: string, confirm: Confi
   const facts = processMenuFacts(desktopId, processId);
   if (!facts) return null;
   const clear = clearActionFor(desktopId, processId);
-  if (!facts.clear?.removesProcess && !facts.connecting && desktopStore.processHoldsRunningWork(desktopId, processId)) {
+  // Already on the dock, the view is already closed: its Close is the dock card's Shut down (one named question).
+  if (!facts.docked && !facts.clear?.removesProcess && !facts.connecting && desktopStore.processHoldsRunningWork(desktopId, processId)) {
     return {
       label: 'Close (keeps running on the dock)',
       title: 'Close this view: what it runs keeps running, as a card on the dock. Shut it down from the card or the rail menu.',

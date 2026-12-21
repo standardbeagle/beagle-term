@@ -217,8 +217,11 @@ test.describe('desktop-level PTY tile', () => {
 
       // ×: the view goes to the dock, nothing is asked, nothing is ended.
       const x = header.locator('[data-testid="pane-close"]');
+      // One handler for the whole test: a `once` that never fires (the × must ask nothing) would
+      // still be waiting, and take the shutdown's question before the next one could.
       let asked = '';
-      page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
+      let acceptNext = false;
+      page.on('dialog', (d) => { asked = d.message(); void (acceptNext ? d.accept() : d.dismiss()); });
       await x.click();
       const card = page.getByTestId('dock-card').filter({ has: page.getByTestId('dock-shutdown') }).first();
       await expect(card, 'the closed tile is not on the dock').toBeVisible({ timeout: 5_000 });
@@ -227,7 +230,7 @@ test.describe('desktop-level PTY tile', () => {
       expect(isAlive(pid), 'closing the view ended the program').toBe(true);
 
       // Shut down, from the dock card, after one question: the tile goes, and so does its program.
-      page.once('dialog', (d) => { asked = d.message(); void d.accept(); });
+      acceptNext = true;
       await card.getByTestId('dock-shutdown').click();
       await expect.poll(() => asked, { timeout: 5_000 }).toMatch(/^Close ".+"\? This ends what it is running\.$/);
       await expect.poll(() => processTabs(page).count(), { timeout: 15_000 }).toBeLessThan(2);

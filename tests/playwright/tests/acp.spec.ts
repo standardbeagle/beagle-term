@@ -262,12 +262,16 @@ test.describe('/acp command', () => {
     await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toBeVisible({ timeout: 30_000 });
     const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
+    // Taken off again below: this page is shared, and a handler the × never fired would answer the
+    // next spec's question.
     let asked = '';
-    page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
+    const refuse = (d: { message: () => string; dismiss: () => Promise<void> }) => { asked = d.message(); void d.dismiss(); };
+    page.on('dialog', refuse);
     await acpChat(page).getByTestId('chat-close').click();
     await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
     await expect(textarea(page)).toBeEnabled();
     await expect(page.getByTestId('dock-card').filter({ has: page.getByTestId('dock-shutdown') }).first()).toBeVisible({ timeout: 5_000 });
+    page.off('dialog', refuse);
     expect(asked, 'the × asked a question').toBe('');
     expect(countAttachments(await waitForLayoutPersisted(page), 'acp'), 'closing the view forgot the agent').toBe(recorded);
     await expect(page.getByText('Could not close the agent')).toHaveCount(0);
