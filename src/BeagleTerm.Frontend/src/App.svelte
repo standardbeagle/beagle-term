@@ -110,8 +110,7 @@
   import { preferences } from '$lib/stores/preferences.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
-  import NoticeColumn from '$lib/components/NoticeColumn.svelte';
-  import { noticeColumn } from '$lib/stores/notice-column.svelte';
+  import NoticeFrame from '$lib/components/NoticeFrame.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -1143,27 +1142,26 @@
               {/if}
             </div>
           {/if}
-          <div class="desktop-main">
-            <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
-              <OverlayStack
-                {overlay}
-                isEmptyDesktop={desktop.processes.length === 0}
-                {isActive}
-                desktopId={desktop.id}
-                onSelectConnection={handleSelectConnection}
-                onRunCommand={handleRunCommand}
-                onInsertCommand={handleInsertCommand}
-              />
-              {#snippet failed(error: unknown, reset)}
-                <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
-              {/snippet}
-            </svelte:boundary>
-          </div>
-          {#if noticeColumn.refOf(desktop.id)}
-            <!-- The desktop's notice column: one project notice beside the tiles, full height,
-                 resizable from its left edge. A sibling of the ports drawer, like it per desktop. -->
-            <IsolatedRegion name="notice column"><NoticeColumn desktopId={desktop.id} /></IsolatedRegion>
-          {/if}
+          <!-- The tiles and the desktop's question panel: beside them, or above them when the room is
+               narrow or portrait. -->
+          <NoticeFrame desktopId={desktop.id}>
+            <div class="desktop-main">
+              <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
+                <OverlayStack
+                  {overlay}
+                  isEmptyDesktop={desktop.processes.length === 0}
+                  {isActive}
+                  desktopId={desktop.id}
+                  onSelectConnection={handleSelectConnection}
+                  onRunCommand={handleRunCommand}
+                  onInsertCommand={handleInsertCommand}
+                />
+                {#snippet failed(error: unknown, reset)}
+                  <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
+                {/snippet}
+              </svelte:boundary>
+            </div>
+          </NoticeFrame>
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
@@ -1517,6 +1515,8 @@
     min-width: 0;
     min-height: 0;
     overflow: clip;
+    /* The rail opened over the work in a narrow window is placed against this row (DesktopSidebar .overlaid). */
+    position: relative;
     display: flex;
     flex-direction: row;
   }
@@ -1559,6 +1559,7 @@
   .desktop-main {
     flex: 1;
     min-width: 0;
+    min-height: 0;
     overflow: clip;
     display: flex;
     flex-direction: column;

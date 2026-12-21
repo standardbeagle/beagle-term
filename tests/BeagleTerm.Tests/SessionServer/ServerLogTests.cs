@@ -186,6 +186,120 @@ public class ServerLogTests
         finally { dir.Delete(recursive: true); }
     }
 
+    // ---- the history bound ---------------------------------------------------------------
+    // The daemon kept ONE 5 MB backup. On a busy host that was 27 minutes of history, so a
+    // latency question about the previous hour had nothing to read. The bound is now several
+    // numbered backups to a fixed, stated total.
+
+    [Fact]
+    public void TheDefaultBoundHoldsDaysOfHistory_NotMinutes()
+    {
+        // Measured on a busy hub: ~10-30 MB a day at normal volume, 5 MB in 27 minutes at a peak.
+        Assert.True(ServerLog.DefaultFiles >= 10, $"files={ServerLog.DefaultFiles}");
+        Assert.True(ServerLog.BoundBytes(ServerLog.DefaultFiles) >= 100L * 1024 * 1024,
+            $"bound={ServerLog.BoundBytes(ServerLog.DefaultFiles)}");
+        Assert.Equal(ServerLog.DefaultFiles * ServerLog.MaxBytes, ServerLog.BoundBytes(ServerLog.DefaultFiles));
+    }
+
+    [Theory]
+    [InlineData(null, ServerLog.DefaultFiles)]
+    [InlineData("", ServerLog.DefaultFiles)]
+    [InlineData("junk", ServerLog.DefaultFiles)]
+    [InlineData("0", ServerLog.MinFiles)]
+    [InlineData("1", ServerLog.MinFiles)]
+    [InlineData("25", 25)]
+    [InlineData("100000", ServerLog.MaxFiles)]
+    public void TheFileCountComesFromItsVariable_ClampedToItsLimits(string? raw, int expected)
+        => Assert.Equal(expected, ServerLog.ParseFiles(raw));
+
+    [Fact]
+    public void ARotationShiftsEveryBackup_AndDropsOnlyTheOldest()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "server.log");
+            File.WriteAllText(path + ".3", "oldest");
+            File.WriteAllText(path + ".2", "older");
+            File.WriteAllText(path + ".1", "old");
+            File.WriteAllText(path, new string('x', 64));
+
+            var rotation = ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3);
+
+            Assert.True(rotation.Rotated);
+            Assert.False(File.Exists(path));
+            Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
+            Assert.Equal("old", File.ReadAllText(path + ".2"));
+            Assert.Equal("older", File.ReadAllText(path + ".3"));
+            Assert.False(File.Exists(path + ".4"), "nothing past the bound is kept");
+            Assert.Equal(["server.log.3"], rotation.Removed);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void BackupsBeyondALoweredBoundAreRemovedAtTheNextRotation()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "server.log");
+            for (var i = 1; i <= 6; i++) File.WriteAllText($"{path}.{i}", $"b{i}");
+            File.WriteAllText(path + ".notanumber", "unrelated");
+            File.WriteAllText(path, new string('x', 64));
+
+            var rotation = ServerLog.RotateKeeping(path, maxBytes: 64, backups: 2);
+
+            Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
+            Assert.Equal("b1", File.ReadAllText(path + ".2"));
+            for (var i = 3; i <= 7; i++) Assert.False(File.Exists($"{path}.{i}"), $".{i} is past the bound");
+            Assert.True(File.Exists(path + ".notanumber"), "only numbered backups of this log are its history");
+            Assert.Equal(["server.log.2", "server.log.3", "server.log.4", "server.log.5", "server.log.6"], rotation.Removed);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ASmallFileIsNotRotatedByTheBoundedRotationEither()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "server.log");
+            File.WriteAllText(path + ".1", "old");
+            File.WriteAllText(path, "small");
+            var rotation = ServerLog.RotateKeeping(path, maxBytes: 1024, backups: 3);
+            Assert.False(rotation.Rotated);
+            Assert.Empty(rotation.Removed);
+            Assert.Equal("old", File.ReadAllText(path + ".1"));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ARotationIsWrittenDown_NamingWhatMovedWhatWentAndTheBound()
+    {
+        var note = ServerLog.RotationNote("server.log", 10_485_800, backups: 9, removed: ["server.log.9"],
+            boundBytes: 100L * 1024 * 1024);
+        Assert.Contains("server.log", note);
+        Assert.Contains("server.log.1", note);
+        Assert.Contains("removed server.log.9", note);
+        Assert.Contains("100 MB", note);
+        Assert.Contains(ServerLog.FilesEnvVar, note);
+
+        var first = ServerLog.RotationNote("server.log", 10_485_800, backups: 9, removed: [], boundBytes: 100L * 1024 * 1024);
+        Assert.DoesNotContain("removed", first);
+    }
+
+    [Fact]
+    public void TheStartBannerStatesTheBound()
+    {
+        var bound = ServerLog.BoundDescription(10);
+        Assert.Contains("10 files", bound);
+        Assert.Contains("100 MB", bound);
+        Assert.Contains(ServerLog.FilesEnvVar, bound);
+    }
+
     [Fact]
     public void AFailedStartupRotationStillOpensTheLog()
     {

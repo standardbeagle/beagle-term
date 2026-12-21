@@ -31,7 +31,8 @@ export function answerSummary(p: Post): string | null {
     ...(a.label && !picked.length ? [a.label] : []),
     ...(a.text ? [`“${a.text.length > 120 ? `${a.text.slice(0, 119)}…` : a.text}”`] : [])
   ].join(' — ');
-  const how = a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
+  // The daemon says when the asker ended for good before it heard the answer: never "delivered" then.
+  const how = a.neverHeard ? 'never received: its terminal ended first' : a.via === 'mailbox' ? 'sent to its mailbox' : 'delivered';
   // Where, when the daemon knows: the same post is shown in every window and on the phone.
   const where = whereSettled(p.resolved?.on);
   return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;

@@ -106,6 +106,8 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     }
 
     public Task Loop(string key) => ReconnectLoopOf(key);
+    /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
+    public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
 
     /// <summary>"Reconnect now": a new loop in place of whatever loop the key has.</summary>
     public bool ReconnectNow(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);

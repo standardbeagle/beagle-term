@@ -23,7 +23,8 @@ internal sealed class FleetOrigins
         public FleetOriginWire? Origin;
         public DateTimeOffset At;
         public int Tries;
-        public bool Pending;
+        public bool Pending => Running is { IsCompleted: false };
+        public Task? Running;
         public DateTimeOffset SeenAt;
     }
 
@@ -69,15 +70,28 @@ internal sealed class FleetOrigins
             if (!e.Pending && e.Origin is not { Method: not ProvenanceAnswer.Unknown } && e.Tries < MaxTries
                 && (e.Tries == 0 || now - e.At >= RetryAfter))
             {
-                e.Pending = true;
                 e.Tries++;
-                _ = TraceAsync(key, a.Machine, a.Id, e);
+                _ = Start(key, a.Machine, a.Id, e);
             }
             changed = true;
             return e.Origin is { } origin ? a with { Origin = origin } : a;
         }).ToList();
         Prune(now);
         return changed ? snap with { Allocations = list } : snap;
+    }
+
+    /// <summary>Traces a run now, or joins the trace under way, and answers what is known of it then.</summary>
+    internal async Task<FleetOriginWire?> TraceNowAsync(string machine, string runId)
+    {
+        var key = machine + "/" + runId;
+        var e = _cache.GetOrAdd(key, _ => new Entry { At = DateTimeOffset.MinValue, SeenAt = _time.GetUtcNow() });
+        await Start(key, machine, runId, e).ConfigureAwait(false);
+        return e.Origin;
+    }
+
+    private Task Start(string key, string machine, string runId, Entry e)
+    {
+        lock (e) return e.Pending ? e.Running! : e.Running = Task.Run(() => TraceAsync(key, machine, runId, e));
     }
 
     private async Task TraceAsync(string key, string machine, string runId, Entry e)
@@ -95,14 +109,16 @@ internal sealed class FleetOrigins
             finally { _slots.Release(); }
         }
         catch (Exception ex) { ServerLog.Log($"fleet.origin: trace of {key} failed: {ex.GetType().Name}"); }
-        e.Origin = origin ?? e.Origin ?? new FleetOriginWire(ProvenanceAnswer.Unknown);
+        // A later trace that finds nothing (the process has gone meanwhile) does not take back what an earlier one found.
+        if (origin is not { Method: not ProvenanceAnswer.Unknown } && e.Origin is not null) origin = e.Origin;
+        e.Origin = origin ?? new FleetOriginWire(ProvenanceAnswer.Unknown);
         e.At = _time.GetUtcNow();
-        e.Pending = false;
         _changed();
     }
 
     internal static FleetOriginWire Of(ProvenanceAnswer a) => a.Terminal is { } t
-        ? new FleetOriginWire(a.Method, t.Host, t.ProcessId, t.PaneAddress, t.Agent, t.ProjectName ?? t.ProjectKey, t.Name, t.HostKey)
+        ? new FleetOriginWire(a.Method, t.Host, t.ProcessId, t.PaneAddress, t.Agent, t.ProjectName ?? t.ProjectKey, t.Name, t.HostKey,
+            t.DesktopName, t.HostId)
         : new FleetOriginWire(a.Method, a.OriginHost, a.ProcessId);
 
     /// <summary>Forgets runs no longer listed (an hour unseen), and bounds the cache.</summary>

@@ -172,6 +172,10 @@ internal sealed class AutoContinue
             return Task.FromResult(r);
         }
 
+        // Taken here, not on the loop's thread: the window and the input it compares against start at the arm. Read when
+        // the thread pool got round to the loop, a minute of the window could pass first, and so could a keystroke the
+        // user typed meanwhile — which then counted as the baseline, and "continue" was typed over them.
+        var armed = new ArmedAt(_time.GetUtcNow() + ArmWait, target.UserInputSeq, target.OtherInputSeq);
         var stop = new CancellationTokenSource();
         var tcs = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         _armed[target.Id] = new Armed(evidence.ConversationKey, stop, tcs.Task);
@@ -181,7 +185,7 @@ internal sealed class AutoContinue
         {
             Outcome outcome;
             InputOutcome? written = null;
-            try { (outcome, written) = await RunAsync(target, request, evidence, stop.Token).ConfigureAwait(false); }
+            try { (outcome, written) = await RunAsync(target, request, armed, stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { outcome = Outcome.TurnedOff; }
             catch (Exception ex)
             {
@@ -201,12 +205,13 @@ internal sealed class AutoContinue
         return tcs.Task;
     }
 
+    /// <summary>What an arm compares against, as it was at the arm: when it gives up, and the input counters.</summary>
+    private readonly record struct ArmedAt(DateTimeOffset Deadline, long UserSeq, long OtherSeq);
+
     private async Task<(Outcome, InputOutcome?)> RunAsync(IAutoContinueTarget target, AutoContinueRequest request,
-        CutEvidence evidence, CancellationToken ct)
+        ArmedAt armed, CancellationToken ct)
     {
-        var deadline = _time.GetUtcNow() + ArmWait;
-        var userSeq = target.UserInputSeq;
-        var otherSeq = target.OtherInputSeq;
+        var (deadline, userSeq, otherSeq) = armed;
         // Seen at its prompt (idle, quiet past QuietBeforeIdle): from then on its busy marker is a turn of its own.
         var seenAtPrompt = false;
         var last = "no verdict";

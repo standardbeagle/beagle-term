@@ -167,6 +167,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         delivery.ProjectOf = ProjectFor;
         delivery.AgentOf = pid => DescribeProcess(pid)?.Agent;
         delivery.IsLive = pid => DescribeProcess(pid) is not null;
+        delivery.PostWaited = IsWaitedOn;
     }
 
     /// <summary>Forgetting a project takes its posts, closed ones too.</summary>
@@ -349,7 +350,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
             Scope: host ? Post.HostScope : null, Demand: demand));
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
-        if (replaced) Drain(stored);
+        if (replaced) Drain(stored, keepMail: true);
         var wire = Store.Wire(stored, withHtml: false);
         await client.ReplyAsync(request, new
         {
@@ -358,6 +359,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
             hint = AskedWithoutOptionsHint(stored),
+            // Where the answer goes when the poster does not wait for it (docs/features/process-messaging.md).
+            answerComes = stored.Asks || stored.Actions.Count > 0 ? AnswerMail.ComesHint : null,
         }, ct);
     }
 
@@ -639,8 +642,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         {
             Delivery.Settle(pid, r.AnswerThread);
             CancelWaiters(r.Id);
-            // An answer the poster never collected goes with the question it took back.
-            Drain(r);
+            // An answer the poster never collected goes with the question it took back: no wait takes it now. Its message
+            // stays, saying the card was taken back (AnswerMail).
+            Drain(r, keepMail: true);
         }
         await client.ReplyAsync(request, new { withdrawn = removed.Count }, ct);
     }
@@ -731,9 +735,20 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     }
 
     /// <summary>Takes back what is queued under a post's thread, unread, once its poster was told the outcome: never a surface's, which its emitter reads itself.</summary>
-    private void Drain(Post n)
+    /// <summary>Whether a round's own wait is open on a post (<c>ProgramQuestionService</c>).</summary>
+    internal Func<string, bool>? RoundWaited { get; set; }
+
+    /// <summary>Whether a <c>notice.waitAction</c>, or a round's own wait, is open on post <paramref name="id"/> now.</summary>
+    internal bool IsWaitedOn(string id)
     {
-        if (n.Surface is null && n.From.ProcessId is { } owner) Delivery.Surfaces.Drain(owner, n.AnswerThread);
+        if (RoundWaited?.Invoke(id) == true) return true;
+        if (!_waiters.TryGetValue(id, out var list)) return false;
+        lock (list) return list.Count > 0;
+    }
+
+    private void Drain(Post n, bool keepMail = false)
+    {
+        if (n.Surface is null && n.From.ProcessId is { } owner) Delivery.Surfaces.Drain(owner, n.AnswerThread, keepMail);
     }
 
     /// <summary>Hands an acted-on (or closed) post to whoever waits on it.</summary>

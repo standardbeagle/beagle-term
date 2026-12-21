@@ -476,7 +476,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
                 || string.Equals(host, FleetHolder.LocalHost, StringComparison.OrdinalIgnoreCase)
                 || string.IsNullOrEmpty(pid) || pid.Length > MaxIdChars)
                 return (null, "bad-request");
-            return (new FleetHolder(host, pid, EventTypes.Bound(Str(behalf, "name"), 128)), null);
+            var address = Str(behalf, "address");
+            var hostId = Str(behalf, "hostId");
+            return (new FleetHolder(host, pid, EventTypes.Bound(Str(behalf, "name"), 128))
+            {
+                Address = address is { Length: > 0 and <= MaxHostChars } ? address : host,
+                HostId = DeliveryStore.IsHostId(hostId) ? hostId : null,
+            }, null);
         }
         var caller = CallerIdentity.Of(client, request);
         if (caller.ProcessId is { } own && _isLive(own))
