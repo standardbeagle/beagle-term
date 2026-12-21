@@ -4,18 +4,16 @@
  * output's last line sits directly on the bar (docs/features/cli.md, "Nothing between the output and the entry").
  *
  * What it carries, and why each has no other home:
- * - the busy line's queue: how many commands wait behind the running one, `Background` and `Stop all` (the running
- *   block's own header has its spinner and Stop; the queue is nobody's);
  * - the console's needs-you items, each a button that goes to it wherever it moved (the header only counts them);
  * - the undo offer for the last move (10 s);
  * - the full live list, opened from the console header's count or `Ctrl+Alt+L`.
- * The rest of the old live strip — the working chips, `+N more`, `⊘ N`, the filter and the count — repeated the
+ * The busy line ("Running… (N queued)", `Background`, `Stop all`) is not here: the bar's own text already says what
+ * runs, and its two controls sit at the bar's end (CommandInput) — floating over the list's top they covered the
+ * newest running block's own Stop. The rest of the old live strip — the working chips, `+N more`, `⊘ N`, the filter and the count — repeated the
  * console header and the blocks themselves, and is gone.
  */
 
 export interface CornerContent {
-  /** A command is running (after the busy debounce); null when idle. */
-  busy: { queued: number } | null;
   needsYou: number;
   undo: boolean;
   listOpen: boolean;
@@ -23,12 +21,7 @@ export interface CornerContent {
 
 /** Whether the corner shows at all: never as an empty box. */
 export function cornerVisible(c: CornerContent): boolean {
-  return !!c.busy || c.needsYou > 0 || c.undo || c.listOpen;
-}
-
-/** `Running`, `Running · 2 queued`. */
-export function busyText(queued: number): string {
-  return queued > 0 ? `Running · ${queued} queued` : 'Running';
+  return c.needsYou > 0 || c.undo || c.listOpen;
 }
 
 /**

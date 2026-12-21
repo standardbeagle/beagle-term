@@ -2,7 +2,8 @@
   /**
    * A pane's corner: the status that has no other home, floating over the output area's corner, never a row between
    * the output and the command bar (utils/pane-corner.ts says what it carries and why). It is a zero-height sticky
-   * anchor in the scroller, so it takes no layout: the output's last line sits directly on the bar.
+   * anchor in the scroller, so it takes no layout: the output's last line sits directly on the bar. The busy tab's
+   * queue controls are not here: they sit at the command bar's end, where they never cover a block's own Stop.
    *
    * Away from the newest output (top corner with the entry at the bottom, bottom corner with it at the top), faded
    * while the output under it scrolls, reachable by keyboard (`Ctrl+Alt+L` lands here; `←`/`→` move, `Esc` leaves).
@@ -14,17 +15,9 @@
   import { executionShelfState, cleanLine } from '$lib/utils/live-shelf';
   import { distinctNames, layoutStrip, type StripItem } from '$lib/utils/live-strip';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
-  import { busyText, cornerEdge, cornerFaded, cornerVisible, CORNER_FADE_MS } from '$lib/utils/pane-corner';
-  import { stopControlLabel, type StopControl } from '$lib/utils/execution-stop';
+  import { cornerEdge, cornerFaded, cornerVisible, CORNER_FADE_MS } from '$lib/utils/pane-corner';
   import type { ConsoleMachine } from '$lib/utils/console-target';
   import type { Execution } from '$lib/types/terminal';
-
-  interface Busy {
-    queued: number;
-    control: StopControl | null;
-    onBackground: () => void;
-    onStopQueue: () => void;
-  }
 
   /** The console's part: only while the CLI is in front (its live items, moves and live list). */
   interface Console {
@@ -39,16 +32,17 @@
   }
 
   interface Props {
-    busy?: Busy | null;
     cli?: Console | null;
     entryAtTop?: boolean;
+    /** The scroller's visible height: with the entry at the top the corner sits at its bottom edge. */
+    viewHeight?: number;
     /** The scroller under the corner: while it scrolls, the corner fades. */
     scroller?: () => HTMLElement | undefined;
     /** Where the keyboard goes on Esc. */
     onLeave?: () => void;
   }
 
-  let { busy = null, cli = null, entryAtTop = false, scroller, onLeave }: Props = $props();
+  let { cli = null, entryAtTop = false, viewHeight = 0, scroller, onLeave }: Props = $props();
 
   let listOpen = $state(false);
   let confirmStop = $state<string | null>(null);
@@ -100,7 +94,7 @@
   const undo = $derived(cli ? consoleMoves.undoOffer : null);
   // Up to three needs-you buttons; past that, the first and `+N need you` (the strip's needs-you cluster rule).
   const needs = $derived(layoutStrip(items, 3));
-  const visible = $derived(cornerVisible({ busy, needsYou: needs.needsYouCount, undo: !!undo, listOpen: listOpen && items.length > 0 }));
+  const visible = $derived(cornerVisible({ needsYou: needs.needsYouCount, undo: !!undo, listOpen: listOpen && items.length > 0 }));
   const faded = $derived(cornerFaded({ scrolling, hovered, focused, needsYou: needs.needsYouCount }));
   const edge = $derived(cornerEdge(entryAtTop));
 
@@ -167,8 +161,10 @@
   }
 </script>
 
-{#if visible}
-  <div class="corner-anchor" class:bottom={edge === 'bottom'}>
+<!-- Always mounted, empty when there is nothing to show: the scroller's stick-to-bottom watches its direct children
+     (stick-to-bottom.ts), so an anchor coming and going read as new output and pinned the view back to the end. -->
+<div class="corner-anchor" class:bottom={edge === 'bottom'} style:--corner-view-h="{viewHeight}px">
+  {#if visible}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       bind:this={cornerEl}
@@ -183,27 +179,6 @@
       onfocusin={() => (focused = true)}
       onfocusout={(e) => { if (!cornerEl?.contains(e.relatedTarget as Node | null)) focused = false; }}
     >
-      {#if busy}
-        <div class="executing" data-testid="pane-busy" role="status">
-          <span class="spinner" aria-hidden="true"></span>
-          <span class="busy-text">{busyText(busy.queued)}</span>
-          <button type="button" class="background-btn" onclick={busy.onBackground} title="Move to background">Background</button>
-          {#if busy.control}
-            <button
-              type="button"
-              class="queue-stop-btn"
-              class:dismiss={busy.control === 'dismiss'}
-              data-testid="queue-stop"
-              data-state={busy.control}
-              disabled={busy.control === 'stopping'}
-              onclick={busy.onStopQueue}
-              title={busy.control === 'dismiss'
-                ? 'The server did not confirm — dismiss what is still listed as running'
-                : 'Stop every running and queued command in this tab'}
-            >{stopControlLabel(busy.control, true)}</button>
-          {/if}
-        </div>
-      {/if}
       {#if needs.needsYou.length > 0}
         <div class="needs-row">
           {#each needs.needsYou as item (item.key)}
@@ -233,7 +208,7 @@
               <span class="name">{names.get(item.key) ?? item.name}</span>
               <span class="state">{ACTIVITY_STATE_LABEL[item.state] ?? item.state}</span>
               <span class="where">{item.place ?? 'here'}{needs.multiMachine ? ` · ${item.machineLabel}` : ''}</span>
-              <button type="button" data-testid="live-go" onclick={() => { listOpen = false; go(item.key); }}>Go</button>
+              <button type="button" data-testid="live-go" onclick={() => { listOpen = false; void tick().then(() => go(item.key)); }}>Go</button>
               {#if t?.executionId && cli?.onStop}
                 {#if confirmStop === t.executionId}
                   <span>Stop {item.name}?</span>
@@ -249,8 +224,8 @@
         </div>
       {/if}
     </div>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
   /* Zero height and sticky: pinned to the scroller's edge, taking no room in the list. */
@@ -259,10 +234,6 @@
     top: 0;
     height: 0;
     z-index: 6;
-  }
-  .corner-anchor.bottom {
-    top: auto;
-    bottom: 0;
   }
   .pane-corner {
     position: absolute;
@@ -282,14 +253,14 @@
     font-size: 12px;
     transition: opacity 0.2s ease;
   }
+  /* The bottom corner: the anchor stays at the scroller's top edge, and the box is placed against its bottom one. */
   .corner-anchor.bottom .pane-corner {
-    top: auto;
-    bottom: 6px;
+    top: calc(var(--corner-view-h) - 6px);
+    transform: translateY(-100%);
   }
   .pane-corner.faded {
     opacity: 0.25;
   }
-  .executing,
   .needs-row,
   .undo {
     display: flex;
@@ -298,19 +269,6 @@
     justify-content: flex-end;
     gap: 6px;
   }
-  .spinner {
-    width: 10px;
-    height: 10px;
-    border: 2px solid var(--fg-secondary);
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-  /* The motion tier (stores/motion.svelte.ts): calm holds a continuous spin; static stops every animation (global.css). */
-  :global(:root[data-motion='calm']) .spinner { animation-play-state: paused; }
   button {
     padding: 2px 8px;
     background-color: var(--bg-secondary);
@@ -328,9 +286,6 @@
     outline: 1px solid var(--border-focus);
     outline-offset: 1px;
   }
-  .queue-stop-btn:hover:not(:disabled) { border-color: var(--stderr); }
-  .queue-stop-btn:disabled { cursor: default; opacity: 0.6; }
-  .queue-stop-btn.dismiss { color: var(--accent-yellow); border-color: var(--accent-yellow); }
   .chip {
     display: inline-flex;
     align-items: center;

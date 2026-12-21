@@ -4,7 +4,8 @@
  * Reported as "there shouldn't be ui elements between the cli content and the cli command bar". The rows that sat
  * there — the "Running… / Background / Stop all" line at the end of the list, the console's live strip, and (with the
  * entry at the top) the headers stacked between the entry and the list — are gone from that position: duplicates are
- * removed, the rest float in the output area's corner (PaneCorner), and an error tints the bar itself.
+ * removed, the queue's controls sit at the bar's own end, what else has no home floats in the output area's corner
+ * (PaneCorner), and an error tints the bar itself.
  *
  * Each case puts the pane in one state and asks the page, geometrically, what is between the output's edge and the
  * bar's edge: no in-flow element may be there, and the scroller's own last in-flow child must be list content. A
@@ -128,6 +129,9 @@ async function open(page: Page, width = 1280, height = 820): Promise<void> {
   await page.setViewportSize({ width, height });
   await waitForSession(page, '/?auto-session');
   await setEntryAtTop(page, false);
+  // At phone width the sessions rail is drawn over the pane; put it away, as a phone user does.
+  const rail = page.getByTestId('rail-collapse');
+  if (width < 600 && (await rail.getAttribute('aria-label')) === 'Collapse sidebar') await rail.click();
 }
 
 /** Two sleeps: one running, one queued behind it, so the pane is busy with a queue to stop. */
@@ -163,9 +167,9 @@ test.describe('the output meets the command bar', () => {
     await runCommand(page, "1..40 | ForEach-Object { \"before-busy-$_\" }");
     await startBusy(page);
     await expectMeets(page, 'running');
-    // The queue's controls are still reachable, out of the way in the output's corner: Background and Stop all.
-    await expect(page.locator(`${active} [data-testid="pane-corner"] [data-testid="queue-stop"]`)).toBeVisible();
-    await expect(page.locator(`${active} [data-testid="pane-corner"] .background-btn`)).toBeVisible();
+    // The queue's controls are still one press away, at the bar's own end: Background and Stop all.
+    await expect(page.locator(`${active} .command-input [data-testid="queue-stop"]`)).toBeVisible();
+    await expect(page.locator(`${active} .command-input .background-btn`)).toBeVisible();
     await page.locator(`${active} [data-testid="queue-stop"]`).click();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
   });

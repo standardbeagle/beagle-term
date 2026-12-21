@@ -2689,22 +2689,13 @@ import type { Execution } from '$lib/types';
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
     onfocusout={() => { blockCursorActive = false; }}
   >
-    {#snippet corner()}
-      <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} scroller={() => outputContainer}
-        onLeave={focusInput}
-        busy={showSpinner ? {
-          queued: Math.max(0, desktopStore.activeExecutionIds.length - 1),
-          control: queueControl,
-          onBackground: backgroundCurrentExecution,
-          onStopQueue: stopQueue
-        } : null}
-        cli={cliInFront && !splitActive ? {
-          live: cliLive, stubs: cliStubs, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
-          onStop: (executionId) => desktopStore.stopExecution(executionId)
-        } : null} />
-    {/snippet}
     <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
-    {#if settingsStore.inputPosition !== 'top'}{@render corner()}{/if}
+    <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
+      scroller={() => outputContainer} onLeave={focusInput}
+      cli={cliInFront && !splitActive ? {
+        live: cliLive, stubs: cliStubs, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
+        onStop: (executionId) => desktopStore.stopExecution(executionId)
+      } : null} />
     {#if setupFailure?.setup}
       <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->
       <HostSetupCard
@@ -2937,7 +2928,6 @@ import type { Execution } from '$lib/types';
       {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
-    {#if settingsStore.inputPosition === 'top'}{@render corner()}{/if}
 
 
   </div>
@@ -2980,7 +2970,8 @@ import type { Execution } from '$lib/types';
   {/if}
 
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId} />
+    <CommandInput bind:this={commandInputRef} {desktopId}
+      busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>
 

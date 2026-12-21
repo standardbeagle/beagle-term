@@ -148,13 +148,15 @@ to that.
 
 - What would repeat another surface is not drawn there at all: a running block's own header has its spinner and Stop,
   the console header counts what is live and what needs you, the dock and the tab carry the state.
-- What has no other home floats in the **pane's corner** (`PaneCorner.svelte`, `pane-corner.ts`): the top corner with
-  the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It is a
-  zero-height sticky anchor in the scroller, so it takes no room in the list, and it fades while the output under it
-  scrolls (not while the pointer or the keyboard is on it, nor while something in it needs you). It carries: the busy
-  line's queue (`Running · N queued`, `Background`, `Stop all`), the console's needs-you items (amber; at most three,
-  then `+N need you`), each going to its item wherever it moved, the undo offer for the last move, and the full live
-  list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
+- A busy tab's queue controls, `Background` and `Stop all`, sit at the command bar's own end; the bar's text already
+  says `Running N commands…`. (Floating over the list they covered the newest running block's own Stop.)
+- What else has no other home floats in the **pane's corner** (`PaneCorner.svelte`, `pane-corner.ts`): the top
+  corner with the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It
+  is a zero-height sticky anchor in the scroller, always mounted (the scroller's stick-to-bottom reads a child coming
+  and going as new output), so it takes no room in the list, and it fades while the output under it scrolls (not
+  while the pointer or the keyboard is on it, nor while something in it needs you). It carries the console's needs-you
+  items (amber; at most three, then `+N need you`), each going to its item wherever it moved, the undo offer for the
+  last move, and the full live list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
   to the entry.
 - An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
   connect that failed. A host that needs setup shows its setup card at the top of the output area.

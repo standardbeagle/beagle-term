@@ -46,6 +46,7 @@
   import { launchConfirms, launchConfirmText } from '$lib/stores/launch-confirm.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import { stopControlLabel, type StopControl } from '$lib/utils/execution-stop';
 
   interface Props {
     /**
@@ -53,9 +54,14 @@
      * asks for — the PsBash status — are asked for and applied to THIS desktop's session only.
      */
     desktopId?: string;
+    /**
+     * The tab is running commands (after the busy debounce): the queue's controls, which have no other home, sit at
+     * the bar's end — never as a row between the output and the bar. The bar's own text already says what runs.
+     */
+    busy?: { control: StopControl | null; onBackground: () => void; onStopQueue: () => void } | null;
   }
 
-  let { desktopId }: Props = $props();
+  let { desktopId, busy = null }: Props = $props();
 
   // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
   // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
@@ -1486,7 +1492,25 @@
     </button>
   {/if}
 
-  {#if !inputFocused && hintCombo && desktopStore.isSessionReady}
+  {#if busy}
+    <span class="executing bar-busy" data-testid="bar-busy">
+      <button type="button" class="background-btn" onclick={busy.onBackground} title="Move to background">Background</button>
+      {#if busy.control}
+        <button
+          type="button"
+          class="queue-stop-btn"
+          class:dismiss={busy.control === 'dismiss'}
+          data-testid="queue-stop"
+          data-state={busy.control}
+          disabled={busy.control === 'stopping'}
+          onclick={busy.onStopQueue}
+          title={busy.control === 'dismiss'
+            ? 'The server did not confirm — dismiss what is still listed as running'
+            : 'Stop every running and queued command in this tab'}
+        >{stopControlLabel(busy.control, true)}</button>
+      {/if}
+    </span>
+  {:else if !inputFocused && hintCombo && desktopStore.isSessionReady}
     <button
       type="button"
       class="focus-hint"
@@ -1499,7 +1523,7 @@
     </button>
   {/if}
 
-  {#if inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
+  {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
     <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
     <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
       onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
@@ -1721,6 +1745,30 @@
   }
   .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
   /* A connect that failed (the setup card or Retry is the way on): the same warning tint, no row of its own. */
+  /* The busy tab's queue controls, at the bar's end (Terminal passes them while commands run). */
+  .bar-busy {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    align-self: center;
+  }
+  .bar-busy button {
+    padding: 1px 10px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font: inherit;
+    font-size: 0.8em;
+    cursor: pointer;
+  }
+  .bar-busy button:hover:not(:disabled) { color: var(--fg-primary); border-color: var(--accent-blue); }
+  .bar-busy button:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  .bar-busy .queue-stop-btn:hover:not(:disabled) { border-color: var(--stderr); }
+  .bar-busy .queue-stop-btn:disabled { cursor: default; opacity: 0.6; }
+  .bar-busy .queue-stop-btn.dismiss { color: var(--accent-yellow); border-color: var(--accent-yellow); }
+  @media (pointer: coarse) { .bar-busy button { min-height: 36px; } }
   .command-input.connect-failed {
     background-color: var(--intent-warning-bg);
     border-color: var(--intent-warning);

@@ -44,25 +44,23 @@ const corner = () => document.querySelector<HTMLElement>('[data-testid="pane-cor
 
 describe('the pane corner', () => {
   it('renders nothing when the pane is idle and nothing needs the user', () => {
-    show({ busy: null, cli: { live: [], stubs: [], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
+    show({ cli: { live: [], stubs: [], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
     expect(corner()).toBeNull();
   });
 
-  it('carries the queue: how many wait, Background and Stop all', () => {
-    const onBackground = vi.fn();
-    const onStopQueue = vi.fn();
-    show({ busy: { queued: 2, control: 'stop', onBackground, onStopQueue } });
-    expect(corner()!.textContent).toContain('Running · 2 queued');
-    corner()!.querySelector<HTMLButtonElement>('.background-btn')!.click();
-    corner()!.querySelector<HTMLButtonElement>('[data-testid="queue-stop"]')!.click();
-    expect(onBackground).toHaveBeenCalledOnce();
-    expect(onStopQueue).toHaveBeenCalledOnce();
-    expect(corner()!.querySelector('[data-testid="queue-stop"]')!.textContent).toBe('Stop all');
+  it('keeps its zero-height anchor mounted when it shows nothing: the scroller reads a child coming and going as new output', () => {
+    show({ cli: { live: [], stubs: [], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
+    const anchor = document.querySelector('.corner-anchor');
+    expect(anchor).not.toBeNull();
+    expect(anchor!.children).toHaveLength(0);
   });
 
-  it('is a zero-height anchor: it takes no room in the list', () => {
-    show({ busy: { queued: 0, control: null, onBackground: () => {}, onStopQueue: () => {} } });
-    expect(corner()!.parentElement!.classList.contains('corner-anchor')).toBe(true);
+  it('with the entry at the top, sits against the bottom edge of the view', () => {
+    activity.set('s1', { state: 'needs-input' });
+    show({ entryAtTop: true, viewHeight: 480, cli: { live: [exec('e1', 'claude')], stubs: [], machines: [], liveSessionOf: () => 's1', onGoTo: () => {} } });
+    const anchor = document.querySelector<HTMLElement>('.corner-anchor')!;
+    expect(anchor.classList.contains('bottom')).toBe(true);
+    expect(anchor.style.getPropertyValue('--corner-view-h')).toBe('480px');
   });
 
   it('shows a needs-you item, not the working ones, and goes to it', () => {
@@ -92,6 +90,7 @@ describe('the pane corner', () => {
     expect(document.activeElement?.closest('[data-testid="pane-corner"]')).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[data-testid="live-go"]')!.click();
     flushSync();
+    await tick();
     expect(cli.onGoTo).toHaveBeenCalledWith({ executionId: 'e2' });
     expect(corner()).toBeNull();
   });
@@ -103,17 +102,23 @@ describe('the pane corner', () => {
 
   it('Esc hands the keyboard back to the entry', () => {
     const onLeave = vi.fn();
-    show({ busy: { queued: 0, control: 'stop', onBackground: () => {}, onStopQueue: () => {} }, onLeave });
-    corner()!.querySelector<HTMLButtonElement>('.background-btn')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    activity.set('s1', { state: 'needs-input' });
+    show({ onLeave, cli: { live: [exec('e1', 'claude')], stubs: [], machines: [], liveSessionOf: () => 's1', onGoTo: () => {} } });
+    corner()!.querySelector<HTMLButtonElement>('[data-testid="corner-needs-you"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(onLeave).toHaveBeenCalledOnce();
   });
 
   it('fades while the output under it scrolls', async () => {
+    activity.set('s2', { state: 'working' });
     vi.useFakeTimers();
     try {
       const scroller = document.createElement('div');
       document.body.appendChild(scroller);
-      show({ busy: { queued: 0, control: null, onBackground: () => {}, onStopQueue: () => {} }, scroller: () => scroller });
+      const api = show({ scroller: () => scroller, cli: {
+        live: [exec('e2', 'cargo build')], stubs: [], machines: [], liveSessionOf: () => 's2', onGoTo: () => {}
+      } });
+      api.openLiveList();
+      flushSync();
       scroller.dispatchEvent(new Event('scroll'));
       flushSync();
       expect(corner()!.classList.contains('faded')).toBe(true);
