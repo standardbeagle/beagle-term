@@ -79,7 +79,7 @@ public sealed class TestTempSweepTests : IDisposable
     {
         using var other = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
-            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "sleep 30" },
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "exec sleep 30" },
             UseShellExecute = false,
             RedirectStandardOutput = true,
         })!;
@@ -97,7 +97,7 @@ public sealed class TestTempSweepTests : IDisposable
         }
         finally
         {
-            try { other.Kill(); } catch (InvalidOperationException) { }
+            try { other.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             other.WaitForExit(TestTimeouts.Hang);
         }
     }
