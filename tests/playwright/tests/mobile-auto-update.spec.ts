@@ -106,7 +106,7 @@ async function openPhone(browser: Browser, baseURL: string | undefined): Promise
     sameLoad: () => phone.evaluate(() => (window as unknown as { __e2eLoad?: number }).__e2eLoad === 1),
     dropSocket: () =>
       phone.evaluate(async () => {
-        const m = await import(/* @vite-ignore */ '/src/lib/stores/messages.ts');
+        const m = (await import(/* @vite-ignore */ '/src/lib/stores/messages.ts' as string)) as { messageBridge: unknown };
         const ws = (m.messageBridge as unknown as { ws: WebSocket | null }).ws;
         if (!ws) throw new Error('the page has no socket to drop');
         ws.close();
