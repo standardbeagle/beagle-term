@@ -531,13 +531,22 @@ internal sealed partial class FleetAllocations : IDisposable
     }
 
     /// <summary>
+    /// The booking floor of a launched server (<see cref="WrapForQueue"/>). tman books 1 core for a command it has no
+    /// history of; a static server measured 10.7 CPU-seconds over 28 hours (about 0.0001 core) and 20 MB at its peak, and
+    /// held a core of a 2-core queue all that time. tman raises the floor from its own measurement of the command, so a
+    /// dev server that really rebuilds books what it uses.
+    /// </summary>
+    internal const string ServerCores = "0.05";
+    internal const string ServerMemMb = "64";
+
+    /// <summary>
     /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
     /// <c>tman run --label kind=… --label owner=beagleterm --label btop=… -- cmd args</c>, or null to
     /// run it as given (no tman here, the wrap is off, or the command is already a tman / fleet-run
     /// booking). The caller binds <paramref name="token"/> to the process after the spawn.
     /// </summary>
     public (string Command, string[] Args, string Kind, string? Queue)? WrapForQueue(string command, string[]? args, string? statedKind,
-        string? agentLabel, string? token)
+        string? agentLabel, string? token, bool server = false)
     {
         if (!WrapEnabled) return null;
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
@@ -552,6 +561,12 @@ internal sealed partial class FleetAllocations : IDisposable
         wrapped.Add("--label"); wrapped.Add("owner=beagleterm");
         if (FleetHolds.Word(agentLabel) is { } a) { wrapped.Add("--label"); wrapped.Add("agent=" + a); }
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
+        if (server)
+        {
+            // A server never ends and is idle most of its life: booked like a hold, at a floor tman raises from what it measures.
+            if (caps.RunService) wrapped.Add("--service");
+            if (caps.RunSize) { wrapped.Add("--cores"); wrapped.Add(ServerCores); wrapped.Add("--mem"); wrapped.Add(ServerMemMb); }
+        }
         wrapped.Add("--");
         wrapped.Add(command);
         if (args is not null) wrapped.AddRange(args);
