@@ -95,6 +95,7 @@ jobs:
               relevant=false
               while IFS= read -r f; do
                 for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                  # shellcheck disable=SC2254 # $p is a path glob on purpose
                   case "$f" in $p) relevant=true ;; esac
                 done
               done <<< "$files"

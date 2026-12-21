@@ -1,0 +1,4 @@
+# actionlint: the labels of our self-hosted runners, so a runs-on naming one is not an unknown label.
+self-hosted-runner:
+  labels:
+    - buildhost3
