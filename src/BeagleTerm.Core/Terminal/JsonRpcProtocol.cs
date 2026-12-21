@@ -30,6 +30,9 @@ public static class JsonRpcProtocol
     public const int AuthRequired = -32000;
     public const int AuthFailed = -32001;
 
+    /// <summary>A frame over the wire's limit was not sent.</summary>
+    public const int FrameTooLarge = -32050;
+
     /// <summary>
     /// An attach named an agent session this daemon has no record of. The only code a client may
     /// read as "gone" — every other attach failure is "could not verify" and must keep the

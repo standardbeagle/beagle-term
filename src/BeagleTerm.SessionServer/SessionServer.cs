@@ -2809,6 +2809,9 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     internal const int MaxFrameChars = 128 * 1024 * 1024;
 
+    /// <summary>The longest frame this client is sent (a test narrows it).</summary>
+    internal int MaxSendChars { get; init; } = MaxFrameChars;
+
     // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
     // the only caller, so no synchronization is needed.
     private readonly Memory<char> _readBuffer = new char[8192];
