@@ -295,6 +295,40 @@ public class AwayHostTests
     }
 
     [Fact]
+    public async Task ATerminalWaitingOnALoopThatIsReplaced_HearsStopTrying_WhenItWakesLate()
+    {
+        // The order CI found on Windows. The replaced loop ends at once and lets the terminal go, but the terminal's
+        // wake-up is a thread-pool hop, and the new loop has been tried, stopped and removed before it runs. The terminal
+        // must then hear the stop, not find no loop and connect by itself.
+        using var manager = new FakeHostManager();
+        var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.JoinerWoken = () => wake.Task;
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await DropAsync(manager, c =>
+        {
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
+            else if (probing.Task.IsCompleted) asked.TrySetResult();
+            else throw Absent();
+            return new TaskCompletionSource().Task; // it never answers
+        });
+        await probing.Task.WaitAsync(TestTimeouts.Hang);
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var dials = manager.PoliciesSoFar().Count;
+
+        Assert.True(manager.AskedFor("box"));
+        var successor = manager.Loop("box");
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        manager.CancelReconnect("box");
+        await successor.WaitAsync(TestTimeouts.Hang); // stopped, and gone
+        Assert.False(terminal.IsCompleted);
+        wake.SetResult(); // only now does the terminal look again
+
+        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(dials + 1, manager.PoliciesSoFar().Count); // the new loop's attempt, and no connect of the terminal's
+    }
+
+    [Fact]
     public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
     {
         using var manager = new FakeHostManager();

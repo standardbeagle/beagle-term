@@ -1154,6 +1154,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
             .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
         _cancelVerdicts.TryRemove(cts, out _);
+        _successorAttempt.TryRemove(cts, out _);
         cts.Dispose();
     }
 
@@ -1276,6 +1277,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // minute and report the host failed long before the backoff would have.
             if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
             var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+            // The wake-up is a thread-pool hop (the attempt's completion runs its continuations asynchronously), and on a
+            // busy machine it can come after a replacing loop has been started, stopped and removed.
+            await OnJoinerWokenAsync(key).ConfigureAwait(false);
 
             if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
             {
@@ -1289,10 +1293,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(classified);
             if (failure is not null)
                 throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
-            // The loop ended without a verdict. When "Reconnect now" replaced it, its successor is joined the same way:
-            // a connect of this caller's own would run beside it, out of reach of "Stop trying".
+            // The loop ended without a verdict. When "Reconnect now" replaced it, the answer above was its successor's
+            // first attempt (_successorAttempt), and a successor still running is joined the same way: a connect of this
+            // caller's own would run beside it, out of reach of "Stop trying".
         }
     }
+
+    /// <summary>Called as a connect that joined a reconnect loop wakes with the attempt's outcome. A test seam: nothing to do.</summary>
+    protected virtual Task OnJoinerWokenAsync(string key) => Task.CompletedTask;
 
     private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
         CancellationTokenSource inProgressCts, CancellationToken ct, IProgress<ConnectionProgress>? progress)
@@ -1709,6 +1717,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Exception?>> _nextAttempt = new();
 
+    /// <summary>
+    /// The first attempt of the loop that replaced each superseded loop, keyed by the superseded loop's CTS. Whoever
+    /// still waits on the old loop when it ends is answered by that attempt, never released empty-handed: a replaced
+    /// loop can take longer to unwind than its successor takes to be stopped, and a joiner released only then found no
+    /// loop at all and connected by itself, after "Stop trying" (<see cref="TryJoinReconnectAsync"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<CancellationTokenSource, TaskCompletionSource<Exception?>> _successorAttempt = new();
+
     /// <summary>Wakes a live loop's backoff so the attempt a joiner waits on runs now.</summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _backoffWake = new();
 
@@ -1769,6 +1785,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     if (supersede && _reconnectCts.TryRemove(key, out var previous))
                     {
                         _cancelVerdicts[previous] = LoopCancel.Superseded;
+                        _successorAttempt[previous] = first;
                         superseded = previous;
                     }
 
@@ -1821,6 +1838,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         if (cts is null)
         {
             done.TrySetResult();
+            first.TrySetResult(null); // no loop will make it: a superseded loop's joiners look again
             return false;
         }
 
@@ -2063,12 +2081,22 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             LeaveAway(key, cts);
             TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
-            // successor loop may already have registered its own.
+            // successor loop may already have registered its own. A replaced loop hands them to its
+            // successor's first attempt instead, whose outcome is their answer, however far that loop has got.
             if (next is not null)
             {
                 ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
                     .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, next));
-                SettleAttempt(null);
+                if (_successorAttempt.TryRemove(cts, out var successor))
+                {
+                    var waiting = next;
+                    _ = successor.Task.ContinueWith(t => waiting.TrySetResult(t.Result), CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+                else
+                {
+                    SettleAttempt(null);
+                }
             }
             if (armedWake is not null)
                 ((ICollection<KeyValuePair<string, TaskCompletionSource>>)_backoffWake)

@@ -54,6 +54,12 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
     public Action? Evicted;
 
+    /// <summary>
+    /// Awaited as a connect that joined a reconnect loop wakes with the attempt's outcome. A test holds it to stand for a
+    /// thread pool that has not got round to the wake-up yet.
+    /// </summary>
+    public Func<Task>? JoinerWoken;
+
     public FakeHostManager()
     {
         BackoffTime = Clock;
@@ -95,6 +101,8 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
         LoopCreated?.Invoke(cts);
         return cts;
     }
+
+    protected override Task OnJoinerWokenAsync(string key) => JoinerWoken?.Invoke() ?? Task.CompletedTask;
 
     protected override void OnConnectionDropped(string? key, FakeHostConnection connection)
     {

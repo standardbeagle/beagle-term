@@ -1,0 +1,75 @@
+// A terminal waiting on a reconnect loop that "Reconnect now" replaced, while the user presses Stop trying on the new
+// one (RemoteConnectionManagerBase: TryJoinReconnectAsync, StartReconnect with supersede, ReconnectAsync's exit,
+// CancelReconnect). The replaced loop is cancelled and lets its waiters go, but a waiter's wake-up is a thread-pool
+// hop, and what it looks at when it runs can be a new loop that has been stopped and is gone.
+//
+// One terminal `j`, waiting on the replaced loop's attempt. The replaced loop `o` is ending. The new loop `s` is
+// trying, and either connects or is stopped; a stopped loop is first stopped (its waiters told it failed), then gone
+// from the registry. When `o` ends, its waiters are handed to `s`'s first attempt (`_successorAttempt`), whose outcome
+// answers them however late they wake and however far `s` has got by then.
+//
+// Safety: a terminal never connects by itself beside the loops (`no-connect-of-its-own`): such a connect is out of reach
+// of Stop trying, and it dials a host the user has just said to stop dialling. The unprotected variant (unprotected/host-replaced-join-race.kdl) lets the waiters go empty-handed, so
+// each looks for a loop again: statewalk check finds oldEnds, stop, gone, lookAgainGone: a terminal that connects by
+// itself after Stop trying. CI found that order on Windows.
+//
+// Check and TLC only: the order needs a joiner's wake-up held back, which the in-process driver does not pause at.
+// AwayHostTests drives it (ATerminalWaitingOnALoopThatIsReplaced_HearsStopTrying_WhenItWakesLate).
+model "host-replaced-join-race"
+
+actor "window" role="window"
+
+machine "Terminal" {
+    state "Waiting" initial=#true observe="(waiting on the replaced loop's attempt)" description="The terminal waits on the loop that was replaced."
+    state "Handed" observe="(waiting on the new loop's first attempt)" description="The terminal waits on the new loop."
+    state "Failed" terminal=#true observe="the terminal's connect failed with the loop's failure" description="The terminal heard that the reconnect stopped."
+    state "Connected" terminal=#true observe="the terminal has the loop's connection" description="The terminal has the host."
+    state "OwnConnect" terminal=#true observe="the terminal dials the host by itself" description="The terminal connects beside the loops (the unprotected variant's)."
+    instance "j"
+
+    action "hearFailed" environment=#true description="the new loop's first attempt answers: it was stopped" {
+        move from="Handed" to="Failed"
+        roles "window"
+        requires "s in (Stopped, Gone)" bound=#true
+    }
+    action "hearConnected" environment=#true description="the new loop's first attempt answers: the host is back" {
+        move from="Handed" to="Connected"
+        roles "window"
+        requires "s is Connected" bound=#true
+    }
+}
+
+machine "OldLoop" {
+    state "Unwinding" initial=#true observe="(cancelled; its exit has not run)" description="The replaced loop is unwinding."
+    state "Ended" terminal=#true observe="(the replaced loop's exit has run)" description="The replaced loop has ended."
+    instance "o"
+
+    action "oldEnds" environment=#true description="the replaced loop's exit runs: its waiters go to the new loop's first attempt" {
+        move from="Unwinding" to="Ended"
+        roles "window"
+        effect instance="j" from="Waiting" to="Handed"
+    }
+}
+
+machine "NewLoop" {
+    state "Trying" initial=#true observe="(the loop Reconnect now started is on its first attempt)" description="The new loop is trying."
+    state "Connected" terminal=#true observe="the new loop published a connection" description="The new loop brought the host back."
+    state "Stopped" observe="(Stop trying: its waiters are told it failed; it is still registered)" description="The user stopped the new loop."
+    state "Gone" terminal=#true observe="the new loop is out of the registry and published nothing" description="The new loop has ended without the host."
+    instance "s"
+
+    action "connect" environment=#true description="the new loop's first attempt connects" {
+        move from="Trying" to="Connected"
+        roles "window"
+    }
+    action "stop" environment=#true description="Stop trying: the new loop is cancelled and tells its waiters it failed" {
+        move from="Trying" to="Stopped"
+        roles "window"
+    }
+    action "gone" environment=#true description="the stopped loop's exit takes it out of the registry" {
+        move from="Stopped" to="Gone"
+        roles "window"
+    }
+}
+
+invariant "no-connect-of-its-own" "not (j is OwnConnect)"
