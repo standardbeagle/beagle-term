@@ -476,8 +476,23 @@ internal sealed class HostSession
 
     public async Task KillAsync(bool tree, TimeSpan? grace)
     {
+        // A tree kill then ends what is left of the terminal's session (SessionEnding): the program's own tree walk misses
+        // what its leader's death hands to init, and a job-control shell's command group.
+        var sid = tree && !Stdio ? _pty.Pid : 0;
         try { await _pty.KillAsync(tree, grace).ConfigureAwait(false); }
         catch (Exception ex) { _log.Write($"session {Id} kill failed: {ex.GetType().Name}: {ex.Message}"); }
+        if (sid > 0) HangUpSession(sid);
+    }
+
+    /// <summary>Hangs up what is left of the terminal's session once the program's own kill has run (SessionEnding).</summary>
+    private void HangUpSession(int sid)
+    {
+        try
+        {
+            var groups = SessionEnding.HangUp(sid);
+            if (groups > 0) _log.Write($"session {Id}: hung up {groups} process group(s) of its terminal that outlived the kill");
+        }
+        catch (Exception ex) { _log.Write($"session {Id} could not hang up its terminal's session: {ex.GetType().Name}: {ex.Message}"); }
     }
 
     /// <summary>Ends the terminal (if it still runs) and forgets it.</summary>
@@ -488,11 +503,14 @@ internal sealed class HostSession
         _input.Writer.TryComplete();
         _ = Task.Run(async () =>
         {
+            // The session id is the leader's pid; it outlives the leader, so it finds the rest after the program's own kill.
+            var sid = Stdio ? 0 : _pty.Pid;
             try
             {
                 if (!_pty.HasExited) await _pty.KillAsync(entireProcessTree: true, grace: TimeSpan.FromSeconds(1)).ConfigureAwait(false);
             }
             catch { /* already gone */ }
+            if (sid > 0) HangUpSession(sid);
             try { _pty.Dispose(); } catch { }
             _kick.Release();
         });
