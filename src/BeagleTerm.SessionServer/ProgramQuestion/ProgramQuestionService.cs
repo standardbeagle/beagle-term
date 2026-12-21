@@ -146,7 +146,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 ServerLog.Log($"program question: {method} failed ({ex.GetType().Name})");
                 return id is null ? null : Raw(id, -32603, "Internal error", null);
             }
-            return id is null ? null : JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }, WireJson);
+            return id is null ? null : FitReply(id, JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }, WireJson));
         }
     }
 
@@ -157,6 +157,12 @@ internal sealed class ProgramQuestionService : IDisposable
     {
         internal PqError? Error { get; } = error;
     }
+
+    /// <summary>The largest reply line sent, newline included.</summary>
+    internal const int MaxReplyBytes = 4 * 1024 * 1024;
+
+    /// <summary>The reply for <paramref name="id"/> as it is.</summary>
+    internal static string FitReply(JsonElement? id, string reply, int maxBytes = MaxReplyBytes) => reply;
 
     private static string Error(JsonElement? id, PqError e)
     {

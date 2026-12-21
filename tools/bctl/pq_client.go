@@ -58,6 +58,9 @@ type pqClient struct {
 	nextID int
 }
 
+// pqFallbackLog reports why a named endpoint was not used; a test replaces it.
+var pqFallbackLog = func(string) {}
+
 // pqDialer opens the endpoint; a test replaces it.
 var pqDialer = func(endpoint string) (io.ReadWriteCloser, error) {
 	// A Windows named pipe opens as a file; anything else is a Unix domain socket path.
