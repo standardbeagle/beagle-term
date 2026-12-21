@@ -103,7 +103,7 @@ test.describe('where a page opens', () => {
       const w = window as unknown as { __openedExternally: string[] };
       w.__openedExternally = [];
       const send = WebSocket.prototype.send;
-      WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      WebSocket.prototype.send = function (this: WebSocket, data: Parameters<WebSocket['send']>[0]) {
         if (typeof data === 'string' && data.includes('"browser:openExternal"')) {
           try {
             const msg = JSON.parse(data) as { type?: string; payload?: { url?: string; correlationId?: string } };

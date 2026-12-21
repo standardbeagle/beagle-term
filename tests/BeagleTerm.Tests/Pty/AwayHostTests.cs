@@ -295,6 +295,43 @@ public class AwayHostTests
     }
 
     [Fact]
+    public async Task ATerminalThatWakesAfterTheNewLoopWasStopped_IsToldItStopped_AndConnectsNothing()
+    {
+        using var manager = new FakeHostManager();
+        var probing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = false;
+        await DropAsync(manager, c =>
+        {
+            if (Volatile.Read(ref stopped)) throw new InvalidOperationException("a connect after Stop trying");
+            if (c.ConnectPolicy == RemoteConnectPolicy.AttachOnly) probing.TrySetResult();
+            else if (probing.Task.IsCompleted) asked.TrySetResult();
+            else throw Absent();
+            return new TaskCompletionSource().Task; // it never answers
+        });
+        await probing.Task.WaitAsync(TestTimeouts.Hang);
+        // The terminal wakes when the away loop it waits on is replaced, and is held there until the new loop is over:
+        // the thread pool running it late, as it does under load.
+        var woke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        manager.JoinerWokeForTests = _ => { if (woke.TrySetResult()) release.Wait(TestTimeouts.Hang); };
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+
+        Assert.True(manager.AskedFor("box"));
+        await woke.Task.WaitAsync(TestTimeouts.Hang);
+        var successor = manager.Loop("box");
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        var dials = manager.PoliciesSoFar().Count;
+        Volatile.Write(ref stopped, true);
+        manager.CancelReconnect("box");
+        await successor.WaitAsync(TestTimeouts.Hang);
+        release.Set();
+
+        await Assert.ThrowsAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(dials, manager.PoliciesSoFar().Count);
+    }
+
+    [Fact]
     public async Task ADisconnectOfAHostThatAlreadyFailed_IsKept()
     {
         using var manager = new FakeHostManager();

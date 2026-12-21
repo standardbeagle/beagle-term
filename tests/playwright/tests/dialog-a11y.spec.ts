@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { AxeBuilder } from '@axe-core/playwright';
-import { resetAppState, checkSshFixture, closeAllSessions, waitForSession } from '../fixtures';
+import { resetAppState, checkSshFixture, closeAllSessions, statusMenu, waitForSession } from '../fixtures';
 
 /**
  * The modal dialogs are plain <div role="dialog"> with a shared focusTrap action — these prove
@@ -66,9 +66,10 @@ test.describe('dialog accessibility', () => {
   });
 
   test('connection picker popup: named, axe-clean, Tab stays inside', async ({ localPage: page }) => {
-    // localPage carries a live session, so the desktop is non-empty and Shift+Alt+N opens the
-    // popup (it is suppressed on an empty desktop).
-    await page.keyboard.press('Shift+Alt+N');
+    // The status bar's New session… opens the popup (it is suppressed on an empty desktop, and
+    // localPage carries a live session). Shift+Alt+N no longer does: with one CLI per desktop it
+    // opens a terminal pane beside the CLI, and the picker only on a desktop with no CLI.
+    await statusMenu(page, 'new');
     const dialog = page.getByRole('dialog', { name: 'Connection picker' });
     await expect(dialog).toBeVisible();
 
@@ -118,7 +119,9 @@ test.describe('dialog accessibility', () => {
     // singleton, so drive it through the dev server's own module graph — the same instance the
     // app reads.
     await page.evaluate(async () => {
-      const mod = await import('/src/lib/stores/server-replace-prompt.svelte.ts');
+      const mod = (await import('/src/lib/stores/server-replace-prompt.svelte.ts' as string)) as {
+        serverReplacePromptStore: { request(prompt: Record<string, unknown>): void };
+      };
       mod.serverReplacePromptStore.request({
         requestId: 'e2e-replace-1',
         connectionKey: 'ssh://fixture',

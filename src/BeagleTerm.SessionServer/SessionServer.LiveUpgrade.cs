@@ -741,6 +741,7 @@ public sealed partial class SessionServer
         var manifest = package.Manifest;
         PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
+        using var ticks = EnsureActivityPublisher().HoldTicks();
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
             var handed = manifest.Processes[index];

@@ -62,29 +62,10 @@ jobs:
       pull-requests: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
+      scan: ${{ steps.files.outputs.scan }}
       windows: ${{ steps.windows.outputs.windows }}
     steps:
-      - id: files
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          relevant=true
-          if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
-             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
-            relevant=false
-            while IFS= read -r f; do
-              for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
-                case "$f" in $p) relevant=true ;; esac
-              done
-            done <<< "$files"
-          fi
-          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
-          echo "checks needed: $relevant"
-
-      - name: Windows rule (base commit)
+      - name: Rules (base commit)
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
@@ -92,6 +73,36 @@ jobs:
           sparse-checkout: scripts/ci
           path: base-rule
           persist-credentials: false
+
+      # scripts/ci/dotnet-checks-needed.sh decides (from the BASE commit); a base without it keeps the old rule.
+      - id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          rule=base-rule/scripts/ci/dotnet-checks-needed.sh
+          if [ "$EVENT" = pull_request ] && [ -f "$rule" ]; then
+            out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
+            relevant=$(sed -n 's/^relevant=//p' <<< "$out"); scan=$(sed -n 's/^scan=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
+            [ "$relevant" = false ] || relevant=true
+            [ "$scan" = true ] || scan=false
+          else
+            relevant=true; scan=false; reason="not a pull request, or the base has no rule"
+            if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
+               && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
+              relevant=false
+              while IFS= read -r f; do
+                for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                  case "$f" in $p) relevant=true ;; esac
+                done
+              done <<< "$files"
+            fi
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+          echo "::notice title=.NET suite::relevant=$relevant scan=$scan: $reason"
 
       - id: windows
         shell: bash
@@ -120,13 +131,47 @@ jobs:
   # as a success from this no-op on Linux (it used to be a skipped `test`).
   test-not-needed:
     needs: changes
-    name: ${{ needs.changes.outputs.relevant == 'false' && 'test' || 'test (nothing to test)' }}
-    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false'
+    name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true' && 'test' || 'test (nothing to test)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     timeout-minutes: 5
     steps:
       - shell: bash
         run: echo "This pull request touches nothing the .NET suite checks."
+
+  # A pull request that touches only frontend or E2E files no test reads (scripts/ci/dotnet-suite-reads.txt) needs
+  # only the tests that scan those trees as text. They are platform-neutral, so they run here, on Linux, under the
+  # required check's name, instead of the whole Windows suite (~30m). fleet-linux: more than one host serves it.
+  test-scanners:
+    needs: changes
+    name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      # The classes are the list's `scan` lines, so a scanner added there runs here with no edit to this file.
+      - name: Run the tree scans
+        timeout-minutes: 20
+        run: |
+          filter=$(awk '$1 == "scan" { printf "%sFullyQualifiedName~.%s", sep, $3; sep="|" }' scripts/ci/dotnet-suite-reads.txt)
+          [ -n "$filter" ] || { echo "no scan lines in scripts/ci/dotnet-suite-reads.txt"; exit 1; }
+          echo "filter: $filter"
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true \
+            --filter "$filter" --blame-hang-timeout 4m --blame-hang-dump-type none \
+            --logger "trx;LogFileName=scanner-results.trx" --results-directory "$GITHUB_WORKSPACE/test-results" | tee scan.log
+          grep -qE 'Passed!|Failed!' scan.log
+          ! grep -qE 'Total: +0,|No test matches' scan.log
 
   test:
     needs: changes
@@ -304,7 +349,7 @@ jobs:
   # cancelled = the run was superseded by a newer one (a push, or the merge-ready label).
   windows-gate-dotnet:
     name: windows-gate (dotnet)
-    needs: [changes, test]
+    needs: [changes, test, test-scanners]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
     timeout-minutes: 5
@@ -313,11 +358,14 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           RELEVANT: ${{ needs.changes.outputs.relevant }}
+          SCAN: ${{ needs.changes.outputs.scan }}
           TEST: ${{ needs.test.result }}
+          SCANNERS: ${{ needs.test-scanners.result }}
         run: |
-          echo "changes=$CHANGES relevant=$RELEVANT test=$TEST"
+          echo "changes=$CHANGES relevant=$RELEVANT scan=$SCAN test=$TEST scanners=$SCANNERS"
           [ "$CHANGES" = success ] || exit 1
           [ "$RELEVANT" != true ] || [ "$TEST" = success ]
+          [ "$RELEVANT" = true ] || [ "$SCAN" != true ] || [ "$SCANNERS" = success ]
 
   # psremote://…?transport=wsman against REAL WinRM. It needs a machine whose remoting
   # configuration may be changed, and a user that can authenticate to it with default

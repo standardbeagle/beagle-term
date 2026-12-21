@@ -50,6 +50,32 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>The project a question is filed under: (cwd, launch cwd) → key and name. Never fails.</summary>
     internal Func<string?, string?, (string Key, string Name)> ProjectOf { get; set; } = (_, _) => (UnfiledKey, UnfiledName);
 
+    /// <summary>
+    /// The act is queued for its owner and saved: the owner's mailbox gets it too (<see cref="AnswerMail"/>). (owner now, the act,
+    /// the post it answers or null.)
+    /// </summary>
+    internal Action<string, SurfaceEvent, Post?>? Mail { get; set; }
+
+    /// <summary>Whether a <c>notice.waitAction</c> is open on a post now: it will take the answer, so it is not mailed.</summary>
+    internal Func<string, bool>? PostWaited { get; set; }
+
+    /// <summary>The post an act on <paramref name="thread"/> of <paramref name="ownerId"/> answers, or null.</summary>
+    internal Post? PostOf(string ownerId, string thread) =>
+        Posts.List(filter: p => p.From.ProcessId == ownerId && p.AnswerThread == thread).LastOrDefault();
+
+    /// <summary>
+    /// The act goes to the owner's mailbox too, unless a wait open now will take it (no message to take back in the normal case);
+    /// one whose reply is then lost is mailed then (<see cref="SurfaceStore.ReleasedActs"/>).
+    /// </summary>
+    internal void Mailed(string ownerId, SurfaceEvent? e, string? postId)
+    {
+        if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId)) return;
+        var post = postId is null ? PostOf(ownerId, e.SurfaceId) : Posts.Get(postId);
+        if (!AnswerMail.Mails(post) || (post is not null && PostWaited?.Invoke(post.Id) == true)) return;
+        try { Mail(ownerId, e, post); }
+        catch (Exception ex) { ServerLog.Log($"answer delivery: the act for {ownerId} was not mailed ({ex.GetType().Name}); a wait still has it"); }
+    }
+
     /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Acted"/>).</summary>
     internal Action<string>? Answered { get; set; }
 
@@ -95,6 +121,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         var live = IsLive(ownerId);
         Post? post = null;
+        SurfaceEvent? saved = null;
         SurfaceRecord? submitted = null;
         string OwnerNow() => ownerId = OwnerOf(postId) ?? ownerId;
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
@@ -107,13 +134,15 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 ServerLog.Log($"answer delivery: {ownerId}/{thread} not answered: its terminal has ended and a masked value is never saved");
                 return UnheardAnswers.AddResult.Failed;
             }
-            var saved = Posts.SaveAnswer(ownerId, e with { Values = kept?.Clone(), Withheld = withheld }, open?.Id,
+            // What is mailed is what is saved: never a masked value (AnswerMail names them only).
+            saved = e with { Values = kept?.Clone(), Withheld = withheld };
+            var added = Posts.SaveAnswer(ownerId, saved, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
                 IsLive, out post, taken);
-            if (saved == UnheardAnswers.AddResult.Added)
+            if (added == UnheardAnswers.AddResult.Added)
                 submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
                     ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
-            return saved;
+            return added;
         }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId));
         switch (raised)
         {
@@ -138,6 +167,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         finally { Surfaces.Wake(ownerId); }
         try { Answered?.Invoke(ownerId); }
         catch (Exception ex) { ServerLog.Log($"answer delivery: answered observer failed ({ex.GetType().Name})"); }
+        Mailed(ownerId, saved, post?.Id ?? postId);
         return (Result.Delivered, post);
     }
 
@@ -188,9 +218,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// </summary>
     private void Tell(string ownerId, string thread, string type, string? actionId, string? postId)
     {
+        SurfaceEvent? queued = null;
         var raised = Surfaces.Raise(ownerId, thread, type, actionId, null, IsLive(ownerId), e =>
-            Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added,
-            mustSave: false, ownerNow: () => ownerId = OwnerOf(postId) ?? ownerId);
+        {
+            queued = e;
+            return Posts.Answers.IsDurable ? Posts.Answers.Add(ownerId, e, IsLive) : UnheardAnswers.AddResult.Added;
+        }, mustSave: false, ownerNow: () => ownerId = OwnerOf(postId) ?? ownerId);
+        if (raised == SurfaceStore.RaiseResult.Queued) Mailed(ownerId, queued, postId);
         if (raised == SurfaceStore.RaiseResult.Full)
             ServerLog.Log($"answer delivery: {type} on {ownerId}/{thread} not queued: the terminal has {SurfaceStore.MaxEventsPerOwner} unread acts");
     }
@@ -215,6 +249,22 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.OfAgent);
         foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason)) Closed(p);
         foreach (var p in asked[true]) Posts.Announce(p);
+        if (!kept) NeverHeard(ownerId);
+    }
+
+    /// <summary>
+    /// What <paramref name="ownerId"/> was answered and never heard stays on its posts, marked: nobody is left to hear it, and
+    /// the user must not think it was.
+    /// </summary>
+    internal void NeverHeard(string ownerId)
+    {
+        if (Posts.Answers.Read(ownerId) is not { Count: > 0 } unheard) return;
+        var threads = unheard.Select(e => e.SurfaceId).ToHashSet(StringComparer.Ordinal);
+        foreach (var p in Posts.List(filter: p => p.From.ProcessId == ownerId && p.Answer is { NeverHeard: null } && threads.Contains(p.AnswerThread)))
+        {
+            Posts.Update(p.Id, x => x.Answer is { NeverHeard: null } a ? x with { Answer = a with { NeverHeard = true } } : null);
+            ServerLog.Log($"answer delivery: {p.Id} was answered and {ownerId} ended before it heard it; the post says so");
+        }
     }
 
     /// <summary>The question in (owner, thread) is settled: see <see cref="QuestionSettled"/>.</summary>

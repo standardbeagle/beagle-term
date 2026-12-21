@@ -477,6 +477,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
+        _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
         _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
@@ -503,7 +504,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = follow.Settled;
-        follow.OnSettled = _messageHandler.StartDeliveries;
+        follow.OnSettled = () =>
+        {
+            _messageHandler.StartDeliveries();
+            _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+        };
         follow.LetGo = pid =>
         {
             _noticeHandler.Delivery.OwnerGone(pid);
@@ -1270,17 +1275,24 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// Part of every listening start; internal so a test server driven over injected streams, which
     /// never listens, can run it too — a stop no keystroke started is only ever seen by this tick.
     /// </summary>
-    internal void StartActivityPublisher()
+    internal void StartActivityPublisher() => EnsureActivityPublisher().Start();
+
+    /// <summary>
+    /// The activity tick's state, whether or not it ticks yet: a crash recovery adopts terminals before this daemon
+    /// serves, and what they were handed with goes in here.
+    /// </summary>
+    private ActivityPublisher EnsureActivityPublisher()
     {
-        _activityPublisher ??= new ActivityPublisher(_processHandler)
+        if (_activityPublisher is { } made) return made;
+        var publisher = _activityPublisher = new ActivityPublisher(_processHandler)
         {
             Bus = _events,
             Ledger = _projectSummaryHandler.Activity,
             ReadOnArrival = (pid, outcome) => _inboxFollow?.ReadsAsItAppears(pid, outcome) ?? false,
             Summarizer = _stateSummarizer,
         };
-        _processHandler.TurnStartedAt = _activityPublisher.TurnStartedAt;
-        _activityPublisher.Start();
+        _processHandler.TurnStartedAt = publisher.TurnStartedAt;
+        return publisher;
     }
 
     /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>

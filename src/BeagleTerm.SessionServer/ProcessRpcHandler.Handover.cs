@@ -27,6 +27,12 @@ internal sealed partial class ProcessRpcHandler
         LiveProcesses().Where(p => !p.HasScreen && !p.IsReadOnly && !_commandTerminals.ContainsKey(p.Id)
             && p.Connection is PtyHost.HostPtyConnection { Client.IsClosed: false }).ToList();
 
+    /// <summary>What the activity tick keeps of a terminal's turns (<see cref="ActivityPublisher.Describe"/>), once wired.</summary>
+    internal Func<string, HandedTurn?>? DescribeTurn { get; set; }
+
+    /// <summary>The adopter's half (<see cref="ActivityPublisher.Restore"/>), once wired.</summary>
+    internal Action<string, HandedTurn?, DateTime>? RestoreTurn { get; set; }
+
     /// <summary>The donor's description of one terminal; its master and pidfd go at the given indexes.</summary>
     internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen, HostTerminal? host = null)
     {
@@ -75,6 +81,8 @@ internal sealed partial class ProcessRpcHandler
             AgentSlot = Allocations?.AgentSlotFor(id),
             Program = managed.DescribeProgramState(),
             Activity = managed.DescribeActivity(),
+            Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
+            Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
         };
     }
 
@@ -117,7 +125,10 @@ internal sealed partial class ProcessRpcHandler
         managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");
         if (handed.ProvenParent is { } parent) _provenParent[id] = parent;
+        if (handed.Attention is { } noted) _attention[id] = (noted.Waiting, noted.Noted, noted.LastNoteAt);
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
+        // Before the index: a window that lists it is told the turn it is in, not that it has none.
+        RestoreTurn?.Invoke(id, handed.Turn, ActivityClock.GetUtcNow().UtcDateTime);
         _processIndex[id] = managed;
         WireIndexed(managed);
         // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon

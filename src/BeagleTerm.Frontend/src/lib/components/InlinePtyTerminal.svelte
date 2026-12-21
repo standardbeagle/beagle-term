@@ -1638,8 +1638,10 @@
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.
       if (containerRef) {
-        unregisterTypeSink = centerFocus.registerTypeSink(containerRef, (data) => {
-          if (!exited) pty?.terminal.input(data, true);
+        unregisterTypeSink = centerFocus.registerTypeSink(containerRef, (data, paste) => {
+          if (exited) return;
+          if (paste) pty?.terminal.paste(data);
+          else pty?.terminal.input(data, true);
         });
       }
 
@@ -1674,10 +1676,11 @@
           ownClaimHost = containerRef;
           ownClaimDesktop = desktopOf(containerRef);
           focused = true;
+          // What the user typed into the command input after submitting was meant for this program.
+          // Before the focus: that puts in what was held after it (center-focus landHeld).
+          if (claim.typeahead) pty.terminal.input(claim.typeahead, true);
           pty.terminal.focus();
           onFocus?.();
-          // What the user typed into the command input after submitting was meant for this program.
-          if (claim.typeahead) pty.terminal.input(claim.typeahead, true);
           watchFirstFocus(claim);
         }
       }
