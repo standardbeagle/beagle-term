@@ -209,7 +209,7 @@
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
               onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
-              >⇱{#if on}<span class="act-label">Move</span>{/if}</button>
+              >⇱<span class="act-label">Move</span></button>
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
               title={view ? `Close ${view.title}` : `Close this view: ${cliLabel} keeps running on the dock, the panel stays`}
               aria-label={view ? `Close ${view.title}` : `Close ${cliLabel}'s view`}
@@ -370,15 +370,17 @@
     font-size: 12px;
     line-height: 1;
     cursor: pointer;
-    opacity: 0.45;
+    opacity: 0;
   }
   .tab.on .act,
   .tab:hover .act,
+  .tab .act:focus-visible,
   .tab:focus-within .act {
     opacity: 1;
   }
-  /* The selected tab says what its ⇱ does: Move (a menu — a pane, the dock, a desktop). */
-  .act.peel:has(.act-label) {
+  /* ⇱ says what it does — Move (a menu: a pane, the dock, a desktop). Every tab keeps its room, so selecting
+     one never shifts the next; only the selected or hovered one draws it. */
+  .act.peel {
     width: auto;
     gap: 3px;
     padding: 0 5px;

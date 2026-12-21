@@ -44,7 +44,7 @@
   import PaneControls from './PaneControls.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
-  import { endProcess } from '$lib/stores/process-close';
+  import { endProcess, closeActFor, type CloseAct } from '$lib/stores/process-close';
   import { processConnectionKey } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
@@ -69,7 +69,8 @@
   import ViewerHost from './ViewerHost.svelte';
   import PaneTabs from './PaneTabs.svelte';
   import PanelHost from './PanelHost.svelte';
-  import { peelTab } from '$lib/stores/pane-tab-peel';
+  import { peelTab, closeCliTab, cliCanLeave } from '$lib/stores/pane-tab-peel';
+  import { panelsOfPane } from '$lib/stores/panel-views.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
@@ -1250,6 +1251,21 @@ import type { Execution } from '$lib/types';
    * terminal running inside it (a console's `/tile pwsh`, claude started from its prompt). Each is a
    * program that may post (`surfaces.forProcess`); the layout id is none of them.
    */
+  /**
+   * A tile's × when its pane holds panels: the same act as its CLI tab's × (pane-tab-peel closeCliTab) — the
+   * panels stay on screen in its place, the command keeps running on the dock. One ×, one meaning.
+   */
+  function tileCloseAct(tile: string): CloseAct | undefined {
+    if (!desktopId || !cliCanLeave(tile)) return undefined;
+    const base = closeActFor(desktopId, tile);
+    if (!base) return undefined;
+    const keys = panelsOfPane(desktopId, tile, surfaceOwnersOf(tile, splitActive ? tile : 'main'), desktopStore.desktops)
+      .map((v) => v.key);
+    if (keys.length === 0) return undefined;
+    const d = desktopId;
+    return { ...base, title: `${base.title}. Its panels stay here.`, run: () => { closeCliTab(d, tile, keys); } };
+  }
+
   function surfaceOwnersOf(processId: string | null, pane: string): string[] {
     if (!processId) return [];
     const owners = [processById.get(processId)?.daemonProcessId];
@@ -2845,7 +2861,7 @@ import type { Execution } from '$lib/types';
       {/snippet}
       {#snippet tileClose()}
         <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
-        <PaneCloseButton desktopId={desktopId!} processId={tile!} />
+        <PaneCloseButton desktopId={desktopId!} processId={tile!} close={tileCloseAct(tile!)} />
       {/snippet}
       {#snippet inlineClose()}
         <!-- A running block's ×: docks its terminal, still running (process-close.ts). -->
@@ -2888,8 +2904,9 @@ import type { Execution } from '$lib/types';
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
             {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
-            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it. -->
-            {#if !(mode === 'live' && list.length === 1 && processById.get(processId)?.type === 'pty')}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
+            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it.
+                 A live panel's bar (PanelHost) is too: its title, where it came from, Back, ×, and the drag. -->
+            {#if !(mode === 'live' && ((list.length === 1 && processById.get(processId)?.type === 'pty') || isPanel(processId)))}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
             {#if mode === 'live'}
               {#if agentBlocks.has(processId)}
                 <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />

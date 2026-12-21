@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * A `panel` process's pane: a panel peeled out of its pane's tab group (model `pane-tabs`), drawn to the
-   * pane's every edge, with one way back — Put back, which makes it a tab of the pane it came from again, in
+   * pane's every edge under ONE bar (its title, where it came from, Back as a tab, ×; the bar drags the pane —
+   * Terminal draws no pane title above it), with one way back — Back as a tab, which makes it a tab of the pane it came from again, in
    * front (pane-tab-peel.ts). Its × is the process's ordinary Close, which closes the panel (process-state): one
    * press, nothing asked — a panel holds no work of its own.
    *
@@ -15,6 +16,7 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import { closePanel } from '$lib/utils/panel-close';
   import { programOf } from '$lib/utils/tile-title';
+  import { processDrag } from '$lib/stores/process-drag-live';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
 
@@ -45,13 +47,20 @@
 </script>
 
 <div class="panel-host" data-testid="panel-host" data-process-id={processId} data-tab-key={proc?.command ?? ''}>
-  <div class="bar">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="bar" data-testid="panel-host-bar"
+    onpointerdown={(e) => {
+      if ((e.target as HTMLElement).closest('button') || !desktopId) return;
+      processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement });
+    }}>
+    <span class="glyph" aria-hidden="true">{view?.kind === 'widget' ? '◫' : '▦'}</span>
+    <span class="title">{view?.title ?? proc?.name ?? 'Panel'}</span>
     <span class="from" data-testid="panel-host-from">{hostName
-      ? (hostDocked ? `${hostName}'s panel — ${hostName} is running on the dock` : `${hostName}'s panel`)
-      : 'A panel of its own'}</span>
+      ? (hostDocked ? `${hostName} is on the dock` : `from ${hostName}`)
+      : ''}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
-      title={refusal ?? `Make it a tab of ${hostName} again, beside its command line`}
-      onclick={() => putBack(processId)}>⇲ {hostName ? `Back into ${hostName}` : 'Put back'}</button>
+      title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
+      onclick={() => putBack(processId)}>⇲ Back as a tab</button>
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>
@@ -81,9 +90,27 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 2px 4px;
-    font-size: 11px;
+    min-height: 28px;
+    padding: 0 6px 0 10px;
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    font-size: 12px;
     color: var(--fg-muted);
+    cursor: grab;
+    touch-action: none;
+  }
+  .glyph {
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .title {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg-primary);
+    font-weight: 600;
   }
   .from {
     flex: 1 1 auto;
