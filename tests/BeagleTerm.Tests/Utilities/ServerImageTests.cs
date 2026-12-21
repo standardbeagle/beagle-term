@@ -10,7 +10,8 @@ namespace BeagleTerm.Tests.ServerImages;
 /// </summary>
 public sealed class ServerImageTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-server-image-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("server-image");
+    private string _root => _rootTmp.Path;
     private string Install => Path.Combine(_root, "install");
     private string Images => Path.Combine(_root, "images");
 
@@ -28,7 +29,7 @@ public sealed class ServerImageTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _rootTmp.Dispose();
     }
 
     private void Write(string rel, string text)

@@ -11,7 +11,8 @@ namespace BeagleTerm.Tests.App.Secrets;
 /// </summary>
 public sealed class SecretHostKeyTests : IDisposable
 {
-    private readonly string _sshConfig = Path.Combine(Path.GetTempPath(), $"secret-host-key-{Guid.NewGuid():N}.config");
+    private readonly TestTempDir _dir = TestTempDir.Create("secret-host-key");
+    private string _sshConfig => _dir.File("ssh.config");
 
     public SecretHostKeyTests()
     {
@@ -26,7 +27,7 @@ public sealed class SecretHostKeyTests : IDisposable
             """);
     }
 
-    public void Dispose() => File.Delete(_sshConfig);
+    public void Dispose() => _dir.Dispose();
 
     private SecretHostKey.Answer Resolve(string input) => SecretHostKey.Resolve(input, _sshConfig);
 

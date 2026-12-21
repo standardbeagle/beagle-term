@@ -378,7 +378,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
             correlationId = "corr-4",
             input = "Get-Ch",
             cursorPosition = 6,
-            path = "/tmp",
+            path = "/work",
         });
         await routes[method](JsonDocument.Parse(json).RootElement);
 

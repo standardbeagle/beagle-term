@@ -18,7 +18,8 @@ namespace BeagleTerm.Tests.PowerShell;
 [Collection("PsRunspaceSerial")]
 public sealed class RoutedArgumentsTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-routed-args-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("routed-args");
+    private string _dir => _dirTmp.Path;
     private readonly string _agent;
 
     public RoutedArgumentsTests()
@@ -41,7 +42,7 @@ public sealed class RoutedArgumentsTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, true); } catch { }
+        _dirTmp.Dispose();
     }
 
     private static LaunchContext Launch() => new(_ => null, "/w", "/home/u");

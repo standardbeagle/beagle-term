@@ -60,7 +60,7 @@ public sealed class AgentStartGateTests
     [InlineData("""{"project":"~/src","agent":"claude"}""")]
     [InlineData("""{"project":"web","agent":"claude"}""")]
     [InlineData("""{"project":42}""")]
-    [InlineData("""{"project":"repo:/w/web","cwd":"/tmp"}""")]
+    [InlineData("""{"project":"repo:/w/web","cwd":"/work"}""")]
     [InlineData("""{"project":"repo:/w/web","desktop":"Desktop 1"}""")]
     [InlineData("""{"project":"repo:/w/web","estimate":{"cores":64}}""")]
     [InlineData("""{"project":"repo:/w/web","source":{"kind":"worktrack"}}""")]

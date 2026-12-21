@@ -12,13 +12,14 @@ namespace BeagleTerm.Tests.Pty;
 public sealed class SshAuthFlowTests : IDisposable
 {
     private readonly List<string> _files = [];
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-auth-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("auth");
+    private string _dir => _dirTmp.Path;
 
     public SshAuthFlowTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
     }
 
     private string EncryptedKey(string name = "enc")

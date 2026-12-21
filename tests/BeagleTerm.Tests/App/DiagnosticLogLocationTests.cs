@@ -40,7 +40,7 @@ public class DiagnosticLogLocationTests
     [Fact]
     public void Override_WinsOverTheInstance()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "somewhere-else");
+        var dir = Path.GetFullPath(Path.Combine("/work", "somewhere-else"));
         Assert.Equal(dir, DiagnosticLog.DirectoryFor("dev", dir));
         Assert.Equal(dir, DiagnosticLog.DirectoryFor(null, dir));
     }

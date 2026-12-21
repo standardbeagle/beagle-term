@@ -107,11 +107,11 @@ public class FileSystemObjectConverterTests
     [Fact]
     public void FileInfoActions_OfferTheDatabaseBrowserForASqliteFile()
     {
-        var database = Assert.Single(ObjectTypeConverterHelpers.FileActionsFor("/tmp/app.sqlite"),
+        var database = Assert.Single(ObjectTypeConverterHelpers.FileActionsFor("/work/app.sqlite"),
             a => a.ActionType == "database");
 
         Assert.Equal("{FullName}", database.Value);
-        Assert.DoesNotContain(ObjectTypeConverterHelpers.FileActionsFor("/tmp/app.txt"),
+        Assert.DoesNotContain(ObjectTypeConverterHelpers.FileActionsFor("/work/app.txt"),
             a => a.ActionType == "database");
     }
 

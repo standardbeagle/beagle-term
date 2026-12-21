@@ -11,11 +11,12 @@ namespace BeagleTerm.Tests.OwnerOnlyFiles;
 /// </summary>
 public class OwnerOnlyFileTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-owner-only-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("owner-only");
+    private string _dir => _dirTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
     }
 
     [Fact]

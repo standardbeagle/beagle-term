@@ -74,20 +74,17 @@ public class HostKeyGateTests : IDisposable
     [Fact]
     public void AHostTypedByHandAsks_ABlockNamedOneDoesNot()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-hostkey-ask-").FullName;
-        try
-        {
-            var cfg = Path.Combine(dir, "config");
-            File.WriteAllText(cfg, "Host build4\n  HostName 10.0.0.4\n  Port 2204\n");
+        using var dirTmp = TestTempDir.Create("hostkey-ask");
+        var dir = dirTmp.Path;
+        var cfg = Path.Combine(dir, "config");
+        File.WriteAllText(cfg, "Host build4\n  HostName 10.0.0.4\n  Port 2204\n");
 
-            Assert.True(Ws("workspace://me@10.0.0.7", cfg).AskBeforeTrustingNewHostKey);
-            Assert.False(Ws("workspace://build4", cfg).AskBeforeTrustingNewHostKey);
-            // The address and port a block points at is that block's host, as the Host box reads it.
-            Assert.False(Ws("workspace://me@10.0.0.4:2204", cfg).AskBeforeTrustingNewHostKey);
-            // ...but not on another port.
-            Assert.True(Ws("workspace://me@10.0.0.4", cfg).AskBeforeTrustingNewHostKey);
-        }
-        finally { Directory.Delete(dir, true); }
+        Assert.True(Ws("workspace://me@10.0.0.7", cfg).AskBeforeTrustingNewHostKey);
+        Assert.False(Ws("workspace://build4", cfg).AskBeforeTrustingNewHostKey);
+        // The address and port a block points at is that block's host, as the Host box reads it.
+        Assert.False(Ws("workspace://me@10.0.0.4:2204", cfg).AskBeforeTrustingNewHostKey);
+        // ...but not on another port.
+        Assert.True(Ws("workspace://me@10.0.0.4", cfg).AskBeforeTrustingNewHostKey);
     }
 
     [Fact]

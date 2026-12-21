@@ -76,22 +76,19 @@ public class BashWordExpansionTests
     [Fact]
     public void Globs_MatchInTheStartDirectory_SortedAndSkippingDotfiles()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-glob-" + Guid.NewGuid().ToString("N"));
+        using var tmp = TestTempDir.Create("glob");
+        string dir = tmp;
         Directory.CreateDirectory(Path.Combine(dir, "sub"));
-        try
-        {
-            foreach (var f in new[] { "b.md", "a.md", ".hidden.md", "c.txt", "sub/d.md" })
-                File.WriteAllText(Path.Combine(dir, f), "");
-            var ctx = Ctx(dir);
+        foreach (var f in new[] { "b.md", "a.md", ".hidden.md", "c.txt", "sub/d.md" })
+            File.WriteAllText(Path.Combine(dir, f), "");
+        var ctx = Ctx(dir);
 
-            Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim *.md", ctx));
-            Assert.Equal(new[] { "vim", "sub/d.md" }, BashWordExpansion.ExpandLine("vim */*.md", ctx));
-            Assert.Equal(new[] { "vim", ".hidden.md" }, BashWordExpansion.ExpandLine("vim .*.md", ctx));
-            Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim [ab].md", ctx));
-            // Quoted: literal. No match: passed through, as bash does without nullglob.
-            Assert.Equal(new[] { "vim", "*.md" }, BashWordExpansion.ExpandLine("vim '*.md'", ctx));
-            Assert.Equal(new[] { "vim", "*.nope" }, BashWordExpansion.ExpandLine("vim *.nope", ctx));
-        }
-        finally { try { Directory.Delete(dir, true); } catch { } }
+        Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim *.md", ctx));
+        Assert.Equal(new[] { "vim", "sub/d.md" }, BashWordExpansion.ExpandLine("vim */*.md", ctx));
+        Assert.Equal(new[] { "vim", ".hidden.md" }, BashWordExpansion.ExpandLine("vim .*.md", ctx));
+        Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim [ab].md", ctx));
+        // Quoted: literal. No match: passed through, as bash does without nullglob.
+        Assert.Equal(new[] { "vim", "*.md" }, BashWordExpansion.ExpandLine("vim '*.md'", ctx));
+        Assert.Equal(new[] { "vim", "*.nope" }, BashWordExpansion.ExpandLine("vim *.nope", ctx));
     }
 }

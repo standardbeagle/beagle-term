@@ -102,28 +102,22 @@ public class SessionEnvironmentTests
     [Fact]
     public void ABareNameResolvesAgainstTheSessionsPath()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-b10-path-").FullName;
-        try
-        {
-            var tool = Path.Combine(dir, OperatingSystem.IsWindows() ? "b10only.cmd" : "b10only");
-            File.WriteAllText(tool, "");
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var dirTmp = TestTempDir.Create("b10-path");
+        var dir = dirTmp.Path;
+        var tool = Path.Combine(dir, OperatingSystem.IsWindows() ? "b10only.cmd" : "b10only");
+        File.WriteAllText(tool, "");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            var env = new SessionEnvironment();
-            Assert.Null(env.ResolveExecutable("b10only"));
+        var env = new SessionEnvironment();
+        Assert.Null(env.ResolveExecutable("b10only"));
 
-            env.Set("PATH", dir + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"));
-            Assert.True(env.OverridesSearchPath);
-            // PATHEXT's casing on Windows, whose file names are case-insensitive.
-            Assert.Equal(tool, env.ResolveExecutable("b10only"), ignoreCase: OperatingSystem.IsWindows());
-            Assert.Null(env.ResolveExecutable(Path.Combine(dir, "b10only")));
-            Assert.Null(env.ResolveExecutable("b10-missing"));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        env.Set("PATH", dir + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"));
+        Assert.True(env.OverridesSearchPath);
+        // PATHEXT's casing on Windows, whose file names are case-insensitive.
+        Assert.Equal(tool, env.ResolveExecutable("b10only"), ignoreCase: OperatingSystem.IsWindows());
+        Assert.Null(env.ResolveExecutable(Path.Combine(dir, "b10only")));
+        Assert.Null(env.ResolveExecutable("b10-missing"));
     }
 
     // ---- tickets and the launcher's command line ------------------------------------------

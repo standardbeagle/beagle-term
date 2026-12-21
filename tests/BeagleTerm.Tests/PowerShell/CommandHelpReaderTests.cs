@@ -332,25 +332,22 @@ public sealed class CommandHelpReaderRunspaceTests : IDisposable
     [Fact]
     public void ReadCommand_AFunctionFromAProfileFile_SaysProfile_AndFromAnyOtherFile_ItsPath()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-cmd-origin-");
-        try
-        {
-            var profile = Path.Combine(dir.FullName, "Microsoft.PowerShell_profile.ps1");
-            File.WriteAllText(profile, "New-Module -ScriptBlock { function Get-ProfileProbe { $args } } | Import-Module");
-            var other = Path.Combine(dir.FullName, "tools.ps1");
-            File.WriteAllText(other, "function global:Get-FileProbe { param([string]$Name) }");
-            Run($". '{profile}'; . '{other}'");
+        using var dirTmp = TestTempDir.Create("bt-cmd-origin");
+        var dir = new DirectoryInfo(dirTmp.Path);
+        var profile = Path.Combine(dir.FullName, "Microsoft.PowerShell_profile.ps1");
+        File.WriteAllText(profile, "New-Module -ScriptBlock { function Get-ProfileProbe { $args } } | Import-Module");
+        var other = Path.Combine(dir.FullName, "tools.ps1");
+        File.WriteAllText(other, "function global:Get-FileProbe { param([string]$Name) }");
+        Run($". '{profile}'; . '{other}'");
 
-            var fromProfile = _reader.ReadCommand("Get-ProfileProbe")!;
-            Assert.Equal("profile", fromProfile.Source);
-            Assert.Equal(Path.GetFileName(profile), Path.GetFileName(fromProfile.SourcePath));
-            Assert.Null(fromProfile.Module);
+        var fromProfile = _reader.ReadCommand("Get-ProfileProbe")!;
+        Assert.Equal("profile", fromProfile.Source);
+        Assert.Equal(Path.GetFileName(profile), Path.GetFileName(fromProfile.SourcePath));
+        Assert.Null(fromProfile.Module);
 
-            var fromFile = _reader.ReadCommand("Get-FileProbe")!;
-            Assert.EndsWith("tools.ps1", fromFile.Source);
-            Assert.Equal("tools.ps1", Path.GetFileName(fromFile.SourcePath));
-        }
-        finally { dir.Delete(recursive: true); }
+        var fromFile = _reader.ReadCommand("Get-FileProbe")!;
+        Assert.EndsWith("tools.ps1", fromFile.Source);
+        Assert.Equal("tools.ps1", Path.GetFileName(fromFile.SourcePath));
     }
 
     [Fact]

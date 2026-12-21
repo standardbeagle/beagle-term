@@ -47,41 +47,34 @@ public sealed class ServerDeploymentSqlitePackagingTests
         var layout = FindEmbeddedLinuxLayout(frameworkDependent: false);
         var realNative = layout is null ? null : Path.Combine(layout, LinuxNativeAsset);
 
-        var copy = Path.Combine(Path.GetTempPath(), $"beagle-sqlite-hash-{Guid.NewGuid():N}");
-        try
-        {
-            Directory.CreateDirectory(copy);
-            File.WriteAllBytes(Path.Combine(copy, "BeagleTerm.SessionServer"), [0x7F, 0x45, 0x4C, 0x46]);
-            File.WriteAllText(Path.Combine(copy, "BeagleTerm.SessionServer.dll"), "server");
-            File.WriteAllText(Path.Combine(copy, ManagedProvider), "managed-provider");
-            var native = Path.Combine(copy, LinuxNativeAsset);
-            if (realNative is not null && File.Exists(realNative)) File.Copy(realNative, native);
-            else File.WriteAllBytes(native, [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
+        using var copyTmp = TestTempDir.Create("sqlite-hash");
+        var copy = copyTmp.Path;
+        File.WriteAllBytes(Path.Combine(copy, "BeagleTerm.SessionServer"), [0x7F, 0x45, 0x4C, 0x46]);
+        File.WriteAllText(Path.Combine(copy, "BeagleTerm.SessionServer.dll"), "server");
+        File.WriteAllText(Path.Combine(copy, ManagedProvider), "managed-provider");
+        var native = Path.Combine(copy, LinuxNativeAsset);
+        if (realNative is not null && File.Exists(realNative)) File.Copy(realNative, native);
+        else File.WriteAllBytes(native, [0x7F, 0x45, 0x4C, 0x46, 0x02, 0x01, 0x01, 0x00]);
 
-            var before = ServerVersionHash.ComputeDirectory(copy);
+        var before = ServerVersionHash.ComputeDirectory(copy);
 
-            var bytes = File.ReadAllBytes(native);
-            bytes[^1] ^= 0xFF;
-            File.WriteAllBytes(native, bytes);
-            var after = ServerVersionHash.ComputeDirectory(copy);
+        var bytes = File.ReadAllBytes(native);
+        bytes[^1] ^= 0xFF;
+        File.WriteAllBytes(native, bytes);
+        var after = ServerVersionHash.ComputeDirectory(copy);
 
-            Assert.NotNull(before);
-            Assert.NotEqual(before, after);
+        Assert.NotNull(before);
+        Assert.NotEqual(before, after);
 
-            // The flipped hash is what the connect compares against the host's recorded one:
-            // a host still on the old SQLite asset must be redeployed, even with its daemon live.
-            var decision = ServerDeployment.Evaluate(copy, after, before,
-                socketRunning: true, daemonProcessAlive: true);
-            Assert.True(decision.NeedsDeploy);
+        // The flipped hash is what the connect compares against the host's recorded one:
+        // a host still on the old SQLite asset must be redeployed, even with its daemon live.
+        var decision = ServerDeployment.Evaluate(copy, after, before,
+            socketRunning: true, daemonProcessAlive: true);
+        Assert.True(decision.NeedsDeploy);
 
-            // Selection is orthogonal: it reads the remote runtime, never the payload bytes.
-            Assert.True(ServerDeployment.IsDotNetCompatible("10.0.0"));
-            Assert.False(ServerDeployment.IsDotNetCompatible("MISSING"));
-        }
-        finally
-        {
-            try { Directory.Delete(copy, recursive: true); } catch { }
-        }
+        // Selection is orthogonal: it reads the remote runtime, never the payload bytes.
+        Assert.True(ServerDeployment.IsDotNetCompatible("10.0.0"));
+        Assert.False(ServerDeployment.IsDotNetCompatible("MISSING"));
     }
 
     /// <summary>

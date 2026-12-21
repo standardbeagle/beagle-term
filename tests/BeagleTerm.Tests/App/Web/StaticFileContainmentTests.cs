@@ -7,7 +7,8 @@ namespace BeagleTerm.Tests.App.Web;
 /// <summary>PackagedResourceServer.ResolveStaticFile: what the web host serves, and nothing outside wwwroot.</summary>
 public sealed class StaticFileContainmentTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-static-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("static");
+    private string _dir => _dirTmp.Path;
     private readonly string _root;
 
     public StaticFileContainmentTests()
@@ -29,7 +30,7 @@ public sealed class StaticFileContainmentTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private string Body(string path)

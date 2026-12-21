@@ -295,7 +295,8 @@ public sealed class GitRpcHandlerTests
     {
         var gitCalls = 0;
         var writeCalls = 0;
-        var root = Directory.CreateTempSubdirectory("git-resolve-boundary-").FullName;
+        using var rootTmp = TestTempDir.Create("git-resolve-boundary");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(
@@ -326,32 +327,26 @@ public sealed class GitRpcHandlerTests
     public async Task ConflictFile_RootedAndTraversalPathsCannotReadOutsideWorktree()
     {
         const string secret = "outside-secret";
-        var root = Directory.CreateTempSubdirectory("git-conflict-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-conflict-outside-").FullName;
+        using var rootTmp = TestTempDir.Create("git-conflict-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-conflict-outside");
+        var outside = outsideTmp.Path;
         var outsideFile = Path.Combine(outside, "conflict.txt");
         await File.WriteAllTextAsync(outsideFile,
             $"<<<<<<< ours\n{secret}\n=======\ntheirs\n>>>>>>> theirs\n");
-        try
-        {
-            var handler = new GitRpcHandler(
-                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
-                (_, _, _, _) => Task.FromResult((true, (string?)null)),
-                (_, _) => Task.FromResult(root));
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+            (_, _, _, _) => Task.FromResult((true, (string?)null)),
+            (_, _) => Task.FromResult(root));
 
-            foreach (var path in new[] { outsideFile, Path.GetRelativePath(root, outsideFile) })
-            {
-                var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
-                    new GitConflictRequest(root, path), CancellationToken.None);
-
-                Assert.Equal(JsonRpcProtocol.InvalidParams,
-                    response.GetProperty("error").GetProperty("code").GetInt32());
-                Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
-            }
-        }
-        finally
+        foreach (var path in new[] { outsideFile, Path.GetRelativePath(root, outsideFile) })
         {
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
+                new GitConflictRequest(root, path), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
         }
     }
 
@@ -359,69 +354,57 @@ public sealed class GitRpcHandlerTests
     public async Task ConflictFile_SymlinkCannotReadOutsideWorktree()
     {
         const string secret = "linked-outside-secret";
-        var root = Directory.CreateTempSubdirectory("git-conflict-link-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-conflict-link-outside-").FullName;
+        using var rootTmp = TestTempDir.Create("git-conflict-link-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-conflict-link-outside");
+        var outside = outsideTmp.Path;
         var outsideFile = Path.Combine(outside, "conflict.txt");
         await File.WriteAllTextAsync(outsideFile,
             $"<<<<<<< ours\n{secret}\n=======\ntheirs\n>>>>>>> theirs\n");
         var link = Path.Combine(root, "conflict-link.txt");
-        try
-        {
-            try { File.CreateSymbolicLink(link, outsideFile); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
-            { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
+        try { File.CreateSymbolicLink(link, outsideFile); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
 
-            var handler = new GitRpcHandler(
-                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
-                (_, _, _, _) => Task.FromResult((true, (string?)null)),
-                (_, _) => Task.FromResult(root));
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+            (_, _, _, _) => Task.FromResult((true, (string?)null)),
+            (_, _) => Task.FromResult(root));
 
-            var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
-                new GitConflictRequest(root, "conflict-link.txt"), CancellationToken.None);
+        var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
+            new GitConflictRequest(root, "conflict-link.txt"), CancellationToken.None);
 
-            Assert.Equal(JsonRpcProtocol.InvalidParams,
-                response.GetProperty("error").GetProperty("code").GetInt32());
-            Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
-        }
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task WriteContainedFile_OverTheByteCap_IsRefused_AndLeavesTheFileUntouched()
     {
-        var root = Path.Combine(Path.GetTempPath(), "beagle-resolve-cap-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        try
-        {
-            var file = Path.Combine(root, "conflict.txt");
-            File.WriteAllText(file, "original");
+        using var rootTmp = TestTempDir.Create("resolve-cap");
+        var root = rootTmp.Path;
+        var file = Path.Combine(root, "conflict.txt");
+        File.WriteAllText(file, "original");
 
-            // 8 chars, 24 UTF-8 bytes: under the cap in chars, over it in bytes.
-            var result = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
-                new string('\u20ac', 8), maxBytes: 16, CancellationToken.None);
+        // 8 chars, 24 UTF-8 bytes: under the cap in chars, over it in bytes.
+        var result = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
+            new string('\u20ac', 8), maxBytes: 16, CancellationToken.None);
 
-            Assert.False(result.Success);
-            Assert.Equal("original", File.ReadAllText(file));
+        Assert.False(result.Success);
+        Assert.Equal("original", File.ReadAllText(file));
 
-            var ok = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
-                "resolved", maxBytes: 16, CancellationToken.None);
-            Assert.True(ok.Success);
-            Assert.Equal("resolved", File.ReadAllText(file));
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
+        var ok = await GitRpcHandler.WriteContainedFile("conflict.txt", root,
+            "resolved", maxBytes: 16, CancellationToken.None);
+        Assert.True(ok.Success);
+        Assert.Equal("resolved", File.ReadAllText(file));
     }
 
     [Fact]
     public async Task WriteContainedFile_MissingTargetDoesNotCreateOutsideOrInsideAuthority()
     {
-        var root = Directory.CreateTempSubdirectory("git-contained-write-root-").FullName;
+        using var rootTmp = TestTempDir.Create("git-contained-write-root");
+        var root = rootTmp.Path;
         var missing = Path.Combine(root, "missing.txt");
         try
         {
@@ -438,7 +421,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task RebaseEditTodo_InALinkedWorktree_WritesTheTodoOfItsOwnGitDirectory()
     {
-        var top = Directory.CreateTempSubdirectory("git-todo-worktree-").FullName;
+        using var topTmp = TestTempDir.Create("git-todo-worktree");
+        var top = topTmp.Path;
         try
         {
             var worktree = Directory.CreateDirectory(Path.Combine(top, "wt")).FullName;
@@ -463,7 +447,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task RebaseEditTodo_MissingTargetIsNotCreated()
     {
-        var root = Directory.CreateTempSubdirectory("git-todo-missing-").FullName;
+        using var rootTmp = TestTempDir.Create("git-todo-missing");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(
@@ -485,85 +470,73 @@ public sealed class GitRpcHandlerTests
     public async Task RebaseEditTodo_SymlinkedStateDirectoryCannotWriteOutsideWorktree()
     {
         const string original = "pick abc123 original\n";
-        var root = Directory.CreateTempSubdirectory("git-todo-link-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-todo-link-outside-").FullName;
+        using var rootTmp = TestTempDir.Create("git-todo-link-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-todo-link-outside");
+        var outside = outsideTmp.Path;
         Directory.CreateDirectory(Path.Combine(root, ".git"));
         var link = Path.Combine(root, ".git", "rebase-merge");
         var outsideTodo = Path.Combine(outside, "git-rebase-todo");
         await File.WriteAllTextAsync(outsideTodo, original);
-        try
-        {
-            try { Directory.CreateSymbolicLink(link, outside); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
-            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+        try { Directory.CreateSymbolicLink(link, outside); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
 
-            var handler = new GitRpcHandler(
-                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
-                (_, _, _, _) => Task.FromResult((true, (string?)null)),
-                (_, _) => Task.FromResult(root));
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+            (_, _, _, _) => Task.FromResult((true, (string?)null)),
+            (_, _) => Task.FromResult(root));
 
-            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
-                new GitRebaseTodoRequest(root,
-                    [new GitRebaseTodoItem("drop", "abc123", "replacement")]));
+        var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
+            new GitRebaseTodoRequest(root,
+                [new GitRebaseTodoItem("drop", "abc123", "replacement")]));
 
-            Assert.False(result.GetProperty("success").GetBoolean());
-            Assert.Equal(original, await File.ReadAllTextAsync(outsideTodo));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
-        }
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal(original, await File.ReadAllTextAsync(outsideTodo));
     }
 
     [SkippableFact]
     public async Task ResolveFile_SymlinkEscapeInAuthorizedWorktreePerformsNoGitOrWrite()
     {
-        var root = Directory.CreateTempSubdirectory("git-handler-link-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-handler-link-outside-").FullName;
+        using var rootTmp = TestTempDir.Create("git-handler-link-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-handler-link-outside");
+        var outside = outsideTmp.Path;
         var link = Path.Combine(root, "escape");
-        try
-        {
-            try { Directory.CreateSymbolicLink(link, outside); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
-            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+        try { Directory.CreateSymbolicLink(link, outside); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
 
-            var gitCalls = 0;
-            var writeCalls = 0;
-            var authorityCalls = 0;
-            var handler = new GitRpcHandler(
-                new GitService((_, _, _, _) =>
-                {
-                    gitCalls++;
-                    return Task.FromResult(("", "", 0));
-                }),
-                (_, _, _, _) =>
-                {
-                    writeCalls++;
-                    return Task.FromResult((true, (string?)null));
-                },
-                (_, _) =>
-                {
-                    authorityCalls++;
-                    return Task.FromResult(root);
-                });
+        var gitCalls = 0;
+        var writeCalls = 0;
+        var authorityCalls = 0;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                gitCalls++;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) =>
+            {
+                writeCalls++;
+                return Task.FromResult((true, (string?)null));
+            },
+            (_, _) =>
+            {
+                authorityCalls++;
+                return Task.FromResult(root);
+            });
 
-            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
-                new GitResolveFileRequest(root, Path.Combine("escape", "owned.txt"), "owned"),
-                CancellationToken.None);
+        var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+            new GitResolveFileRequest(root, Path.Combine("escape", "owned.txt"), "owned"),
+            CancellationToken.None);
 
-            Assert.Equal(JsonRpcProtocol.InvalidParams,
-                response.GetProperty("error").GetProperty("code").GetInt32());
-            Assert.Equal(1, authorityCalls);
-            Assert.Equal(0, gitCalls);
-            Assert.Equal(0, writeCalls);
-            Assert.False(File.Exists(Path.Combine(outside, "owned.txt")));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
-        }
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(1, authorityCalls);
+        Assert.Equal(0, gitCalls);
+        Assert.Equal(0, writeCalls);
+        Assert.False(File.Exists(Path.Combine(outside, "owned.txt")));
     }
 
     [Theory]
@@ -574,7 +547,8 @@ public sealed class GitRpcHandlerTests
         // ResolveFile writes caller-supplied content before `git add`. A path under .git would let
         // the caller set core.fsmonitor (or plant a hook) and get code execution on the next git
         // invocation, so the write must be refused and nothing may touch the filesystem.
-        var root = Directory.CreateTempSubdirectory("git-resolve-gitdir-").FullName;
+        using var rootTmp = TestTempDir.Create("git-resolve-gitdir");
+        var root = rootTmp.Path;
         var gitDir = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
         var config = Path.Combine(gitDir, "config");
         var hook = Path.Combine(gitDir, "hooks", "pre-commit");
@@ -614,7 +588,8 @@ public sealed class GitRpcHandlerTests
         // `.GIT` names the metadata directory on a case-folding host — Windows, and macOS by
         // default, where the OS-based comparison took the case-sensitive branch and let
         // `.GIT/config` through. Git refuses `.git` in any case on every platform; so does this.
-        var root = Directory.CreateTempSubdirectory("git-resolve-gitdir-case-").FullName;
+        using var rootTmp = TestTempDir.Create("git-resolve-gitdir-case");
+        var root = rootTmp.Path;
         var gitDir = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
         var config = Path.Combine(gitDir, "config");
         await File.WriteAllTextAsync(config, "original-config");
@@ -649,7 +624,8 @@ public sealed class GitRpcHandlerTests
     public async Task Conflict_OnAFifo_IsRefusedPromptly_NotHungInOpen()
     {
         Skip.If(OperatingSystem.IsWindows(), "No FIFOs in a Windows directory tree");
-        var root = Directory.CreateTempSubdirectory("git-conflict-fifo-").FullName;
+        using var rootTmp = TestTempDir.Create("git-conflict-fifo");
+        var root = rootTmp.Path;
         var fifo = Path.Combine(root, "pipe.txt");
         try
         {
@@ -699,7 +675,8 @@ public sealed class GitRpcHandlerTests
     public async Task ResolveFile_WritesANormalConflictedWorktreeFile()
     {
         // The metadata rejection must not widen into a blanket refusal of worktree edits.
-        var root = Directory.CreateTempSubdirectory("git-resolve-normal-").FullName;
+        using var rootTmp = TestTempDir.Create("git-resolve-normal");
+        var root = rootTmp.Path;
         var file = Path.Combine(root, "conflicted.txt");
         await File.WriteAllTextAsync(file, "<<<<<<< ours\n");
         try
@@ -721,7 +698,8 @@ public sealed class GitRpcHandlerTests
     {
         // The deliberate carve-out: EditTodo writes .git/rebase-merge/git-rebase-todo through the
         // same contained writer and must keep working after the caller-path rejection lands.
-        var root = Directory.CreateTempSubdirectory("git-todo-write-").FullName;
+        using var rootTmp = TestTempDir.Create("git-todo-write");
+        var root = rootTmp.Path;
         var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
         var todo = Path.Combine(stateDir, "git-rebase-todo");
         await File.WriteAllTextAsync(todo, "pick old old-subject\n");
@@ -1053,7 +1031,8 @@ public sealed class GitRpcHandlerTests
     public async Task FileWriteFailure_DoesNotDiscloseCallbackError()
     {
         const string secret = "/srv/customer/private-repository";
-        var root = Directory.CreateTempSubdirectory("git-write-disclosure-").FullName;
+        using var rootTmp = TestTempDir.Create("git-write-disclosure");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(
@@ -1128,7 +1107,8 @@ public sealed class GitRpcHandlerTests
     public async Task FileWriteArgumentException_DoesNotMasqueradeAsPublicValidation()
     {
         const string secret = "/srv/customer/private-write-error";
-        var root = Directory.CreateTempSubdirectory("git-write-exception-").FullName;
+        using var rootTmp = TestTempDir.Create("git-write-exception");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(
@@ -1149,7 +1129,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task RebaseContinue_HasExactLegacyShapeAndCompletionFlag()
     {
-        var root = Directory.CreateTempSubdirectory("git-rebase-complete-").FullName;
+        using var rootTmp = TestTempDir.Create("git-rebase-complete");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
@@ -1243,7 +1224,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task TrustedCwd_IsCanonicalizedBeforeGitDispatch()
     {
-        var root = Directory.CreateTempSubdirectory("git-authority-").FullName;
+        using var rootTmp = TestTempDir.Create("git-authority");
+        var root = rootTmp.Path;
         try
         {
             var requested = Path.Combine(root, ".", "child", "..");
@@ -1263,7 +1245,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task ProductionAuthority_CanonicalizesARealGitWorktree()
     {
-        var root = Directory.CreateTempSubdirectory("git-real-authority-").FullName;
+        using var rootTmp = TestTempDir.Create("git-real-authority");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1282,7 +1265,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task ProductionAuthority_StagesRootRelativePathsFromASubdirectoryCwd()
     {
-        var root = Directory.CreateTempSubdirectory("git-subdir-stage-").FullName;
+        using var rootTmp = TestTempDir.Create("git-subdir-stage");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1318,7 +1302,8 @@ public sealed class GitRpcHandlerTests
         // The other caller: GitMessageHandler falls back to the SESSION's cwd, and a user whose
         // shell sits in `child` names files relative to it. Canonicalising cwd to the root
         // without touching the path made `file.txt` mean `<root>/file.txt` — a different file.
-        var root = Directory.CreateTempSubdirectory("git-subdir-relative-").FullName;
+        using var rootTmp = TestTempDir.Create("git-subdir-relative");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1364,7 +1349,8 @@ public sealed class GitRpcHandlerTests
         // reading, so `git status --porcelain=v2` reported `sub/gone.txt` from a caller in `sub`
         // used to become `sub/sub/gone.txt` and `git rm` failed with "pathspec did not match".
         // The index (and HEAD) is what still knows those paths.
-        var root = Directory.CreateTempSubdirectory("git-deleted-rebase-").FullName;
+        using var rootTmp = TestTempDir.Create("git-deleted-rebase");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1397,7 +1383,8 @@ public sealed class GitRpcHandlerTests
         // `..` from a subdirectory names the root, which is inside the worktree. Leaving it
         // unrewritten handed git a pathspec that escapes the (now root) cwd, so a previously
         // legal request started failing containment.
-        var root = Directory.CreateTempSubdirectory("git-dotdot-rebase-").FullName;
+        using var rootTmp = TestTempDir.Create("git-dotdot-rebase");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1426,7 +1413,8 @@ public sealed class GitRpcHandlerTests
         // WORKTREE, not the requesting directory, so a caller in /repo/sub may name /repo/other/x
         // — consistent with the uid threat model, since the connecting user owns the worktree.
         // What it must still refuse is escaping the worktree at all.
-        var root = Directory.CreateTempSubdirectory("git-containment-").FullName;
+        using var rootTmp = TestTempDir.Create("git-containment");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1469,31 +1457,28 @@ public sealed class GitRpcHandlerTests
         // never shared a prefix with the root: every relative path fell through unrebased and
         // `git add -- file.txt` staged <root>/file.txt instead of <root>/sub/file.txt. The
         // origin is now the root plus `git rev-parse --show-prefix`, which is git's own view.
-        var parent = Directory.CreateTempSubdirectory("git-symlink-cwd-").FullName;
-        try
-        {
-            var root = Directory.CreateDirectory(Path.Combine(parent, "real")).FullName;
-            InitGit(root);
-            var sub = Directory.CreateDirectory(Path.Combine(root, "sub")).FullName;
-            File.WriteAllText(Path.Combine(sub, "file.txt"), "content");
+        using var parentTmp = TestTempDir.Create("git-symlink-cwd");
+        var parent = parentTmp.Path;
+        var root = Directory.CreateDirectory(Path.Combine(parent, "real")).FullName;
+        InitGit(root);
+        var sub = Directory.CreateDirectory(Path.Combine(root, "sub")).FullName;
+        File.WriteAllText(Path.Combine(sub, "file.txt"), "content");
 
-            var link = Path.Combine(parent, "link");
-            try { Directory.CreateSymbolicLink(link, root); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+        var link = Path.Combine(parent, "link");
+        try { Directory.CreateSymbolicLink(link, root); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
 
-            IReadOnlyList<string>? observedArgs = null;
-            var handler = ProductionAuthorityHandler((_, args, _, _) => { observedArgs = args; return Task.FromResult(("", "", 0)); });
+        IReadOnlyList<string>? observedArgs = null;
+        var handler = ProductionAuthorityHandler((_, args, _, _) => { observedArgs = args; return Task.FromResult(("", "", 0)); });
 
-            await InvokeAsync(handler, GitCapabilityMethods.Stage,
-                new GitPathsRequest(Path.Combine(link, "sub"), ["file.txt"]));
+        await InvokeAsync(handler, GitCapabilityMethods.Stage,
+            new GitPathsRequest(Path.Combine(link, "sub"), ["file.txt"]));
 
-            Assert.NotNull(observedArgs);
-            var args = observedArgs!.Select(a => a.Replace('\\', '/')).ToList();
-            Assert.Contains("sub/file.txt", args);
-            Assert.DoesNotContain("file.txt", args);
-        }
-        finally { Directory.Delete(parent, recursive: true); }
+        Assert.NotNull(observedArgs);
+        var args = observedArgs!.Select(a => a.Replace('\\', '/')).ToList();
+        Assert.Contains("sub/file.txt", args);
+        Assert.DoesNotContain("file.txt", args);
     }
 
     /// <summary>
@@ -1516,7 +1501,8 @@ public sealed class GitRpcHandlerTests
     {
         // Widget panels bind to RepoPath, which is the root; their root-relative paths must pass
         // through untouched — including ones for files that no longer exist (a staged deletion).
-        var root = Directory.CreateTempSubdirectory("git-rebase-noop-").FullName;
+        using var rootTmp = TestTempDir.Create("git-rebase-noop");
+        var root = rootTmp.Path;
         try
         {
             var node = new System.Text.Json.Nodes.JsonObject
@@ -1538,7 +1524,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public void RebaseRelativePaths_LeavesAbsoluteAndEscapingPathsAlone()
     {
-        var root = Directory.CreateTempSubdirectory("git-rebase-escape-").FullName;
+        using var rootTmp = TestTempDir.Create("git-rebase-escape");
+        var root = rootTmp.Path;
         try
         {
             var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
@@ -1562,7 +1549,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task ConflictFile_RefusesFilesOverTheFileCapabilityLimitBeforeReading()
     {
-        var root = Directory.CreateTempSubdirectory("git-conflict-cap-").FullName;
+        using var rootTmp = TestTempDir.Create("git-conflict-cap");
+        var root = rootTmp.Path;
         try
         {
             // SetLength allocates lazily on NTFS/ext4, so this is a cheap way to make an
@@ -1598,98 +1586,87 @@ public sealed class GitRpcHandlerTests
     [InlineData(true)]
     public async Task ProductionAuthority_RejectsNonRepositoryAndDeletedDirectoryWithoutDownstreamMutation(bool delete)
     {
-        var root = Directory.CreateTempSubdirectory("git-invalid-authority-").FullName;
+        using var rootTmp = TestTempDir.Create("git-invalid-authority");
+        var root = rootTmp.Path;
         if (delete) Directory.Delete(root);
-        try
-        {
-            var ranMutatingGit = false;
-            var wroteFile = false;
-            var realGit = new GitService();
-            var handler = new GitRpcHandler(
-                new GitService((_, _, _, _) => { ranMutatingGit = true; return Task.FromResult(("", "", 0)); }),
-                (_, _, _, _) => { wroteFile = true; return Task.FromResult((true, (string?)null)); },
-                (cwd, ct) => GitRpcHandler.AuthorizeCwd(realGit, cwd, ct));
+        var ranMutatingGit = false;
+        var wroteFile = false;
+        var realGit = new GitService();
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => { ranMutatingGit = true; return Task.FromResult(("", "", 0)); }),
+            (_, _, _, _) => { wroteFile = true; return Task.FromResult((true, (string?)null)); },
+            (cwd, ct) => GitRpcHandler.AuthorizeCwd(realGit, cwd, ct));
 
-            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
-                new GitResolveFileRequest(root, "file.txt", "content"), CancellationToken.None);
+        var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+            new GitResolveFileRequest(root, "file.txt", "content"), CancellationToken.None);
 
-            Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
-            Assert.False(ranMutatingGit);
-            Assert.False(wroteFile);
-            Assert.False(File.Exists(Path.Combine(root, "file.txt")));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(ranMutatingGit);
+        Assert.False(wroteFile);
+        Assert.False(File.Exists(Path.Combine(root, "file.txt")));
     }
 
     [Fact]
     public void ResolveContainedChild_RejectsRootedAndLexicalTraversal()
     {
-        var root = Directory.CreateTempSubdirectory("git-child-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-child-outside-").FullName;
-        try
-        {
-            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.GetFullPath(Path.Combine(outside, "file.txt"))));
-            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("..", "file.txt")));
-            var siblingPrefix = root + "-sibling";
-            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root,
-                Path.GetRelativePath(root, Path.Combine(siblingPrefix, "file.txt"))));
+        using var rootTmp = TestTempDir.Create("git-child-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-child-outside");
+        var outside = outsideTmp.Path;
+        Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.GetFullPath(Path.Combine(outside, "file.txt"))));
+        Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("..", "file.txt")));
+        var siblingPrefix = root + "-sibling";
+        Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root,
+            Path.GetRelativePath(root, Path.Combine(siblingPrefix, "file.txt"))));
 
-            if (OperatingSystem.IsWindows())
-            {
-                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "C:file.txt"));
-                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"\\server\share\file.txt"));
-                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"..\file.txt"));
-                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "../file.txt"));
-                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"folder/../../file.txt"));
-            }
-        }
-        finally
+        if (OperatingSystem.IsWindows())
         {
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "C:file.txt"));
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"\\server\share\file.txt"));
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"..\file.txt"));
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "../file.txt"));
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"folder/../../file.txt"));
         }
     }
 
     [SkippableFact]
     public void ResolveContainedChild_RejectsDirectorySymlink()
     {
-        var root = Directory.CreateTempSubdirectory("git-dir-link-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-dir-link-outside-").FullName;
-        try
-        {
-            var link = Path.Combine(root, "escape");
-            try { Directory.CreateSymbolicLink(link, outside); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
-            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
-            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("escape", "file.txt")));
-        }
-        finally { Directory.Delete(root, recursive: true); Directory.Delete(outside, recursive: true); }
+        using var rootTmp = TestTempDir.Create("git-dir-link-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-dir-link-outside");
+        var outside = outsideTmp.Path;
+        var link = Path.Combine(root, "escape");
+        try { Directory.CreateSymbolicLink(link, outside); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+        Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("escape", "file.txt")));
     }
 
     [SkippableFact]
     public void ResolveContainedChild_RejectsFileSymlink()
     {
-        var root = Directory.CreateTempSubdirectory("git-file-link-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-file-link-outside-").FullName;
-        try
-        {
-            var outsideFile = Path.Combine(outside, "outside.txt");
-            File.WriteAllText(outsideFile, "outside");
-            var link = Path.Combine(root, "file-link.txt");
-            try { File.CreateSymbolicLink(link, outsideFile); }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
-            { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
-            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "file-link.txt"));
-        }
-        finally { Directory.Delete(root, recursive: true); Directory.Delete(outside, recursive: true); }
+        using var rootTmp = TestTempDir.Create("git-file-link-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-file-link-outside");
+        var outside = outsideTmp.Path;
+        var outsideFile = Path.Combine(outside, "outside.txt");
+        File.WriteAllText(outsideFile, "outside");
+        var link = Path.Combine(root, "file-link.txt");
+        try { File.CreateSymbolicLink(link, outsideFile); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+        { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
+        Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "file-link.txt"));
     }
 
     [SkippableFact]
     public void ResolveContainedChild_RejectsWindowsJunction()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows junctions are only available on Windows");
-        var root = Directory.CreateTempSubdirectory("git-junction-root-").FullName;
-        var outside = Directory.CreateTempSubdirectory("git-junction-outside-").FullName;
+        using var rootTmp = TestTempDir.Create("git-junction-root");
+        var root = rootTmp.Path;
+        using var outsideTmp = TestTempDir.Create("git-junction-outside");
+        var outside = outsideTmp.Path;
         var junction = Path.Combine(root, "junction");
         try
         {
@@ -1702,8 +1679,6 @@ public sealed class GitRpcHandlerTests
         finally
         {
             if (Directory.Exists(junction)) Directory.Delete(junction);
-            Directory.Delete(root, recursive: true);
-            Directory.Delete(outside, recursive: true);
         }
     }
 
@@ -1782,7 +1757,8 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public async Task RebaseState_FlattensLegacyActivePayload()
     {
-        var root = Directory.CreateTempSubdirectory("git-rebase-state-").FullName;
+        using var rootTmp = TestTempDir.Create("git-rebase-state");
+        var root = rootTmp.Path;
         try
         {
             InitGit(root);
@@ -1809,7 +1785,8 @@ public sealed class GitRpcHandlerTests
     [InlineData("git.rebase", "main")]
     public async Task MergeAndRebase_UseLegacyConflictFields(string method, string target)
     {
-        var root = Directory.CreateTempSubdirectory("git-operation-").FullName;
+        using var rootTmp = TestTempDir.Create("git-operation");
+        var root = rootTmp.Path;
         try
         {
             var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult(("ok", "", 0))));

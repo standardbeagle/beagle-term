@@ -147,7 +147,7 @@ public class ViewMessageHandlerTests
     [InlineData("C:\\Users\\user\\file.txt")]
     [InlineData("relative/path/file.txt")]
     [InlineData("file.txt")]
-    [InlineData("/tmp/my..file.txt")]
+    [InlineData("/work/my..file.txt")]
     public void PathContainsTraversal_AllowsValidPaths(string path)
     {
         Assert.False(ViewMessageHandler.PathContainsTraversal(path));
@@ -210,29 +210,25 @@ public class ViewMessageHandlerTests
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         new ViewMessageHandler(_sender, _ => new LocalFileSessionContext(), media)
             .Register((type, h) => routes[type] = h);
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var video = Path.Combine(dir, "clip.mkv");
-            var text = Path.Combine(dir, "note.txt");
-            File.WriteAllBytes(video, [1]);
-            File.WriteAllText(text, "x");
-            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = video, sessionId = "s1" })).RootElement);
-            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = text })).RootElement);
+        using var tmp = TestTempDir.Create("view");
+        string dir = tmp;
+        var video = Path.Combine(dir, "clip.mkv");
+        var text = Path.Combine(dir, "note.txt");
+        File.WriteAllBytes(video, [1]);
+        File.WriteAllText(text, "x");
+        await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = video, sessionId = "s1" })).RootElement);
+        await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(new { path = text })).RootElement);
 
-            var msgs = GetMessages();
-            Assert.Equal("media", msgs[0].Payload.GetProperty("viewerType").GetString());
-            var mediaUrl = msgs[0].Payload.GetProperty("fileUrl").GetString();
-            Assert.StartsWith("http://127.0.0.1:", mediaUrl);
-            Assert.Contains("&session=s1", mediaUrl);
-            Assert.Equal("text", msgs[1].Payload.GetProperty("viewerType").GetString());
-            // A local file: same server, no session on the URL.
-            var textUrl = msgs[1].Payload.GetProperty("fileUrl").GetString();
-            Assert.StartsWith("http://127.0.0.1:", textUrl);
-            Assert.DoesNotContain("session=", textUrl);
-        }
-        finally { Directory.Delete(dir, true); }
+        var msgs = GetMessages();
+        Assert.Equal("media", msgs[0].Payload.GetProperty("viewerType").GetString());
+        var mediaUrl = msgs[0].Payload.GetProperty("fileUrl").GetString();
+        Assert.StartsWith("http://127.0.0.1:", mediaUrl);
+        Assert.Contains("&session=s1", mediaUrl);
+        Assert.Equal("text", msgs[1].Payload.GetProperty("viewerType").GetString());
+        // A local file: same server, no session on the URL.
+        var textUrl = msgs[1].Payload.GetProperty("fileUrl").GetString();
+        Assert.StartsWith("http://127.0.0.1:", textUrl);
+        Assert.DoesNotContain("session=", textUrl);
     }
 
     // A folder is the host's to say: view:info carries isDirectory (and no preview fields), and
@@ -240,26 +236,23 @@ public class ViewMessageHandlerTests
     [Fact]
     public async Task ViewOpen_AFolder_IsReportedAsOne()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
+        using var tmp = TestTempDir.Create("view");
+        string dir = tmp;
         Directory.CreateDirectory(Path.Combine(dir, "scripts"));
-        try
-        {
-            var routes = new Dictionary<string, Func<JsonElement, Task>>();
-            new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, null)
-                .Register((type, h) => routes[type] = h);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, null)
+            .Register((type, h) => routes[type] = h);
 
-            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
-                new { path = "scripts", sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
+        await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
+            new { path = "scripts", sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
 
-            var (type, payload) = Assert.Single(GetMessages());
-            Assert.Equal("view:info", type);
-            Assert.True(payload.GetProperty("exists").GetBoolean());
-            Assert.True(payload.GetProperty("isDirectory").GetBoolean());
-            Assert.Equal(Path.Combine(dir, "scripts"), payload.GetProperty("path").GetString());
-            Assert.False(payload.TryGetProperty("viewerType", out _));
-            Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-        }
-        finally { Directory.Delete(dir, true); }
+        var (type, payload) = Assert.Single(GetMessages());
+        Assert.Equal("view:info", type);
+        Assert.True(payload.GetProperty("exists").GetBoolean());
+        Assert.True(payload.GetProperty("isDirectory").GetBoolean());
+        Assert.Equal(Path.Combine(dir, "scripts"), payload.GetProperty("path").GetString());
+        Assert.False(payload.TryGetProperty("viewerType", out _));
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 
     // The host resolves a relative path (against the session's live cwd) and says where it landed;
@@ -268,30 +261,27 @@ public class ViewMessageHandlerTests
     [Fact]
     public async Task ViewOpen_RelativePath_RepliesWithTheHostResolvedPath()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-view-{Guid.NewGuid():N}");
+        using var tmp = TestTempDir.Create("view");
+        string dir = tmp;
         Directory.CreateDirectory(Path.Combine(dir, "docs"));
-        try
-        {
-            var readme = Path.Combine(dir, "docs", "README.md");
-            File.WriteAllText(readme, "# hi");
-            using var media = new MediaServer(new ViewFileServer(), null!);
-            var routes = new Dictionary<string, Func<JsonElement, Task>>();
-            new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, media)
-                .Register((type, h) => routes[type] = h);
+        var readme = Path.Combine(dir, "docs", "README.md");
+        File.WriteAllText(readme, "# hi");
+        using var media = new MediaServer(new ViewFileServer(), null!);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new ViewMessageHandler(_sender, _ => new LocalFileSessionContext { SessionCwd = dir }, media)
+            .Register((type, h) => routes[type] = h);
 
-            await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
-                new { path = Path.Combine("docs", "README.md"), sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
+        await routes["view:open"](JsonDocument.Parse(JsonSerializer.Serialize(
+            new { path = Path.Combine("docs", "README.md"), sessionManagerId = "sm-1", correlationId = "c1" })).RootElement);
 
-            var (type, payload) = Assert.Single(GetMessages());
-            Assert.Equal("view:info", type);
-            Assert.True(payload.GetProperty("exists").GetBoolean());
-            Assert.Equal(readme, payload.GetProperty("path").GetString());
-            Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
-            var url = payload.GetProperty("fileUrl").GetString()!;
-            Assert.Contains("path=" + Uri.EscapeDataString(readme), url);
-            Assert.Contains("&session=sm-1", url);
-        }
-        finally { Directory.Delete(dir, true); }
+        var (type, payload) = Assert.Single(GetMessages());
+        Assert.Equal("view:info", type);
+        Assert.True(payload.GetProperty("exists").GetBoolean());
+        Assert.Equal(readme, payload.GetProperty("path").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        var url = payload.GetProperty("fileUrl").GetString()!;
+        Assert.Contains("path=" + Uri.EscapeDataString(readme), url);
+        Assert.Contains("&session=sm-1", url);
     }
 
     [Fact]
@@ -321,21 +311,15 @@ public class ViewMessageHandlerTests
     public async Task ViewReadFile_ExistingTextFile_ReturnsContent()
     {
         // Create a temp file
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "hello world");
-            await Dispatch("view:readFile", new { path = tmpFile });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.Equal("view:fileContent", msgs[0].Type);
-            Assert.Equal("hello world", msgs[0].Payload.GetProperty("content").GetString());
-            Assert.False(msgs[0].Payload.GetProperty("truncated").GetBoolean());
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        using var dir = TestTempDir.Create("view");
+        var tmpFile = dir.File("hello.txt");
+        File.WriteAllText(tmpFile, "hello world");
+        await Dispatch("view:readFile", new { path = tmpFile });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:fileContent", msgs[0].Type);
+        Assert.Equal("hello world", msgs[0].Payload.GetProperty("content").GetString());
+        Assert.False(msgs[0].Payload.GetProperty("truncated").GetBoolean());
     }
 
     [Fact]

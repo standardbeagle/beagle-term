@@ -125,68 +125,55 @@ public class StartupCrashTests
     [Fact]
     public void TheReport_StandsOnItsOwn_AndIsWrittenToADatedFileAndCrashLog()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-crash-test-" + Guid.NewGuid().ToString("N"));
+        using var tmp = TestTempDir.Create("crash");
+        string dir = tmp;
         var log = Path.Combine(dir, "debug.log");
-        Directory.CreateDirectory(dir);
         File.WriteAllLines(log, Enumerable.Range(1, 100).Select(i => $"line {i}"));
-        try
+        Exception ex;
+        try { throw new InvalidOperationException("boom"); } catch (Exception caught) { ex = caught; }
+        var report = new CrashReport
         {
-            Exception ex;
-            try { throw new InvalidOperationException("boom"); } catch (Exception caught) { ex = caught; }
-            var report = new CrashReport
-            {
-                Exception = ex,
-                Explanation = CrashExplainer.Explain(ex, running: true),
-                Running = true,
-                DiagnosticLogPath = log,
-            };
+            Exception = ex,
+            Explanation = CrashExplainer.Explain(ex, running: true),
+            Running = true,
+            DiagnosticLogPath = log,
+        };
 
-            var path = report.Write(dir);
+        var path = report.Write(dir);
 
-            Assert.NotNull(path);
-            Assert.StartsWith(Path.Combine(dir, "crash-reports"), path);
-            var text = File.ReadAllText(path!);
-            Assert.Equal(text, File.ReadAllText(Path.Combine(dir, "crash.log")));
-            Assert.Contains("BeagleTerm stopped unexpectedly", text);
-            Assert.Contains("System.InvalidOperationException: boom", text);
-            Assert.Contains(RuntimeInformation.FrameworkDescription, text);
-            // The tail of the log, not the whole of it.
-            Assert.Contains("line 100", text);
-            Assert.DoesNotContain("line 40" + Environment.NewLine, text);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        Assert.NotNull(path);
+        Assert.StartsWith(Path.Combine(dir, "crash-reports"), path);
+        var text = File.ReadAllText(path!);
+        Assert.Equal(text, File.ReadAllText(Path.Combine(dir, "crash.log")));
+        Assert.Contains("BeagleTerm stopped unexpectedly", text);
+        Assert.Contains("System.InvalidOperationException: boom", text);
+        Assert.Contains(RuntimeInformation.FrameworkDescription, text);
+        // The tail of the log, not the whole of it.
+        Assert.Contains("line 100", text);
+        Assert.DoesNotContain("line 40" + Environment.NewLine, text);
     }
 
     [Fact]
     public void OldReports_ArePrunedToTheRetainedCount()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-crash-test-" + Guid.NewGuid().ToString("N"));
+        using var tmp = TestTempDir.Create("crash");
+        string dir = tmp;
         var reports = Path.Combine(dir, "crash-reports");
         Directory.CreateDirectory(reports);
-        try
+        for (var i = 0; i < CrashReport.Retained + 5; i++)
         {
-            for (var i = 0; i < CrashReport.Retained + 5; i++)
-            {
-                var f = Path.Combine(reports, $"crash-old-{i:D3}.txt");
-                File.WriteAllText(f, "old");
-                File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-30).AddMinutes(i));
-            }
-
-            new CrashReport
-            {
-                Exception = new InvalidOperationException("x"),
-                Explanation = new CrashExplanation("h", "e"),
-                Running = false,
-            }.Write(dir);
-
-            Assert.Equal(CrashReport.Retained, Directory.GetFiles(reports, "crash-*.txt").Length);
+            var f = Path.Combine(reports, $"crash-old-{i:D3}.txt");
+            File.WriteAllText(f, "old");
+            File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-30).AddMinutes(i));
         }
-        finally
+
+        new CrashReport
         {
-            Directory.Delete(dir, recursive: true);
-        }
+            Exception = new InvalidOperationException("x"),
+            Explanation = new CrashExplanation("h", "e"),
+            Running = false,
+        }.Write(dir);
+
+        Assert.Equal(CrashReport.Retained, Directory.GetFiles(reports, "crash-*.txt").Length);
     }
 }

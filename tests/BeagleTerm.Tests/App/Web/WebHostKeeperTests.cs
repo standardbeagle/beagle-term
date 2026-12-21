@@ -13,7 +13,8 @@ namespace BeagleTerm.Tests.App.Web;
 public sealed class WebHostKeeperTests : IDisposable
 {
     private static readonly string[] Args = ["--port", "5290", "--allow-host", "box.tail1.ts.net:8443"];
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-webkeeper-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webkeeper");
+    private string _dir => _dirTmp.Path;
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly List<IReadOnlyList<string>> _started = [];
     private (WebHostInfo?, string?) _answer = (new WebHostInfo(1, 5290, "http://127.0.0.1:5290/"), null);
@@ -22,7 +23,7 @@ public sealed class WebHostKeeperTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private WebHostKeeper Keeper(IReadOnlyList<string>? recorded = null) =>

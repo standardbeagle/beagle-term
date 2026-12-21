@@ -60,12 +60,13 @@ public class LaunchDirectoryTests
     [Fact]
     public void IsInsideMatchesTheDirectoryAndItsDescendantsOnly()
     {
-        var root = Path.Combine(Path.GetTempPath(), "bt-app");
+        var parent = Path.GetFullPath("/work");
+        var root = Path.Combine(parent, "bt-app");
         Assert.True(LaunchDirectory.IsInside(root, root));
         Assert.True(LaunchDirectory.IsInside(root + Path.DirectorySeparatorChar, root));
         Assert.True(LaunchDirectory.IsInside(Path.Combine(root, "wwwroot", "x"), root));
         Assert.False(LaunchDirectory.IsInside(root + ".new", root));
-        Assert.False(LaunchDirectory.IsInside(Path.GetTempPath(), root));
+        Assert.False(LaunchDirectory.IsInside(parent, root));
         Assert.False(LaunchDirectory.IsInside("", root));
     }
 

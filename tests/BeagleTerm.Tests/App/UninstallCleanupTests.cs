@@ -135,32 +135,27 @@ public sealed class UninstallCleanupTests
     [Fact]
     public void PruneServerImages_RemovesEveryImage_AndTheEmptyRoot()
     {
-        var root = Path.Combine(Path.GetTempPath(), "bt-uninstall-images-" + Guid.NewGuid().ToString("N")[..8]);
-        try
+        using var tmp = TestTempDir.Create("uninstall");
+        var root = tmp.File("server-images");
+        foreach (var image in new[] { "aaaa1111", "bbbb2222" })
         {
-            foreach (var image in new[] { "aaaa1111", "bbbb2222" })
-            {
-                Directory.CreateDirectory(Path.Combine(root, image));
-                File.WriteAllText(Path.Combine(root, image, "BeagleTerm.SessionServer.dll"), "daemon");
-            }
-            var log = new List<string>();
-
-            UninstallCleanup.PruneServerImages(root, log.Add);
-
-            Assert.False(Directory.Exists(root));
-            Assert.Contains(log, l => l.Contains("removed the server images"));
+            Directory.CreateDirectory(Path.Combine(root, image));
+            File.WriteAllText(Path.Combine(root, image, "BeagleTerm.SessionServer.dll"), "daemon");
         }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
+        var log = new List<string>();
+
+        UninstallCleanup.PruneServerImages(root, log.Add);
+
+        Assert.False(Directory.Exists(root));
+        Assert.Contains(log, l => l.Contains("removed the server images"));
     }
 
     [Fact]
     public void PruneServerImages_WithNoImages_SaysSo()
     {
+        using var tmp = TestTempDir.Create("uninstall");
         var log = new List<string>();
-        UninstallCleanup.PruneServerImages(Path.Combine(Path.GetTempPath(), "bt-none-" + Guid.NewGuid().ToString("N")), log.Add);
+        UninstallCleanup.PruneServerImages(tmp.File("none"), log.Add);
         Assert.Contains(log, l => l.Contains("no server images"));
     }
 }

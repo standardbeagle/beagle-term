@@ -149,7 +149,8 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
     private async Task<(List<OutputBlock> Early, List<OutputBlock> All)> RunUntilRendered(
         Func<string, string> command, string marker)
     {
-        var gate = Path.Combine(Path.GetTempPath(), $"beagle-fmt-gate-{Guid.NewGuid():N}");
+        using var gateDir = TestTempDir.Create("fmt-gate");
+        var gate = gateDir.File("gate");
         var waitForGate = $"while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 20 }}";
         var outputs = new List<OutputBlock>();
         var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -185,7 +186,6 @@ public class NullAndFormatOutputTests : IClassFixture<SharedPowerShellHostFixtur
                 File.WriteAllText(gate, "");
                 try { await run.WaitAsync(TimeSpan.FromSeconds(30)); } catch { }
             }
-            File.Delete(gate);
         }
     }
 

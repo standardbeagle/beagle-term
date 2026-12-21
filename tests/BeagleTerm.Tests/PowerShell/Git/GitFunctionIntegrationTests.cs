@@ -30,15 +30,13 @@ public sealed class GitIntegrationHostFixture : IDisposable
 [Trait("Category", "Git")]
 public class GitFunctionIntegrationTests : IClassFixture<GitIntegrationHostFixture>, IDisposable
 {
+    private readonly TestTempDir _repoTmp = TestTempDir.Create("git-integration");
     private readonly string _repoDir;
     private readonly PowerShellHost _host;
 
     public GitFunctionIntegrationTests(GitIntegrationHostFixture fixture)
     {
-        _repoDir = Path.Combine(
-            Path.GetTempPath(),
-            $"beagle-git-integration-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_repoDir);
+        _repoDir = _repoTmp.Path;
 
         RunGit("init");
         // Write identity straight into .git/config instead of spawning two `git config`
@@ -69,12 +67,12 @@ public class GitFunctionIntegrationTests : IClassFixture<GitIntegrationHostFixtu
             {
                 File.SetAttributes(file, FileAttributes.Normal);
             }
-            Directory.Delete(_repoDir, recursive: true);
         }
         catch
         {
-            // Best-effort cleanup
+            // Best effort: the directory's own removal below still runs
         }
+        _repoTmp.Dispose();
     }
 
     private string RunGit(params string[] args)

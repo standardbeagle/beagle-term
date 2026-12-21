@@ -112,48 +112,41 @@ public sealed class HomeDaemonTests
     public async Task TheDeployedSessionServer_IsReachedWithItsKey_AndARefusedKeyIsNoHome()
     {
         if (!Socket.OSSupportsUnixDomainSockets) return;
-        var dir = Path.Combine(Path.GetTempPath(), "bt-home-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
+        using var tmp = ShortSocketDir.Create("home");
+        string dir = tmp;
         var socketPath = Path.Combine(dir, "s.sock");
-        try
+        await File.WriteAllTextAsync(socketPath + ".key", "right-key\n");
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(socketPath));
+        listener.Listen(4);
+        var seen = new List<string>();
+        var serve = Task.Run(async () =>
         {
-            await File.WriteAllTextAsync(socketPath + ".key", "right-key\n");
-            using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            listener.Bind(new UnixDomainSocketEndPoint(socketPath));
-            listener.Listen(4);
-            var seen = new List<string>();
-            var serve = Task.Run(async () =>
+            for (var n = 0; n < 2; n++)
             {
-                for (var n = 0; n < 2; n++)
-                {
-                    using var conn = await listener.AcceptAsync();
-                    await using var stream = new NetworkStream(conn);
-                    using var reader = new StreamReader(stream);
-                    await using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
-                    var line = await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
-                    var request = JsonRpcProtocol.TryParseRequest(line!)!;
-                    lock (seen) seen.Add(request.Method);
-                    var ok = request.GetStringParam("key") == "right-key";
-                    await writer.WriteLineAsync(ok
-                        ? JsonRpcProtocol.SerializeResponse(request.Id, new { authenticated = true })
-                        : JsonRpcProtocol.SerializeErrorResponse(request.Id, JsonRpcProtocol.InvalidParams, "bad key"));
-                    // Hold the connection until the client is done with it.
-                    try { await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang); } catch (Exception) { }
-                }
-            });
+                using var conn = await listener.AcceptAsync();
+                await using var stream = new NetworkStream(conn);
+                using var reader = new StreamReader(stream);
+                await using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+                var line = await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
+                var request = JsonRpcProtocol.TryParseRequest(line!)!;
+                lock (seen) seen.Add(request.Method);
+                var ok = request.GetStringParam("key") == "right-key";
+                await writer.WriteLineAsync(ok
+                    ? JsonRpcProtocol.SerializeResponse(request.Id, new { authenticated = true })
+                    : JsonRpcProtocol.SerializeErrorResponse(request.Id, JsonRpcProtocol.InvalidParams, "bad key"));
+                // Hold the connection until the client is done with it.
+                try { await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang); } catch (Exception) { }
+            }
+        });
 
-            using (var bridge = await CoLocatedDaemon.ConnectAsync(socketPath, CancellationToken.None).WaitAsync(TestTimeouts.Hang))
-                Assert.NotNull(bridge);
+        using (var bridge = await CoLocatedDaemon.ConnectAsync(socketPath, CancellationToken.None).WaitAsync(TestTimeouts.Hang))
+            Assert.NotNull(bridge);
 
-            await File.WriteAllTextAsync(socketPath + ".key", "wrong-key\n");
-            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-                CoLocatedDaemon.ConnectAsync(socketPath, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
-            await serve.WaitAsync(TestTimeouts.Hang);
-            Assert.Equal(["auth", "auth"], seen);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
+        await File.WriteAllTextAsync(socketPath + ".key", "wrong-key\n");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            CoLocatedDaemon.ConnectAsync(socketPath, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        await serve.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(["auth", "auth"], seen);
     }
 }

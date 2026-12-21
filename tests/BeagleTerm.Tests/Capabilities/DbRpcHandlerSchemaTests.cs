@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Capabilities;
 
 public sealed class DbRpcHandlerSchemaTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-schema-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("schema");
+    private string _directory => _directoryTmp.Path;
 
     [Fact]
     public async Task Schema_ReturnsTablesViewsAndColumnsInStableOrder()
@@ -148,7 +149,7 @@ public sealed class DbRpcHandlerSchemaTests : IDisposable
         Assert.Equal(1, tables[1].GetProperty("columns").GetArrayLength());
     }
 
-    public void Dispose() => Directory.Delete(_directory, recursive: true);
+    public void Dispose() => _directoryTmp.Dispose();
 
     /// <summary>The reply's result, or a failure that names the error the handler sent instead.</summary>
     private static JsonElement Result(JsonElement response)

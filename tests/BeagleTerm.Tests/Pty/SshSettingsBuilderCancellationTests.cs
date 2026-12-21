@@ -4,8 +4,12 @@ using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Pty;
 
-public sealed class SshSettingsBuilderCancellationTests
+public sealed class SshSettingsBuilderCancellationTests : IDisposable
 {
+    private readonly TestTempDir _dir = TestTempDir.Create("ssh-cancel");
+
+    public void Dispose() => _dir.Dispose();
+
     [Theory]
     [InlineData("/home/u/.ssh/id_ed25519", "/home/u/.ssh/id_ed25519-cert.pub")]
     [InlineData("C:\\Users\\u\\.ssh\\id_rsa", "C:\\Users\\u\\.ssh\\id_rsa-cert.pub")]
@@ -68,44 +72,30 @@ public sealed class SshSettingsBuilderCancellationTests
     public async Task WorkspaceCredentials_NeverCompletingProvider_ObservesDeadlineToken()
     {
         var keyPath = WriteEncryptedPemMarker();
-        try
-        {
-            var config = CreateConfig(keyPath);
-            var never = new TaskCompletionSource<string>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var config = CreateConfig(keyPath);
+        var never = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
-                    config, _ => never.Task, deadline.Token));
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
+                config, _ => never.Task, deadline.Token));
     }
 
     [Fact]
     public async Task WorkspaceCredentials_ProviderCancellation_IsNotReclassified()
     {
         var keyPath = WriteEncryptedPemMarker();
-        try
-        {
-            var config = CreateConfig(keyPath);
-            var providerCancellation = new CancellationToken(canceled: true);
+        var config = CreateConfig(keyPath);
+        var providerCancellation = new CancellationToken(canceled: true);
 
-            var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
-                    config,
-                    _ => Task.FromCanceled<string>(providerCancellation),
-                    CancellationToken.None));
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
+                config,
+                _ => Task.FromCanceled<string>(providerCancellation),
+                CancellationToken.None));
 
-            Assert.Equal(providerCancellation, exception.CancellationToken);
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        Assert.Equal(providerCancellation, exception.CancellationToken);
     }
 
     [Fact]
@@ -114,21 +104,14 @@ public sealed class SshSettingsBuilderCancellationTests
         // The ssh:// PTY overload had no token at all: a passphrase prompt nobody answered
         // held the PTY pending forever.
         var keyPath = WriteEncryptedPemMarker();
-        try
-        {
-            var config = CreateSshConfig(keyPath);
-            var never = new TaskCompletionSource<string>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var config = CreateSshConfig(keyPath);
+        var never = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
-                    config, _ => never.Task, deadline.Token));
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
+                config, _ => never.Task, deadline.Token));
     }
 
     [Fact]
@@ -137,28 +120,21 @@ public sealed class SshSettingsBuilderCancellationTests
         // An ssh:// PTY gives up on an unanswered credential prompt with a clear error — on the
         // PROMPT budget, which bounds a person, not the machine budget for the handshake.
         var keyPath = WriteEncryptedPemMarker();
-        try
+        var never = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
         {
-            var never = new TaskCompletionSource<string>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
-            {
-                PasswordProvider = _ => never.Task,
-                CredentialPromptTimeoutMs = 100,
-                ConnectOverride = NeverConnects,
-            };
+            PasswordProvider = _ => never.Task,
+            CredentialPromptTimeoutMs = 100,
+            ConnectOverride = NeverConnects,
+        };
 
-            var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
-                transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
+            transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
 
-            Assert.Contains("not answered", ex.Message);
-            Assert.Contains("example.invalid", ex.Message);
-            Assert.IsType<CredentialPromptTimeoutException>(ex.InnerException);
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        Assert.Contains("not answered", ex.Message);
+        Assert.Contains("example.invalid", ex.Message);
+        Assert.IsType<CredentialPromptTimeoutException>(ex.InnerException);
     }
 
     [Fact]
@@ -169,35 +145,28 @@ public sealed class SshSettingsBuilderCancellationTests
         // Here the machine budget is 100ms and the person takes 400ms; the answer must still
         // be collected, because the machine clock stops while the prompt is on screen.
         var keyPath = WriteEncryptedPemMarker();
-        try
+        var answered = false;
+        using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
         {
-            var answered = false;
-            using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
+            PasswordProvider = async _ =>
             {
-                PasswordProvider = async _ =>
-                {
-                    await Task.Delay(400);
-                    answered = true;
-                    return "passphrase";
-                },
-                AuthTimeoutMs = 100,
-                CredentialPromptTimeoutMs = 60_000,
-                ConnectOverride = NeverConnects,
-            };
+                await Task.Delay(400);
+                answered = true;
+                return "passphrase";
+            },
+            AuthTimeoutMs = 100,
+            CredentialPromptTimeoutMs = 60_000,
+            ConnectOverride = NeverConnects,
+        };
 
-            // Whatever the stand-in connect then does (the resumed
-            // 100ms machine budget expiring) it is not the prompt being abandoned.
-            var ex = await Record.ExceptionAsync(() =>
-                transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
+        // Whatever the stand-in connect then does (the resumed
+        // 100ms machine budget expiring) it is not the prompt being abandoned.
+        var ex = await Record.ExceptionAsync(() =>
+            transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
 
-            Assert.True(answered, "the prompt was abandoned before the person answered");
-            Assert.NotNull(ex);
-            Assert.DoesNotContain("not answered", ex!.Message);
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        Assert.True(answered, "the prompt was abandoned before the person answered");
+        Assert.NotNull(ex);
+        Assert.DoesNotContain("not answered", ex!.Message);
     }
 
     [Fact]
@@ -205,27 +174,20 @@ public sealed class SshSettingsBuilderCancellationTests
     {
         // With no prompt in the way, the machine budget is what fails an unreachable host.
         var keyPath = WriteEncryptedPemMarker();
-        try
+        using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
         {
-            using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
-            {
-                PasswordProvider = _ => Task.FromResult("passphrase"),
-                AuthTimeoutMs = 1,
-                ConnectOverride = NeverConnects,
-            };
+            PasswordProvider = _ => Task.FromResult("passphrase"),
+            AuthTimeoutMs = 1,
+            ConnectOverride = NeverConnects,
+        };
 
-            // Unconditional: the machine budget MUST be what fails this, as a TimeoutException
-            // naming it. `Assert.NotNull(ex)` alone passed on any exception — an ignored budget
-            // that failed later for an unrelated reason was indistinguishable from a bounded one.
-            var timeout = await Assert.ThrowsAsync<TimeoutException>(() =>
-                transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
+        // Unconditional: the machine budget MUST be what fails this, as a TimeoutException
+        // naming it. `Assert.NotNull(ex)` alone passed on any exception — an ignored budget
+        // that failed later for an unrelated reason was indistinguishable from a bounded one.
+        var timeout = await Assert.ThrowsAsync<TimeoutException>(() =>
+            transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }));
 
-            Assert.Contains("did not complete", timeout.Message);
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        Assert.Contains("did not complete", timeout.Message);
     }
 
     [Fact]
@@ -360,25 +322,18 @@ public sealed class SshSettingsBuilderCancellationTests
     public async Task SshPtyTransport_CallerCancellation_IsNotReportedAsATimeout()
     {
         var keyPath = WriteEncryptedPemMarker();
-        try
+        var never = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
         {
-            var never = new TaskCompletionSource<string>(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-            using var transport = new SshPtyTransport(CreateSshConfig(keyPath))
-            {
-                PasswordProvider = _ => never.Task,
-                AuthTimeoutMs = 60_000,
-                ConnectOverride = NeverConnects,
-            };
-            using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            PasswordProvider = _ => never.Task,
+            AuthTimeoutMs = 60_000,
+            ConnectOverride = NeverConnects,
+        };
+        using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }, caller.Token));
-        }
-        finally
-        {
-            File.Delete(keyPath);
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 }, caller.Token));
     }
 
     [Fact]
@@ -409,9 +364,9 @@ public sealed class SshSettingsBuilderCancellationTests
         IdentityFiles = [keyPath]
     };
 
-    private static string WriteEncryptedPemMarker()
+    private string WriteEncryptedPemMarker()
     {
-        var path = Path.GetTempFileName();
+        var path = _dir.File("key-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllLines(path,
         [
             "-----BEGIN RSA PRIVATE KEY-----",

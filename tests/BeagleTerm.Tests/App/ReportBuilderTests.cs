@@ -6,9 +6,10 @@ namespace BeagleTerm.Tests.App;
 
 public class ReportBuilderTests : IDisposable
 {
-    private readonly string _log = Path.Combine(Path.GetTempPath(), $"report-log-{Guid.NewGuid():N}.log");
+    private readonly TestTempDir _dir = TestTempDir.Create("report");
+    private string _log => _dir.File("report.log");
 
-    public void Dispose() { try { File.Delete(_log); } catch { /* temp */ } }
+    public void Dispose() => _dir.Dispose();
 
     private ReportBuilder Builder() => new(
         new Redactor(@"C:\Users\dev", "jdoe", "ANDY-PC"),
@@ -96,7 +97,7 @@ public class ReportBuilderTests : IDisposable
     [Fact]
     public void MissingLog_IsNotAnError()
     {
-        var b = new ReportBuilder(new Redactor(null, null, null), () => Path.Combine(Path.GetTempPath(), "nope-" + Guid.NewGuid()))
+        var b = new ReportBuilder(new Redactor(null, null, null), () => _dir.File("nope.log"))
             .Build(new ReportRequest { Title = "x" });
         Assert.DoesNotContain("## Diagnostic log", b.Markdown);
     }

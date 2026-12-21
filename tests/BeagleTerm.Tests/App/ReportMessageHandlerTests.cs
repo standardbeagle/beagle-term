@@ -8,7 +8,8 @@ namespace BeagleTerm.Tests.App;
 
 public class ReportMessageHandlerTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"report-handler-{Guid.NewGuid():N}");
+    private readonly TestTempDir _tmp = TestTempDir.Create("report-handler");
+    private string _dir => _tmp.File("reports");
     private readonly Transport _transport = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
@@ -19,7 +20,7 @@ public class ReportMessageHandlerTests : IDisposable
         new ReportMessageHandler(sender, builder, _dir).Register((t, h) => _routes[t] = h);
     }
 
-    public void Dispose() { try { Directory.Delete(_dir, true); } catch { /* temp */ } }
+    public void Dispose() => _tmp.Dispose();
 
     private Task Send(string type, object payload)
         => _routes[type](JsonDocument.Parse(JsonSerializer.Serialize(payload)).RootElement);
@@ -59,7 +60,7 @@ public class ReportMessageHandlerTests : IDisposable
     [Fact]
     public async Task Save_IgnoresAnyPathTheRendererSends()
     {
-        var elsewhere = Path.Combine(Path.GetTempPath(), $"must-not-exist-{Guid.NewGuid():N}");
+        var elsewhere = _tmp.File("must-not-exist");
         await Send("report:save", new { title = "x", directory = elsewhere, path = elsewhere, correlationId = "c-3" });
         Assert.False(Directory.Exists(elsewhere));
         Assert.StartsWith(_dir, Last().Payload.GetProperty("path").GetString()!);

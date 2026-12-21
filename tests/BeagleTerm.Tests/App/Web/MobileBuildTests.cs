@@ -11,13 +11,14 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class MobileBuildTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-mobile-build-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("mobile-build");
+    private string _dir => _dirTmp.Path;
 
     public MobileBuildTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     [Theory]

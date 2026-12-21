@@ -19,12 +19,12 @@ namespace BeagleTerm.Tests.Deployment;
 /// </summary>
 public class ServerVersionHashTests : IDisposable
 {
-    private readonly string _root = Path.Combine(
-        Path.GetTempPath(), "beagle-hash-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("hash");
+    private string _root => _rootTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        _rootTmp.Dispose();
         GC.SuppressFinalize(this);
     }
 

@@ -20,40 +20,31 @@ public sealed class SocketPathBuilderTests : IDisposable
 {
     private readonly string? _originalXdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
     private readonly string? _originalInstance = Environment.GetEnvironmentVariable(BeagleTermPaths.InstanceVariable);
-    private readonly List<string> _tempDirs = [];
+    private readonly TestTempDir _dir = TestTempDir.Create("socketpath");
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _originalXdg);
         Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, _originalInstance);
-        foreach (var dir in _tempDirs)
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        _dir.Dispose();
     }
 
     /// <summary>
-    /// A realistically short runtime-dir name. Real ones are /run/user/1000 or a temp path; a
-    /// 35-character GUID name is longer than anything production produces and would make even
-    /// the shortened socket name overflow, testing the test rather than the code.
+    /// A realistically short runtime directory. Real ones are /run/user/1000 or a temp path. The rule
+    /// is a pure function of its inputs (<see cref="SocketPathBuilder.SocketInputs"/>), so the cases
+    /// below name their directories outright: none is created, and none depends on how long the
+    /// temp directory of the machine running them is (which is what used to fail them on a runner
+    /// with a long TMPDIR).
     /// </summary>
-    private static string ShortDirName() => "bt" + Guid.NewGuid().ToString("N")[..4];
+    private static string ShortDir() => "/run/bt" + Guid.NewGuid().ToString("N")[..4];
 
-    private string UseRuntimeDir(string name)
-    {
-        var dir = Path.Combine(Path.GetTempPath(), name);
-        Directory.CreateDirectory(dir);
-        _tempDirs.Add(dir);
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", dir);
-        return dir;
-    }
+    private static SocketPathBuilder.SocketInputs Xdg(string dir, string instance = BeagleTermPaths.DefaultInstance)
+        => new(null, dir, "/var/t", "u", instance);
 
     [Fact]
     public void ShortName_IsUsedVerbatim()
     {
-        UseRuntimeDir(ShortDirName());
-
-        var path = SocketPathBuilder.Build("session-server");
+        var path = SocketPathBuilder.Build("session-server", Xdg(ShortDir()));
 
         Assert.EndsWith("session-server.sock", path);
     }
@@ -67,13 +58,10 @@ public sealed class SocketPathBuilderTests : IDisposable
     [Fact]
     public void NamedInstance_GetsItsOwnDirectoryUnderXdgRuntimeDir()
     {
-        var runtime = UseRuntimeDir(ShortDirName());
-        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, "e2e");
+        var runtime = ShortDir();
 
-        var named = SocketPathBuilder.Build("session-server");
-
-        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, null);
-        var shared = SocketPathBuilder.Build("session-server");
+        var named = SocketPathBuilder.Build("session-server", Xdg(runtime, "e2e"));
+        var shared = SocketPathBuilder.Build("session-server", Xdg(runtime));
 
         Assert.Equal(Path.Combine(runtime, "beagle-term-e2e", "session-server.sock"), named);
         Assert.Equal(Path.Combine(runtime, "beagle-term", "session-server.sock"), shared);
@@ -83,17 +71,31 @@ public sealed class SocketPathBuilderTests : IDisposable
     [Fact]
     public void InstanceSuffix_IsAppliedTheSameWayInBothBranches()
     {
-        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, "work");
+        var underXdg = Path.GetFileName(Path.GetDirectoryName(SocketPathBuilder.Build("x", Xdg(ShortDir(), "work")))!);
+        var underTemp = Path.GetFileName(Path.GetDirectoryName(
+            SocketPathBuilder.Build("x", new SocketPathBuilder.SocketInputs(null, null, "/var/t", "u", "work")))!);
 
-        UseRuntimeDir(ShortDirName());
-        var underXdg = Path.GetFileName(Path.GetDirectoryName(SocketPathBuilder.Build("x"))!);
-
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
-        var underTemp = Path.GetFileName(Path.GetDirectoryName(SocketPathBuilder.Build("x"))!);
-
-        Assert.Equal("-work", SocketPathBuilder.InstanceSuffix());
+        Assert.Equal("-work", SocketPathBuilder.InstanceSuffixFor("work"));
         Assert.EndsWith("-work", underXdg);
         Assert.EndsWith("-work", underTemp);
+    }
+
+    /// <summary>The process's own inputs come from its environment: XDG_RUNTIME_DIR when it exists, and the instance.</summary>
+    [Fact]
+    public void CurrentInputs_ReadTheEnvironment()
+    {
+        var runtime = _dir.Directory("xdg");
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", runtime);
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, "work");
+
+        var inputs = SocketPathBuilder.CurrentInputs(PathSettings.Current);
+        Assert.Equal(runtime, inputs.XdgRuntimeDir);
+        Assert.Equal("work", inputs.Instance);
+        Assert.Equal("-work", SocketPathBuilder.InstanceSuffix());
+
+        // A variable naming a directory that is not there is no runtime directory at all.
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _dir.File("missing"));
+        Assert.Null(SocketPathBuilder.CurrentInputs(PathSettings.Current).XdgRuntimeDir);
     }
 
     [Fact]
@@ -101,9 +103,7 @@ public sealed class SocketPathBuilderTests : IDisposable
     {
         // A session socket is named by a session id, so the name is not small — this is the real
         // production shape, not a contrived one.
-        UseRuntimeDir(ShortDirName());
-
-        var path = SocketPathBuilder.Build(Guid.NewGuid().ToString());
+        var path = SocketPathBuilder.Build(Guid.NewGuid().ToString(), Xdg(ShortDir()));
 
         Assert.True(
             Encoding.UTF8.GetByteCount(path) <= 100,
@@ -115,11 +115,11 @@ public sealed class SocketPathBuilderTests : IDisposable
     {
         // Determinism is the whole requirement: both ends derive the path independently, so a
         // random or truncated-with-a-counter name would break discovery rather than length.
-        UseRuntimeDir(ShortDirName());
+        var inputs = Xdg(ShortDir());
         var longName = new string('s', 200);
 
-        var first = SocketPathBuilder.Build(longName);
-        var second = SocketPathBuilder.Build(longName);
+        var first = SocketPathBuilder.Build(longName, inputs);
+        var second = SocketPathBuilder.Build(longName, inputs);
 
         Assert.Equal(first, second);
         Assert.True(Encoding.UTF8.GetByteCount(first) <= 100);
@@ -129,10 +129,10 @@ public sealed class SocketPathBuilderTests : IDisposable
     [Fact]
     public void DistinctOverlongNames_DoNotCollide()
     {
-        UseRuntimeDir(ShortDirName());
+        var inputs = Xdg(ShortDir());
 
-        var a = SocketPathBuilder.Build(new string('a', 200));
-        var b = SocketPathBuilder.Build(new string('b', 200));
+        var a = SocketPathBuilder.Build(new string('a', 200), inputs);
+        var b = SocketPathBuilder.Build(new string('b', 200), inputs);
 
         Assert.NotEqual(a, b);
     }
@@ -142,14 +142,13 @@ public sealed class SocketPathBuilderTests : IDisposable
     {
         // A 24-character instance name under a 50-byte runtime dir: the full suffix leaves no
         // room even for the digest-named socket, the compacted one does. This is the Windows CI
-        // runner's shape (long profile temp path + a maximum-length instance name).
-        var padding = 50 - Path.GetTempPath().Length;
-        Assert.True(padding > 0, "temp path too long for this test's fixed budget");
-        UseRuntimeDir(new string('r', padding));
-        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, new string('x', 24));
+        // runner's shape (long profile temp path + a maximum-length instance name). The 50 bytes
+        // are named outright: computing them from this machine's temp path failed wherever that
+        // was already 50 bytes long.
+        var inputs = Xdg("/" + new string('r', 49), new string('x', 24));
 
-        var first = SocketPathBuilder.Build("session-server");
-        var second = SocketPathBuilder.Build("session-server");
+        var first = SocketPathBuilder.Build("session-server", inputs);
+        var second = SocketPathBuilder.Build("session-server", inputs);
 
         Assert.Equal(first, second);
         Assert.True(Encoding.UTF8.GetByteCount(first) <= 100, $"{Encoding.UTF8.GetByteCount(first)} bytes: {first}");
@@ -161,12 +160,9 @@ public sealed class SocketPathBuilderTests : IDisposable
     {
         // No name can fit, so there is nothing to shorten. Better to say so — naming the limit
         // and the directory — than to let bind() report a bare errno much later.
-        var deep = Path.Combine(Path.GetTempPath(), new string('d', 60), new string('e', 60));
-        Directory.CreateDirectory(deep);
-        _tempDirs.Add(Path.Combine(Path.GetTempPath(), new string('d', 60)));
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", deep);
+        var deep = Path.Combine("/" + new string('d', 60), new string('e', 60));
 
-        var ex = Assert.Throws<SocketPathTooLongException>(() => SocketPathBuilder.Build("session-server"));
+        var ex = Assert.Throws<SocketPathTooLongException>(() => SocketPathBuilder.Build("session-server", Xdg(deep)));
 
         Assert.Contains("too long", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("BEAGLE_RUNTIME_DIR", ex.Message, StringComparison.Ordinal);

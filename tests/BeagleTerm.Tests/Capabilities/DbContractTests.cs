@@ -29,9 +29,9 @@ public class DbContractTests
         // A POSIX absolute path is a valid HOST path for a Linux daemon; the GUI builds this DTO
         // on Windows for exactly that case (WSL/SSH sessions), and must not judge it by Windows
         // rules. The daemon's containment decides on its own host.
-        Assert.Equal("/tmp/fixture.sqlite", new DbConnectRequest("/tmp/fixture.sqlite").Path);
+        Assert.Equal("/work/fixture.sqlite", new DbConnectRequest("/work/fixture.sqlite").Path);
         Assert.Throws<ArgumentException>(() => new DbConnectRequest("/"));
-        Assert.Throws<ArgumentException>(() => new DbConnectRequest("/tmp\\mixed.sqlite"));
+        Assert.Throws<ArgumentException>(() => new DbConnectRequest("/work\\mixed.sqlite"));
         Assert.Throws<ArgumentException>(() =>
             new DbConnectRequest(Path.GetFullPath("fixture.sqlite"), "postgres", DbAccessModes.ReadOnly));
         Assert.Throws<ArgumentException>(() =>

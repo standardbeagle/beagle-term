@@ -11,10 +11,10 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public class PowerShellHistoryTests : IDisposable
 {
-    private readonly string _historyFile = Path.Combine(
-        Path.GetTempPath(), $"beagle-hist-{Guid.NewGuid():N}.txt");
+    private readonly TestTempDir _dir = TestTempDir.Create("hist");
+    private string _historyFile => _dir.File("history.txt");
 
-    public void Dispose() { try { File.Delete(_historyFile); } catch { } }
+    public void Dispose() => _dir.Dispose();
 
     [Theory]
     [InlineData("$password = 'hunter2'")]

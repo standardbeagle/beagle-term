@@ -12,11 +12,12 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class WebHostStopAndResumeTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-webresume-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webresume");
+    private string _dir => _dirTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     [Fact]

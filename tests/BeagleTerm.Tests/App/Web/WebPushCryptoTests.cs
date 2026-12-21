@@ -163,28 +163,22 @@ public sealed class WebPushCryptoTests
     [Fact]
     public void TheVapidKey_IsSealedUnderTheProtectorsKey_AndReopens()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "bt-vapid-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var protector = new MemoryKeyProtector();
-            using var first = VapidKeyStore.LoadOrCreate(dir, protector);
-            using var again = VapidKeyStore.LoadOrCreate(dir, protector);
-            Assert.Equal(first.PublicKeyB64, again.PublicKeyB64);
-            Assert.Equal(first.KeyId, again.KeyId);
+        using var tmp = TestTempDir.Create("vapid");
+        var dir = tmp.File("keys");
+        var protector = new MemoryKeyProtector();
+        using var first = VapidKeyStore.LoadOrCreate(dir, protector);
+        using var again = VapidKeyStore.LoadOrCreate(dir, protector);
+        Assert.Equal(first.PublicKeyB64, again.PublicKeyB64);
+        Assert.Equal(first.KeyId, again.KeyId);
 
-            // The file holds no key in the clear: not the private scalar, nor anything that opens without the wrap key.
-            var file = File.ReadAllBytes(Path.Combine(dir, VapidKeyStore.FileName));
-            Assert.Null(VapidKeyStore.TryOpen(file, new byte[32]));
-            Assert.DoesNotContain(Base64Url.Encode(first.ExportRaw()[..32]), Convert.ToBase64String(file));
+        // The file holds no key in the clear: not the private scalar, nor anything that opens without the wrap key.
+        var file = File.ReadAllBytes(Path.Combine(dir, VapidKeyStore.FileName));
+        Assert.Null(VapidKeyStore.TryOpen(file, new byte[32]));
+        Assert.DoesNotContain(Base64Url.Encode(first.ExportRaw()[..32]), Convert.ToBase64String(file));
 
-            // A wrap key that no longer opens it: a new key is made (phones re-subscribe), the host still starts.
-            using var replaced = VapidKeyStore.LoadOrCreate(dir, new MemoryKeyProtector());
-            Assert.NotEqual(first.KeyId, replaced.KeyId);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
+        // A wrap key that no longer opens it: a new key is made (phones re-subscribe), the host still starts.
+        using var replaced = VapidKeyStore.LoadOrCreate(dir, new MemoryKeyProtector());
+        Assert.NotEqual(first.KeyId, replaced.KeyId);
     }
 }
 

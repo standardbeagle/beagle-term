@@ -23,7 +23,7 @@ public sealed class FileTransferGateTests
     [MemberData(nameof(Types))]
     public void FileTransfer_IsTheFilesScopesAlone_HereAndOnARemoteHost(string type)
     {
-        foreach (var payload in new[] { P(new { path = "/tmp/a" }), P(new { path = "/tmp/a", sessionManagerId = "host:me@box:22" }) })
+        foreach (var payload in new[] { P(new { path = "/work/a" }), P(new { path = "/work/a", sessionManagerId = "host:me@box:22" }) })
         {
             Assert.Equal("scope", DeviceGate.Refuse(Phone, type, payload));
             // Full terminal, Start agents and Approve are not Transfer files: each is granted on its own.

@@ -150,7 +150,7 @@ public sealed class TreeDownloadTests : IDisposable
     [Theory]
     [InlineData("../evil.txt")]
     [InlineData("./ok/../../evil.txt")]
-    [InlineData("/tmp/evil.txt")]
+    [InlineData("/work/evil.txt")]
     public async Task Extract_ZipSlip_StopsTheDownload_AndWritesNothingOutside(string name)
     {
         var staging = NewDir("staging");

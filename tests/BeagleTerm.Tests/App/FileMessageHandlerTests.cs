@@ -18,6 +18,7 @@ public class FileMessageHandlerTests : IDisposable
     private readonly MessageSender _sender;
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes;
     private readonly StubSessionContext _context;
+    private readonly TestTempDir _dir = TestTempDir.Create("fmh");
 
     public FileMessageHandlerTests()
     {
@@ -35,6 +36,7 @@ public class FileMessageHandlerTests : IDisposable
     public void Dispose()
     {
         _context.Dispose();
+        _dir.Dispose();
     }
 
     private Task Dispatch(string type, object payload)
@@ -84,28 +86,21 @@ public class FileMessageHandlerTests : IDisposable
     [Fact]
     public async Task FileRead_ExistingFile_ReturnsContent()
     {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "hello edit");
-            await Dispatch("file:read", new { path = tmpFile, requestId = "r1" });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.Equal("file:read:result", msgs[0].Type);
-            Assert.Equal("hello edit", msgs[0].Payload.GetProperty("content").GetString());
-            Assert.Equal("r1", msgs[0].Payload.GetProperty("requestId").GetString());
-            Assert.False(msgs[0].Payload.GetProperty("isNew").GetBoolean());
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        var tmpFile = _dir.File("read.txt");
+        File.WriteAllText(tmpFile, "hello edit");
+        await Dispatch("file:read", new { path = tmpFile, requestId = "r1" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("file:read:result", msgs[0].Type);
+        Assert.Equal("hello edit", msgs[0].Payload.GetProperty("content").GetString());
+        Assert.Equal("r1", msgs[0].Payload.GetProperty("requestId").GetString());
+        Assert.False(msgs[0].Payload.GetProperty("isNew").GetBoolean());
     }
 
     [Fact]
     public async Task FileRead_NonexistentFile_ReturnsIsNew()
     {
-        await Dispatch("file:read", new { path = "/tmp/nonexistent_file_42.txt", requestId = "r2" });
+        await Dispatch("file:read", new { path = _dir.File("nonexistent_file_42.txt"), requestId = "r2" });
         var msgs = GetMessages();
         Assert.Single(msgs);
         Assert.Equal("file:read:result", msgs[0].Type);
@@ -116,20 +111,13 @@ public class FileMessageHandlerTests : IDisposable
     [Fact]
     public async Task FileRead_WithSessionId_UsesContextResolver()
     {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "session content");
-            await Dispatch("file:read", new { path = tmpFile, requestId = "r3", sessionId = "sess-1" });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.Equal("file:read:result", msgs[0].Type);
-            Assert.Equal("session content", msgs[0].Payload.GetProperty("content").GetString());
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        var tmpFile = _dir.File("session.txt");
+        File.WriteAllText(tmpFile, "session content");
+        await Dispatch("file:read", new { path = tmpFile, requestId = "r3", sessionId = "sess-1" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("file:read:result", msgs[0].Type);
+        Assert.Equal("session content", msgs[0].Payload.GetProperty("content").GetString());
     }
 
     [Fact]
@@ -179,41 +167,27 @@ public class FileMessageHandlerTests : IDisposable
     [Fact]
     public async Task FileWrite_CreatesFile()
     {
-        var tmpFile = Path.Combine(Path.GetTempPath(), $"fmh_test_{Guid.NewGuid()}.txt");
-        try
-        {
-            await Dispatch("file:write", new { path = tmpFile, content = "written content", requestId = "w1" });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.Equal("file:write:result", msgs[0].Type);
-            Assert.True(msgs[0].Payload.GetProperty("success").GetBoolean());
-            Assert.Equal(tmpFile, msgs[0].Payload.GetProperty("path").GetString());
-            Assert.Equal("written content", File.ReadAllText(tmpFile));
-        }
-        finally
-        {
-            if (File.Exists(tmpFile)) File.Delete(tmpFile);
-        }
+        var tmpFile = _dir.File("created.txt");
+        await Dispatch("file:write", new { path = tmpFile, content = "written content", requestId = "w1" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("file:write:result", msgs[0].Type);
+        Assert.True(msgs[0].Payload.GetProperty("success").GetBoolean());
+        Assert.Equal(tmpFile, msgs[0].Payload.GetProperty("path").GetString());
+        Assert.Equal("written content", File.ReadAllText(tmpFile));
     }
 
     [Fact]
     public async Task FileWrite_OverwritesExistingFile()
     {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "old content");
-            await Dispatch("file:write", new { path = tmpFile, content = "new content", requestId = "w2" });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.Equal("file:write:result", msgs[0].Type);
-            Assert.True(msgs[0].Payload.GetProperty("success").GetBoolean());
-            Assert.Equal("new content", File.ReadAllText(tmpFile));
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        var tmpFile = _dir.File("overwrite.txt");
+        File.WriteAllText(tmpFile, "old content");
+        await Dispatch("file:write", new { path = tmpFile, content = "new content", requestId = "w2" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("file:write:result", msgs[0].Type);
+        Assert.True(msgs[0].Payload.GetProperty("success").GetBoolean());
+        Assert.Equal("new content", File.ReadAllText(tmpFile));
     }
 
     [Fact]
@@ -231,20 +205,13 @@ public class FileMessageHandlerTests : IDisposable
     public async Task FileRead_NoRequestId_ReplyCarriesNoId()
     {
         // Absent, not "": an empty id matches any other empty id (the correlation-ids rule).
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "data");
-            await Dispatch("file:read", new { path = tmpFile });
-            var msgs = GetMessages();
-            Assert.Single(msgs);
-            Assert.False(msgs[0].Payload.TryGetProperty("requestId", out _));
-            Assert.False(msgs[0].Payload.TryGetProperty("correlationId", out _));
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        var tmpFile = _dir.File("noid.txt");
+        File.WriteAllText(tmpFile, "data");
+        await Dispatch("file:read", new { path = tmpFile });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.False(msgs[0].Payload.TryGetProperty("requestId", out _));
+        Assert.False(msgs[0].Payload.TryGetProperty("correlationId", out _));
     }
 
     // ---- identity, versions, encodings (B03 / B04 / B09) ----
@@ -310,9 +277,8 @@ public class FileMessageHandlerTests : IDisposable
     [Fact]
     public async Task FileWrite_WithoutExpectedVersion_IsUnconditional()
     {
-        await Dispatch("file:write", new { path = Path.Combine(Path.GetTempPath(), $"fmh_{Guid.NewGuid():N}.txt"), content = "x" });
+        await Dispatch("file:write", new { path = _dir.File("unconditional.txt"), content = "x" });
         Assert.Null(_context.LastWrite!.ExpectedVersion);
-        File.Delete(_context.LastWritePath!);
     }
 
     [Fact]

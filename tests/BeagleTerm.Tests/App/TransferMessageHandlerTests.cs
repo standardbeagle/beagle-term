@@ -42,7 +42,7 @@ public class TransferMessageHandlerTests
     [InlineData("C:\\Users\\user\\file.txt")]
     [InlineData("relative/path/file.txt")]
     [InlineData("file.txt")]
-    [InlineData("/tmp/my..file.txt")]
+    [InlineData("/work/my..file.txt")]
     public void PathContainsTraversal_AllowsValidPaths(string path)
     {
         Assert.False(TransferMessageHandler.PathContainsTraversal(path));
@@ -68,48 +68,34 @@ public class TransferMessageHandlerTests
     [Fact]
     public void ResolveCollision_WithConflict_AppendsSuffix()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-collision-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var original = Path.Combine(dir, "file.txt");
-            File.WriteAllText(original, "exists");
+        using var tmp = TestTempDir.Create("collision");
+        string dir = tmp;
+        var original = Path.Combine(dir, "file.txt");
+        File.WriteAllText(original, "exists");
 
-            var result = TransferMessageHandler.ResolveCollision(original);
-            Assert.NotEqual(original, result);
-            Assert.Contains("file (1).txt", result);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var result = TransferMessageHandler.ResolveCollision(original);
+        Assert.NotEqual(original, result);
+        Assert.Contains("file (1).txt", result);
     }
 
     [Fact]
     public void ResolveCollision_MultipleConflicts_IncrementsCounter()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-collision-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var original = Path.Combine(dir, "data.csv");
-            File.WriteAllText(original, "exists");
-            File.WriteAllText(Path.Combine(dir, "data (1).csv"), "exists");
+        using var tmp = TestTempDir.Create("collision");
+        string dir = tmp;
+        var original = Path.Combine(dir, "data.csv");
+        File.WriteAllText(original, "exists");
+        File.WriteAllText(Path.Combine(dir, "data (1).csv"), "exists");
 
-            var result = TransferMessageHandler.ResolveCollision(original);
-            Assert.Contains("data (2).csv", result);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var result = TransferMessageHandler.ResolveCollision(original);
+        Assert.Contains("data (2).csv", result);
     }
 
     // ---- GetRemoteFileName ----
 
     [Theory]
     [InlineData("/home/user/document.pdf", "document.pdf")]
-    [InlineData("/tmp/file.txt", "file.txt")]
+    [InlineData("/work/file.txt", "file.txt")]
     [InlineData("file.txt", "file.txt")]
     [InlineData("/a/b/c/d.tar.gz", "d.tar.gz")]
     [InlineData("C:\\Users\\test\\file.doc", "file.doc")]
@@ -213,7 +199,8 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task Download_NonexistentLocalFile_ReturnsError()
     {
-        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        using var tmp = TestTempDir.Create("transfer");
+        var fakePath = tmp.File("nonexistent.txt");
         await Dispatch("transfer:download", new { path = fakePath });
         var msgs = GetMessages();
         // Should get started then error (file not found)
@@ -230,120 +217,101 @@ public class TransferMessageHandlerTests
     [InlineData(true, 256)]
     public async Task SingleFileTransfer_PreservesEveryByte(bool upload, int length)
     {
-        var root = Directory.CreateTempSubdirectory("beagle-binary-").FullName;
-        try
-        {
-            var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
-            var source = Path.Combine(root, "binary.bin");
-            var destination = Path.Combine(root, "destination");
-            await File.WriteAllBytesAsync(source, bytes);
-            if (upload)
-                await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "renamed.bin") });
-            else
-                await Dispatch("transfer:download", new { path = source, localPath = destination });
+        using var rootTmp = TestTempDir.Create("binary");
+        var root = rootTmp.Path;
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+        var source = Path.Combine(root, "binary.bin");
+        var destination = Path.Combine(root, "destination");
+        await File.WriteAllBytesAsync(source, bytes);
+        if (upload)
+            await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "renamed.bin") });
+        else
+            await Dispatch("transfer:download", new { path = source, localPath = destination });
 
-            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
-            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
-            Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(destination, upload ? "renamed.bin" : "binary.bin")));
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+        Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(destination, upload ? "renamed.bin" : "binary.bin")));
     }
 
     [Fact]
     public async Task Download_LocalFile_Success()
     {
-        var sourceDir = Path.Combine(Path.GetTempPath(), $"beagle-src-{Guid.NewGuid():N}");
-        var destDir = Path.Combine(Path.GetTempPath(), $"beagle-dst-{Guid.NewGuid():N}");
+        using var tmp = TestTempDir.Create("transfer");
+        var sourceDir = tmp.File("src");
+        var destDir = tmp.File("dst");
         Directory.CreateDirectory(sourceDir);
 
         var sourceFile = Path.Combine(sourceDir, "test.txt");
         File.WriteAllText(sourceFile, "hello transfer");
 
-        try
-        {
-            await Dispatch("transfer:download", new { path = sourceFile, localPath = destDir });
-            var msgs = GetMessages();
+        await Dispatch("transfer:download", new { path = sourceFile, localPath = destDir });
+        var msgs = GetMessages();
 
-            var started = msgs.FirstOrDefault(m => m.Type == "transfer:started");
-            Assert.Equal("transfer:started", started.Type);
-            Assert.Equal("test.txt", started.Payload.GetProperty("fileName").GetString());
+        var started = msgs.FirstOrDefault(m => m.Type == "transfer:started");
+        Assert.Equal("transfer:started", started.Type);
+        Assert.Equal("test.txt", started.Payload.GetProperty("fileName").GetString());
 
-            var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
-            Assert.Equal("transfer:complete", complete.Type);
-            Assert.Equal(1, complete.Payload.GetProperty("filesTransferred").GetInt32());
+        var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
+        Assert.Equal("transfer:complete", complete.Type);
+        Assert.Equal(1, complete.Payload.GetProperty("filesTransferred").GetInt32());
 
-            var destFile = Path.Combine(destDir, "test.txt");
-            Assert.True(File.Exists(destFile));
-            Assert.Equal("hello transfer", File.ReadAllText(destFile));
-        }
-        finally
-        {
-            if (Directory.Exists(sourceDir)) Directory.Delete(sourceDir, recursive: true);
-            if (Directory.Exists(destDir)) Directory.Delete(destDir, recursive: true);
-        }
+        var destFile = Path.Combine(destDir, "test.txt");
+        Assert.True(File.Exists(destFile));
+        Assert.Equal("hello transfer", File.ReadAllText(destFile));
     }
 
     [Fact]
     public async Task Download_LargeFile_ArrivesInSlices_AndIsByteIdentical()
     {
-        var root = Directory.CreateTempSubdirectory("beagle-dl-").FullName;
-        try
-        {
-            var src = Path.Combine(root, "big.bin");
-            var dest = Path.Combine(root, "out");
-            var bytes = new byte[9 * 1024 * 1024 + 123];
-            new Random(7).NextBytes(bytes);
-            await File.WriteAllBytesAsync(src, bytes);
+        using var rootTmp = TestTempDir.Create("dl");
+        var root = rootTmp.Path;
+        var src = Path.Combine(root, "big.bin");
+        var dest = Path.Combine(root, "out");
+        var bytes = new byte[9 * 1024 * 1024 + 123];
+        new Random(7).NextBytes(bytes);
+        await File.WriteAllBytesAsync(src, bytes);
 
-            await Dispatch("transfer:download", new { path = src, localPath = dest });
+        await Dispatch("transfer:download", new { path = src, localPath = dest });
 
-            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
-            Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
-            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dest, "big.bin")));
-            Assert.True(GetMessages().Count(m => m.Type == "transfer:progress") >= 3, "progress per slice");
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+        Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dest, "big.bin")));
+        Assert.True(GetMessages().Count(m => m.Type == "transfer:progress") >= 3, "progress per slice");
     }
 
     [Fact]
     public async Task WriteUniqueLocalFile_ConcurrentWritersNeverShareAName()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-unique-").FullName;
-        try
-        {
-            var target = Path.Combine(dir, "same.bin");
-            var payloads = Enumerable.Range(0, 24).Select(i => new byte[] { (byte)i, (byte)i, (byte)i }).ToArray();
+        using var dirTmp = TestTempDir.Create("unique");
+        var dir = dirTmp.Path;
+        var target = Path.Combine(dir, "same.bin");
+        var payloads = Enumerable.Range(0, 24).Select(i => new byte[] { (byte)i, (byte)i, (byte)i }).ToArray();
 
-            var written = await Task.WhenAll(payloads
-                .Select(p => Task.Run(() => TransferMessageHandler.WriteUniqueLocalFileAsync(target, p, CancellationToken.None)))
-                .ToArray()).WaitAsync(TestTimeouts.Hang);
+        var written = await Task.WhenAll(payloads
+            .Select(p => Task.Run(() => TransferMessageHandler.WriteUniqueLocalFileAsync(target, p, CancellationToken.None)))
+            .ToArray()).WaitAsync(TestTimeouts.Hang);
 
-            Assert.Equal(payloads.Length, written.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-            Assert.Equal(payloads.Length, Directory.GetFiles(dir).Length);
-            // Every payload survived intact in exactly one file: nothing was overwritten.
-            var onDisk = Directory.GetFiles(dir).Select(f => File.ReadAllBytes(f)[0]).Order().ToArray();
-            Assert.Equal(Enumerable.Range(0, 24).Select(i => (byte)i).ToArray(), onDisk);
-        }
-        finally { Directory.Delete(dir, recursive: true); }
+        Assert.Equal(payloads.Length, written.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(payloads.Length, Directory.GetFiles(dir).Length);
+        // Every payload survived intact in exactly one file: nothing was overwritten.
+        var onDisk = Directory.GetFiles(dir).Select(f => File.ReadAllBytes(f)[0]).Order().ToArray();
+        Assert.Equal(Enumerable.Range(0, 24).Select(i => (byte)i).ToArray(), onDisk);
     }
 
     [Fact]
     public async Task WriteUniqueLocalFile_ExistingFile_IsNeverOverwritten()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-unique-").FullName;
-        try
-        {
-            var target = Path.Combine(dir, "keep.txt");
-            await File.WriteAllTextAsync(target, "original");
+        using var dirTmp = TestTempDir.Create("unique");
+        var dir = dirTmp.Path;
+        var target = Path.Combine(dir, "keep.txt");
+        await File.WriteAllTextAsync(target, "original");
 
-            var written = await TransferMessageHandler.WriteUniqueLocalFileAsync(target, [1, 2, 3], CancellationToken.None);
+        var written = await TransferMessageHandler.WriteUniqueLocalFileAsync(target, [1, 2, 3], CancellationToken.None);
 
-            Assert.NotEqual(target, written);
-            Assert.Equal("original", await File.ReadAllTextAsync(target));
-            Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(written));
-        }
-        finally { Directory.Delete(dir, recursive: true); }
+        Assert.NotEqual(target, written);
+        Assert.Equal("original", await File.ReadAllTextAsync(target));
+        Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(written));
     }
 
     [Theory]
@@ -351,34 +319,31 @@ public class TransferMessageHandlerTests
     [InlineData(true)]
     public async Task SingleFileTransfer_WireContract_CompleteCarriesBothSpellings_AndStartedCarriesRetry(bool upload)
     {
-        var root = Directory.CreateTempSubdirectory("beagle-wire-").FullName;
-        try
-        {
-            var source = Path.Combine(root, "w.bin");
-            var destination = Path.Combine(root, "dest");
-            await File.WriteAllBytesAsync(source, new byte[100]);
-            if (upload)
-                await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "w.bin"), sessionId = "s-1" });
-            else
-                await Dispatch("transfer:download", new { path = source, localPath = destination, sessionId = "s-1" });
+        using var rootTmp = TestTempDir.Create("wire");
+        var root = rootTmp.Path;
+        var source = Path.Combine(root, "w.bin");
+        var destination = Path.Combine(root, "dest");
+        await File.WriteAllBytesAsync(source, new byte[100]);
+        if (upload)
+            await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "w.bin"), sessionId = "s-1" });
+        else
+            await Dispatch("transfer:download", new { path = source, localPath = destination, sessionId = "s-1" });
 
-            var started = Assert.Single(GetMessages(), m => m.Type == "transfer:started").Payload;
-            Assert.Equal("w.bin", started.GetProperty("fileName").GetString());
-            Assert.Equal("w.bin", started.GetProperty("filename").GetString());
-            Assert.Equal(upload ? "upload" : "download", started.GetProperty("direction").GetString());
-            var retry = started.GetProperty("retry");
-            Assert.Equal(upload ? "transfer:upload" : "transfer:download", retry.GetProperty("type").GetString());
-            var replay = retry.GetProperty("payload");
-            Assert.Equal("s-1", replay.GetProperty("sessionId").GetString());
-            Assert.Equal(upload ? source : source, replay.GetProperty(upload ? "localPath" : "path").GetString());
-            Assert.Equal(upload ? Path.Combine(destination, "w.bin") : destination,
-                replay.GetProperty(upload ? "remotePath" : "localPath").GetString());
+        var started = Assert.Single(GetMessages(), m => m.Type == "transfer:started").Payload;
+        Assert.Equal("w.bin", started.GetProperty("fileName").GetString());
+        Assert.Equal("w.bin", started.GetProperty("filename").GetString());
+        Assert.Equal(upload ? "upload" : "download", started.GetProperty("direction").GetString());
+        var retry = started.GetProperty("retry");
+        Assert.Equal(upload ? "transfer:upload" : "transfer:download", retry.GetProperty("type").GetString());
+        var replay = retry.GetProperty("payload");
+        Assert.Equal("s-1", replay.GetProperty("sessionId").GetString());
+        Assert.Equal(upload ? source : source, replay.GetProperty(upload ? "localPath" : "path").GetString());
+        Assert.Equal(upload ? Path.Combine(destination, "w.bin") : destination,
+            replay.GetProperty(upload ? "remotePath" : "localPath").GetString());
 
-            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete").Payload;
-            Assert.Equal(100, complete.GetProperty("totalSize").GetInt64());
-            Assert.Equal(100, complete.GetProperty("bytesTransferred").GetInt64());
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete").Payload;
+        Assert.Equal(100, complete.GetProperty("totalSize").GetInt64());
+        Assert.Equal(100, complete.GetProperty("bytesTransferred").GetInt64());
     }
 
     [Fact]
@@ -404,7 +369,8 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task Upload_NonexistentFile_ReturnsError()
     {
-        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        using var tmp = TestTempDir.Create("transfer");
+        var fakePath = tmp.File("nonexistent.txt");
         await Dispatch("transfer:upload", new { localPath = fakePath });
         var msgs = GetMessages();
         var errorMsgs = msgs.Where(m => m.Type == "transfer:error").ToList();
@@ -422,7 +388,8 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task Upload_RefusedBeforeStarting_IsAnIdentifiedRetryableFailure()
     {
-        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        using var tmp = TestTempDir.Create("transfer");
+        var fakePath = tmp.File("nonexistent.txt");
         await Dispatch("transfer:upload", new { localPath = fakePath, sessionId = "s-1", correlationId = "corr-7" });
 
         var msgs = GetMessages();
@@ -441,14 +408,11 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task Upload_OfAFolder_SaysSoInsteadOfNotFound()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-upload-dir-");
-        try
-        {
-            await Dispatch("transfer:upload", new { localPath = dir.FullName });
-            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error").Payload;
-            Assert.Contains("folder", error.GetProperty("error").GetString());
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dirTmp = TestTempDir.Create("upload-dir");
+        var dir = new DirectoryInfo(dirTmp.Path);
+        await Dispatch("transfer:upload", new { localPath = dir.FullName });
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error").Payload;
+        Assert.Contains("folder", error.GetProperty("error").GetString());
     }
 
     [Fact]
@@ -464,29 +428,22 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task Upload_LocalToLocal_Success()
     {
-        var sourceDir = Path.Combine(Path.GetTempPath(), $"beagle-upload-src-{Guid.NewGuid():N}");
-        var destDir = Path.Combine(Path.GetTempPath(), $"beagle-upload-dst-{Guid.NewGuid():N}");
+        using var tmp = TestTempDir.Create("transfer");
+        var sourceDir = tmp.File("src");
+        var destDir = tmp.File("dst");
         Directory.CreateDirectory(sourceDir);
 
         var sourceFile = Path.Combine(sourceDir, "upload.txt");
         File.WriteAllText(sourceFile, "upload content");
         var destFile = Path.Combine(destDir, "upload.txt");
 
-        try
-        {
-            await Dispatch("transfer:upload", new { localPath = sourceFile, remotePath = destFile });
-            var msgs = GetMessages();
+        await Dispatch("transfer:upload", new { localPath = sourceFile, remotePath = destFile });
+        var msgs = GetMessages();
 
-            var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
-            Assert.Equal("transfer:complete", complete.Type);
-            Assert.True(File.Exists(destFile));
-            Assert.Equal("upload content", File.ReadAllText(destFile));
-        }
-        finally
-        {
-            if (Directory.Exists(sourceDir)) Directory.Delete(sourceDir, recursive: true);
-            if (Directory.Exists(destDir)) Directory.Delete(destDir, recursive: true);
-        }
+        var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
+        Assert.Equal("transfer:complete", complete.Type);
+        Assert.True(File.Exists(destFile));
+        Assert.Equal("upload content", File.ReadAllText(destFile));
     }
 
     /// <summary>
@@ -502,18 +459,15 @@ public class TransferMessageHandlerTests
         var context = new LocalFileContext();
         new TransferMessageHandler(_sender, id => { asked.Add(id); return context; })
             .Register((t, handler) => _routes[t] = handler);
-        var root = Directory.CreateTempSubdirectory("beagle-named-session-").FullName;
-        try
-        {
-            var source = Path.Combine(root, "n.bin");
-            await File.WriteAllBytesAsync(source, new byte[4]);
-            await Dispatch(type, type == "transfer:download"
-                ? new { path = source, localPath = Path.Combine(root, "dest"), sessionManagerId = "sm-ssh" }
-                : (object)new { localPath = source, remotePath = Path.Combine(root, "up.bin"), sessionManagerId = "sm-ssh" });
+        using var rootTmp = TestTempDir.Create("named-session");
+        var root = rootTmp.Path;
+        var source = Path.Combine(root, "n.bin");
+        await File.WriteAllBytesAsync(source, new byte[4]);
+        await Dispatch(type, type == "transfer:download"
+            ? new { path = source, localPath = Path.Combine(root, "dest"), sessionManagerId = "sm-ssh" }
+            : (object)new { localPath = source, remotePath = Path.Combine(root, "up.bin"), sessionManagerId = "sm-ssh" });
 
-            Assert.Equal(["sm-ssh"], asked);
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        Assert.Equal(["sm-ssh"], asked);
     }
 
     [Fact]
@@ -521,18 +475,15 @@ public class TransferMessageHandlerTests
     {
         var context = new LocalFileContext { RejectWrites = true };
         new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        var root = Directory.CreateTempSubdirectory("beagle-rejected-upload-").FullName;
-        try
-        {
-            var source = Path.Combine(root, "source.bin");
-            var target = Path.Combine(root, "target.bin");
-            await File.WriteAllBytesAsync(source, new byte[] { 0, 255 });
-            await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
-            Assert.Single(GetMessages(), m => m.Type == "transfer:error");
-            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
-            Assert.False(File.Exists(target));
-        }
-        finally { Directory.Delete(root, recursive: true); }
+        using var rootTmp = TestTempDir.Create("rejected-upload");
+        var root = rootTmp.Path;
+        var source = Path.Combine(root, "source.bin");
+        var target = Path.Combine(root, "target.bin");
+        await File.WriteAllBytesAsync(source, new byte[] { 0, 255 });
+        await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
+        Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
+        Assert.False(File.Exists(target));
     }
 
     [Theory]
@@ -542,7 +493,8 @@ public class TransferMessageHandlerTests
     {
         var context = new LocalFileContext();
         new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        var root = Directory.CreateTempSubdirectory("beagle-upload-cap-").FullName;
+        using var rootTmp = TestTempDir.Create("upload-cap");
+        var root = rootTmp.Path;
         try
         {
             var source = Path.Combine(root, "source.bin");
@@ -564,7 +516,10 @@ public class TransferMessageHandlerTests
             if (!growAfterSizeCheck)
                 Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:started");
         }
-        finally { _transport.OnSend = null; Directory.Delete(root, recursive: true); }
+        finally
+        {
+            _transport.OnSend = null;
+        }
     }
 
     [Fact]
@@ -572,29 +527,26 @@ public class TransferMessageHandlerTests
     {
         var context = new LocalFileContext();
         new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
-        var root = Directory.CreateTempSubdirectory("beagle-upload-boundary-").FullName;
-        try
+        using var rootTmp = TestTempDir.Create("upload-boundary");
+        var root = rootTmp.Path;
+        var source = Path.Combine(root, "source.bin");
+        var target = Path.Combine(root, "target.bin");
+        using (var writer = File.Create(source))
         {
-            var source = Path.Combine(root, "source.bin");
-            var target = Path.Combine(root, "target.bin");
-            using (var writer = File.Create(source))
-            {
-                writer.SetLength(TransferMessageHandler.MaxUploadBytes);
-                writer.Position = TransferMessageHandler.MaxUploadBytes - 1;
-                writer.WriteByte(255);
-            }
-
-            await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
-
-            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
-            Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
-            Assert.Equal(1, context.ByteWriteCalls);
-            using var reader = File.OpenRead(target);
-            Assert.Equal(TransferMessageHandler.MaxUploadBytes, reader.Length);
-            reader.Position = reader.Length - 1;
-            Assert.Equal(255, reader.ReadByte());
+            writer.SetLength(TransferMessageHandler.MaxUploadBytes);
+            writer.Position = TransferMessageHandler.MaxUploadBytes - 1;
+            writer.WriteByte(255);
         }
-        finally { Directory.Delete(root, recursive: true); }
+
+        await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
+
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
+        Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+        Assert.Equal(1, context.ByteWriteCalls);
+        using var reader = File.OpenRead(target);
+        Assert.Equal(TransferMessageHandler.MaxUploadBytes, reader.Length);
+        reader.Position = reader.Length - 1;
+        Assert.Equal(255, reader.ReadByte());
     }
 
     [Fact]
@@ -698,10 +650,11 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task UploadTree_MissingItem_RefusesTheWholeDrop()
     {
+        using var tmp = TestTempDir.Create("transfer");
         await Dispatch("transfer:uploadTree", new
         {
-            localPaths = new[] { Path.Combine(Path.GetTempPath(), $"nope-{Guid.NewGuid():N}") },
-            targetDir = Path.GetTempPath()
+            localPaths = new[] { tmp.File("nope") },
+            targetDir = tmp.Path
         });
         var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
         Assert.Contains("not found", error.Payload.GetProperty("error").GetString());
@@ -711,9 +664,10 @@ public class TransferMessageHandlerTests
     [Fact]
     public async Task UploadTree_TraversalInTarget_IsRefused()
     {
+        using var tmp = TestTempDir.Create("transfer");
         await Dispatch("transfer:uploadTree", new
         {
-            localPaths = new[] { Path.GetTempPath() }, targetDir = "/srv/../etc"
+            localPaths = new[] { tmp.Path }, targetDir = "/srv/../etc"
         });
         var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
         Assert.Contains("traversal", error.Payload.GetProperty("error").GetString());

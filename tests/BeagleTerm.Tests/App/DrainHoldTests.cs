@@ -225,7 +225,7 @@ public sealed class DrainHoldTests
     {
         var flows = new ReplaceFlows();
         flows.Drain("h", "sd-1", 3, 0);
-        flows.TryHold("h", "sd-1", new HeldRequest("process.spawn", "corr-9", "sm-1", "bash", "/tmp"));
+        flows.TryHold("h", "sd-1", new HeldRequest("process.spawn", "corr-9", "sm-1", "bash", "/work"));
 
         // What a page that reloads mid-flow reads (connection:replaceFlows).
         var flow = Assert.Single(flows.Flows());

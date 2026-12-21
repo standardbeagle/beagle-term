@@ -16,14 +16,15 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class SshConfigPreprocessorTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-sshcfg-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("sshcfg");
+    private string _dir => _dirTmp.Path;
     private readonly string _out;
 
     public SshConfigPreprocessorTests() => _out = Path.Combine(_dir, "out");
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
     }
 
     private static readonly SshConfigPreprocessor.MatchContext Box =
@@ -206,12 +207,13 @@ public sealed class SshConfigPreprocessorTests : IDisposable
 public sealed class SshConfigMatchExecConnectTests : IDisposable
 {
     private readonly string? _oldConfig = Environment.GetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable);
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-sshcfg-connect-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("sshcfg-connect");
+    private string _dir => _dirTmp.Path;
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, _oldConfig);
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
         foreach (var port in _ports) port.Dispose();
     }
 

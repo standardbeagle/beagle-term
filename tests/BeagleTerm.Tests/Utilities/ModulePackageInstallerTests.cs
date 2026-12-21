@@ -6,13 +6,14 @@ namespace BeagleTerm.Tests.ModuleInstall;
 
 public sealed class ModulePackageInstallerTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"beagle-modpkg-{Guid.NewGuid():N}");
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("modpkg");
+    private string _root => _rootTmp.Path;
 
     public ModulePackageInstallerTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _rootTmp.Dispose();
     }
 
     private static byte[] Zip(params (string name, string body)[] entries)

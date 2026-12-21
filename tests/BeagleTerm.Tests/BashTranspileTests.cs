@@ -161,7 +161,7 @@ public class BashTranspileStaticTests
     [Theory]
     [InlineData("export X=1", "$env:X = \"1\"")]
     [InlineData("VAR=x", "$env:VAR = \"x\"")]
-    [InlineData("export PATH=/tmp/btbin:$PATH", "$env:PATH = \"/tmp/btbin:$env:PATH\"")]
+    [InlineData("export PATH=/work/btbin:$PATH", "$env:PATH = \"/work/btbin:$env:PATH\"")]
     [InlineData("export A=\"a b\" B='c \"d\"'", "$env:A = \"a b\"")]
     [InlineData("A=\"a b\" B='c d'", "$env:B = 'c d'")]
     [InlineData("readonly R=1", "MarkReadonly('R')")]
@@ -269,7 +269,9 @@ public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
         // the Unix temp environment before a transpiled command can run.
         Skip.IfNot(OperatingSystem.IsLinux(), "TEMP is absent only on Unix hosts");
 
-        var path = "/tmp/beagle-cat-tmp-regression.txt";
+        // The case is a literal /tmp path, so the file is in /tmp itself: a random name, removed
+        // when the test ends, passed or failed.
+        var path = $"/tmp/beagle-cat-tmp-{Guid.NewGuid():N}.txt";
         const string expected = "hello-from-beagle-tmp";
         await File.WriteAllTextAsync(path, expected);
         try

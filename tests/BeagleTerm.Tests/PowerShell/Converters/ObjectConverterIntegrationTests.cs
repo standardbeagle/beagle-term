@@ -172,45 +172,33 @@ public class ObjectConverterIntegrationTests : IClassFixture<ConverterHostFixtur
     [Fact]
     public async Task Code_GetSymbols_ReturnsCodeSymbolEntryKind_AndWidget()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"test-{Guid.NewGuid():N}.cs");
-        try
-        {
-            File.WriteAllText(tempFile, "public class TestClass { public void Method() { } }");
+        using var dir = TestTempDir.Create("code");
+        var tempFile = dir.File("test.cs");
+        File.WriteAllText(tempFile, "public class TestClass { public void Method() { } }");
 
-            var (_, objects, errors) = await ExecuteCommand($"Get-CodeSymbol -Path '{tempFile}'");
+        var (_, objects, errors) = await ExecuteCommand($"Get-CodeSymbol -Path '{tempFile}'");
 
-            Assert.Empty(errors);
-            Assert.NotEmpty(objects);
-            Assert.All(objects, obj =>
-            {
-                Assert.Equal(ObjectKind.CodeSymbolEntry, obj.Kind);
-                Assert.Equal("codeGrid", obj.Widget);
-            });
-        }
-        finally
+        Assert.Empty(errors);
+        Assert.NotEmpty(objects);
+        Assert.All(objects, obj =>
         {
-            File.Delete(tempFile);
-        }
+            Assert.Equal(ObjectKind.CodeSymbolEntry, obj.Kind);
+            Assert.Equal("codeGrid", obj.Widget);
+        });
     }
 
     [Fact]
     public async Task Code_Symbol_HasCorrectDisplayName()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"display-{Guid.NewGuid():N}.cs");
-        try
-        {
-            File.WriteAllText(tempFile, "public class DisplayClass { }");
+        using var dir = TestTempDir.Create("code");
+        var tempFile = dir.File("display.cs");
+        File.WriteAllText(tempFile, "public class DisplayClass { }");
 
-            var (_, objects, errors) = await ExecuteCommand($"Get-CodeSymbol -Path '{tempFile}'");
+        var (_, objects, errors) = await ExecuteCommand($"Get-CodeSymbol -Path '{tempFile}'");
 
-            Assert.Empty(errors);
-            var obj = Assert.Single(objects);
-            Assert.Contains("DisplayClass", obj.DisplayName);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
+        Assert.Empty(errors);
+        var obj = Assert.Single(objects);
+        Assert.Contains("DisplayClass", obj.DisplayName);
     }
 
     // ---- ObjectData Properties Validation ----

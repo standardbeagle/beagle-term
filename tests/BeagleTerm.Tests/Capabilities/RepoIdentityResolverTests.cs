@@ -12,16 +12,16 @@ namespace BeagleTerm.Tests.Capabilities;
 public sealed class RepoIdentityResolverTests : IDisposable
 {
     private readonly string _root;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("repoid");
 
     public RepoIdentityResolverTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "bt-repoid-" + Guid.NewGuid().ToString("N")[..12]);
-        Directory.CreateDirectory(_root);
+        _root = _rootTmp.Path;
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTmp.Dispose();
     }
 
     private const string Sha = "0123456789abcdef0123456789abcdef01234567";

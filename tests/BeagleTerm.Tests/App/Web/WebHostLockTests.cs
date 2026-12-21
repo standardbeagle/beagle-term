@@ -7,11 +7,12 @@ namespace BeagleTerm.Tests.App.Web;
 /// <summary>One web host per instance: web.lock is exclusive while held, and free again once released.</summary>
 public sealed class WebHostLockTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-weblock-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("weblock");
+    private string _dir => _dirTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     [Fact]

@@ -28,7 +28,10 @@ public static class DaemonStartScriptShellTests
 {
     public abstract class Shell : IDisposable
     {
+        private readonly ShortSocketDir _rootTmp = ShortSocketDir.Create("start");
         protected readonly string _root;
+        /// <summary>The scripts' TMPDIR: the prologue's temp fallback lands in this test's directory, never the shared one.</summary>
+        protected readonly string _scriptTemp;
         protected readonly string _home;
         protected readonly string _runtime;
         protected readonly string _instance;
@@ -42,7 +45,8 @@ public static class DaemonStartScriptShellTests
 
         protected Shell()
         {
-            _root = Directory.CreateTempSubdirectory("bt-start-").FullName;
+            _root = _rootTmp.Path;
+            _scriptTemp = Directory.CreateDirectory(Path.Combine(_root, "t")).FullName;
             _home = Path.Combine(_root, "home");
             _runtime = Path.Combine(_root, "run");
             Directory.CreateDirectory(_home);
@@ -59,7 +63,8 @@ public static class DaemonStartScriptShellTests
             // the kernel's 108) waited out the whole budget watching a socket nobody was binding.
             _socketPath = CanRun ? ResolveSocketPath() : Path.Combine(_runtime, "beagle-term-" + _instance, RemoteHostLayout.SocketName + ".sock");
             Directory.CreateDirectory(Path.GetDirectoryName(_socketPath)!);
-            _startLog = $"/tmp/beagle-term-daemon-{Uid()}-{_instance}.log";
+            // The product's own start-log location (a shell expression; the uid filled in here).
+            _startLog = RemoteConnectionBase.DaemonLogPathFor(_instance).Replace("$(id -u)", Uid());
         }
 
         protected static bool CanRun => OperatingSystem.IsLinux() && File.Exists("/bin/sh") && Directory.Exists("/proc/self");
@@ -123,6 +128,7 @@ public static class DaemonStartScriptShellTests
             // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
             psi.Environment["HOME"] = _home;
             psi.Environment["XDG_RUNTIME_DIR"] = xdgRuntimeDir;
+            psi.Environment["TMPDIR"] = _scriptTemp;
             using var p = Process.Start(psi)!;
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEndAsync();
@@ -199,7 +205,7 @@ public static class DaemonStartScriptShellTests
             }
             foreach (var f in new[] { _startLog, _startLog + ".1" })
                 try { File.Delete(f); } catch { /* best effort */ }
-            try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+            _rootTmp.Dispose();
         }
     }
 
@@ -323,7 +329,7 @@ public static class DaemonStartScriptShellTests
             Assert.False(Directory.Exists(_startXdg));
             // Where the daemon binds, by its own rule: no XdgRuntimeDir input, since it does not exist.
             var daemonSocket = BeagleTerm.Utilities.SocketPathBuilder.Build(RemoteHostLayout.SocketName,
-                new BeagleTerm.Utilities.SocketPathBuilder.SocketInputs(null, null, Path.GetTempPath(), Environment.UserName, _instance));
+                new BeagleTerm.Utilities.SocketPathBuilder.SocketInputs(null, null, _scriptTemp, Environment.UserName, _instance));
             var daemonDir = Path.GetDirectoryName(daemonSocket)!;
             var ready = Path.Combine(_root, "ready");
             // No announcement: this case is the prologue's to get right on its own.
@@ -378,7 +384,7 @@ public static class DaemonStartScriptShellTests
 
         [Theory]
         [InlineData("RUNNING", null)]
-        [InlineData("BOUND_AT=/tmp/x/session-server.sock\nRUNNING\n", "/tmp/x/session-server.sock")]
+        [InlineData("BOUND_AT=/run/x/session-server.sock\nRUNNING\n", "/run/x/session-server.sock")]
         [InlineData("", null)]
         public void BoundAtLine_IsRead(string output, string? expected)
             => Assert.Equal(expected, RemoteConnectionBase.DaemonStartBoundElsewhere(output));

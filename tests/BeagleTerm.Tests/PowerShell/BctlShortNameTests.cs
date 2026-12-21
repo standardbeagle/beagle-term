@@ -26,38 +26,26 @@ public class BctlShortNameTests : IClassFixture<SharedPowerShellHostFixture>
     [Fact]
     public void WithoutABc_ItRunsTheBctlBesideTheDaemon_ElseBctlByName()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-bc-").FullName;
-        try
-        {
-            Assert.Equal(CliTool.Name, BctlShortName.TargetFor(_ => null, nameTaken: false, toolDirectory: dir));
-            var bctl = Path.Combine(dir, CliTool.FileName);
-            File.WriteAllText(bctl, "");
-            Assert.Equal(bctl, BctlShortName.TargetFor(_ => null, nameTaken: false, toolDirectory: dir));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        using var dirTmp = TestTempDir.Create("bt-bc");
+        var dir = dirTmp.Path;
+        Assert.Equal(CliTool.Name, BctlShortName.TargetFor(_ => null, nameTaken: false, toolDirectory: dir));
+        var bctl = Path.Combine(dir, CliTool.FileName);
+        File.WriteAllText(bctl, "");
+        Assert.Equal(bctl, BctlShortName.TargetFor(_ => null, nameTaken: false, toolDirectory: dir));
     }
 
     [Fact]
     public void FindOnPath_HonoursPathExtOnWindowsOnly()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-bc-path-").FullName;
-        try
-        {
-            // Named as PATHEXT spells it: Windows matches either case, a Linux test host only this one.
-            File.WriteAllText(Path.Combine(dir, "bc.EXE"), "");
-            Assert.NotNull(BctlShortName.FindOnPath("bc", dir, ".COM;.EXE", isWindows: true));
-            Assert.Null(BctlShortName.FindOnPath("bc", dir, null, isWindows: false));
-            File.WriteAllText(Path.Combine(dir, "bc"), "");
-            Assert.NotNull(BctlShortName.FindOnPath("bc", dir, null, isWindows: false));
-            Assert.Null(BctlShortName.FindOnPath("bc", "", null, isWindows: false));
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        using var dirTmp = TestTempDir.Create("bt-bc-path");
+        var dir = dirTmp.Path;
+        // Named as PATHEXT spells it: Windows matches either case, a Linux test host only this one.
+        File.WriteAllText(Path.Combine(dir, "bc.EXE"), "");
+        Assert.NotNull(BctlShortName.FindOnPath("bc", dir, ".COM;.EXE", isWindows: true));
+        Assert.Null(BctlShortName.FindOnPath("bc", dir, null, isWindows: false));
+        File.WriteAllText(Path.Combine(dir, "bc"), "");
+        Assert.NotNull(BctlShortName.FindOnPath("bc", dir, null, isWindows: false));
+        Assert.Null(BctlShortName.FindOnPath("bc", "", null, isWindows: false));
     }
 
     /// <summary>

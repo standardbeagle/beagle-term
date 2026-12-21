@@ -20,7 +20,8 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class SshConfigAuthPolicyTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-ssh-auth-policy-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("ssh-auth-policy");
+    private string _dir => _dirTmp.Path;
     private readonly string _store;
     private readonly SessionStore _sessionStore;
     private readonly ConnectionProfileService _profiles;
@@ -35,7 +36,7 @@ public sealed class SshConfigAuthPolicyTests : IDisposable
     public void Dispose()
     {
         _sessionStore.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
     }
 
     private string Key(string name) => Path.Combine(_dir, name);

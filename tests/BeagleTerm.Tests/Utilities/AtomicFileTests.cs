@@ -6,13 +6,14 @@ namespace BeagleTerm.Tests.AtomicWrites;
 
 public sealed class AtomicFileTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"beagle-atomic-{Guid.NewGuid():N}");
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("atomic");
+    private string _root => _rootTmp.Path;
 
     public AtomicFileTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _rootTmp.Dispose();
     }
 
     [Fact]

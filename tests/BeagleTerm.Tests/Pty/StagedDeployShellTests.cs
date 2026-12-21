@@ -21,7 +21,8 @@ public sealed class StagedDeployShellTests : IDisposable
 {
     private const string Token = "tok";
     private static readonly RemoteHostLayout Layout = RemoteHostLayout.For(null);
-    private readonly string _home = Directory.CreateTempSubdirectory("beagle-staged-").FullName;
+    private readonly TestTempDir _homeTmp = TestTempDir.Create("staged");
+    private string _home => _homeTmp.Path;
 
     private string Install => Path.Combine(_home, ".beagle-term");
     private string Upload => Path.Combine(_home, Layout.UploadFileName(Token));
@@ -51,7 +52,7 @@ public sealed class StagedDeployShellTests : IDisposable
             try { if (!d.HasExited) d.Kill(); } catch { /* gone */ }
             d.Dispose();
         }
-        try { Directory.Delete(_home, recursive: true); } catch { /* best effort */ }
+        _homeTmp.Dispose();
     }
 
     // ---- the happy path -------------------------------------------------------------------
@@ -330,23 +331,20 @@ public sealed class StagedDeployShellTests : IDisposable
     [Fact]
     public void LocalTempTarSweep_RemovesOnlyStaleTarsWithItsPrefix()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-temp-sweep-").FullName;
-        try
-        {
-            var stale = Path.Combine(dir, "beagle-wsl-deploy-old.tar.gz");
-            var fresh = Path.Combine(dir, "beagle-wsl-deploy-new.tar.gz");
-            var other = Path.Combine(dir, "something-else.tar.gz");
-            foreach (var f in new[] { stale, fresh, other }) File.WriteAllText(f, "x");
-            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
-            File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddHours(-1));
+        using var dirTmp = TestTempDir.Create("temp-sweep");
+        var dir = dirTmp.Path;
+        var stale = Path.Combine(dir, "beagle-wsl-deploy-old.tar.gz");
+        var fresh = Path.Combine(dir, "beagle-wsl-deploy-new.tar.gz");
+        var other = Path.Combine(dir, "something-else.tar.gz");
+        foreach (var f in new[] { stale, fresh, other }) File.WriteAllText(f, "x");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(other, DateTime.UtcNow.AddHours(-1));
 
-            StagedDeploy.SweepLocalTempTars("beagle-wsl-deploy-", _ => { }, dir);
+        StagedDeploy.SweepLocalTempTars("beagle-wsl-deploy-", _ => { }, dir);
 
-            Assert.False(File.Exists(stale));
-            Assert.True(File.Exists(fresh));
-            Assert.True(File.Exists(other));
-        }
-        finally { Directory.Delete(dir, recursive: true); }
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(fresh));
+        Assert.True(File.Exists(other));
     }
 
     // ---- live upgrade (docs/design/live-upgrade.md) ------------------------------------------

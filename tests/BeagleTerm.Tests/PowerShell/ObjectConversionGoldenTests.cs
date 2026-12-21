@@ -18,11 +18,11 @@ public sealed class ObjectConversionRunspace : IDisposable
 {
     public Runspace Runspace { get; }
 
-    public string Dir { get; }
+    private readonly TestTempDir _dir = TestTempDir.Create("objconv");
+    public string Dir => _dir.Path;
 
     public ObjectConversionRunspace()
     {
-        Dir = Path.Combine(Path.GetTempPath(), "beagle-objconv-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(Dir, "sub"));
         File.WriteAllText(Path.Combine(Dir, "notes.txt"), "hello");
         File.WriteAllText(Path.Combine(Dir, "app.sqlite"), "not really");
@@ -49,7 +49,7 @@ public sealed class ObjectConversionRunspace : IDisposable
     public void Dispose()
     {
         Runspace.Dispose();
-        try { Directory.Delete(Dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dir.Dispose();
     }
 }
 

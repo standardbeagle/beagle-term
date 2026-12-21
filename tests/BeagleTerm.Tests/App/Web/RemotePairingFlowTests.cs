@@ -119,7 +119,8 @@ internal sealed class LoopbackDaemonBridge : ISessionBridge
 public sealed class RemotePairingFlowTests : IAsyncLifetime
 {
     private const string TailnetName = "server.tail1234.ts.net:8443";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-remotepair-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("remotepair");
+    private string _dir => _dirTmp.Path;
     private readonly SessionStore _serverStore = TempStore.Create();
     private readonly SessionStore _windowStore = TempStore.Create();
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
@@ -174,7 +175,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         if (_host is not null) await _host.DisposeAsync();
         _serverStore.Dispose();
         _windowStore.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private async Task<JsonElement> AskAsync(string type, object payload)

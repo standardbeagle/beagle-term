@@ -22,7 +22,8 @@ public sealed class SqliteHeapLimitCollection
 [Collection(SqliteHeapLimitCollection.Name)]
 public sealed class DbRpcHandlerHeapLimitTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-heap-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("db-heap");
+    private string _directory => _directoryTmp.Path;
 
     [Fact]
     public async Task Connect_AppliesTheProcessWideSqliteHeapLimit()
@@ -119,7 +120,7 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
+        _directoryTmp.Dispose();
     }
 
     private static string Columns(string expression) =>

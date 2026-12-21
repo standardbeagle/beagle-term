@@ -12,11 +12,12 @@ namespace BeagleTerm.Tests.PrivateDirectories;
 /// </summary>
 public sealed class PrivateDirectoryEnsureTests : IDisposable
 {
-    private readonly string _temp = Directory.CreateTempSubdirectory("private-ensure-").FullName;
+    private readonly TestTempDir _tempTmp = TestTempDir.Create("private-ensure");
+    private string _temp => _tempTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _tempTmp.Dispose();
     }
 
     [SkippableFact]

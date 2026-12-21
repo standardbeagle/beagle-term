@@ -37,7 +37,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = true, isDirectory = false, size = 4096 });
 
-        var (exists, size, _, _, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
+        var (exists, size, _, _, _) = await context.Files.ProbeFileAsync("/work/big.log");
 
         Assert.True(exists);
         Assert.Equal(4096, size);
@@ -64,7 +64,7 @@ public sealed class BridgeFileContextProbeTests
         bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
             new JsonRpcError(JsonRpcProtocol.InternalError, "Internal error")));
 
-        var (exists, _, error, _, _) = await context.Files.ProbeFileAsync("/tmp/x");
+        var (exists, _, error, _, _) = await context.Files.ProbeFileAsync("/work/x");
 
         Assert.False(exists);
         Assert.Equal("Internal error", error);
@@ -76,7 +76,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { content = "prefix", isNew = false, size = 999_999, truncated = true });
 
-        var (content, truncated, totalSize, error) = await context.Files.ReadFileContentAsync("/tmp/big.log", 6);
+        var (content, truncated, totalSize, error) = await context.Files.ReadFileContentAsync("/work/big.log", 6);
 
         Assert.Null(error);
         Assert.Equal("prefix", content);
@@ -149,8 +149,8 @@ public sealed class BridgeFileContextProbeTests
     {
         var (context, bridge) = Build();
         byte[] bytes = [0, 255, 128, 192, 175];
-        Enqueue(bridge, new { success = true, path = "/tmp/renamed.bin" });
-        var (success, _, error) = await context.Files.WriteFileBytesAsync("renamed.bin", "/tmp", bytes);
+        Enqueue(bridge, new { success = true, path = "/work/renamed.bin" });
+        var (success, _, error) = await context.Files.WriteFileBytesAsync("renamed.bin", "/work", bytes);
         Assert.True(success);
         Assert.Null(error);
         var (method, parameters) = Assert.Single(bridge.SentRequests);
@@ -159,7 +159,7 @@ public sealed class BridgeFileContextProbeTests
         Assert.Equal("base64", payload.GetProperty("encoding").GetString());
         Assert.Equal(bytes, Convert.FromBase64String(payload.GetProperty("content").GetString()!));
         Assert.Equal("renamed.bin", payload.GetProperty("path").GetString());
-        Assert.Equal("/tmp", payload.GetProperty("cwd").GetString());
+        Assert.Equal("/work", payload.GetProperty("cwd").GetString());
     }
 
     // A caught exception can name host paths and sockets; these results reach the frontend

@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Capabilities;
 
 public sealed class DbRpcHandlerQueryTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-query-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("query");
+    private string _directory => _directoryTmp.Path;
 
     [Fact]
     public async Task Query_ReturnsDeterministicTypedRowsAndLosslessBoundedValues()
@@ -193,7 +194,7 @@ public sealed class DbRpcHandlerQueryTests : IDisposable
         Assert.Equal(DbErrorMessages.QueryTimedOut, response.GetProperty("error").GetProperty("message").GetString());
     }
 
-    public void Dispose() => Directory.Delete(_directory, recursive: true);
+    public void Dispose() => _directoryTmp.Dispose();
 
     private string CreateDatabase(Action<SqliteConnection>? seed = null)
     {

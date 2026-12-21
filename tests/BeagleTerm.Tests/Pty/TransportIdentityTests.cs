@@ -55,7 +55,7 @@ public sealed class TransportIdentityTests
     [InlineData("workspace://me@box.invalid:2222")]
     public void Uri_RoundTripsThroughParse(string uri)
     {
-        var config = TransportConfig.Parse(uri, sshConfigPath: Path.Combine(Path.GetTempPath(), "no-such-ssh-config"));
+        var config = TransportConfig.Parse(uri, sshConfigPath: Path.Combine(Path.GetFullPath("/nonexistent"), "no-such-ssh-config"));
 
         Assert.NotNull(config);
         Assert.Equal(uri, config!.Uri);
