@@ -1,6 +1,7 @@
 using BeagleTerm.App;
 using BeagleTerm.PowerShell;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -10,7 +11,7 @@ public class ServiceContainerTests
     public void Constructor_CreatesAllServices()
     {
         using var sessionManager = new SessionManager();
-        using var container = new ServiceContainer(sessionManager, TempStore.Create());
+        using var container = new ServiceContainer(sessionManager, TempStore.Create(), paths: PrivatePaths.Scratch());
 
         Assert.NotNull(container.BackgroundManager);
         Assert.NotNull(container.PtySessionManager);
@@ -28,7 +29,7 @@ public class ServiceContainerTests
     public void Dispose_DoesNotThrow()
     {
         using var sessionManager = new SessionManager();
-        var container = new ServiceContainer(sessionManager, TempStore.Create());
+        var container = new ServiceContainer(sessionManager, TempStore.Create(), paths: PrivatePaths.Scratch());
 
         var exception = Record.Exception(() => container.Dispose());
 
