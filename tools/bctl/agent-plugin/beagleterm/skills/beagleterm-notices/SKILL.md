@@ -244,6 +244,9 @@ A question with previews is always posted as a notice (the protocol round has no
 
 The answer is `{choices, labels, text, via}`. A wait that runs out returns `timedOut`: wait again;
 the answer is kept for you. If the user dismisses the question, the wait says `dismissed`.
+If you do not wait, the answer comes to your mailbox, from `user (answer)`, saying what you asked
+and when it was answered - also hours later, and also when the card changed meanwhile: read what it
+says before acting on it.
 A plain question (no project, severity, category, summary, html or actions) goes through the
 Program Question Protocol where the terminal offers it: its id is then the round's `q_…`, and
 `notice_wait` takes it the same way (`via: "question"`).

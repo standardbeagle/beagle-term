@@ -167,6 +167,10 @@ func TestServeRunStartsTheEntryInItsFolderAndWaitsForItToListen(t *testing.T) {
 	if spawn["cwd"] != "/w/app" || spawn["command"] != "pnpm" || spawn["sessionManagerId"] != "sm1" {
 		t.Fatalf("spawn %v", spawn)
 	}
+	// A served folder or dev server never ends: the daemon books it as a service only because it is told so.
+	if spawn["longLived"] != true {
+		t.Fatalf("a serve entry must be started long-lived: %v", spawn)
+	}
 	if wait["entryId"] != "package.json:dev" || wait["timeoutMs"] != float64(30000) {
 		t.Fatalf("wait %v", wait)
 	}

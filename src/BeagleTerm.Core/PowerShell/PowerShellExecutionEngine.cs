@@ -439,24 +439,55 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Why the last read of the runspace's location failed, or null when it succeeded. While it is set,
+    /// <see cref="GetCurrentDirectory"/> is the last directory that WAS read, which the session may have
+    /// left: whoever holds the runspace reads again (<see cref="RereadLocation"/>) before relying on it.
+    /// </summary>
+    public string? LocationReadFailure => _locationReadFailure;
+
+    private volatile string? _locationReadFailure;
+
+    /// <summary>Test seam: runs at the top of every read of the location, so a test can make one fail.</summary>
+    internal Action? BeforeLocationReadForTest { get; set; }
+
+    /// <summary>Reads the runspace's location again. Only while no pipeline runs on it.</summary>
+    public void RereadLocation() => RefreshCachedCwd();
+
     private void RefreshCachedCwd()
     {
         try
         {
-            using var ps = System.Management.Automation.PowerShell.Create();
-            ps.Runspace = _runspace;
-            ps.AddCommand("Get-Location");
-            var result = ps.Invoke();
-            // A remote PathInfo arrives deserialized: a property bag whose base object does not
-            // print as the path, so read Path when it is there.
-            var first = result.FirstOrDefault();
-            var cwd = (first?.Properties["Path"]?.Value ?? first?.BaseObject)?.ToString();
-            if (!string.IsNullOrEmpty(cwd))
-                _cachedCwd = cwd;
+            BeforeLocationReadForTest?.Invoke();
+            var cwd = _remoteRunspace ? ReadLocationByPipeline() : _runspace.SessionStateProxy.Path.CurrentLocation?.Path;
+            if (string.IsNullOrEmpty(cwd))
+            {
+                _locationReadFailure = "the runspace named no location";
+                return;
+            }
+            _cachedCwd = cwd;
+            _locationReadFailure = null;
         }
-        catch
+        catch (Exception ex)
         {
+            _locationReadFailure = $"{ex.GetType().Name}: {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// A remote runspace has no SessionStateProxy, so its location is a pipeline of its own. A local one is
+    /// read without: a second pipeline after every command could collide, or run a <c>Get-Location</c> the
+    /// user had redefined, and both left the old directory in place.
+    /// </summary>
+    private string? ReadLocationByPipeline()
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = _runspace;
+        ps.AddCommand("Get-Location");
+        // A remote PathInfo arrives deserialized: a property bag whose base object does not
+        // print as the path, so read Path when it is there.
+        var first = ps.Invoke().FirstOrDefault();
+        return (first?.Properties["Path"]?.Value ?? first?.BaseObject)?.ToString();
     }
 
     public IReadOnlyDictionary<string, ObjectData> GetScreenObjects()
