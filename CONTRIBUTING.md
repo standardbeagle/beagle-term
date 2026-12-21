@@ -56,7 +56,7 @@ runners so it works. They do not stop a dishonest one.
 
 Self-hosted Linux jobs ask for the `buildhost3` label only when they need what those runners have:
 the shared test services. A job that needs the build toolchain and a runner of its own asks for
-`linux-build` (build3's runners and the general pool's, never the shared WSL runner where
+`linux-build` (buildhost3's runners and the general pool's, never the shared WSL runner where
 svelte-check took 15 minutes). The seconds-long jobs (`changes`, the lint, the no-op gate jobs) ask
 for any self-hosted Linux runner, so they never queue behind a long job.
 

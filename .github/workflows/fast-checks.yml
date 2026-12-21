@@ -71,10 +71,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    # linux-build: build3's two runners and the general pool's three (declared in the fleet's runner setup),
+    # linux-build: buildhost3's two runners and the general pool's three (declared in the fleet's runner setup),
     # never the WSL runner that shares its share with another project's database build, where svelte-check
     # alone took 15 minutes and 13 of 74 jobs hit the ceiling. Pinned to 2 cores, the general pool's share,
-    # the three steps measured 23s / 61s / 59s against ~20s / 37s / 39s on build3, peaking at 2.7 GB.
+    # the three steps measured 23s / 61s / 59s against ~20s / 37s / 39s on buildhost3, peaking at 2.7 GB.
     # The job is a required check: with no runner free it queues, and the pull request waits for it.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "linux-build"]') }}
     # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
