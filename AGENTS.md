@@ -532,6 +532,14 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+**A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
+`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
+it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
+under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
+account for it: a test that starts reading a frontend or spec file needs a `read` line, or a change to that file
+merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
+Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
 (live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
@@ -675,7 +683,11 @@ needed them, and each set of copies had drifted:
   for an unregistered id is load-bearing — the registry is in memory and the local daemon is not,
   so after a backend restart a page's local managers are unregistered here and alive there — but
   it cannot speak for a remote host, so an answer that would be read as proof (`process:attach`'s
-  `not-found`) is only given when the route `IsKnown`.
+  `not-found`) is only given when the route `IsKnown`. Nor may it RUN anything for one: `sm:exec`
+  naming an id it does not know is refused `session-manager-gone` before any bridge is asked (the
+  page reconnects the tab on its own host and sends the command again), as spawn, input and resize
+  already were — an SSH tab whose manager had been retired ran `cd /tmp; Get-Location` on this
+  computer and printed `C:\tmp` under the host's badge (`command-host` model).
 - *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
   `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by
   connection key; a manager that does not own a key does nothing. So `EventBridge` has one
@@ -1510,6 +1522,16 @@ column whatever `placement` it asked for, including `panel` and `overlay`, and t
 Inbox's open-review act redirect there. Surfaces that ask nothing keep their placement. A host from before
 posts has no post to open, so its questions keep the old placement. Every card names the agent, project
 and host, links to the owner, and answers go to that owner, never to the focused terminal.
+
+**The post column sits beside the tiles or above them, decided from the area the two share** (`NoticeFrame`,
+`notice-placement.ts`). Beside (right) when the tiles keep 560px next to a column of the default 460 and the area
+is not taller than wide; also when it is under 520 high and at least 640 wide (too short to stack); otherwise above, at
+full width. Each boundary has a 32px margin in favour of where the column is. The area is what the rail, file tree, ports
+drawer and dock leave; never feed the column's own or chosen size into the rule, it would change its own input. The
+move is the frame's `flex-direction` and nothing else: the same elements in the same order, so a half-typed answer, focus and the
+terminals stay. Never render the column in two branches. While the handle is dragged it does not move, and the drag's end
+decides again (model: `question-panel-placement`). Above, it fits its content up to 45% of the area (never capped below
+260px), or takes the height the user chose, up to 70% (`noticeColumn.height`, apart from `noticeColumn.width`).
 
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`

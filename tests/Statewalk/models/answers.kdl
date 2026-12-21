@@ -28,7 +28,7 @@
 // surface.waitEvent {waitMs: 0, ack: []} as the terminal, which offers without taking; and, so that "on disk" is checked and
 // not assumed, the rows of the table of unheard answers.
 // Not modelled: dismissal and withdrawal, the other ways to answer (a surface's own button, a notice's options; they
-// travel the same path), masked values, a part of an upload (memory only), the bounds (64 acts a terminal, 2000 in the
+// travel the same path, and two at once are answer-twice-race.kdl), masked values, a part of an upload (memory only), the bounds (64 acts a terminal, 2000 in the
 // file), two waits at once.
 model "answers"
 fixture "claude-asks-in-rounds"

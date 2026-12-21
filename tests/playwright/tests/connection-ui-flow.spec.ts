@@ -13,7 +13,7 @@ import {
   resetAppState,
   textarea,
   autocompleteInput,
-  clickNewDesktop,
+  addDesktop,
   runCommand,
   assertTextOutput,
   checkWslFixture,
@@ -60,7 +60,9 @@ test.describe('Local connection via connection picker UI', () => {
     }
   });
 
-  test('new desktop tab → type local → desktops stay isolated', async ({ browser }) => {
+  // The rail's "+" makes the desktop at once, with its own console on this computer (docs/features/cli.md): there is no
+  // picker to type `local` into. It used to open one, and this test waited 10s for it.
+  test('new desktop tab → its own local console → desktops stay isolated', async ({ browser }) => {
     test.setTimeout(60_000);
 
     const context = await browser.newContext();
@@ -71,14 +73,7 @@ test.describe('Local connection via connection picker UI', () => {
       await runCommand(page, "'local-desktop-one'");
       await assertTextOutput(page, 'local-desktop-one');
 
-      await clickNewDesktop(page);
-      await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
-      await autocompleteInput(page).fill('local');
-      await autocompleteInput(page).press('Enter');
-
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-        timeout: 45_000,
-      });
+      await addDesktop(page, undefined, 45_000);
       await runCommand(page, "'local-desktop-two'");
       await assertTextOutput(page, 'local-desktop-two');
 
@@ -165,7 +160,9 @@ test.describe('WSL connection via connection picker UI', () => {
     }
   });
 
-  test('new desktop tab → type wsl URI → session becomes ready', async ({ browser }) => {
+  // A desktop on another machine is made for that machine ("New desktop" on its row); the rail's "+" makes one on this
+  // computer, and a machine typed into the console's picker joins the current console instead.
+  test('new desktop on the WSL host → session becomes ready', async ({ browser }) => {
     test.setTimeout(120_000);
     if (skipIfUnavailable()) return;
 
@@ -176,18 +173,8 @@ test.describe('WSL connection via connection picker UI', () => {
     try {
       await waitForSession(page, '/?auto-session');
 
-      // Add a new desktop tab — it starts empty with the connection picker
-      await clickNewDesktop(page);
-      await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
-
-      // Type WSL URI in the connection picker
-      await autocompleteInput(page).fill(`wsl://${distro}`);
-      await autocompleteInput(page).press('Enter');
-
-      // Wait for connection to succeed on this new desktop
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-        timeout: 90_000,
-      });
+      // A new desktop on the WSL host; addDesktop waits for its tab's connection badge, then the prompt.
+      await addDesktop(page, `wsl://${distro}`, 90_000);
       await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
       // Run a command to verify the session works
@@ -307,7 +294,8 @@ test.describe('SSH connection via connection picker UI', () => {
     }
   });
 
-  test('new desktop tab → type workspace URI → session becomes ready', async ({ browser }) => {
+  // As for WSL above: a desktop made for the host, not the rail's "+".
+  test('new desktop on the SSH host → session becomes ready', async ({ browser }) => {
     test.setTimeout(60_000);
     if (skipIfUnavailable()) return;
 
@@ -317,15 +305,7 @@ test.describe('SSH connection via connection picker UI', () => {
     try {
       await waitForSession(page, '/?auto-session');
 
-      await clickNewDesktop(page);
-      await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
-
-      await autocompleteInput(page).fill('workspace://testuser@beagle-test-ssh');
-      await autocompleteInput(page).press('Enter');
-
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-        timeout: 45_000,
-      });
+      await addDesktop(page, 'workspace://testuser@beagle-test-ssh', 45_000);
       await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
       await runCommand(page, "'ssh-ui-flow-ok'");

@@ -2255,18 +2255,32 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
             : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
 
-        // Run completions on a thread pool thread to avoid blocking the RPC handler
-        var result = await Task.Run(() =>
+        // A bash-mode path is bash's to complete (BashModeCompletion): escaped names, ~, a trailing / on directories.
+        // Answered from the session's cwd on this host without the runspace, so it is offered while a command runs too.
+        // Any other word (a command name, a flag, a variable) goes to the runspace as in PowerShell mode.
+        object? result = null;
+        var bashPath = request.GetParam("bashMode")?.ValueKind == JsonValueKind.True && RunsOnThisHost(sm)
+            ? BashModeCompletion.TryComplete(input, cursorPosition, sm.Cwd, BashModeCompletion.HomeFor(sm.Env.Get("HOME")))
+            : (false, null);
+        if (bashPath.Handled)
         {
-            try
+            result = bashPath.Result;
+        }
+        else
+        {
+            // Run completions on a thread pool thread to avoid blocking the RPC handler
+            result = await Task.Run(() =>
             {
-                return sm.GetCompletions(input, cursorPosition, cancellationToken);
-            }
-            catch
-            {
-                return null;
-            }
-        }, cancellationToken);
+                try
+                {
+                    return sm.GetCompletions(input, cursorPosition, cancellationToken);
+                }
+                catch
+                {
+                    return null;
+                }
+            }, cancellationToken);
+        }
 
         if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
             result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),

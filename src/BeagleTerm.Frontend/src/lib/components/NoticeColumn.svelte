@@ -1,9 +1,14 @@
 <script lang="ts">
   /**
-   * The desktop's notice column: one project notice read at a readable width in a full-height
-   * column docked on the right of the desktop's tiles, beside the ports drawer's edge — opened from the
-   * rail's queue ("Open beside"), switched by opening another, resized from its left edge, closed with
-   * its ×. Not a modal: the terminals stay usable beside it.
+   * The desktop's notice column: one project notice read at a readable width, docked on the right of the
+   * desktop's tiles at full height, or above them at full width when the room is narrow or portrait
+   * (`placement`, decided by NoticeFrame) — opened from the rail's queue ("Open beside"), switched by
+   * opening another, resized from the edge it shares with the tiles (its left one, or its bottom one on
+   * top), closed with its ×. Not a modal: the terminals stay usable beside it.
+   *
+   * On top it is as high as its content up to a share of the room, or the height the user dragged it to;
+   * the post scrolls inside it and its buttons stay below. Moving between the two changes attributes and
+   * styles only, never an element: what is being typed stays.
    *
    * It renders what the notices store holds for its binding (noticeColumn), never a copy of its own:
    * a re-post under the same key updates it in place, and a notice that leaves stays on screen as its
@@ -14,7 +19,13 @@
    * goes to the agent that asked. A post that asked and was closed (answered, dismissed, withdrawn) stays
    * on screen as the record of how it ended — unless another question is waiting: answering or
    * dismissing a question here opens the next active one in its place (the window's question round,
-   * `questions.svelte.ts`), and Skip moves on without answering. None left: "All caught up".
+   * `questions.svelte.ts`), else the project's next notice, and Skip moves on without answering. None
+   * left: "All caught up", and the column closes itself (CAUGHT_UP_MS) — one act on the last item puts
+   * it away, never a second click on × (model `question-panel-close`).
+   *
+   * A notice that is only to be read (nothing to answer, no action of its own) has ONE control for
+   * "done with it": its × dismisses it and moves on, or closes the column when it was the last. Its
+   * card's own Dismiss is not drawn beside it. On a question × only closes (not now: nothing is sent).
    *
    * Keys while focus is in the column (`utils/panel-keys.ts`, one model for every panel): 1–9, Enter,
    * S to skip, J/K and ↑/↓ through the project's notices, Home/End, R to mark read, Esc to dismiss a
@@ -26,7 +37,12 @@
   import { railStore } from '$lib/stores/rail.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import PostCard from '$lib/components/posts/PostCard.svelte';
-  import { noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
+  import {
+    noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH,
+    NOTICE_COLUMN_MIN_HEIGHT, NOTICE_COLUMN_MAX_HEIGHT
+  } from '$lib/stores/notice-column.svelte';
+  import { noticePanelMaxHeight, TIGHT_HEIGHT, type NoticePlacement } from '$lib/utils/notice-placement';
+  import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
@@ -34,9 +50,15 @@
 
   interface Props {
     desktopId: string;
+    /** Beside the tiles or above them. */
+    placement?: NoticePlacement;
+    /** The height of the area it shares with the tiles, once measured. */
+    areaHeight?: number | null;
+    /** The user took the resize handle, or let it go. */
+    onResizing?: (dragging: boolean) => void;
   }
 
-  let { desktopId }: Props = $props();
+  let { desktopId, placement = 'side', areaHeight = null, onResizing = () => {} }: Props = $props();
 
   const overlays: ReturnType<typeof getOverlayManager> | undefined = (() => {
     try {
@@ -94,8 +116,14 @@
   const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
   /** The shown notice asks and can still be answered. */
   const asking = $derived(!!live && live.answerable);
+  /** The shown notice is only to be read: nothing to answer and no action of its own. Its × dismisses and closes. */
+  const readOnly = $derived(!!live && !live.answerable && !live.replyable && live.actions.length === 0);
   /** Nothing else waits after the last question here was answered or dismissed. */
   let caughtUp = $state(false);
+  /** The binding "All caught up" was said for: opening anything else takes it back. */
+  let caughtUpAt: string | null = null;
+  /** How long "All caught up" stays before the column closes itself (as the questions queue). */
+  const CAUGHT_UP_MS = 2500;
   let announcement = $state('');
   let helpOpen = $state(false);
   let columnEl = $state<HTMLElement | null>(null);
@@ -140,7 +168,15 @@
         const from = wasAsking;
         wasAsking = null;
         if (!advance(from)) {
+          // No question left: the project's next notice, else nothing is waiting and the column goes.
+          const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
+          if (rest.length) {
+            openPost(rest[0]);
+            announcement = 'Answered';
+            return;
+          }
           caughtUp = true;
+          caughtUpAt = at;
           announcement = 'All caught up';
         } else {
           announcement = `Answered, ${notices.questions.length} left`;
@@ -149,6 +185,18 @@
         wasAsking = null;
       }
     });
+  });
+
+  // Nothing left: say so, briefly, then go. Anything opened meanwhile keeps the column.
+  $effect(() => {
+    const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    if (!caughtUp) return;
+    if (at !== caughtUpAt) {
+      caughtUp = false;
+      return;
+    }
+    const t = setTimeout(close, CAUGHT_UP_MS);
+    return () => clearTimeout(t);
   });
 
   function skip() {
@@ -169,15 +217,17 @@
   }
 
   async function dismissShown() {
-    if (!live) return;
-    const at = panels.findIndex((n) => n.hostKey === live.hostKey && n.id === live.id);
-    const refused = await posts.dismiss([live]);
+    // Held across the await: once the dismissal lands, `live` (derived from the store) is gone.
+    const p = live;
+    if (!p) return;
+    const at = panels.findIndex((n) => n.hostKey === p.hostKey && n.id === p.id);
+    const refused = await posts.dismiss([p]);
     if (refused) {
       error = refused;
       return;
     }
     announcement = 'Dismissed';
-    const rest = panels.filter((n) => !(n.hostKey === live.hostKey && n.id === live.id));
+    const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (rest.length) openPost(rest[Math.min(Math.max(0, at), rest.length - 1)]);
     else close();
   }
@@ -277,9 +327,40 @@
   let stopDrag: (() => void) | null = null;
   let resizing = $state(false);
 
+  const onTop = $derived(placement === 'top');
+  /** On top: the tallest it may be here, as high as its content or at the height the user chose. */
+  const maxHeight = $derived(areaHeight === null ? null : noticePanelMaxHeight(areaHeight, noticeColumn.height !== null));
+  /** The height a user may drag it to here. */
+  const maxChosenHeight = $derived(Math.max(NOTICE_COLUMN_MIN_HEIGHT,
+    areaHeight === null ? NOTICE_COLUMN_MAX_HEIGHT : Math.min(NOTICE_COLUMN_MAX_HEIGHT, noticePanelMaxHeight(areaHeight, true))));
+  const tight = $derived(areaHeight !== null && Math.min(areaHeight, onTop ? Math.min(maxHeight!, noticeColumn.height ?? Infinity) : Infinity) < TIGHT_HEIGHT);
+  /** The height on screen, for the handle on top: fitting its content, only the layout knows it. */
+  let drawnHeight = $state(0);
+  $effect(() => {
+    const el = columnEl;
+    if (!el || !onTop) return;
+    const measure = () => (drawnHeight = Math.round(el.getBoundingClientRect().height));
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // Moved between the side and the top: the same elements, reflowed. What the user is typing in, or
+  // has the keyboard on, stays in view.
+  let placedAt: NoticePlacement | null = null;
+  $effect(() => {
+    const now = placement;
+    const moved = placedAt !== null && placedAt !== now;
+    placedAt = now;
+    const focused = document.activeElement;
+    if (moved && focused && focused !== columnEl && columnEl?.contains(focused)) focused.scrollIntoView?.({ block: 'nearest' });
+  });
+
   onMount(() => {
-    noticeColumn.loadWidth();
-    // A drag in flight when this unmounts would strand two window listeners.
+    noticeColumn.loadSizes();
+    // A drag in flight when this unmounts would strand its listeners, and the frame would wait for its end.
     return () => stopDrag?.();
   });
 
@@ -291,33 +372,64 @@
     noticeColumn.close(desktopId);
   }
 
-  function startResize(e: MouseEvent) {
-    e.preventDefault();
-    resizing = true;
+  /** Sets the height on top, within what this area allows: dragging past it must not store more than was seen. */
+  const setHeight = (h: number, save = true) => noticeColumn.setHeight(Math.min(maxChosenHeight, h), save);
+
+  function startResize(e: PointerEvent) {
+    const top = onTop;
     const startX = e.clientX;
+    const startY = e.clientY;
     const startWidth = noticeColumn.width;
-    // Docked on the right: dragging the left edge leftwards widens it.
-    const move = (ev: MouseEvent) => noticeColumn.setWidth(startWidth - (ev.clientX - startX), false);
-    const finish = () => {
-      resizing = false;
-      stopDrag = null;
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', finish);
-      noticeColumn.setWidth(noticeColumn.width);
-    };
-    stopDrag = finish;
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', finish);
+    const chosenHeight = noticeColumn.height;
+    const startHeight = top ? columnEl!.getBoundingClientRect().height : 0;
+    let moved = false;
+    // Docked on the right, dragging the left edge leftwards widens it; on top, the bottom edge downwards
+    // makes it taller. The placement does not change during a drag (NoticeFrame), so `top` holds.
+    stopDrag = startPointerDrag(e, {
+      el: e.currentTarget as HTMLElement,
+      immediate: true,
+      onStart: () => {
+        resizing = true;
+        onResizing(true);
+      },
+      onMove: (ev) => {
+        moved = true;
+        if (top) setHeight(startHeight + (ev.clientY - startY), false);
+        else noticeColumn.setWidth(startWidth - (ev.clientX - startX), false);
+      },
+      onEnd: (commit) => {
+        stopDrag = null;
+        resizing = false;
+        // A press that never moved chose nothing: a panel that fits its content goes on fitting it.
+        if (moved) {
+          if (top) noticeColumn.setHeight(commit ? noticeColumn.height : chosenHeight, commit);
+          else noticeColumn.setWidth(commit ? noticeColumn.width : startWidth, commit);
+        }
+        onResizing(false);
+      }
+    });
   }
 
   function resizeKey(e: KeyboardEvent) {
     const step = e.shiftKey ? 64 : 16;
-    if (e.key === 'ArrowLeft') noticeColumn.setWidth(noticeColumn.width + step);
+    if (onTop) {
+      const now = columnEl!.getBoundingClientRect().height;
+      if (e.key === 'ArrowDown') setHeight(now + step);
+      else if (e.key === 'ArrowUp') setHeight(now - step);
+      else if (e.key === 'Home') setHeight(maxChosenHeight);
+      else if (e.key === 'End') setHeight(NOTICE_COLUMN_MIN_HEIGHT);
+      else return;
+    } else if (e.key === 'ArrowLeft') noticeColumn.setWidth(noticeColumn.width + step);
     else if (e.key === 'ArrowRight') noticeColumn.setWidth(noticeColumn.width - step);
     else if (e.key === 'Home') noticeColumn.setWidth(NOTICE_COLUMN_MAX_WIDTH);
     else if (e.key === 'End') noticeColumn.setWidth(NOTICE_COLUMN_MIN_WIDTH);
     else return;
     e.preventDefault();
+  }
+
+  function resetSize() {
+    if (onTop) noticeColumn.setHeight(null);
+    else noticeColumn.setWidth(NOTICE_COLUMN_DEFAULT_WIDTH);
   }
 </script>
 
@@ -325,7 +437,11 @@
   <aside
     class="notice-column"
     class:resizing
-    style:width="{noticeColumn.width}px"
+    style:width={onTop ? null : `${noticeColumn.width}px`}
+    style:height={onTop && noticeColumn.height !== null ? `${noticeColumn.height}px` : null}
+    style:max-height={onTop && maxHeight !== null ? `${maxHeight}px` : null}
+    data-placement={placement}
+    data-tight={tight || undefined}
     aria-label={shown ? `Notice: ${noticeHeadline(shown)}` : 'Notice'}
     data-testid="notice-column"
     data-notice-id={ref.noticeId}
@@ -340,15 +456,15 @@
     <div
       class="resize-handle"
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={onTop ? 'horizontal' : 'vertical'}
       aria-label="Resize notice column"
-      aria-valuemin={NOTICE_COLUMN_MIN_WIDTH}
-      aria-valuemax={NOTICE_COLUMN_MAX_WIDTH}
-      aria-valuenow={noticeColumn.width}
+      aria-valuemin={onTop ? NOTICE_COLUMN_MIN_HEIGHT : NOTICE_COLUMN_MIN_WIDTH}
+      aria-valuemax={onTop ? maxChosenHeight : NOTICE_COLUMN_MAX_WIDTH}
+      aria-valuenow={onTop ? Math.min(maxChosenHeight, Math.max(NOTICE_COLUMN_MIN_HEIGHT, drawnHeight)) : noticeColumn.width}
       tabindex="0"
-      onmousedown={startResize}
+      onpointerdown={startResize}
       onkeydown={resizeKey}
-      ondblclick={() => noticeColumn.setWidth(NOTICE_COLUMN_DEFAULT_WIDTH)}
+      ondblclick={resetSize}
     ></div>
     <header>
       {#if shown}
@@ -367,7 +483,12 @@
       {/if}
       <button type="button" class="link" data-testid="notice-column-help" aria-expanded={helpOpen} aria-keyshortcuts="?"
         aria-label="Keyboard keys" title="Keyboard keys (?)" onclick={() => (helpOpen = !helpOpen)}>?</button>
-      <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
+      {#if readOnly}
+        <button type="button" class="close" aria-label="Dismiss and close" title="Dismiss and close (Esc)" aria-keyshortcuts="Escape"
+          data-testid="notice-column-close" data-dismisses="true" onclick={() => void dismissShown()}>{'×'}</button>
+      {:else}
+        <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
+      {/if}
     </header>
     {#if helpOpen}
       <dl class="keys" data-testid="notice-column-keys" aria-label="Keyboard keys">
@@ -387,7 +508,7 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
 
     {#if shown}
-      <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
+      <PostCard post={shown} live={status === 'live'} {overlays} onError={report} showDismiss={!readOnly}
         onDismissed={() => afterDismiss(shown)} />
     {/if}
   </aside>
@@ -453,7 +574,40 @@
     bottom: 0;
     width: 6px;
     cursor: col-resize;
+    touch-action: none;
     z-index: 2;
+  }
+  /* Above the tiles (NoticeFrame stacks the two): full width, as high as its content up to the
+     max-height it is given. It comes after the tiles in the document in both places, so nothing is moved. */
+  .notice-column[data-placement='top'] {
+    order: -1;
+    max-width: none;
+    height: auto;
+    border-left: none;
+    border-bottom: 1px solid var(--border);
+  }
+  [data-placement='top'] > .resize-handle {
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: -3px;
+    width: auto;
+    height: 6px;
+    cursor: row-resize;
+  }
+  /* The key list must not push the question out of a panel this low. */
+  [data-placement='top'] > .keys {
+    flex: none;
+    max-height: 96px;
+    overflow: auto;
+  }
+  /* Too low for its fixed rows and a question: everything in the post scrolls together. */
+  .notice-column[data-tight] :global(.post-card) {
+    overflow: auto;
+  }
+  .notice-column[data-tight] :global(.post-card > .scroll) {
+    flex: none;
+    overflow: visible;
   }
   .resize-handle:hover,
   .resize-handle:focus-visible,

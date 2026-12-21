@@ -144,7 +144,7 @@ internal static class ProjectSummaryAggregator
             : ActivityClassifier.Unknown;
 
         var timed = agents.Where(a => a.Time is not null).Select(a => a.Time!).ToList();
-        var waiting = terminals.Where(t => t.State == ActivityClassifier.NeedsInput && t.Time is not null).Select(t => t.Time!.StateSince).ToList();
+        var waiting = terminals.Where(t => t.State == ActivityClassifier.NeedsInput && t.Time?.StateSince is not null).Select(t => t.Time!.StateSince!.Value).ToList();
         var timing = new ProjectTiming(
             ActiveSinceMs: terminals.Count == 0 ? null : Ms(terminals.Min(t => t.StartedAt)),
             WorkingMs: timed.Sum(t => t.WorkingMs),
@@ -163,7 +163,7 @@ internal static class ProjectSummaryAggregator
         var terminalRows = terminals
             .OrderBy(t => Rank(t.State)).ThenBy(t => t.Agent is null).ThenBy(t => t.StartedAt)
             .Select(t => new ProjectTerminal(t.ProcessId, t.Name, t.Agent, t.State, t.Branch, t.Root, Ms(t.StartedAt),
-                t.Time is { } tt ? Ms(tt.StateSince) : null, t.CpuPercent, t.RssBytes, t.Procs, t.Ports,
+                t.Time?.StateSince is { } since ? Ms(since) : null, t.CpuPercent, t.RssBytes, t.Procs, t.Ports,
                 t.Time?.WorkingMs ?? 0, t.Time?.NeedsInputMs ?? 0, t.Time?.IdleMs ?? 0,
                 t.Time?.LastNeedsInputAt is { } ln ? Ms(ln) : null))
             .ToList();
