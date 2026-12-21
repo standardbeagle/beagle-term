@@ -10,8 +10,10 @@ namespace BeagleTerm.Tests;
 /// <c>scripts/run-tests.ps1</c> creates <c>&lt;temp&gt;/beagle-run-&lt;runId&gt;/</c> for each run,
 /// passes it as <c>BEAGLE_TEST_TEMP_ROOT</c>, and removes it when the run ends, pass or fail. A test
 /// host started some other way (a raw <c>dotnet test</c>, an IDE) makes its own
-/// <c>beagle-run-testhost-&lt;pid&gt;</c> with the same <c>owner.json</c> (pid, process start time,
-/// machine) and removes it at exit. That exit does not always run: a test host the runner kills, or
+/// <c>beagle-run-testhost-&lt;pid&gt;-&lt;random&gt;</c> — created exclusively (mkdtemp), so a name planted
+/// or left behind is never adopted — with the same <c>owner.json</c> (pid, process start time, machine), and
+/// removes it at exit. If that root cannot be made, every test that asks for disk fails saying so: there is
+/// no silent fall-back to the bare temp directory. That exit does not always run: a test host the runner kills, or
 /// one that does not finish exiting before vstest gives up on it, keeps its root, and the CI Linux jobs
 /// left one per job in the runners' shared /tmp. So each test host also sweeps, at start, the
 /// <c>beagle-run-testhost-*</c> roots whose owner is provably gone (<see cref="SweepDeadTestHostRoots"/>,
@@ -55,46 +57,90 @@ internal static class TestTemp
         var given = Environment.GetEnvironmentVariable(RootEnvVar);
         if (!string.IsNullOrWhiteSpace(given) && Directory.Exists(given)) return given;
 
+        string root;
         try
         {
-            SweepDeadTestHostRoots(Path.GetTempPath());
-            var root = Path.Combine(Path.GetTempPath(), $"{TestHostPrefix}{Environment.ProcessId}");
-            CreatePrivateDirectory(root);
-            using var self = Process.GetCurrentProcess();
-            File.WriteAllText(Path.Combine(root, "owner.json"), JsonSerializer.Serialize(new
-            {
-                pid = Environment.ProcessId,
-                startTicks = self.StartTime.ToUniversalTime().Ticks,
-                start = self.StartTime.ToUniversalTime().ToString("o"),
-                machine = Environment.MachineName,
-                runId = $"testhost-{Environment.ProcessId}",
-                kind = "testhost",
-                createdAt = DateTime.UtcNow.ToString("o"),
-            }));
-            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-            {
-                // Best effort: a file still open stays, and the next wrapped run's sweep takes it.
-                try { Directory.Delete(root, recursive: true); } catch { }
-            };
-            return root;
+            var shared = Path.GetTempPath();
+            SweepDeadOwnedDirectories(shared, TestHostPrefix);
+            root = CreateOwnedDirectory(shared, $"{TestHostPrefix}{Environment.ProcessId}-");
         }
-        catch
+        catch (Exception ex)
         {
-            return Path.GetTempPath();
+            // Never fall back to the bare temp directory: every file the suite makes would land in the
+            // shared directory R9 keeps tests out of, silently. Every test that asks for disk fails on this
+            // instead (Lazy keeps the exception), naming why.
+            var message = $"TestTemp: could not create this test host's private temp root under {Path.GetTempPath()}: " +
+                          $"{ex.GetType().Name}: {ex.Message}. Set {RootEnvVar} to a writable directory.";
+            Console.Error.WriteLine(message);
+            throw new InvalidOperationException(message, ex);
         }
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            // Best effort: a file still open stays, and the next host's sweep takes it.
+            try { Directory.Delete(root, recursive: true); } catch { }
+        };
+        return root;
     }
 
     /// <summary>
-    /// Removes the test-host roots under <paramref name="tempDir"/> whose owner is provably gone: its pid
-    /// has no process, or belongs to a process started at another time (a reused pid). A root whose owner
-    /// cannot be checked is removed only past <see cref="UnownedMaxAge"/>. Never this process's own root,
-    /// never a live owner's. Returns how many were removed.
+    /// A new directory under <paramref name="parent"/> named <paramref name="prefix"/> plus a random suffix,
+    /// readable by this user only, with an <c>owner.json</c> (pid, start time, machine) so
+    /// <see cref="SweepDeadOwnedDirectories"/> can tell when it is a leftover. In the shared temp directory the
+    /// create is exclusive (mkdtemp: a name that exists — another user's, planted, an earlier process's — is
+    /// never reused); elsewhere (the user's own runtime directory) a fresh random name is taken. Either way the
+    /// result is checked: a real directory, not a link, mode 0700.
     /// </summary>
-    internal static int SweepDeadTestHostRoots(string tempDir)
+    internal static string CreateOwnedDirectory(string parent, string prefix)
+    {
+        string path;
+        if (string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), StringComparison.Ordinal))
+        {
+            path = Directory.CreateTempSubdirectory(prefix).FullName;
+        }
+        else
+        {
+            do path = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..8]);
+            while (Directory.Exists(path));
+            CreatePrivateDirectory(path);
+        }
+        var info = new DirectoryInfo(path);
+        if (info.LinkTarget is not null)
+            throw new IOException($"{path} is a link, not a directory this process made");
+        if (!OperatingSystem.IsWindows())
+        {
+            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            if (File.GetUnixFileMode(path) != ownerOnly) File.SetUnixFileMode(path, ownerOnly);   // fails unless ours
+        }
+        using var self = Process.GetCurrentProcess();
+        File.WriteAllText(Path.Combine(path, "owner.json"), JsonSerializer.Serialize(new
+        {
+            pid = Environment.ProcessId,
+            startTicks = self.StartTime.ToUniversalTime().Ticks,
+            start = self.StartTime.ToUniversalTime().ToString("o"),
+            machine = Environment.MachineName,
+            runId = $"testhost-{Environment.ProcessId}",
+            kind = "testhost",
+            createdAt = DateTime.UtcNow.ToString("o"),
+        }));
+        return path;
+    }
+
+    /// <summary>The test-host roots of <paramref name="tempDir"/>: see <see cref="SweepDeadOwnedDirectories"/>.</summary>
+    internal static int SweepDeadTestHostRoots(string tempDir) => SweepDeadOwnedDirectories(tempDir, TestHostPrefix);
+
+    /// <summary>
+    /// Removes the directories named <paramref name="prefix"/>* under <paramref name="tempDir"/> whose owner
+    /// (<c>owner.json</c>, written by <see cref="CreateOwnedDirectory"/>) is provably gone: its pid has no
+    /// process, or belongs to a process started at another time (a reused pid — this process's own pid
+    /// included, when an earlier process with it left one). A directory whose owner cannot be checked is
+    /// removed only past <see cref="UnownedMaxAge"/>. Never a live owner's. Returns how many were removed.
+    /// </summary>
+    internal static int SweepDeadOwnedDirectories(string tempDir, string prefix)
     {
         var removed = 0;
         IEnumerable<string> roots;
-        try { roots = Directory.EnumerateDirectories(tempDir, TestHostPrefix + "*").ToList(); }
+        try { roots = Directory.EnumerateDirectories(tempDir, prefix + "*").ToList(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
         foreach (var root in roots)
         {
@@ -131,7 +177,8 @@ internal static class TestTemp
         {
             return OwnerState.Unknown;
         }
-        if (pid == Environment.ProcessId) return OwnerState.Alive;
+        // No shortcut for this process's own pid: a leftover of an earlier process that had the same pid is
+        // told apart by its start time below.
         DateTime started;
         try
         {

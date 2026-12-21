@@ -559,3 +559,4 @@ R9-go::tools/bctl/resume_test.go::file  # debt: R9 migration — move to t.TempD
 R9-go::tools/bctl/shortdir_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/tmux_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/widget_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
+R9-go::tools/bctl/safesock_test.go::file  # debt: R9 migration — arrived from main after the rule was written; shortDir: use shortTempDir(t)

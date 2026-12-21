@@ -21,8 +21,8 @@ public sealed class InstanceIsolationTests
         Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("", unconfigured));
         Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("default", unconfigured));
         Assert.Equal(
-            Path.Combine(BeagleTermPaths.DataDirectoryFor(null), "sessions.db"),
-            BeagleTermPaths.SessionDatabasePathFor(null));
+            Path.Combine(BeagleTermPaths.ConfigRoot, "sessions.db"),
+            BeagleTermPaths.SessionDatabasePathFor(null, unconfigured));
     }
 
     [Fact]

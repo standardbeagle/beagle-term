@@ -55,10 +55,13 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
 
-- **R9** A test never computes a path into the shared temp directory: no `Path.GetTempPath()`,
-  `GetTempFileName`, `Directory.CreateTempSubdirectory` or `"/tmp…"` literal (C#); no `tmpdir()`,
-  `mkdtemp`/`mkdtempSync` or `'/tmp…'` (vitest under `src/BeagleTerm.Frontend/src`, the Playwright tree);
-  no `os.TempDir()`, `os.MkdirTemp`, `os.CreateTemp` or `"/tmp…"` (Go `*_test.go` under `tools/`). So
+- **R9** A test never computes a path into the shared temp directory: no `Path.GetTempPath` (called or
+  as a method group), `GetTempFileName`, `Directory.CreateTempSubdirectory`, `GetEnvironmentVariable("TMPDIR")`
+  (or `TEMP`/`TMP`) or `"/tmp…"` literal (C#); no `tmpdir()`, `process.env.TMPDIR` or `'/tmp…'` (vitest
+  under `src/BeagleTerm.Frontend/src`, the Playwright tree); no `os.TempDir()`, `os.MkdirTemp("", …)`,
+  `os.CreateTemp("", …)`, `os.Getenv("TMPDIR")` or `"/tmp…"` (Go `*_test.go` under `tools/`). A temp
+  directory made INSIDE one the test owns (`os.MkdirTemp(t.TempDir(), …)`, `mkdtempSync(join(dir.path, …))`)
+  is fine. So
   no fixed name there, and no listing, glob or socket there. A test that needs disk takes its OWN
   directory — a random name, mode 0700, removed when the test ends, passed or failed — from the one
   helper per language, which is the only file allowed to touch the shared directory:
@@ -73,7 +76,15 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   A path that is only a string and is never opened is a neutral one (`/work/x`), not `/tmp`. A path on
   a REMOTE host (a WSL distro, an SSH container) is made there with `mktemp -d` and removed. The keys
   are per class (C#, `class <Name>`) and per file (others, `file`), under rules `R9`, `R9-vitest`,
-  `R9-playwright` and `R9-go`.
+  `R9-playwright` and `R9-go` — so an allowlisted class or file can gain a second use unseen: the entries
+  are migration debt to be removed, not a place to add to. **R9-fixed**: inside the run root no fixed
+  name either — `Path.Combine(TestTemp.Root, "literal", …)` is one path for every test host of the run
+  and every parallel class (statement keys). A log a failure needs goes under `test-results/` (kept),
+  not the run root (removed when the run ends, pass or fail). Helpers that place a test's directory:
+  `TestTemp.cs` (the run root: `beagle-run-testhost-<pid>-<random>`, exclusive create, `owner.json`,
+  failing loudly rather than falling back to the bare temp directory) and `ShortSocketDir` (socket tests:
+  `$XDG_RUNTIME_DIR/btt-*`, else `<temp>/btt-*`, never under the deep run root); both sweep their
+  leftovers by the owner rule (pid + start time) at start.
   Why: the self-hosted Linux runners' shared `/tmp` held ~4,500 test leftovers (test-host roots, a
   history file per host, sockets of killed host processes, dotnet's own diagnostics files), and a test
   that listed the temp directory failed on them five runs in a row. CI test jobs also run with
