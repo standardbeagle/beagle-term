@@ -93,7 +93,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toContainText('AI usage');
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'false');
       await expect(frameHeading()).toHaveText(`AI usage ${token}`, { timeout: 15_000 });
-      const root = page.locator(`${active} [data-testid="pane-tabs-root"]`).filter({ has: tabBar(page) });
+      // The group that draws the bar (an outer group around split panes draws none).
+      const root = page.locator(`${active} [data-testid="pane-tabs-root"]:has(> [data-testid="pane-tabs"])`);
       const [rootBox, viewBox] = [await root.boundingBox(), await panelView(page).boundingBox()];
       expect(viewBox!.height, 'the panel did not get its pane').toBeGreaterThan(rootBox!.height * 0.85);
       await shoot('1-panel-takes-the-pane');

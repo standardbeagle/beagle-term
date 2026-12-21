@@ -97,7 +97,19 @@ async function layout(page: Page, id: string) {
   }, [active, id] as const);
 }
 
-const pageState = (frame: Frame) => frame.evaluate(() => ({
+/** The page's state; read again when a reload (step 4's, by design) lands between the read and its answer. */
+const pageState = async (frame: Frame): Promise<Awaited<ReturnType<typeof readPage>>> => {
+  for (let i = 0; ; i++) {
+    try {
+      return await readPage(frame);
+    } catch (e) {
+      if (i >= 20 || !/Execution context was destroyed|navigat/i.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+};
+
+const readPage = (frame: Frame) => frame.evaluate(() => ({
   top: Math.round(scrollY),
   scrollable: document.documentElement.scrollHeight > innerHeight + 1,
   version: document.getElementById('v')?.textContent ?? '',
