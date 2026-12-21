@@ -35,13 +35,17 @@ public sealed class TestTempSweepTests : IDisposable
     /// </summary>
     private static (int Pid, long StartTicks) ExitedChild(Action<Process>? onceTheChildMayExit = null)
     {
+        // The child waits on its stdin, so it is still there while its start time is read; closing
+        // stdin is what lets it exit.
         using var child = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
-            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", "exit 0" },
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "set /p x=" : "read x" },
             UseShellExecute = false,
+            RedirectStandardInput = true,
         })!;
-        onceTheChildMayExit?.Invoke(child);
         var startTicks = StartTicksOf(child);
+        child.StandardInput.Close();
+        onceTheChildMayExit?.Invoke(child);
         Assert.True(child.WaitForExit(TestTimeouts.Hang), "the child never exited");
         return (child.Id, startTicks);
     }
