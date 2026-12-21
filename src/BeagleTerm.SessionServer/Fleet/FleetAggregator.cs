@@ -97,7 +97,7 @@ internal sealed record FleetAllocationWire(
 /// the host and terminal (its pane, its agent, its project), and the window's key for that host.
 /// </summary>
 internal sealed record FleetOriginWire(string Method, string? Host = null, string? ProcessId = null, string? Pane = null,
-    string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null,
+    string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null, string? Desktop = null,
     // Which session server that is, however its host is addressed: for the daemon's own rules, not the panel's.
     [property: System.Text.Json.Serialization.JsonIgnore] string? HostId = null);
 

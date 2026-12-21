@@ -117,7 +117,8 @@ internal sealed class FleetOrigins
     }
 
     internal static FleetOriginWire Of(ProvenanceAnswer a) => a.Terminal is { } t
-        ? new FleetOriginWire(a.Method, t.Host, t.ProcessId, t.PaneAddress, t.Agent, t.ProjectName ?? t.ProjectKey, t.Name, t.HostKey, t.HostId)
+        ? new FleetOriginWire(a.Method, t.Host, t.ProcessId, t.PaneAddress, t.Agent, t.ProjectName ?? t.ProjectKey, t.Name, t.HostKey,
+            t.DesktopName, t.HostId)
         : new FleetOriginWire(a.Method, a.OriginHost, a.ProcessId);
 
     /// <summary>Forgets runs no longer listed (an hour unseen), and bounds the cache.</summary>

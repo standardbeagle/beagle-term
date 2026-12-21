@@ -126,6 +126,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
+        [Ss + "Fleet/SpawnAdmission.cs::caller.IsWindow"] =
+            (Needs.Any, "an agent terminal the user starts from a window starts at once: the phone's window is the user too, and it only skips the wait, its slot is still booked"),
         [Ss + "ProcessRpcHandler.Why.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.reportWaits: facts for the why-line (a run queued for a terminal); display text under a TTL, it acts on nothing"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =

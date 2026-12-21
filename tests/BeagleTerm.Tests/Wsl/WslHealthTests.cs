@@ -129,13 +129,18 @@ public sealed class WslHealthTests : IDisposable
     {
         Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "uses sh as the fake wsl.exe");
         WslHealth.ProbeTimeout = TimeSpan.FromMilliseconds(300);
-        // The fake leaves a grandchild holding stdout open — a read that waits for EOF waits for it, too.
+        // The fake leaves a grandchild holding stdout open — a read that waits for EOF waits for it, too. It is
+        // reparented away from the tree the runner kills, so it writes its pid and the test ends it.
+        var pidFile = DeliberateOrphan.NewPidFile();
         WslHealth.Runner = (args, timeout, ct) => WslCli.RunCapturedAsync(
-            "sh", ["-c", "(sleep 5 &) ; exec sleep 30"], timeout, ct);
+            "sh", ["-c", $"(sleep 5 & echo $! >'{pidFile}') ; exec sleep 30"], timeout, ct);
+        try
+        {
+            var report = await WslHealth.GetAsync().WaitAsync(TestTimeouts.Hang);
 
-        var report = await WslHealth.GetAsync().WaitAsync(TestTimeouts.Hang);
-
-        Assert.Equal(WslHealthState.NotResponding, report.State);
+            Assert.Equal(WslHealthState.NotResponding, report.State);
+        }
+        finally { DeliberateOrphan.End(pidFile); }
     }
 
     [SkippableFact]

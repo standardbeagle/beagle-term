@@ -29,7 +29,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
-  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { centerFocus, SPAWN_SETTLE_MS } from '$lib/stores/center-focus.svelte';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
   import ConsoleTarget from './ConsoleTarget.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
@@ -272,6 +272,7 @@
     // binds — unless the user has moved on by then (center-focus claimSpawn).
     // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
     const submitter = target?.processId ?? null;
+    typingAhead = submitter && target?.desktopId ? { processId: submitter, desktopId: target.desktopId, at: Date.now() } : null;
     centerFocus.noteSubmit(target?.desktopId, submitter ? {
       read: () => desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
@@ -1183,9 +1184,33 @@
     });
   }
 
+  /**
+   * The submit whose program may be coming to the front. The field shows the FOREGROUND's text, and once the new
+   * program is the foreground a key typed into the field (still on screen until its tile takes the place) was written
+   * to the program's own empty buffer, which nothing reads: the hand-over takes the submitter's (center-focus
+   * takeSubmitted). One key of every tile start was lost there. Such a key goes to the submitter's text instead.
+   */
+  let typingAhead: { processId: string; desktopId: string; at: number } | null = null;
+
+  /** Whether `value` is typing ahead into a program that just came to the front; if so it is kept for it. */
+  function keptForNewProgram(target: HTMLTextAreaElement, value: string): boolean {
+    const ahead = typingAhead;
+    const front = desktopStore.activeForegroundProcess?.id;
+    if (!ahead || !front || front === ahead.processId) return false;
+    if (Date.now() - ahead.at > SPAWN_SETTLE_MS || desktopId !== ahead.desktopId) {
+      typingAhead = null;
+      return false;
+    }
+    if (desktopStore.inputOf(front) !== '') return false;
+    desktopStore.setInputOf(ahead.processId, desktopStore.inputOf(ahead.processId) + value);
+    target.value = '';
+    return true;
+  }
+
   function handleInput(event: Event) {
     const target = event.target as HTMLTextAreaElement;
     const value = target.value;
+    if (keptForNewProgram(target, value)) return;
     desktopStore.setInput(value);
     historyKeys.noteInput(value);
     syncOverlayScroll();
@@ -1870,6 +1895,8 @@
   /* Hint shown when the command input is not focused: the key combo to focus it. */
   .focus-hint {
     position: absolute;
+    /* Above the textarea (z-index 1, full width): beneath it, a click on a hint was the textarea's. */
+    z-index: 2;
     top: 50%;
     right: var(--spacing-md);
     transform: translateY(-50%);
