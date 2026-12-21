@@ -103,6 +103,8 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     }
 
     public Task Loop(string key) => ReconnectLoopOf(key);
+    /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
+    public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
     public bool IsPublished(string key, FakeHostConnection connection)
         => Connections.TryGetValue(key, out var live) && ReferenceEquals(live, connection);
     public List<ConnectionStateChangedEventArgs> StatesSoFar() { lock (States) return [.. States]; }

@@ -659,6 +659,24 @@ feature code never branches on `IsRemote`/`IsLocal`. Enforced by
 and on `IsRemote`/`IsLocal`/`ConnectionKey` used as a condition, with comments stripped first
 (a DTO *property* named `IsRemote` is allowed; branching on one is not).
 
+**An agent's build and test steps on a hub are judged by the daemon, for every agent** (`HubGuard/HubStepGuard`). Where
+the host's tman config sets a `run-ceiling` (tman's statement that runs there are held small: the fleet's agent hub),
+every terminal gets `hub-guard/` first on PATH: one two-line `sh` shim per tool (`go`, `dotnet`, `npm`, `pnpm`, `yarn`,
+`bun`, `cargo`, `pytest`, `make`), written by the daemon, that execs `bctl guard run <tool> -- args`. bctl finds the
+real tool past the shims and asks `guard.check`; the daemon walks the asker's parents from `/proc` up to itself, and a
+step with an agent process (`AgentProcessDetector.Match`) above it is the agent's: heavy → refused with the
+run-ceiling's own `advice` naming the command (exit 126), small → run under tman's cap in `hub-steps`; the user's own
+step at a prompt, one that is not a build or test, and one whose asker's environment has the override
+(the run-ceiling's `override-env`, on the hub `FLEET_HUB_OK=1`) run as they are. bctl decides nothing and a daemon that does not answer (5s) runs the
+tool — fail open, on purpose: a broken guard must never stop a terminal — and leaves one JSON line in the instance's
+state directory, `hub-guard-fail-open.jsonl` (tool and first argument only, 1 MB then one `.1` generation), so a guard
+that is not guarding is a record, not a mystery. This replaced relying on per-agent hooks: Claude Code's PreToolUse hook covered Claude only, codex runs a hook
+only after a per-user trust step, opencode and agy have none, and on 2026-12-18 codex sessions ran raw `go test` /
+`go vet` on the hub at 80-86% CPU. It is a guard against an agent's ordinary command line, not a sandbox (an absolute
+path or `python -m pytest` passes it; tman's run-ceiling still caps every run). `BEAGLE_HUB_GUARD=off` (daemon or
+session) turns it off, `on` turns it on without a run-ceiling; only the real daemon writes shims
+(`HubStepGuard.ShimRoot`), so no test reads a developer's tman config.
+
 **Transports.** `WorkspaceConnection` (SSH, Tmds.Ssh) and `WslConnection` share
 `RemoteConnectionBase` (bridge/watchdog/verify) and `RemoteConnectionManagerBase`
 (reconnect/backoff/locks). SSH deliberately keeps a richer reconnect path than WSL via
@@ -1842,8 +1860,9 @@ needs a fleet hook, build the generic extension point instead.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
-  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
-  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` (and the daemon's
+  `BEAGLE_SERVER_LOG`) into a directory of each host's own under its run temp root (`TestTemp`) from a
+  module initializer, so hosts running side by side never prune or share each other's logs. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
   Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
