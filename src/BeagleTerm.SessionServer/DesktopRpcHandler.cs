@@ -42,6 +42,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     internal const int MaxArgs = 256;
     internal const int MaxPayloadBytes = 4 * 1024 * 1024;
 
+    /// <summary>The most attachment payload one desktop may hold in all.</summary>
+    internal long MaxDesktopPayloadBytes { get; init; } = long.MaxValue;
+
     private readonly LayoutService _layout;
 
     /// <summary>This daemon's layout, for the wiring that mirrors tags onto its rows (SessionServer.WireEvents).</summary>
