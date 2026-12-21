@@ -102,6 +102,9 @@
   import AssistTour from '$lib/components/assist/AssistTour.svelte';
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { registerAppSearch } from '$lib/utils/app-search';
+  import { registerUiActionSearch } from '$lib/stores/ui-actions-palette';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
+  import { questionFromRun } from '$lib/utils/ui-actions';
   import { POWER_ACTIONS, type PowerActionId } from '$lib/utils/power-actions';
   import AppMenu from '$lib/components/AppMenu.svelte';
   import { DOCS_URL, type AppMenuActId } from '$lib/utils/app-menu';
@@ -177,6 +180,15 @@
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
   /** Every question waiting on the user, from every source: the pill and the queue read it. */
   const questions = questionsStore();
+  // A question asked by a UI action this window ran a moment ago opens at once: the user just chose the action, and its
+  // form is the next step (docs/features/ui-actions.md). Once per question; one the user closes stays in the queue.
+  const openedForRun = new Set<string>();
+  $effect(() => {
+    const key = questionFromRun(questions.items, uiActionsStore.runs, Date.now(), openedForRun);
+    if (!key) return;
+    openedForRun.add(key);
+    untrack(() => questions.show(key));
+  });
 
   // New background work (a backgrounded command, a discovered job, a backgrounded PTY) does NOT
   // bring a put-away dock back: the dock shows itself when it holds something unless the user hid
@@ -785,6 +797,7 @@
   onMount(() => {
     registerAssistSearch();
     registerAppSearch({ openSettings: () => settingsDialog.open(), power: powerFromPalette });
+    registerUiActionSearch();
     // A dialog that closes with nowhere to give focus back to hands it to the work (§3.6).
     setFocusTrapFallback(() => centerFocus.request(desktopStore.activeDesktopId));
     // The focus owner's window listeners: what had focus on each desktop, and keys typed while a
