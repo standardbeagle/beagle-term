@@ -211,12 +211,35 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Null(alloc.WrapForQueue("fleet-run", ["--", "tman gate"], null, null, null));
     }
 
+    [Theory]
+    // A shell that only starts bookings made elsewhere waits on them: booked here too, it held a core of the hub's
+    // 2-core default queue while the fleet-run it started waited for a runner (2026-12-21).
+    [InlineData("bash", new[] { "--noprofile", "--norc", "-c", "fleet-run --name g -- 'tman testf \"X\" && (cd tools/bctl && go test ./...)'; echo \"exit $?\" >> /tmp/g.log" }, true)]
+    [InlineData("sh", new[] { "-c", "cd /w && rc=0; FOO=1 fleet-run --host b -- 'tman push-win t'; rc=$?; fleet-run done --name t; exit $rc" }, true)]
+    [InlineData("/bin/bash", new[] { "-lc", "bt-e2e abc123 --where linux" }, true)]
+    [InlineData("bash", new[] { "-c", "exec tman gate" }, true)]
+    // Anything that does its own work here is still booked: a build beside the client, a command substitution (it runs
+    // here before fleet-run sees it), a script file, an interactive shell, a script with no client at all.
+    [InlineData("bash", new[] { "-c", "make && fleet-run -- 'tman gate'" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- \"$(go test ./...)\"" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- `make`" }, false)]
+    [InlineData("bash", new[] { "-c", "cd /w; echo hi" }, false)]
+    [InlineData("bash", new[] { "build.sh" }, false)]
+    [InlineData("bash", new string[0], false)]
+    [InlineData("python3", new[] { "-c", "fleet-run" }, false)]
+    public async Task AShellThatOnlyStartsBookingsMadeElsewhere_IsNotBookedHere(string program, string[] args, bool bookedElsewhere)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        Assert.Equal(bookedElsewhere, FleetAllocations.BookedElsewhere(program, args));
+        Assert.Equal(bookedElsewhere, alloc.WrapForQueue(program, args, null, null, "tok1") is null);
+    }
+
     [Fact]
     public async Task ALaunchedServer_IsBookedAsAServiceAtAFloorOfNearlyNothing()
     {
         using var alloc = await NewAllocations(new FakeLauncher(),
             help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
-        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", server: true)!.Value;
+        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", longLived: true)!.Value;
         var flags = w.Args.TakeWhile(a => a != "--").ToArray();
         Assert.Contains("--service", flags);
         Assert.Equal(FleetAllocations.ServerCores, flags[Array.IndexOf(flags, "--cores") + 1]);
@@ -229,11 +252,58 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.DoesNotContain("--cores", build.Args);
     }
 
+    /// <summary>
+    /// The fault this pins: a served folder (`bctl serve run`, serve_run: python3 -m http.server) held a 1-core, 1 GB finite
+    /// booking for 35 hours and blocked a build. Whether a launch is long-lived is decided in ONE place
+    /// (<see cref="LaunchBooking.IsLongLived"/>) from the spawn's facts, and that decision is what books it as a service.
+    /// </summary>
+    [Fact]
+    public async Task AServeOperation_IsBookedAsAService_ByTheOneDecision()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(),
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var host = new BeagleTerm.SessionServer.Capabilities.Serve.ServeHost(false, _ => true, () => 8000);
+        string[] serve = ["-m", "http.server", "33773", "--bind", "127.0.0.1"];
+        Assert.True(LaunchBooking.IsLongLived(declared: false, cwd: null, "python3", serve, host));
+
+        var w = alloc.WrapForQueue("python3", serve, null, null, "tok1",
+            longLived: LaunchBooking.IsLongLived(declared: false, cwd: null, "python3", serve, host))!.Value;
+        var flags = w.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(["run", "--label", "kind=other", "--label", "owner=beagleterm", "--label", "btop=tok1",
+            "--service", "--cores", FleetAllocations.ServerCores, "--mem", FleetAllocations.ServerMemMb], flags);
+    }
+
+    [Theory]
+    // Declared long-lived by its starter (op start --service, a serve entry, an add-on): a watcher the detector cannot know.
+    [InlineData(true, "node", new[] { "watch.js" }, true)]
+    [InlineData(true, "pnpm", new[] { "dev" }, true)]
+    // Recognised without a declaration: the static servers on any port.
+    [InlineData(false, "python3", new[] { "-m", "http.server", "8000" }, true)]
+    [InlineData(false, "npx", new[] { "serve" }, true)]
+    // Anything else is finite and keeps the booking tman measures for it.
+    [InlineData(false, "dotnet", new[] { "build" }, false)]
+    [InlineData(false, "node", new[] { "watch.js" }, false)]
+    public void IsLongLived_IsTheStartersDeclarationOrARecognisedServer(bool declared, string program, string[] args, bool longLived) =>
+        Assert.Equal(longLived, LaunchBooking.IsLongLived(declared, null, program, args,
+            new BeagleTerm.SessionServer.Capabilities.Serve.ServeHost(false, _ => true, () => 8000)));
+
+    [Fact]
+    public async Task ADeclaredLongLivedOperation_IsBookedAsAService_AndAFiniteOneIsNot()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(),
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var watcher = alloc.WrapForQueue("node", ["watch.js"], null, null, "tok1", longLived: true)!.Value;
+        Assert.Contains("--service", watcher.Args.TakeWhile(a => a != "--"));
+        var test = alloc.WrapForQueue("dotnet", ["test"], null, null, "tok2", longLived: false)!.Value;
+        Assert.DoesNotContain("--service", test.Args);
+        Assert.DoesNotContain("--cores", test.Args);
+    }
+
     [Fact]
     public async Task ATmanWithoutTheFlags_RunsTheServerUnsized()
     {
         using var alloc = await NewAllocations(new FakeLauncher());
-        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", server: true)!.Value;
+        var w = alloc.WrapForQueue("python3", ["-m", "http.server", "8000"], null, null, "tok1", longLived: true)!.Value;
         Assert.DoesNotContain("--service", w.Args);
         Assert.DoesNotContain("--cores", w.Args);
     }

@@ -359,6 +359,12 @@ Efficiency section (`fleet:stats`) render it.
   --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
   (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
   has `launch`.
+- **Long-lived launches book as services.** One decision, `LaunchBooking.IsLongLived`: the starter declared it
+  (`process.spawn {longLived: true}` — `bctl op start --service`, run_command `long_lived`, `bctl serve run` /
+  serve_run), or it is a server the serve detector recognises (`python3 -m http.server`, `npx serve`, a serve-like
+  entry of its folder). Such a launch adds `--service --cores 0.05 --mem 64` (where tman has the flags): it never
+  queues and holds nearly nothing until tman's own measurement raises the floor. A served folder booked as a finite
+  run held 1 core and 1 GB of a 2-core queue for 35 hours. Every other launch keeps the booking tman measures.
 - `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
 - **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
   `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
@@ -603,6 +609,12 @@ runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{ch
 hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
 (`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
 its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
+session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
+window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
+alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
+origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's
