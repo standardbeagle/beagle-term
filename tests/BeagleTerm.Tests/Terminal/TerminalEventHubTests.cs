@@ -10,6 +10,7 @@ public class TerminalEventHubTests : IDisposable
     private readonly ConcurrentDictionary<string, TerminalSocketClient> _clients = new();
     private readonly TerminalEventHub _hub;
     private readonly List<(Socket server, Socket client)> _socketPairs = new();
+    private readonly TestTempDir _sockets = TestTempDir.Create("hub");
 
     public TerminalEventHubTests()
     {
@@ -22,8 +23,7 @@ public class TerminalEventHubTests : IDisposable
         var serverSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         var clientSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 
-        var socketPath = Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.sock");
-        try { File.Delete(socketPath); } catch { }
+        var socketPath = _sockets.File($"{Guid.NewGuid().ToString("N")[..8]}.sock");
 
         serverSocket.Bind(new UnixDomainSocketEndPoint(socketPath));
         serverSocket.Listen(1);
@@ -143,5 +143,6 @@ public class TerminalEventHubTests : IDisposable
             try { client.Dispose(); } catch { }
             try { server.Dispose(); } catch { }
         }
+        _sockets.Dispose();
     }
 }

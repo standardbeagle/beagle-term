@@ -14,11 +14,12 @@ namespace BeagleTerm.Tests.Store;
 /// </summary>
 public sealed class SessionStoreSchemaV8Tests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-v8-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("v8");
+    private string _dbPath => _temp.File("v8.db");
 
     public void Dispose()
     {
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     /// <summary>

@@ -23,7 +23,8 @@ public sealed class SpareHostPoolTests : IDisposable
 
     // A private home, carried in the spec's environment (PSBASH_HOME), so the rc fingerprint is
     // this test's alone and no process environment variable is touched.
-    private readonly string _home = Path.Combine(Path.GetTempPath(), "beagle-spare-pool-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("spare-pool");
+    private string _home => _temp.File("home");
     private readonly List<Action> _queued = [];
     private readonly List<FakeSpare> _built = [];
 
@@ -31,7 +32,7 @@ public sealed class SpareHostPoolTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_home, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     private SpareHostSpec Spec(string? defaultRc = "default-rc") =>

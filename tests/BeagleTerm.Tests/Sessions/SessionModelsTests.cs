@@ -36,7 +36,7 @@ public class SessionManagerModelTests
             Id = "sm-2",
             ConnectionKind = ConnectionKind.Ssh,
             ConnectionUri = "ssh://user@host",
-            Cwd = "/tmp",
+            Cwd = "/work",
             ShellPath = "/bin/zsh"
         };
         sm.Env["TERM"] = "xterm-256color";

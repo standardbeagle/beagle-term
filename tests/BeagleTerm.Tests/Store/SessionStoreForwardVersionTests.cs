@@ -13,11 +13,12 @@ namespace BeagleTerm.Tests.Store;
 /// </summary>
 public sealed class SessionStoreForwardVersionTests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-fwd-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("fwd");
+    private string _dbPath => _temp.File("fwd.db");
 
     public void Dispose()
     {
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     private void StampSchemaVersion(int version)

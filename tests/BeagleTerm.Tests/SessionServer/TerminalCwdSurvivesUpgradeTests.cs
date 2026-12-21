@@ -17,13 +17,14 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class TerminalCwdSurvivesUpgradeTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-cwd-upgrade-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("cwd-upgrade");
+    private string _dir => _temp.File("d");
 
     public TerminalCwdSurvivesUpgradeTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     private string Dir(string name)

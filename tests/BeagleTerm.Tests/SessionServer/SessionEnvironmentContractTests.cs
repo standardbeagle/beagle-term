@@ -24,7 +24,8 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     private ISessionBridge _bridge = null!;
     private CancellationTokenSource _cts = null!;
     private Task _handler = null!;
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-b10-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("b10");
+    private string _dir => _temp.Path;
 
     public async Task InitializeAsync()
     {
@@ -55,7 +56,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         await _cts.CancelAsync();
         try { await _handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { /* the client is gone either way */ }
         foreach (var sm in Managers.Values) sm.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private ConcurrentDictionary<string, SessionManagerInstance> Managers =>
@@ -302,23 +303,16 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
 
         // The command runs until the test lets it go, so the proof is the outcome — the panel answered
         // while it was still running — never how fast the answer came.
-        var gate = Path.Combine(Path.GetTempPath(), $"b10-busy-{Guid.NewGuid():N}");
-        try
-        {
-            var running = sm.ExecuteAsync(
-                $"& {{ while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}", _ => { }, _ => { }, _ => { });
-            await Task.Delay(500);
-            Assert.False(running.IsCompleted);
-            var variables = await PanelVariablesAsync(id).WaitAsync(TestTimeouts.Hang);
-            Assert.False(running.IsCompleted, "the panel answered only once the command had ended");
-            Assert.Equal("readable", variables.GetProperty("BEAGLE_B10_BUSY").GetString());
-            File.WriteAllText(gate, "");
-            await running.WaitAsync(TestTimeouts.Hang);
-        }
-        finally
-        {
-            File.Delete(gate);
-        }
+        var gate = _temp.File("b10-busy");
+        var running = sm.ExecuteAsync(
+            $"& {{ while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}", _ => { }, _ => { }, _ => { });
+        await Task.Delay(500);
+        Assert.False(running.IsCompleted);
+        var variables = await PanelVariablesAsync(id).WaitAsync(TestTimeouts.Hang);
+        Assert.False(running.IsCompleted, "the panel answered only once the command had ended");
+        Assert.Equal("readable", variables.GetProperty("BEAGLE_B10_BUSY").GetString());
+        File.WriteAllText(gate, "");
+        await running.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

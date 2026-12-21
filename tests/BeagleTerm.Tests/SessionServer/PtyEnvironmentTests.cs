@@ -10,8 +10,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// in a session.* terminal under an inherited NO_COLOR and in colour in a process.* one.
 /// The parent environment is passed in, so nothing here touches the process environment.
 /// </summary>
-public sealed class PtyEnvironmentTests
+public sealed class PtyEnvironmentTests : IDisposable
 {
+    private readonly TestTempDir _temp = TestTempDir.Create("tooldir");
+
+    public void Dispose() => _temp.Dispose();
+
     private static IDictionary Parent(params (string Key, string Value)[] vars)
     {
         var parent = new Hashtable();
@@ -64,10 +68,9 @@ public sealed class PtyEnvironmentTests
         Assert.Single(env.Keys, k => string.Equals(k, "EDITOR", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string ToolDirectory(bool withTool)
+    private string ToolDirectory(bool withTool)
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
+        var dir = _temp.Directory(Guid.NewGuid().ToString("N")[..8]);
         if (withTool)
             File.WriteAllText(Path.Combine(dir, OperatingSystem.IsWindows() ? "bctl.exe" : "bctl"), "");
         return dir;
@@ -77,34 +80,25 @@ public sealed class PtyEnvironmentTests
     public void ADirectoryThatShipsBctl_IsAppendedToPath_SoTheUsersToolsWin()
     {
         var dir = ToolDirectory(withTool: true);
-        try
-        {
-            var sep = Path.PathSeparator;
-            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}b")), dir);
+        var sep = Path.PathSeparator;
+        var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}b")), dir);
 
-            Assert.Equal($"a{sep}b{sep}{dir}", env["PATH"]);
-        }
-        finally { Directory.Delete(dir, true); }
+        Assert.Equal($"a{sep}b{sep}{dir}", env["PATH"]);
     }
 
     [Fact]
     public void BctlsDirectory_IsNotAddedTwice()
     {
         var dir = ToolDirectory(withTool: true);
-        try
-        {
-            var sep = Path.PathSeparator;
-            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}{dir}")), dir);
+        var sep = Path.PathSeparator;
+        var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", $"a{sep}{dir}")), dir);
 
-            Assert.Equal($"a{sep}{dir}", env["PATH"]);
-        }
-        finally { Directory.Delete(dir, true); }
+        Assert.Equal($"a{sep}{dir}", env["PATH"]);
     }
 
-    private static string PosixToolDirectory()
+    private string PosixToolDirectory()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-tooldir-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
+        var dir = _temp.Directory(Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(Path.Combine(dir, "bctl"), "");
         return dir;
     }
@@ -113,31 +107,23 @@ public sealed class PtyEnvironmentTests
     public void OnAPosixHost_BrowserIsBctl_SoAPagesOpensInTheWindowsBrowser()
     {
         var dir = PosixToolDirectory();
-        try
-        {
-            var env = new Dictionary<string, string>();
-            PtyEnvironment.SetBrowser(env, overlay: null, dir, posix: true);
-            // The path alone: Vite and the `open` package spawn $BROWSER as one executable name.
-            Assert.Equal(Path.Combine(dir, "bctl"), env["BROWSER"]);
-        }
-        finally { Directory.Delete(dir, true); }
+        var env = new Dictionary<string, string>();
+        PtyEnvironment.SetBrowser(env, overlay: null, dir, posix: true);
+        // The path alone: Vite and the `open` package spawn $BROWSER as one executable name.
+        Assert.Equal(Path.Combine(dir, "bctl"), env["BROWSER"]);
     }
 
     [Fact]
     public void ABrowserAlreadyChosen_Wins_InheritedOrSetOrUnsetForTheSession()
     {
         var dir = PosixToolDirectory();
-        try
-        {
-            var inherited = new Dictionary<string, string> { ["BROWSER"] = "wslview" };
-            PtyEnvironment.SetBrowser(inherited, overlay: null, dir, posix: true);
-            Assert.Equal("wslview", inherited["BROWSER"]);
+        var inherited = new Dictionary<string, string> { ["BROWSER"] = "wslview" };
+        PtyEnvironment.SetBrowser(inherited, overlay: null, dir, posix: true);
+        Assert.Equal("wslview", inherited["BROWSER"]);
 
-            var unsetForSession = new Dictionary<string, string>();
-            PtyEnvironment.SetBrowser(unsetForSession, new Dictionary<string, string?> { ["BROWSER"] = null }, dir, posix: true);
-            Assert.False(unsetForSession.ContainsKey("BROWSER"));
-        }
-        finally { Directory.Delete(dir, true); }
+        var unsetForSession = new Dictionary<string, string>();
+        PtyEnvironment.SetBrowser(unsetForSession, new Dictionary<string, string?> { ["BROWSER"] = null }, dir, posix: true);
+        Assert.False(unsetForSession.ContainsKey("BROWSER"));
     }
 
     [Fact]
@@ -145,34 +131,22 @@ public sealed class PtyEnvironmentTests
     {
         var dir = PosixToolDirectory();
         var empty = ToolDirectory(withTool: false);
-        try
-        {
-            var windows = new Dictionary<string, string>();
-            PtyEnvironment.SetBrowser(windows, overlay: null, dir, posix: false);
-            Assert.False(windows.ContainsKey("BROWSER"));
+        var windows = new Dictionary<string, string>();
+        PtyEnvironment.SetBrowser(windows, overlay: null, dir, posix: false);
+        Assert.False(windows.ContainsKey("BROWSER"));
 
-            var noTool = new Dictionary<string, string>();
-            PtyEnvironment.SetBrowser(noTool, overlay: null, empty, posix: true);
-            Assert.False(noTool.ContainsKey("BROWSER"));
-        }
-        finally
-        {
-            Directory.Delete(dir, true);
-            Directory.Delete(empty, true);
-        }
+        var noTool = new Dictionary<string, string>();
+        PtyEnvironment.SetBrowser(noTool, overlay: null, empty, posix: true);
+        Assert.False(noTool.ContainsKey("BROWSER"));
     }
 
     [Fact]
     public void ADirectoryWithoutBctl_LeavesPathAlone()
     {
         var dir = ToolDirectory(withTool: false);
-        try
-        {
-            var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", "a")), dir);
+        var env = PtyEnvironment.Build(80, 24, null, Parent(("PATH", "a")), dir);
 
-            Assert.Equal("a", env["PATH"]);
-        }
-        finally { Directory.Delete(dir, true); }
+        Assert.Equal("a", env["PATH"]);
     }
 
     /// <summary>

@@ -6,23 +6,20 @@ namespace BeagleTerm.Tests.Layout;
 
 public class LayoutServiceTests : IDisposable
 {
-    private readonly string _tempDir;
+    private readonly TestTempDir _tempDir = TestTempDir.Create("layout");
     private readonly string _dbPath;
     private SessionStore _store;
 
     public LayoutServiceTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-layout-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_tempDir);
-        _dbPath = Path.Combine(_tempDir, "sessions.db");
+        _dbPath = _tempDir.File("sessions.db");
         _store = new SessionStore(TempStore.Migrated(_dbPath));
     }
 
     public void Dispose()
     {
         _store.Dispose();
-        if (Directory.Exists(_tempDir))
-            Directory.Delete(_tempDir, recursive: true);
+        _tempDir.Dispose();
     }
 
     private static DesktopProcess Proc(string id, string desktopId, string type = "powershell",

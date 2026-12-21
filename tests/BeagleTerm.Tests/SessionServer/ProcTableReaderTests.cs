@@ -12,12 +12,13 @@ namespace BeagleTerm.Tests.ActivityPush;
 /// </summary>
 public sealed class ProcTableReaderTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("proc-fixture-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("proc");
+    private string _root => _temp.Path;
     private long _nowMs = 1_000_000;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     private void Proc(int pid, int ppid, string comm, long start, params string[] argv)

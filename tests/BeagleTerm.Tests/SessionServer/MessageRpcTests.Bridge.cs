@@ -324,7 +324,7 @@ public partial class MessageRpcTests
         Assert.False(AgentInboxPush.IsOn("off"));
         Assert.True(AgentInboxPush.IsOn("on"));
         rig.Handler.Inbox.Enabled = false; // what an unset BEAGLE_CC_SOCKET gives
-        var r = Result(await CallAsync(rig, "msg.registerInbox", new { from = rig.MatePane, socket = "/tmp/x.sock" }));
+        var r = Result(await CallAsync(rig, "msg.registerInbox", new { from = rig.MatePane, socket = "/run/x.sock" }));
         Assert.Equal("disabled", r.GetProperty("outcome").GetString());
     }
 
@@ -342,7 +342,8 @@ public partial class MessageRpcTests
         var rig = NewRig();
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = Environment.ProcessId; // the listener (this test process) is the terminal's own process
-        var path = Path.Combine(Path.GetTempPath(), $"bt-inbox-{Guid.NewGuid():N}"[..20] + ".sock");
+        using var temp = TestTempDir.Create("inbox");
+        var path = temp.File("i.sock");
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
         listener.Listen(4);
@@ -380,7 +381,6 @@ public partial class MessageRpcTests
         finally
         {
             stop.Cancel();
-            try { File.Delete(path); } catch (IOException) { }
             await accept.ContinueWith(_ => { }).WaitAsync(Bound);
         }
     }
@@ -393,19 +393,13 @@ public partial class MessageRpcTests
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = int.MaxValue - 7; // no process: this test process is not in its tree
         rig.Handler.ProcessSnapshot = () => [];
-        var path = Path.Combine(Path.GetTempPath(), $"bt-inbox-{Guid.NewGuid():N}"[..20] + ".sock");
+        using var temp = TestTempDir.Create("inbox");
+        var path = temp.File("i.sock");
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
         listener.Listen(1);
-        try
-        {
-            Assert.Equal("not-this-terminal", Result(await CallAsync(rig, "msg.registerInbox", new { from = rig.MatePane, socket = path }))
-                .GetProperty("outcome").GetString());
-            Assert.False(rig.Handler.Inbox.IsRegistered("p-mate"));
-        }
-        finally
-        {
-            try { File.Delete(path); } catch (IOException) { }
-        }
+        Assert.Equal("not-this-terminal", Result(await CallAsync(rig, "msg.registerInbox", new { from = rig.MatePane, socket = path }))
+            .GetProperty("outcome").GetString());
+        Assert.False(rig.Handler.Inbox.IsRegistered("p-mate"));
     }
 }

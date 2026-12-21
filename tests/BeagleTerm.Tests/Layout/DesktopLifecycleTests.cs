@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.Layout;
 /// </summary>
 public sealed class DesktopLifecycleTests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-life-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("life");
+    private string _dbPath => _temp.File("life.db");
     private readonly SessionStore _store;
 
     public DesktopLifecycleTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
@@ -24,7 +25,7 @@ public sealed class DesktopLifecycleTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     private static DesktopSnapshot? Find(LayoutSnapshot layout, string id)

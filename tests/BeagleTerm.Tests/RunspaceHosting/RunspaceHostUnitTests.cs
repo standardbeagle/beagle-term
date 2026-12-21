@@ -174,7 +174,8 @@ public sealed class RunspaceHostUnitTests
 /// <summary>The copy a host runs from: what goes into it, what names it, and when it may be removed.</summary>
 public sealed class RunspaceHostCopyTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-pshost-copy-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("pshost-copy");
+    private string _root => _temp.File("r");
     private string Source => Path.Combine(_root, "src");
     private string Install => Path.Combine(_root, "install");
 
@@ -201,7 +202,7 @@ public sealed class RunspaceHostCopyTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [Fact]

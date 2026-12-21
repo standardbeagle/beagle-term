@@ -39,7 +39,7 @@ public sealed class ObjectRowFramesTests
         DisplayName = $"row-{n}",
         Kind = ObjectKind.FileEntry,
         Widget = "fileGrid",
-        Properties = new() { ["Name"] = $"row-{n}", ["FullPath"] = $"/tmp/x/row-{n}", ["SizeBytes"] = (long)n },
+        Properties = new() { ["Name"] = $"row-{n}", ["FullPath"] = $"/work/x/row-{n}", ["SizeBytes"] = (long)n },
         Columns = new(Columns),
         ColumnValues = ["-rw-r--r--", "me", n.ToString(), $"row-{n}"],
         Actions = n % 3 == 0 ? new(DirActions) : new(FileActions),
@@ -132,14 +132,14 @@ public sealed class ObjectRowFramesTests
         var huge = new string('y', ObjectRowFrames.MaxRowBytes + 10);
         var row = Row(1) with
         {
-            Properties = new() { ["Name"] = "row-1", ["FullPath"] = "/tmp/x/row-1", ["Blob"] = huge, ["Nested"] = new Dictionary<string, object?> { ["a"] = huge } },
+            Properties = new() { ["Name"] = "row-1", ["FullPath"] = "/work/x/row-1", ["Blob"] = huge, ["Nested"] = new Dictionary<string, object?> { ["a"] = huge } },
             ColumnValues = ["-rw-r--r--", huge],
         };
         var frame = ObjectRowFrames.Single("sm-1", "ex-1", row);
         Assert.True(frame.Length < 64 * 1024, $"{frame.Length}");
         var data = JsonNode.Parse(frame)!["params"]!["data"]!;
         Assert.True((long)data["truncated"]! > ObjectRowFrames.MaxRowBytes);
-        Assert.Equal("/tmp/x/row-1", (string?)data["properties"]!["FullPath"]); // the drop target / actions still resolve
+        Assert.Equal("/work/x/row-1", (string?)data["properties"]!["FullPath"]); // the drop target / actions still resolve
         Assert.Null(data["properties"]!["Nested"]);
         Assert.Equal(ObjectRowFrames.MaxCellChars + 1, ((string)data["columnValues"]![1]!).Length);
         Assert.Equal("row-1", (string?)data["displayName"]);

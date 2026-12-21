@@ -20,13 +20,14 @@ namespace BeagleTerm.Tests.RpcValidation;
 /// </summary>
 public sealed class FileRpcHandlerTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"beagle-file-rpc-{Guid.NewGuid():N}");
+    private readonly TestTempDir _temp = TestTempDir.Create("file-rpc");
+    private string _root => _temp.File("root");
 
     public FileRpcHandlerTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     // --- path resolution ----------------------------------------------------

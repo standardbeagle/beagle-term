@@ -11,7 +11,8 @@ namespace BeagleTerm.Tests.Layout;
 /// </summary>
 public sealed class BrowserProcessRowTests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-browser-row-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("browser-row");
+    private string _dbPath => _temp.File("row.db");
     private readonly SessionStore _store;
 
     public BrowserProcessRowTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
@@ -19,7 +20,7 @@ public sealed class BrowserProcessRowTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     private static DesktopProcess Browser(string id, string desktopId, string url) => new()

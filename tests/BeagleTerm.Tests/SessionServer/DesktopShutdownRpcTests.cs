@@ -414,35 +414,27 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
     [Fact]
     public async Task AfterAReplacement_AnInstanceThisDataDirectoryRecorded_IsProof()
     {
-        var dir = Directory.CreateTempSubdirectory("own-host-");
-        try
-        {
-            var ledger = Path.Combine(dir.FullName, OwnHostProof.LedgerFile);
-            await File.WriteAllTextAsync(ledger, """["the-daemon-before"]""");
-            var done = await ShutDownOnAReplacedDaemon(Proof(ledger), "workspace://me@devbox", "the-daemon-before");
-            Assert.False(done.TryGetProperty("error", out _), done.ToString());
-            // This daemon wrote itself down for the one after it.
-            Assert.Equal(["the-daemon-before", BeagleTerm.SessionServer.SessionServer.InstanceId],
-                JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(ledger))!);
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("own-host");
+        var ledger = Path.Combine(dir.Path, OwnHostProof.LedgerFile);
+        await File.WriteAllTextAsync(ledger, """["the-daemon-before"]""");
+        var done = await ShutDownOnAReplacedDaemon(Proof(ledger), "workspace://me@devbox", "the-daemon-before");
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
+        // This daemon wrote itself down for the one after it.
+        Assert.Equal(["the-daemon-before", BeagleTerm.SessionServer.SessionServer.InstanceId],
+            JsonSerializer.Deserialize<string[]>(await File.ReadAllTextAsync(ledger))!);
     }
 
     /// <summary>A shell whose history this data directory keeps ran here, whatever name its host was given.</summary>
     [Fact]
     public async Task AfterAReplacement_ATranscriptKeptUnderTheRecordsKey_IsProof()
     {
-        var dir = Directory.CreateTempSubdirectory("own-host-");
-        try
-        {
-            await using var transcripts = new TranscriptStore(dir.FullName);
-            transcripts.Begin(ConsoleProcess.TranscriptKind, SessionManagerRegistry.IndexKeyFor("old-tab", null),
-                new TranscriptHeader { Kind = ConsoleProcess.TranscriptKind, Key = "old-tab", DaemonInstanceId = "the-daemon-before" });
-            await transcripts.FlushAsync();
-            var done = await ShutDownOnAReplacedDaemon(Proof(transcripts: transcripts), "workspace://me@devbox");
-            Assert.False(done.TryGetProperty("error", out _), done.ToString());
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("own-host");
+        await using var transcripts = new TranscriptStore(dir.Path);
+        transcripts.Begin(ConsoleProcess.TranscriptKind, SessionManagerRegistry.IndexKeyFor("old-tab", null),
+            new TranscriptHeader { Kind = ConsoleProcess.TranscriptKind, Key = "old-tab", DaemonInstanceId = "the-daemon-before" });
+        await transcripts.FlushAsync();
+        var done = await ShutDownOnAReplacedDaemon(Proof(transcripts: transcripts), "workspace://me@devbox");
+        Assert.False(done.TryGetProperty("error", out _), done.ToString());
     }
 
     private sealed class RecordingPty : IPtyConnection

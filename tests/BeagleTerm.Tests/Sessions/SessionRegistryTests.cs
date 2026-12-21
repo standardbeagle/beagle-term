@@ -74,7 +74,7 @@ public class SessionRegistryTests : IDisposable
     {
         var sessions = new List<SessionInfo>
         {
-            new() { Id = "s1", Name = "first", Command = "/bin/bash", Cwd = "/tmp" },
+            new() { Id = "s1", Name = "first", Command = "/bin/bash", Cwd = "/work" },
             new() { Id = "s2", Name = "second", Command = "/bin/zsh", Cwd = "/home" },
             new() { Id = "s3", Name = "third", Command = "cmd.exe", Cwd = "C:\\" }
         };
@@ -229,7 +229,7 @@ public class SessionRegistryTests : IDisposable
                 Id = "dead",
                 Name = "gone",
                 Command = "/bin/bash",
-                Cwd = "/tmp",
+                Cwd = "/work",
                 Pid = 999999999, // Almost certainly not a real PID
                 State = SessionState.Running
             }
@@ -250,7 +250,7 @@ public class SessionRegistryTests : IDisposable
                 Id = "exited",
                 Name = "done",
                 Command = "/bin/bash",
-                Cwd = "/tmp",
+                Cwd = "/work",
                 Pid = 999999999,
                 State = SessionState.Exited
             }
@@ -271,7 +271,7 @@ public class SessionRegistryTests : IDisposable
                 Id = "no-pid",
                 Name = "test",
                 Command = "/bin/bash",
-                Cwd = "/tmp",
+                Cwd = "/work",
                 Pid = -1,
                 State = SessionState.Detached
             }
@@ -295,7 +295,7 @@ public class SessionRegistryTests : IDisposable
                 Id = "alive",
                 Name = "self",
                 Command = "/bin/bash",
-                Cwd = "/tmp",
+                Cwd = "/work",
                 Pid = myPid,
                 State = SessionState.Running
             }

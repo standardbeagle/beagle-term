@@ -46,10 +46,10 @@ public class AiCliOverrideTests
     public void Resolve_SplitsInterpreterAndPrependsScriptToArgs()
     {
         var (command, args) = AiCliOverride.Resolve(
-            "claude", ["--output-format", "stream-json"], Env("node /tmp/mock-claude.js"));
+            "claude", ["--output-format", "stream-json"], Env("node /opt/mock-claude.js"));
 
         Assert.Equal("node", command);
-        Assert.Equal(["/tmp/mock-claude.js", "--output-format", "stream-json"], args);
+        Assert.Equal(["/opt/mock-claude.js", "--output-format", "stream-json"], args);
     }
 
     [Fact]

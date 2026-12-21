@@ -166,24 +166,21 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
     [InlineData(false)]
     public async Task Remote_GetEnvironmentInfo_InALinkedWorktree_ReadsItsOwnBranch(bool relative)
     {
-        var top = Directory.CreateTempSubdirectory("bt-env-worktree-").FullName;
-        try
-        {
-            var worktree = Directory.CreateDirectory(Path.Combine(top, "feature")).FullName;
-            var gitDir = Directory.CreateDirectory(Path.Combine(top, "main", ".git", "worktrees", "feature")).FullName;
-            File.WriteAllText(Path.Combine(top, "main", ".git", "HEAD"), "ref: refs/heads/main\n");
-            File.WriteAllText(Path.Combine(gitDir, "HEAD"), "ref: refs/heads/topic/x\n");
-            File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {(relative ? Path.GetRelativePath(worktree, gitDir) : gitDir)}\n");
+        using var temp = TestTempDir.Create("env-worktree");
+        var top = temp.Path;
+        var worktree = Directory.CreateDirectory(Path.Combine(top, "feature")).FullName;
+        var gitDir = Directory.CreateDirectory(Path.Combine(top, "main", ".git", "worktrees", "feature")).FullName;
+        File.WriteAllText(Path.Combine(top, "main", ".git", "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(gitDir, "HEAD"), "ref: refs/heads/topic/x\n");
+        File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {(relative ? Path.GetRelativePath(worktree, gitDir) : gitDir)}\n");
 
-            var ctx = fixture.RemoteContext;
-            await ctx.ExecuteAsync($"Set-Location '{worktree}'", _ => { }, _ => { }, _ => { });
-            var info = await ctx.GetEnvironmentInfoAsync();
-            await ctx.ExecuteAsync($"Set-Location '{Path.GetTempPath()}'", _ => { }, _ => { }, _ => { });
+        var ctx = fixture.RemoteContext;
+        await ctx.ExecuteAsync($"Set-Location '{worktree}'", _ => { }, _ => { }, _ => { });
+        var info = await ctx.GetEnvironmentInfoAsync();
+        await ctx.ExecuteAsync($"Set-Location '{TestTemp.Root}'", _ => { }, _ => { }, _ => { });
 
-            Assert.Equal("topic/x", info.GitBranch);
-            Assert.Equal("feature", info.GitRepo);
-        }
-        finally { Directory.Delete(top, recursive: true); }
+        Assert.Equal("topic/x", info.GitBranch);
+        Assert.Equal("feature", info.GitRepo);
     }
 
     // -----------------------------------------------------------------------
@@ -307,7 +304,9 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
     public async Task PsExecute_WithCwd_RunsInCorrectDirectory()
     {
         // Send ps.execute with a cwd param — the server should cd there first
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         var completeTcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         var outputs = new List<string>();

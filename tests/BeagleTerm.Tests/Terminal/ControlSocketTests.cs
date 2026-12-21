@@ -38,7 +38,7 @@ public class ControlSocketTests : IAsyncLifetime
 
         _socket.SessionListHandler = () =>
         [
-            new ControlSessionInfo { Id = "session-1", Name = "Default", Cwd = "/tmp" }
+            new ControlSessionInfo { Id = "session-1", Name = "Default", Cwd = "/work" }
         ];
 
         _socket.StatusHandler = (sessionId) => Task.FromResult(new ControlStatusResult
@@ -229,16 +229,17 @@ public class ControlSocketInfoTests
     public void WriteAndRead_RoundTrips()
     {
         // Use a temp XDG_STATE_HOME to avoid polluting the real one
-        var tempDir = Path.Combine(Path.GetTempPath(), $"bctl-test-{Guid.NewGuid():N}");
+        using var temp = TestTempDir.Create("bctl");
+        var tempDir = temp.Path;
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", tempDir);
 
         try
         {
-            ControlSocketInfo.Write("/tmp/test.sock", "test-key-123", 12345);
+            ControlSocketInfo.Write("/work/test.sock", "test-key-123", 12345);
 
             var info = ControlSocketInfo.Read();
             Assert.NotNull(info);
-            Assert.Equal("/tmp/test.sock", info.SocketPath);
+            Assert.Equal("/work/test.sock", info.SocketPath);
             Assert.Equal("test-key-123", info.AuthKey);
             Assert.Equal(12345, info.Pid);
         }
@@ -246,7 +247,6 @@ public class ControlSocketInfoTests
         {
             ControlSocketInfo.Delete();
             Environment.SetEnvironmentVariable("XDG_STATE_HOME", null);
-            try { Directory.Delete(tempDir, true); } catch { }
         }
     }
 }

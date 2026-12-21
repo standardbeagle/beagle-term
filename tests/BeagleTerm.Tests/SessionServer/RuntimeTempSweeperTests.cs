@@ -161,7 +161,7 @@ public class RuntimeTempSweeperTests
             Entries[name] = new RuntimeTempStat(type, uid, modified);
     }
 
-    private const string Dir = "/tmp";
+    private const string Dir = "/run/fake-temp"; // the fake host answers for it; nothing is read from disk
     private const int Self = 4000;
 
     [Fact]
@@ -358,31 +358,18 @@ public class DaemonLaunchEnvironmentTests
 /// </summary>
 public class RuntimeTempSweeperLinuxTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(FixtureRoot(Path.GetTempPath()), "beagle-sweep-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("sweep");
+    private string _dir => _temp.Path;
+    private int _bound;
 
     // A Unix socket's address is sun_path: 108 bytes including the NUL, and bind() fails past it
     // rather than truncating. The sockets below are named like the runtime's
-    // (dotnet-diagnostic-<pid>-<start ticks>-socket, at most 53 bytes), so under a nested TMPDIR
-    // (fleet-run's, a CI runner's) a fixture directory in the temp directory cannot hold them, and
-    // the test failed at its first Socket() for a reason that had nothing to do with the sweeper.
-    // The sweeper itself never binds: statx and unlink take a path up to PATH_MAX, which
-    // RealHost_SweepsADirectoryLongerThanSunPath proves with a FIFO. So the fixture's ROOT goes
-    // where a socket fits: the temp directory when it does, else /tmp — the runtime's own
-    // default temp directory, which is what the sweeper sweeps when TMPDIR is unset.
+    // (dotnet-diagnostic-<pid>-<start ticks>-socket, up to 53 bytes), which the test's own directory
+    // under a nested TMPDIR (fleet-run's, a CI runner's) cannot hold. So each is bound under a short
+    // name and then renamed to the runtime's: a rename keeps the socket inode, and the sweeper never
+    // binds — statx and unlink take a path up to PATH_MAX, which
+    // RealHost_SweepsADirectoryLongerThanSunPath proves with a FIFO.
     internal const int SunPathBytes = 108;
-    internal const int LongestSocketName = 64;
-    private const string FallbackRoot = "/tmp";
-
-    internal static string FixtureRoot(string temp)
-    {
-        var dir = Path.Combine(temp, "beagle-sweep-01234567");
-        return System.Text.Encoding.UTF8.GetByteCount(dir) + 1 + LongestSocketName < SunPathBytes ? temp : FallbackRoot;
-    }
-
-    public RuntimeTempSweeperLinuxTests()
-    {
-        if (OperatingSystem.IsLinux()) Directory.CreateDirectory(_dir);
-    }
 
     // Held open for the test's lifetime: on .NET 10 disposing a bound Unix socket unlinks its
     // file, so a `using` here deleted the very fixture the sweeper was meant to judge.
@@ -391,7 +378,7 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
     public void Dispose()
     {
         foreach (var s in _sockets) s.Dispose();
-        try { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     [DllImport("libc", SetLastError = true)]
@@ -406,10 +393,14 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
 
     private string Socket(string name)
     {
-        var path = Path.Combine(_dir, name);
+        var bound = Path.Combine(_dir, $"s{_bound++}");
+        Skip.If(System.Text.Encoding.UTF8.GetByteCount(bound) + 1 > SunPathBytes,
+            $"the test's directory is too long for even a short socket name: {bound}");
         var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _sockets.Add(s);
-        s.Bind(new UnixDomainSocketEndPoint(path)); // the file stays, as a killed process's does
+        s.Bind(new UnixDomainSocketEndPoint(bound)); // the file stays, as a killed process's does
+        var path = Path.Combine(_dir, name);
+        File.Move(bound, path);
         return path;
     }
 
@@ -476,21 +467,6 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
         {
             try { alive.Kill(); alive.WaitForExit(10_000); } catch { /* already gone */ }
         }
-    }
-
-    [Fact]
-    public void FixtureRoot_HoldsTheLongestSocketName_HoweverLongTheTempDirectoryIs()
-    {
-        var nested = "/tmp/fr.Ab12Cd/t/" + new string('n', 120);
-        Assert.Equal("/tmp", FixtureRoot(nested));
-        Assert.Equal("/tmp/fr.Ab12Cd/t", FixtureRoot("/tmp/fr.Ab12Cd/t"));
-        foreach (var temp in new[] { nested, "/tmp/fr.Ab12Cd/t", "/tmp" })
-        {
-            var socket = Path.Combine(FixtureRoot(temp), "beagle-sweep-01234567", new string('s', LongestSocketName));
-            Assert.True(System.Text.Encoding.UTF8.GetByteCount(socket) < SunPathBytes, socket);
-        }
-        // The longest name this class binds: a 7-digit pid (pid_max is 2^22) and a 20-digit key.
-        Assert.True($"dotnet-diagnostic-{4194304}-{ulong.MaxValue}-socket".Length <= LongestSocketName);
     }
 
     /// <summary>

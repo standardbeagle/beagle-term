@@ -24,7 +24,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class TerminalProjectTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-term-project-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("term-project");
+    private string _root => _temp.File("r");
     private readonly List<Process> _children = [];
 
     public TerminalProjectTests() => Directory.CreateDirectory(_root);
@@ -37,7 +38,7 @@ public class TerminalProjectTests : IDisposable
             try { child.WaitForExit(TestTimeouts.Hang); } catch (Exception) { }
             child.Dispose();
         }
-        try { Directory.Delete(_root, recursive: true); } catch (Exception) { }
+        _temp.Dispose();
     }
 
     /// <summary>A reader that never delivers: the terminal stays running for as long as the test reads it.</summary>

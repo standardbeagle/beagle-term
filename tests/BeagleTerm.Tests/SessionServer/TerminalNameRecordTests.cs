@@ -17,11 +17,12 @@ namespace BeagleTerm.Tests.Sessions;
 public class TerminalNameRecordTests : IDisposable
 {
     private const string Session = "0b0f7d1e-1f2a-4c3b-9d4e-5f6a7b8c9d0e";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-name-record-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("name-record");
+    private string _dir => _temp.File("d");
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     /// <summary>A reader that never delivers and never ends: the terminal stays running for as long as the test reads it.</summary>
@@ -130,7 +131,7 @@ public class TerminalNameRecordTests : IDisposable
         Assert.Equal(("k", "beagle-term"), daemon.ProjectOf(p));
 
         var loose = Claude("p2");
-        loose.LaunchCwd = "/tmp/scratch";
+        loose.LaunchCwd = "/work/scratch";
         daemon.SeedProcessForTest(loose);
         Assert.Null(daemon.ProjectOf(loose));
     }

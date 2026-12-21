@@ -57,53 +57,43 @@ public class SmModuleScriptsTests
     [Fact]
     public void UserModuleDirectory_AcceptsOnlyTheModulesOwnDirectoryUnderTheUserRoot()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-usermods-{Guid.NewGuid():N}");
-        try
-        {
-            var versioned = Directory.CreateDirectory(Path.Combine(root, "Pester", "5.7.1")).FullName;
-            var flat = Directory.CreateDirectory(Path.Combine(root, "Flat")).FullName;
-            Directory.CreateDirectory(Path.Combine(root, "Pester2", "5.7.1"));
-            var elsewhere = Directory.CreateDirectory(Path.Combine(root + "-system", "Pester", "5.7.1")).FullName;
+        using var temp = TestTempDir.Create("usermods");
+        var root = temp.File("user"); // and its sibling root + "-system", both inside temp
+        var versioned = Directory.CreateDirectory(Path.Combine(root, "Pester", "5.7.1")).FullName;
+        var flat = Directory.CreateDirectory(Path.Combine(root, "Flat")).FullName;
+        Directory.CreateDirectory(Path.Combine(root, "Pester2", "5.7.1"));
+        var elsewhere = Directory.CreateDirectory(Path.Combine(root + "-system", "Pester", "5.7.1")).FullName;
 
-            Assert.Equal(versioned, SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", "5.7.1"));
-            Assert.Equal(flat, SmModuleScripts.UserModuleDirectory(flat, root, "Flat", "1.0"));
+        Assert.Equal(versioned, SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", "5.7.1"));
+        Assert.Equal(flat, SmModuleScripts.UserModuleDirectory(flat, root, "Flat", "1.0"));
 
-            Assert.Null(SmModuleScripts.UserModuleDirectory(elsewhere, root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(root, root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(
-                Path.Combine(root, "Pester2", "5.7.1"), root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(
-                Path.Combine(root, "Pester", "9.9.9"), root, "Pester", "9.9.9")); // not on disk
-            Assert.Null(SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", ".."));
-        }
-        finally
-        {
-            foreach (var dir in new[] { root, root + "-system" })
-                if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        }
+        Assert.Null(SmModuleScripts.UserModuleDirectory(elsewhere, root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(root, root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(
+            Path.Combine(root, "Pester2", "5.7.1"), root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(
+            Path.Combine(root, "Pester", "9.9.9"), root, "Pester", "9.9.9")); // not on disk
+        Assert.Null(SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", ".."));
     }
 
     [Fact]
     public void RemoveModuleDirectory_RemovesOneVersion_AndTheModuleDirectoryOnlyWhenItWasTheLast()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-rmmod-{Guid.NewGuid():N}");
-        try
-        {
-            var v1 = Directory.CreateDirectory(Path.Combine(root, "Pester", "1.0.0")).FullName;
-            var v2 = Directory.CreateDirectory(Path.Combine(root, "Pester", "2.0.0")).FullName;
-            File.WriteAllText(Path.Combine(v1, "Pester.psd1"), "@{}");
-            File.WriteAllText(Path.Combine(v2, "Pester.psd1"), "@{}");
+        using var temp = TestTempDir.Create("usermods");
+        var root = temp.Path;
+        var v1 = Directory.CreateDirectory(Path.Combine(root, "Pester", "1.0.0")).FullName;
+        var v2 = Directory.CreateDirectory(Path.Combine(root, "Pester", "2.0.0")).FullName;
+        File.WriteAllText(Path.Combine(v1, "Pester.psd1"), "@{}");
+        File.WriteAllText(Path.Combine(v2, "Pester.psd1"), "@{}");
 
-            SmModuleScripts.RemoveModuleDirectory(v1);
-            Assert.False(Directory.Exists(v1));
-            Assert.True(File.Exists(Path.Combine(v2, "Pester.psd1")));
-            Assert.Equal([v2], Directory.GetFileSystemEntries(Path.Combine(root, "Pester")));
+        SmModuleScripts.RemoveModuleDirectory(v1);
+        Assert.False(Directory.Exists(v1));
+        Assert.True(File.Exists(Path.Combine(v2, "Pester.psd1")));
+        Assert.Equal([v2], Directory.GetFileSystemEntries(Path.Combine(root, "Pester")));
 
-            SmModuleScripts.RemoveModuleDirectory(v2);
-            Assert.False(Directory.Exists(Path.Combine(root, "Pester")));
-            Assert.True(Directory.Exists(root));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        SmModuleScripts.RemoveModuleDirectory(v2);
+        Assert.False(Directory.Exists(Path.Combine(root, "Pester")));
+        Assert.True(Directory.Exists(root));
     }
 }
 

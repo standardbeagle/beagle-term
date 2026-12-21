@@ -34,43 +34,37 @@ public sealed class RemoteHostLayoutWslTests
     {
         await SkipUnlessWslAsync();
 
-        var winTemp = Directory.CreateTempSubdirectory("beagle-layout-wsl-").FullName;
-        try
-        {
-            var tar = Path.Combine(winTemp, "payload.tar.gz");
-            WritePayload(tar);
+        using var temp = TestTempDir.Create("layout-wsl");
+        var winTemp = temp.Path;
+        var tar = Path.Combine(winTemp, "payload.tar.gz");
+        WritePayload(tar);
 
-            string extract;
-            using (RemoteHostLayout.UseForTest("dev"))
-                extract = WslConnection.BuildPrepareScript("tok", tar, useFd: false, "hash-dev", 1, null) + "; " +
-                          // The swap alone, with its pid-file kill aimed at a socket in the temp
-                          // home: BuildSwapScript's prologue would aim it at the distro's real dev daemon.
-                          "SOCK=\"$HOME/no.sock\"; " +
-                          StagedDeploy.SwapScript(RemoteHostLayout.Current, "tok", useFd: false, tarWord: null);
+        string extract;
+        using (RemoteHostLayout.UseForTest("dev"))
+            extract = WslConnection.BuildPrepareScript("tok", tar, useFd: false, "hash-dev", 1, null) + "; " +
+                      // The swap alone, with its pid-file kill aimed at a socket in the temp
+                      // home: BuildSwapScript's prologue would aim it at the distro's real dev daemon.
+                      "SOCK=\"$HOME/no.sock\"; " +
+                      StagedDeploy.SwapScript(RemoteHostLayout.Current, "tok", useFd: false, tarWord: null);
 
-            var output = await RunInTempHomeAsync(
-                // The default instance's install, and a stale file in the dev one.
-                "mkdir -p \"$HOME/.beagle-term\" \"$HOME/.beagle-term-dev\"; " +
-                "echo keep > \"$HOME/.beagle-term/.version\"; echo stale > \"$HOME/.beagle-term-dev/stale\"; " +
-                // The instance's own log survives its own redeploy (as SSH's always did).
-                "echo log > \"$HOME/.beagle-term-dev/server.log\"; " +
-                extract + "; " +
-                "echo \"DEFAULT=$(cat \"$HOME/.beagle-term/.version\" 2>/dev/null || echo GONE)\"; " +
-                "echo \"DEV=$(cat \"$HOME/.beagle-term-dev/.version\" 2>/dev/null || echo MISSING)\"; " +
-                "echo \"STALE=$([ -e \"$HOME/.beagle-term-dev/stale\" ] && echo KEPT || echo REMOVED)\"; " +
-                "echo \"BIN=$([ -x \"$HOME/.beagle-term-dev/workspace-server\" ] && echo OK || echo MISSING)\"; " +
-                "echo \"LOG=$(cat \"$HOME/.beagle-term-dev/server.log\" 2>/dev/null || echo GONE)\"");
+        var output = await RunInTempHomeAsync(
+            // The default instance's install, and a stale file in the dev one.
+            "mkdir -p \"$HOME/.beagle-term\" \"$HOME/.beagle-term-dev\"; " +
+            "echo keep > \"$HOME/.beagle-term/.version\"; echo stale > \"$HOME/.beagle-term-dev/stale\"; " +
+            // The instance's own log survives its own redeploy (as SSH's always did).
+            "echo log > \"$HOME/.beagle-term-dev/server.log\"; " +
+            extract + "; " +
+            "echo \"DEFAULT=$(cat \"$HOME/.beagle-term/.version\" 2>/dev/null || echo GONE)\"; " +
+            "echo \"DEV=$(cat \"$HOME/.beagle-term-dev/.version\" 2>/dev/null || echo MISSING)\"; " +
+            "echo \"STALE=$([ -e \"$HOME/.beagle-term-dev/stale\" ] && echo KEPT || echo REMOVED)\"; " +
+            "echo \"BIN=$([ -x \"$HOME/.beagle-term-dev/workspace-server\" ] && echo OK || echo MISSING)\"; " +
+            "echo \"LOG=$(cat \"$HOME/.beagle-term-dev/server.log\" 2>/dev/null || echo GONE)\"");
 
-            Assert.Contains("LOG=log", output);
-            Assert.Contains("DEFAULT=keep", output);
-            Assert.Contains("DEV=hash-dev", output);
-            Assert.Contains("STALE=REMOVED", output);
-            Assert.Contains("BIN=OK", output);
-        }
-        finally
-        {
-            try { Directory.Delete(winTemp, recursive: true); } catch { /* best effort */ }
-        }
+        Assert.Contains("LOG=log", output);
+        Assert.Contains("DEFAULT=keep", output);
+        Assert.Contains("DEV=hash-dev", output);
+        Assert.Contains("STALE=REMOVED", output);
+        Assert.Contains("BIN=OK", output);
     }
 
     [SkippableFact]

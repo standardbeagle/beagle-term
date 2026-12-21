@@ -474,7 +474,8 @@ public sealed class LiveUpgradeTests
     internal sealed class FakeClaude : IDisposable
     {
         internal const string Conversation = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
-        private readonly string _dir = Directory.CreateTempSubdirectory("bt-claude-").FullName;
+        private readonly TestTempDir _temp = TestTempDir.Create("claude");
+        private string _dir => _temp.Path;
 
         internal FakeClaude()
         {
@@ -490,7 +491,7 @@ public sealed class LiveUpgradeTests
                 sessionManagerId, command = Path.Combine(_dir, "claude"), args = new[] { option, Conversation }, cols = 80, rows = 24,
             }), "process.spawn").GetProperty("processId").GetString()!;
 
-        public void Dispose() => Directory.Delete(_dir, recursive: true);
+        public void Dispose() => _temp.Dispose();
     }
 
     /// <summary>
@@ -607,7 +608,8 @@ public sealed class LiveUpgradeTests
     public async Task Upgrade_KeepsWhereEachTerminalIs_ReportedAndForeground()
     {
         SkipUnlessLinux();
-        var root = Path.Combine(Path.GetTempPath(), "bt-upgrade-cwd-" + Guid.NewGuid().ToString("N")[..8]);
+        using var temp = TestTempDir.Create("upgrade-cwd");
+        var root = temp.Path;
         var shellDir = Directory.CreateDirectory(Path.Combine(root, "shell")).FullName;
         var reportedDir = Directory.CreateDirectory(Path.Combine(root, "reported")).FullName;
         var frontDir = Directory.CreateDirectory(Path.Combine(root, "front")).FullName;
@@ -670,7 +672,6 @@ public sealed class LiveUpgradeTests
         {
             await donor.DisposeAsync();
             if (successor is not null) await successor.DisposeAsync();
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
 
         static async Task WaitForAsync(Func<bool> done, string what)

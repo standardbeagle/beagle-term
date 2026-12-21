@@ -14,11 +14,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class StorageLimitsTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("bt-storage-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("storage");
+    private string _root => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     // ---- DiskSpaceGuard --------------------------------------------------------------------

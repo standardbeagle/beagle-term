@@ -42,14 +42,13 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
         Environment.GetEnvironmentVariable("BEAGLE_PSREMOTE_SSH_CONTAINER") is { Length: > 0 } c ? c : "beagleterm-ssh-fixture";
     private readonly ITestOutputHelper _output;
     private readonly string? _oldKnownHosts = Environment.GetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable);
-    private readonly string _dir;
+    private readonly TestTempDir _temp = TestTempDir.Create("psremote-ssh");
+    private string _dir => _temp.Path;
     private readonly string _keyFile;
 
     public PsRemoteSshIntegrationTests(ITestOutputHelper output)
     {
         _output = output;
-        _dir = Path.Combine(Path.GetTempPath(), "bt-psremote-ssh-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
         File.WriteAllText(Path.Combine(_dir, "known_hosts"), "");
         Environment.SetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable, Path.Combine(_dir, "known_hosts"));
         // ssh refuses a private key others can read: a private copy, owner-only from the moment it
@@ -67,7 +66,7 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable, _oldKnownHosts);
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     private PsRemoteTransportConfig Config() => (PsRemoteTransportConfig)TransportConfig.Parse(
@@ -119,8 +118,8 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
         var channel = await PsRemoteChannel.OpenAsync(Config(), null, "it-drop", null, cts.Token);
         using var sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), "client-1", channel, Config().Uri!);
 
-        await sm.ExecuteAsync("$global:marker = 'before'; Set-Location /tmp", _ => { }, _ => { }, _ => { }, cts.Token);
-        Assert.Equal("/tmp", sm.Cwd);
+        await sm.ExecuteAsync("$global:marker = 'before'; Set-Location /usr", _ => { }, _ => { }, _ => { }, cts.Token);
+        Assert.Equal("/usr", sm.Cwd);
 
         // Cut the link from the server side: the remote pwsh serving this session dies.
         var killed = Docker($"exec {FixtureContainer} pkill -f \"[p]wsh -sshs\"");
@@ -144,7 +143,7 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
         var said = string.Join("\n", lines.Select(l => l.Content)) + string.Join("\n", output.Select(o => o.DisplayName));
         _output.WriteLine(said);
         Assert.Contains("marker=[]", said);
-        Assert.Equal("/tmp", sm.Cwd);
+        Assert.Equal("/usr", sm.Cwd);
     }
 
     private static bool DockerCanReach(string container)

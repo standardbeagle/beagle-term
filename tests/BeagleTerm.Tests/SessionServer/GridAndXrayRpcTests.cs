@@ -18,12 +18,12 @@ public class GridAndXrayRpcTests : IAsyncLifetime
 {
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
-    private string _dir = null!;
+    private readonly TestTempDir _temp = TestTempDir.Create("grid");
+    private string _dir => _temp.Path;
 
     public async Task InitializeAsync()
     {
         (_server, _bridge) = await InProcessSessionServer.CreateAsync();
-        _dir = Directory.CreateTempSubdirectory("beagle-grid-").FullName;
         File.WriteAllText(Path.Combine(_dir, "one.txt"), "1");
         File.WriteAllText(Path.Combine(_dir, "two.txt"), "22");
     }
@@ -31,7 +31,7 @@ public class GridAndXrayRpcTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
-        try { Directory.Delete(_dir, true); } catch { }
+        _temp.Dispose();
     }
 
     private async Task<string> ConnectAsync(string key)

@@ -175,8 +175,8 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
     public async Task FileWriteInFlight_CompletesAcrossDisconnect()
     {
         var handler = GetPrivate<FileRpcHandler>(_server, "_fileHandler");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-disconnect-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
+        using var temp = TestTempDir.Create("disconnect");
+        var dir = temp.Path;
         var target = Path.Combine(dir, "payload.bin");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -212,7 +212,6 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             handler.BeforeWriteForTest = null;
             release.TrySetResult();
             _disconnected.TrySetResult();
-            try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
 

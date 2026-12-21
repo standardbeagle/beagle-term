@@ -50,7 +50,7 @@ public class RequiredParamValidationTests : IAsyncLifetime
     [Fact]
     public async Task FileWrite_MissingContent_ReturnsInvalidParams()
     {
-        var response = await SendRequestAsync("file.write", new { path = "/tmp/test.txt" });
+        var response = await SendRequestAsync("file.write", new { path = "/work/test.txt" });
 
         AssertInvalidParams(response, "content");
     }

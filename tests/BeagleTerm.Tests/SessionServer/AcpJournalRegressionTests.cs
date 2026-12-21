@@ -11,7 +11,8 @@ namespace BeagleTerm.Tests.Sessions;
 
 public sealed class AcpJournalRegressionTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-journal-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _temp = TestTempDir.Create("acp-journal");
+    private string _root => _temp.File("root");
     private TranscriptStore _store = null!;
     private AcpRpcHandler _handler = null!;
     private AgentSessionJournal _journal = null!;
@@ -43,29 +44,9 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             // writer has still drained everything queued before the flush, which is all we need.
         }
         await _store.DisposeAsync();
-        DeleteRoot();
-    }
-
-    /// <summary>
-    /// Removes the temp root. A Windows scanner can open a just-closed file for a moment, so a
-    /// sharing violation is retried briefly and then left behind: a stray temp directory is not a
-    /// fact about ACP delivery, and failing the test on it would say otherwise.
-    /// </summary>
-    private void DeleteRoot()
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (attempt >= 10) return;
-                Thread.Sleep(50);
-            }
-        }
+        // A Windows scanner can hold a just-closed file for a moment: TestTempDir retries, then leaves
+        // it to the run root's removal rather than fail a test about ACP delivery on it.
+        _temp.Dispose();
     }
 
     private ServerClient Client(out MemoryStream output)

@@ -8,10 +8,11 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>Two servers on one socket: the second never takes it from a first that is alive, however the two interleave.</summary>
 public sealed class LocalSocketGuardTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-guard-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("guard");
+    private string _dir => _temp.Path;
     private string SocketPath => Path.Combine(_dir, "s.sock");
 
-    public void Dispose() { try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } }
+    public void Dispose() => _temp.Dispose();
 
     /// <summary>A crash leaves the file. Servers starting together each find it dead; exactly one may end up serving.</summary>
     [Fact]

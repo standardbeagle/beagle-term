@@ -27,7 +27,9 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     [InlineData("Remote")]
     public async Task FileSystem_Directory_ProducesDirectoryInfoKind(string ctx)
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (objects, errors) = await fixture.RunContextAsync(ctx, $"Get-Item '{tempDir}'");
 
         Assert.Empty(errors);
@@ -41,8 +43,8 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     public async Task FileSystem_File_ProducesFileInfoKind(string ctx)
     {
         // Write a temp file then Get-Item it — guaranteed to exist as a regular file.
-        var tempFile = Path.Combine(Path.GetTempPath(), "beagle-enhanced-output-test.txt")
-            .Replace('\\', '/');
+        using var temp = TestTempDir.Create("enhanced");
+        var tempFile = temp.File("test.txt").Replace('\\', '/');
         var (objects, errors) = await fixture.RunContextAsync(ctx,
             $"Set-Content '{tempFile}' 'x'; Get-Item '{tempFile}'");
 
@@ -56,7 +58,7 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     [InlineData("Remote")]
     public async Task FileSystem_Directory_HasExpectedColumns(string ctx)
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (objects, errors) = await fixture.RunContextAsync(ctx, $"Get-Item '{tempDir}'");
 
         Assert.Empty(errors);
@@ -71,7 +73,7 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     [InlineData("Remote")]
     public async Task FileSystem_ColumnCount_MatchesColumnValues(string ctx)
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (objects, errors) = await fixture.RunContextAsync(ctx, $"Get-Item '{tempDir}'");
 
         Assert.Empty(errors);
@@ -234,7 +236,7 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     public async Task RemoteTransport_Kind_MapsToNonGenericForKnownTypes()
     {
         // DirectoryInfo comes from a known converter — must not fall back to Generic.
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (objects, errors) = await fixture.RunContextAsync("Remote", $"Get-Item '{tempDir}'");
 
         Assert.Empty(errors);
@@ -293,7 +295,7 @@ public class EnhancedOutputIntegrationTests(SharedSessionServerFixture fixture)
     [Fact]
     public async Task Parity_DirectoryInfo_LocalAndRemote_ProduceSameKind()
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var (localObjects, _) = await fixture.RunContextAsync("Local", $"Get-Item '{tempDir}'");
         var (remoteObjects, _) = await fixture.RunContextAsync("Remote", $"Get-Item '{tempDir}'");
 

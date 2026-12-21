@@ -43,7 +43,8 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         """;
 
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(5);
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-close-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("close");
+    private string _dir => _temp.Path;
     private readonly string _terminal = Guid.NewGuid().ToString("N");
 
     private string At(string name) => Path.Combine(_dir, name);
@@ -170,6 +171,6 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         if (OperatingSystem.IsLinux())
             foreach (var pid in Running())
                 if (ProcSessionTable.Instance.Read(pid) is { } m) ProcSessionTable.Instance.Signal(m, TerminalSession.SigKill);
-        Directory.Delete(_dir, recursive: true);
+        _temp.Dispose();
     }
 }

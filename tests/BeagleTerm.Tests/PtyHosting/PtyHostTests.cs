@@ -26,7 +26,8 @@ public sealed class PtyHostCollection { }
 [Collection("PtyHost")]
 public sealed class PtyHostTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-ptyhost-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("ptyhost");
+    private string _root => _temp.File("r");
     private readonly List<PtyHostClient> _clients = [];
     private readonly List<string> _pipes = [];
 
@@ -53,7 +54,7 @@ public sealed class PtyHostTests : IAsyncLifetime
             catch (Exception) { /* already gone */ }
         }
         foreach (var c in _clients) await c.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     /// <summary>
@@ -97,13 +98,13 @@ public sealed class PtyHostTests : IAsyncLifetime
     private static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
         ? new PtyOptions
         {
-            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = "powershell.exe", CommandLine = ["-NoLogo", "-NoProfile", "-Command", script],
             Environment = new Dictionary<string, string>(),
         }
         : new PtyOptions
         {
-            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = "/bin/sh", CommandLine = ["-c", script],
             Environment = new Dictionary<string, string>(),
         };
@@ -197,7 +198,7 @@ public sealed class PtyHostTests : IAsyncLifetime
             ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile", "-Command",
                 "while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine(\"got:$l\"); [Console]::Error.WriteLine('err'); [Console]::Out.Flush() }" })
             : ("/bin/sh", new[] { "-c", "while IFS= read -r l; do echo \"got:$l\"; echo err >&2; done" });
-        var connection = await first.SpawnStdioAsync(app, args, Path.GetTempPath(), null, CancellationToken.None);
+        var connection = await first.SpawnStdioAsync(app, args, AppContext.BaseDirectory, null, CancellationToken.None);
         var pid = connection.Pid;
         connection.WriterStream.Write("one\n"u8);
         // Exactly what the child wrote — its own line ending, never a terminal's echo of the input or its CR translation.

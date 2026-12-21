@@ -10,12 +10,13 @@ namespace BeagleTerm.Tests.Sessions;
 
 public sealed class TranscriptControlRpcTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-transcript-rpc-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _temp = TestTempDir.Create("transcript-rpc");
+    private string _root => _temp.File("root");
 
     public Task InitializeAsync() => Task.CompletedTask;
     public Task DisposeAsync()
     {
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        _temp.Dispose();
         return Task.CompletedTask;
     }
 

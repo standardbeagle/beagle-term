@@ -23,7 +23,7 @@ public class TerminalPlaceFactsTests
     [Theory]
     [InlineData("/srv/scratch/notes", "/home/me", "scratch/notes")]
     [InlineData("/srv/scratch/notes/", "/home/me", "scratch/notes")]
-    [InlineData("/tmp", "/home/me", "tmp")]
+    [InlineData("/srv", "/home/me", "srv")]
     [InlineData("/", "/home/me", "/")]
     [InlineData("/home/me", "/home/me", "~")]
     [InlineData("/home/me/", "/home/me", "~")]

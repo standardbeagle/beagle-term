@@ -29,7 +29,8 @@ public sealed class AgyAcpMatrixTests : IAsyncLifetime
 
     private Daemon _server = null!;
     private Daemon? _successor;
-    private readonly string _cwd = Path.Combine(Path.GetTempPath(), "beagle-agy-matrix", Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("agy-matrix");
+    private string _cwd => _temp.Path;
 
     public async Task InitializeAsync()
     {
@@ -42,7 +43,7 @@ public sealed class AgyAcpMatrixTests : IAsyncLifetime
     {
         await _server.DisposeAsync();
         if (_successor is not null) await _successor.DisposeAsync();
-        try { Directory.Delete(_cwd, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     /// <summary>The agent command, or null (with why) when this machine cannot run it.</summary>

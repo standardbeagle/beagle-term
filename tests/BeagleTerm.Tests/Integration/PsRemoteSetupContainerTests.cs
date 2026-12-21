@@ -19,7 +19,8 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
 {
     private readonly ITestOutputHelper _output;
     private readonly string? _oldKnownHosts = Environment.GetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable);
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-psremote-setup-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("psremote-setup");
+    private string _dir => _temp.Path;
     private string? _container;
     private PsRemoteTransportConfig _config = null!;
 
@@ -33,7 +34,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
     {
         Environment.SetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable, _oldKnownHosts);
         if (_container is not null) Run("docker", "rm", "-f", _container);
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     [SkippableFact]

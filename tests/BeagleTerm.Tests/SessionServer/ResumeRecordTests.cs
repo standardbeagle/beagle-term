@@ -188,8 +188,6 @@ public class ResumeRecordTests
 
     // ── The store: every kind, across a daemon restart ───────────────────────────────────
 
-    private static string TempRoot() => Path.Combine(Path.GetTempPath(), $"beagle-resume-rec-{Guid.NewGuid():N}");
-
     /// <summary>
     /// A chat recorded while Claude could still be started through an ACP adapter: BeagleTerm no longer starts those,
     /// so its record reads back as the /claude chat that resumes the same conversation (the adapter's session id is
@@ -201,102 +199,93 @@ public class ResumeRecordTests
     [InlineData("npx @agentclientprotocol/claude-agent-acp@0.84.0")]
     public async Task AClaudeAdapterChat_ReadsBackAsTheClaudeChatThatResumesIt(string command)
     {
-        var root = TempRoot();
-        try
+        using var temp = TestTempDir.Create("resume-rec");
+        var root = temp.File("root");
+        await using (var store = new TranscriptStore(root))
         {
-            await using (var store = new TranscriptStore(root))
-            {
-                ProgramResumeStore.Save(store, "sess-claude-acp", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: command));
-                ProgramResumeStore.Save(store, "sess-claude-acp-odd", ResumeCommand.Agent(ResumeKinds.Acp, "not-a-uuid", "/w", command: command));
-                ProgramResumeStore.Save(store, "sess-codex", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: "codex-acp"));
-                await store.FlushAsync();
-            }
-
-            await using var reopened = new TranscriptStore(root);
-            var record = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp", CancellationToken.None);
-            Assert.NotNull(record);
-            Assert.Equal(ResumeKinds.Argv, record!.Kind);
-            Assert.Equal("/w", record.Cwd);
-            Assert.True(record.Synthesized);
-            Assert.Equal("claude", record.Argv[0]);
-            Assert.Contains("stream-json", record.Argv);
-            Assert.Equal(["--resume", Uuid], record.Argv.TakeLast(2));
-
-            // An id that is not Claude's cannot be resumed by claude: the record stays as it was (its restart is refused
-            // with the reason), never dropped.
-            var odd = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp-odd", CancellationToken.None);
-            Assert.Equal(ResumeKinds.Acp, odd!.Kind);
-
-            var codex = await ProgramResumeStore.LoadAsync(reopened, "sess-codex", CancellationToken.None);
-            Assert.Equal(ResumeKinds.Acp, codex!.Kind);
-            Assert.Equal("codex-acp", codex.Command);
+            ProgramResumeStore.Save(store, "sess-claude-acp", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: command));
+            ProgramResumeStore.Save(store, "sess-claude-acp-odd", ResumeCommand.Agent(ResumeKinds.Acp, "not-a-uuid", "/w", command: command));
+            ProgramResumeStore.Save(store, "sess-codex", ResumeCommand.Agent(ResumeKinds.Acp, Uuid, "/w", command: "codex-acp"));
+            await store.FlushAsync();
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+
+        await using var reopened = new TranscriptStore(root);
+        var record = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp", CancellationToken.None);
+        Assert.NotNull(record);
+        Assert.Equal(ResumeKinds.Argv, record!.Kind);
+        Assert.Equal("/w", record.Cwd);
+        Assert.True(record.Synthesized);
+        Assert.Equal("claude", record.Argv[0]);
+        Assert.Contains("stream-json", record.Argv);
+        Assert.Equal(["--resume", Uuid], record.Argv.TakeLast(2));
+
+        // An id that is not Claude's cannot be resumed by claude: the record stays as it was (its restart is refused
+        // with the reason), never dropped.
+        var odd = await ProgramResumeStore.LoadAsync(reopened, "sess-claude-acp-odd", CancellationToken.None);
+        Assert.Equal(ResumeKinds.Acp, odd!.Kind);
+
+        var codex = await ProgramResumeStore.LoadAsync(reopened, "sess-codex", CancellationToken.None);
+        Assert.Equal(ResumeKinds.Acp, codex!.Kind);
+        Assert.Equal("codex-acp", codex.Command);
     }
 
     [Fact]
     public async Task EveryKindSurvivesARestart_AndIsAnsweredOnTheWire()
     {
-        var root = TempRoot();
-        try
+        using var temp = TestTempDir.Create("resume-rec");
+        var root = temp.File("root");
+        await using (var store = new TranscriptStore(root))
         {
-            await using (var store = new TranscriptStore(root))
-            {
-                ProgramResumeStore.Save(store, "proc-claude", ClaudeChat() with { Synthesized = true });
-                // A record the removed Copilot SDK surface wrote. Nothing can resume it any more.
-                ProgramResumeStore.Save(store, "sess-copilot", ResumeCommand.Agent("copilot", "sdk-1", "/w", model: "gpt-5"));
-                ProgramResumeStore.Save(store, "sess-acp", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w", command: "gemini --experimental-acp"));
-                await store.FlushAsync();
-            }
-
-            await using var reopened = new TranscriptStore(root);
-            // The legacy Copilot record reads as no record: it is ignored, never offered as a resume.
-            Assert.Null(await ProgramResumeStore.LoadAsync(reopened, "sess-copilot", CancellationToken.None));
-
-            using var asked = JsonDocument.Parse("""["proc-claude","sess-copilot","sess-acp","none"]""");
-            var wire = JsonSerializer.Serialize(await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None));
-            using var parsed = JsonDocument.Parse(wire);
-            var r = parsed.RootElement;
-            Assert.False(r.TryGetProperty("none", out _));
-            Assert.False(r.TryGetProperty("sess-copilot", out _));
-            Assert.False(r.GetProperty("proc-claude").TryGetProperty("kind", out _)); // an argv: OSC 7577's own shape
-            Assert.True(r.GetProperty("proc-claude").GetProperty("synthesized").GetBoolean());
-            Assert.Equal(Uuid, r.GetProperty("proc-claude").GetProperty("argv").EnumerateArray().Last().GetString());
-            Assert.Equal("acp", r.GetProperty("sess-acp").GetProperty("kind").GetString());
-            Assert.Equal("agent-1", r.GetProperty("sess-acp").GetProperty("agentSessionId").GetString());
-            Assert.Equal("gemini --experimental-acp", r.GetProperty("sess-acp").GetProperty("command").GetString());
+            ProgramResumeStore.Save(store, "proc-claude", ClaudeChat() with { Synthesized = true });
+            // A record the removed Copilot SDK surface wrote. Nothing can resume it any more.
+            ProgramResumeStore.Save(store, "sess-copilot", ResumeCommand.Agent("copilot", "sdk-1", "/w", model: "gpt-5"));
+            ProgramResumeStore.Save(store, "sess-acp", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w", command: "gemini --experimental-acp"));
+            await store.FlushAsync();
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+
+        await using var reopened = new TranscriptStore(root);
+        // The legacy Copilot record reads as no record: it is ignored, never offered as a resume.
+        Assert.Null(await ProgramResumeStore.LoadAsync(reopened, "sess-copilot", CancellationToken.None));
+
+        using var asked = JsonDocument.Parse("""["proc-claude","sess-copilot","sess-acp","none"]""");
+        var wire = JsonSerializer.Serialize(await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None));
+        using var parsed = JsonDocument.Parse(wire);
+        var r = parsed.RootElement;
+        Assert.False(r.TryGetProperty("none", out _));
+        Assert.False(r.TryGetProperty("sess-copilot", out _));
+        Assert.False(r.GetProperty("proc-claude").TryGetProperty("kind", out _)); // an argv: OSC 7577's own shape
+        Assert.True(r.GetProperty("proc-claude").GetProperty("synthesized").GetBoolean());
+        Assert.Equal(Uuid, r.GetProperty("proc-claude").GetProperty("argv").EnumerateArray().Last().GetString());
+        Assert.Equal("acp", r.GetProperty("sess-acp").GetProperty("kind").GetString());
+        Assert.Equal("agent-1", r.GetProperty("sess-acp").GetProperty("agentSessionId").GetString());
+        Assert.Equal("gemini --experimental-acp", r.GetProperty("sess-acp").GetProperty("command").GetString());
     }
 
     [Fact]
     public async Task ADeferredForgetIsVoid_WhenTheDaemonStops_OrTheRecordWasWrittenAgain()
     {
-        var root = TempRoot();
-        try
-        {
-            await using var store = new TranscriptStore(root);
-            var clock = new FakeTimeProvider();
-            var record = ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w");
+        using var temp = TestTempDir.Create("resume-rec");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        var clock = new FakeTimeProvider();
+        var record = ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w");
 
-            ProgramResumeStore.Save(store, "exits", record);
-            ProgramResumeStore.Save(store, "rewritten", record);
-            ProgramResumeStore.ForgetAfterGrace(store, "exits", clock);
-            ProgramResumeStore.ForgetAfterGrace(store, "rewritten", clock);
-            ProgramResumeStore.Save(store, "rewritten", record with { AgentSessionId = "agent-2" }); // a restart under the same id
-            clock.Advance(ProgramResumeTracker.ExitGrace);
-            await store.FlushAsync();
-            Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
-            Assert.Equal("agent-2", (await ProgramResumeStore.LoadAsync(store, "rewritten", CancellationToken.None))!.AgentSessionId);
+        ProgramResumeStore.Save(store, "exits", record);
+        ProgramResumeStore.Save(store, "rewritten", record);
+        ProgramResumeStore.ForgetAfterGrace(store, "exits", clock);
+        ProgramResumeStore.ForgetAfterGrace(store, "rewritten", clock);
+        ProgramResumeStore.Save(store, "rewritten", record with { AgentSessionId = "agent-2" }); // a restart under the same id
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+        await store.FlushAsync();
+        Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
+        Assert.Equal("agent-2", (await ProgramResumeStore.LoadAsync(store, "rewritten", CancellationToken.None))!.AgentSessionId);
 
-            ProgramResumeStore.Save(store, "kept", record);
-            ProgramResumeStore.ForgetAfterGrace(store, "kept", clock);
-            store.DaemonStopping = true;
-            clock.Advance(ProgramResumeTracker.ExitGrace);
-            await store.FlushAsync();
-            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "kept", CancellationToken.None));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        ProgramResumeStore.Save(store, "kept", record);
+        ProgramResumeStore.ForgetAfterGrace(store, "kept", clock);
+        store.DaemonStopping = true;
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+        await store.FlushAsync();
+        Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "kept", CancellationToken.None));
     }
 
     // ── Agent chats: the journal produces their records ──────────────────────────────────
@@ -306,64 +295,58 @@ public class ResumeRecordTests
     public async Task AChatsRecordIsWrittenAtCreate_ClearedWhenItsAgentExits_DiscardedWhenClosed(string kind)
     {
         if (!ResumePolicy.Allowed) return; // an elevated test host keeps no records, by design
-        var root = TempRoot();
-        try
+        using var temp = TestTempDir.Create("resume-rec");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        var clock = new FakeTimeProvider();
+        var journal = new AgentSessionJournal(kind, store) { ResumeTime = clock };
+
+        foreach (var id in new[] { "exits", "closed", "restart" })
         {
-            await using var store = new TranscriptStore(root);
-            var clock = new FakeTimeProvider();
-            var journal = new AgentSessionJournal(kind, store) { ResumeTime = clock };
-
-            foreach (var id in new[] { "exits", "closed", "restart" })
-            {
-                var entry = journal.ReserveCreate(id, "client", "agy acp", "/w", out _)!;
-                journal.CommitCreate(entry, "provider-" + id);
-            }
-            await store.FlushAsync();
-            var made = await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None);
-            Assert.Equal(kind, made!.Kind);
-            Assert.Equal("provider-exits", made.AgentSessionId);
-            Assert.True(made.Synthesized);
-            Assert.Equal("agy acp", made.Command);
-
-            // The agent exits on its own: gone after the grace.
-            journal.MarkExited("exits");
-            clock.Advance(ProgramResumeTracker.ExitGrace);
-            // The user closes the chat: gone at once.
-            await journal.ForgetAsync("closed");
-            await store.FlushAsync();
-            Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
-            Assert.Null(await ProgramResumeStore.LoadAsync(store, "closed", CancellationToken.None));
-
-            // The daemon stopping takes the agent down: that is not an exit, the record is kept.
-            store.DaemonStopping = true;
-            journal.MarkExited("restart");
-            clock.Advance(ProgramResumeTracker.ExitGrace);
-            await store.FlushAsync();
-            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "restart", CancellationToken.None));
+            var entry = journal.ReserveCreate(id, "client", "agy acp", "/w", out _)!;
+            journal.CommitCreate(entry, "provider-" + id);
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        await store.FlushAsync();
+        var made = await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None);
+        Assert.Equal(kind, made!.Kind);
+        Assert.Equal("provider-exits", made.AgentSessionId);
+        Assert.True(made.Synthesized);
+        Assert.Equal("agy acp", made.Command);
+
+        // The agent exits on its own: gone after the grace.
+        journal.MarkExited("exits");
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+        // The user closes the chat: gone at once.
+        await journal.ForgetAsync("closed");
+        await store.FlushAsync();
+        Assert.Null(await ProgramResumeStore.LoadAsync(store, "exits", CancellationToken.None));
+        Assert.Null(await ProgramResumeStore.LoadAsync(store, "closed", CancellationToken.None));
+
+        // The daemon stopping takes the agent down: that is not an exit, the record is kept.
+        store.DaemonStopping = true;
+        journal.MarkExited("restart");
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+        await store.FlushAsync();
+        Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "restart", CancellationToken.None));
     }
 
     [Fact]
     public async Task ARefusedResumeUnderARecoveredIdLeavesTheRecoveredRecordAlone()
     {
         if (!ResumePolicy.Allowed) return;
-        var root = TempRoot();
-        try
-        {
-            await using var store = new TranscriptStore(root);
-            var clock = new FakeTimeProvider();
-            var journal = new AgentSessionJournal("acp", store) { ResumeTime = clock };
-            ProgramResumeStore.Save(store, "s", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w"));
+        using var temp = TestTempDir.Create("resume-rec");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        var clock = new FakeTimeProvider();
+        var journal = new AgentSessionJournal("acp", store) { ResumeTime = clock };
+        ProgramResumeStore.Save(store, "s", ResumeCommand.Agent(ResumeKinds.Acp, "agent-1", "/w"));
 
-            // A create that is reserved but never committed (the agent refused) is marked exited.
-            journal.ReserveCreate("s", "client", "gemini", "/w", out _);
-            journal.MarkExited("s");
-            clock.Advance(ProgramResumeTracker.ExitGrace);
-            await store.FlushAsync();
-            Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "s", CancellationToken.None));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        // A create that is reserved but never committed (the agent refused) is marked exited.
+        journal.ReserveCreate("s", "client", "gemini", "/w", out _);
+        journal.MarkExited("s");
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+        await store.FlushAsync();
+        Assert.NotNull(await ProgramResumeStore.LoadAsync(store, "s", CancellationToken.None));
     }
 
     [Fact]

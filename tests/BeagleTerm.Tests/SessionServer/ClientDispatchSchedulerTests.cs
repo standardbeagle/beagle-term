@@ -619,7 +619,7 @@ public class ClientDispatchSchedulerTests
         // Two saves to one file must land in the order they were sent; unordered, the older
         // content could be written last. The relative and absolute spellings of one file are one
         // chain, because the key is the path file.write itself resolves.
-        var root = Path.GetFullPath(Path.GetTempPath());
+        var root = Path.GetFullPath(AppContext.BaseDirectory); // only a name: nothing is written there
         var file = Path.Combine(root, "notes.txt");
         var abs = DispatchOrdering.KeyFor(Request("file.write",
             JsonSerializer.Serialize(new { path = file, content = "a" })), true);

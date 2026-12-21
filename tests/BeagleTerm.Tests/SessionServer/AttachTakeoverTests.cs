@@ -40,7 +40,7 @@ public class AttachTakeoverTests
     public void Session_RefusesADifferentLiveClient_WithoutTakeover()
     {
         var pty = new FakePty();
-        var session = new ManagedSession("s-refuse", "t", "bash", "/tmp", pty);
+        var session = new ManagedSession("s-refuse", "t", "bash", "/work", pty);
         var (first, _) = NewClient();
         var (second, _) = NewClient();
 
@@ -53,7 +53,7 @@ public class AttachTakeoverTests
     public void Session_TakeoverNamingTheHolderDisplacesIt()
     {
         var pty = new FakePty();
-        var session = new ManagedSession("s-takeover", "t", "bash", "/tmp", pty);
+        var session = new ManagedSession("s-takeover", "t", "bash", "/work", pty);
         var (first, firstSink) = NewClient();
         var (second, _) = NewClient();
 
@@ -80,7 +80,7 @@ public class AttachTakeoverTests
     public void Session_TakeoverNamingTheWrongHolderIsRefused()
     {
         var pty = new FakePty();
-        var session = new ManagedSession("s-wrong-name", "t", "bash", "/tmp", pty);
+        var session = new ManagedSession("s-wrong-name", "t", "bash", "/work", pty);
         var (first, _) = NewClient();
         var (second, _) = NewClient();
 
@@ -123,7 +123,7 @@ public class AttachTakeoverTests
     public async Task Session_AfterTakeover_TheOldHolderReceivesNoMoreOutput()
     {
         var pty = new FakePty();
-        var session = new ManagedSession("s-output", "t", "bash", "/tmp", pty);
+        var session = new ManagedSession("s-output", "t", "bash", "/work", pty);
         var (first, firstSink) = NewClient();
         var (second, secondSink) = NewClient();
 
@@ -301,7 +301,7 @@ public class AttachTakeoverTests
     public async Task Session_ForeignClientMutationIsRefused(string method, string extra)
     {
         var pty = new FakePty();
-        var session = new ManagedSession("s-foreign", "mine", "bash", "/tmp", pty);
+        var session = new ManagedSession("s-foreign", "mine", "bash", "/work", pty);
         var (owner, _) = NewClient();
         var (foreign, foreignSink) = NewClient();
         Assert.True(session.Attach(owner, expectPaint: false));
@@ -324,7 +324,7 @@ public class AttachTakeoverTests
     [InlineData(false)]
     public async Task Session_HolderOrUnheldSessionAcceptsMutation(bool attached)
     {
-        var session = new ManagedSession("s-own", "mine", "bash", "/tmp", new FakePty());
+        var session = new ManagedSession("s-own", "mine", "bash", "/work", new FakePty());
         var (caller, sink) = NewClient();
         if (attached) Assert.True(session.Attach(caller, expectPaint: false));
         var handler = SessionHandlerWith(session);
@@ -339,7 +339,7 @@ public class AttachTakeoverTests
     [Fact]
     public async Task Session_HolderMayDetachItsOwnSession()
     {
-        var session = new ManagedSession("s-own-detach", "t", "bash", "/tmp", new FakePty());
+        var session = new ManagedSession("s-own-detach", "t", "bash", "/work", new FakePty());
         var (owner, _) = NewClient();
         Assert.True(session.Attach(owner, expectPaint: false));
         var handler = SessionHandlerWith(session);
@@ -361,12 +361,12 @@ public class AttachTakeoverTests
     public async Task SessionCreate_SpawnFault_IsAnsweredWithAnAllowlistedErrorEchoingTheId()
     {
         const string secret = "/home/__SPAWN_SENTINEL__/.cache";
-        var handler = SessionHandlerWith(new ManagedSession("s-x", "t", "bash", "/tmp", new FakePty()));
+        var handler = SessionHandlerWith(new ManagedSession("s-x", "t", "bash", "/work", new FakePty()));
         handler.SpawnPtyAsync = (_, _) => throw new IOException($"pty pool exhausted at {secret}");
         var (client, sink) = NewClient();
 
         await handler.HandleAsync("session.create", client,
-            Request("session.create", "\"command\": \"bash\", \"cwd\": \"/tmp\", \"cols\": 80, \"rows\": 24"), CancellationToken.None);
+            Request("session.create", "\"command\": \"bash\", \"cwd\": \"/work\", \"cols\": 80, \"rows\": 24"), CancellationToken.None);
 
         var text = Encoding.UTF8.GetString(sink.Snapshot());
         Assert.DoesNotContain("__SPAWN_SENTINEL__", text);

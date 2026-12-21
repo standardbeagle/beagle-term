@@ -10,8 +10,9 @@ namespace BeagleTerm.Tests.Panes;
 /// </summary>
 public sealed class FakeTmuxEnvironmentTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-faketmux-" + Guid.NewGuid().ToString("N"));
-    private readonly string _bare = Path.Combine(Path.GetTempPath(), "beagle-faketmux-bare-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _temp = TestTempDir.Create("faketmux");
+    private string _dir => _temp.File("dir");
+    private string _bare => _temp.File("bare");
     private string ShimDir => Path.Combine(_dir, FakeTmuxEnvironment.ShimDirName);
 
     public FakeTmuxEnvironmentTests()
@@ -23,8 +24,7 @@ public sealed class FakeTmuxEnvironmentTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
-        try { Directory.Delete(_bare, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     private static string Sep => Path.PathSeparator.ToString();
@@ -93,10 +93,10 @@ public sealed class FakeTmuxEnvironmentTests : IDisposable
     [Fact]
     public void ASessionThatSetTmuxItself_IsLeftAlone()
     {
-        var env = Env(("TMUX", "/tmp/tmux-1000/default,77,0"));
-        var overlay = new Dictionary<string, string?> { ["TMUX"] = "/tmp/tmux-1000/default,77,0" };
+        var env = Env(("TMUX", "/run/tmux-1000/default,77,0"));
+        var overlay = new Dictionary<string, string?> { ["TMUX"] = "/run/tmux-1000/default,77,0" };
         FakeTmuxEnvironment.Apply(env, overlay, "%1", _dir);
-        Assert.Equal("/tmp/tmux-1000/default,77,0", env["TMUX"]);
+        Assert.Equal("/run/tmux-1000/default,77,0", env["TMUX"]);
         Assert.False(env.ContainsKey("TMUX_PANE"));
     }
 
@@ -104,7 +104,7 @@ public sealed class FakeTmuxEnvironmentTests : IDisposable
     public void AnInheritedTmux_IsOverwritten()
     {
         // A daemon started from inside a real tmux: its terminals are not panes of that tmux.
-        var env = Env(("TMUX", "/tmp/tmux-1000/default,77,0"), ("TMUX_PANE", "%0"));
+        var env = Env(("TMUX", "/run/tmux-1000/default,77,0"), ("TMUX_PANE", "%0"));
         FakeTmuxEnvironment.Apply(env, overlay: new Dictionary<string, string?>(), "%9", _dir);
         Assert.StartsWith(Path.Combine(ShimDir, "default") + ",", env["TMUX"]);
         Assert.Equal("%9", env["TMUX_PANE"]);

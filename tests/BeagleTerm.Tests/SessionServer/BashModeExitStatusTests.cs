@@ -19,14 +19,15 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("IntegrationServer")]
 public class BashModeExitStatusTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-bash-status-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("bash-status");
+    private string _dir => _temp.Path;
 
     public void Dispose()
     {
         // A `cd` here moves the process directory too (the runspace's `Set-Location`). Left in the folder deleted below,
         // the process has no directory on Unix, and the next nested `bash -c` cannot run in this process.
         Environment.CurrentDirectory = AppContext.BaseDirectory;
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     private sealed class Run

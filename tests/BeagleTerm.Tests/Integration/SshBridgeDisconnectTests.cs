@@ -425,17 +425,18 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
                 killCompleteTcs.TrySetResult(cp.Clone());
         };
 
-        // Remove just the socket file — the PID file stays so probe thinks daemon is running
+        // Remove just the socket file — the PID file stays so probe thinks daemon is running. The socket
+        // and pid file are where the host layout puts them (RemoteHostLayout's prologue), never a spelled path.
+        var killScript = RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
+            "rm -f \"$SOCK\"; " +
+            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+            "[ -n \"$_PID\" ] && kill \"$_PID\"; " +
+            "echo KILLED";
+        var killB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(killScript));
         var killResponse = await setup.SendRequestAsync("ps.execute",
             new
             {
-                command =
-                    "$bd = if ($env:XDG_RUNTIME_DIR) { \"$env:XDG_RUNTIME_DIR/beagle-term\" } else { \"/tmp/beagle-term-$(id -un)\" }; " +
-                    "$sock = \"$bd/session-server.sock\"; " +
-                    "Remove-Item -Force $sock -ErrorAction SilentlyContinue; " +
-                    "$pid = Get-Content \"$bd/session-server.pid\" -ErrorAction SilentlyContinue; " +
-                    "if ($pid) { Start-Process -FilePath 'kill' -ArgumentList @($pid) -NoNewWindow -Wait }; " +
-                    "'KILLED'"
+                command = $"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{killB64}')) | sh"
             });
         Assert.False(killResponse.IsError, $"Kill command failed: {killResponse.Error?.Message}");
 

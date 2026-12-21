@@ -180,25 +180,19 @@ public class AcpPermissionAuthorityTests
     [Fact]
     public void TheLevel_IsRememberedPerAgentAndProject_AndSurvivesARestart()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "bt-acp-perm-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var path = Path.Combine(dir, "acp-permissions.json");
-            var memory = new AcpPermissionMemory(path);
-            var agyHere = AcpPermissionMemory.KeyOf("proj-a", "agy");
-            memory.Remember(agyHere, AcpPermissionLevel.AllowAll);
-            memory.Remember(AcpPermissionMemory.KeyOf("proj-b", "agy"), AcpPermissionLevel.AcceptEdits);
+        using var temp = TestTempDir.Create("acp-perm");
+        var dir = temp.File("d");
+        var path = Path.Combine(dir, "acp-permissions.json");
+        var memory = new AcpPermissionMemory(path);
+        var agyHere = AcpPermissionMemory.KeyOf("proj-a", "agy");
+        memory.Remember(agyHere, AcpPermissionLevel.AllowAll);
+        memory.Remember(AcpPermissionMemory.KeyOf("proj-b", "agy"), AcpPermissionLevel.AcceptEdits);
 
-            var reread = new AcpPermissionMemory(path);
-            Assert.Equal(AcpPermissionLevel.AllowAll, reread.LevelFor(AcpPermissionMemory.KeyOf("proj-a", "agy --model x")));
-            Assert.Equal(AcpPermissionLevel.AcceptEdits, reread.LevelFor(AcpPermissionMemory.KeyOf("proj-b", "agy")));
-            Assert.Null(reread.LevelFor(AcpPermissionMemory.KeyOf("proj-a", "codex")));
-            Assert.False(File.Exists(path + ".tmp"));
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
+        var reread = new AcpPermissionMemory(path);
+        Assert.Equal(AcpPermissionLevel.AllowAll, reread.LevelFor(AcpPermissionMemory.KeyOf("proj-a", "agy --model x")));
+        Assert.Equal(AcpPermissionLevel.AcceptEdits, reread.LevelFor(AcpPermissionMemory.KeyOf("proj-b", "agy")));
+        Assert.Null(reread.LevelFor(AcpPermissionMemory.KeyOf("proj-a", "codex")));
+        Assert.False(File.Exists(path + ".tmp"));
     }
 
     [Fact]

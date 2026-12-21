@@ -107,10 +107,9 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
     [Fact]
     public async Task TwoRemoteSessions_HaveIsolatedWorkingDirectory()
     {
-        var dirA = Directory.CreateDirectory(
-            Path.Combine(Path.GetTempPath(), $"beagle-iso-a-{Guid.NewGuid():N}")).FullName;
-        var dirB = Directory.CreateDirectory(
-            Path.Combine(Path.GetTempPath(), $"beagle-iso-b-{Guid.NewGuid():N}")).FullName;
+        using var temp = TestTempDir.Create("iso");
+        var dirA = temp.Directory("a");
+        var dirB = temp.Directory("b");
 
         var a = await NewRemote();
         var b = await NewRemote();
@@ -132,8 +131,6 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
         {
             a.Dispose();
             b.Dispose();
-            try { Directory.Delete(dirA, true); } catch { /* best effort */ }
-            try { Directory.Delete(dirB, true); } catch { /* best effort */ }
         }
     }
 

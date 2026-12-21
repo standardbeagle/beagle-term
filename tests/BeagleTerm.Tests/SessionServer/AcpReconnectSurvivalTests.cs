@@ -254,28 +254,24 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
+        using var temp = TestTempDir.Create("honest-resume");
+        var dir = temp.Path;
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        handler.Ledger = CutOffMidTurn("gone-provider", dir);
+        await using var conn = await ConnectAsync();
+
+        var response = await RequestAsync(conn, "acp.create", new
         {
-            var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
-            handler.Ledger = CutOffMidTurn("gone-provider", dir);
-            await using var conn = await ConnectAsync();
+            sessionId = "fresh-instead", command, cwd = AppContext.BaseDirectory,
+            resumeAgentSessionId = "gone-provider", correlationId = "fresh-correlation",
+        });
 
-            var response = await RequestAsync(conn, "acp.create", new
-            {
-                sessionId = "fresh-instead", command, cwd = AppContext.BaseDirectory,
-                resumeAgentSessionId = "gone-provider", correlationId = "fresh-correlation",
-            });
-
-            Assert.False(response.TryGetProperty("error", out _));
-            var created = CreatedOf(await ReadUntilAsync(conn, "acp.created"));
-            Assert.False(created.GetProperty("contextRestored").GetBoolean());
-            Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
-            // Taken all the same: the record was this chat's, and a later resume must not find it.
-            Assert.Null(handler.Ledger.Peek(BeagleTerm.SessionServer.Shutdown.LedgerKinds.ChatId(BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, "cut-chat")));
-        }
-        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+        Assert.False(response.TryGetProperty("error", out _));
+        var created = CreatedOf(await ReadUntilAsync(conn, "acp.created"));
+        Assert.False(created.GetProperty("contextRestored").GetBoolean());
+        Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
+        // Taken all the same: the record was this chat's, and a later resume must not find it.
+        Assert.Null(handler.Ledger.Peek(BeagleTerm.SessionServer.Shutdown.LedgerKinds.ChatId(BeagleTerm.SessionServer.Shutdown.LedgerKinds.Acp, "cut-chat")));
     }
 
     /// <summary>
@@ -289,44 +285,40 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
+        using var temp = TestTempDir.Create("honest-resume");
+        var dir = temp.Path;
+        await using var owner = await ConnectAsync();
+        var source = $"proven-source-{autoContinue}";
+        await RequestAsync(owner, "acp.create", new { sessionId = source, command, cwd = AppContext.BaseDirectory });
+        await RequestAsync(owner, "acp.input", new { sessionId = source, content = "proven-history" });
+        await ReadUntilAsync(owner, "acp.idle");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        Assert.True(journal.TryGet(source, out var entry));
+        var providerId = entry.AgentSessionId!;
+        handler.Ledger = CutOffMidTurn(providerId, dir);
+        await using var resumed = await ConnectAsync();
+
+        var response = await RequestAsync(resumed, "acp.create", new
         {
-            await using var owner = await ConnectAsync();
-            var source = $"proven-source-{autoContinue}";
-            await RequestAsync(owner, "acp.create", new { sessionId = source, command, cwd = AppContext.BaseDirectory });
-            await RequestAsync(owner, "acp.input", new { sessionId = source, content = "proven-history" });
-            await ReadUntilAsync(owner, "acp.idle");
-            var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
-            var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
-            Assert.True(journal.TryGet(source, out var entry));
-            var providerId = entry.AgentSessionId!;
-            handler.Ledger = CutOffMidTurn(providerId, dir);
-            await using var resumed = await ConnectAsync();
+            sessionId = $"proven-resume-{autoContinue}", command, cwd = AppContext.BaseDirectory,
+            resumeAgentSessionId = providerId, correlationId = "proven-correlation", autoContinue,
+        });
 
-            var response = await RequestAsync(resumed, "acp.create", new
-            {
-                sessionId = $"proven-resume-{autoContinue}", command, cwd = AppContext.BaseDirectory,
-                resumeAgentSessionId = providerId, correlationId = "proven-correlation", autoContinue,
-            });
-
-            Assert.False(response.TryGetProperty("error", out _));
-            var created = CreatedOf(await ReadUntilAsync(resumed, "acp.created"));
-            Assert.True(created.GetProperty("contextRestored").GetBoolean());
-            if (autoContinue == false)
-            {
-                Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
-            }
-            else
-            {
-                Assert.Contains("Continue what you were doing", created.GetProperty("continued").GetString());
-                // Sent as the first prompt of the resumed conversation: the mock echoes it in its answer. (The load's own
-                // "history is in" idle comes first, so this reads past it to the echo.)
-                await ReadUntilDeltaAsync(resumed, "Continue what you were doing");
-            }
+        Assert.False(response.TryGetProperty("error", out _));
+        var created = CreatedOf(await ReadUntilAsync(resumed, "acp.created"));
+        Assert.True(created.GetProperty("contextRestored").GetBoolean());
+        if (autoContinue == false)
+        {
+            Assert.False(created.TryGetProperty("continued", out var sent) && sent.ValueKind == JsonValueKind.String);
         }
-        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+        else
+        {
+            Assert.Contains("Continue what you were doing", created.GetProperty("continued").GetString());
+            // Sent as the first prompt of the resumed conversation: the mock echoes it in its answer. (The load's own
+            // "history is in" idle comes first, so this reads past it to the echo.)
+            await ReadUntilDeltaAsync(resumed, "Continue what you were doing");
+        }
     }
 
     private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)

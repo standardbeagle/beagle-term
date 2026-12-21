@@ -122,7 +122,9 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
     public async Task CwdTracking_UpdatesAfterCd(string contextType)
     {
         var ctx = GetContext(contextType);
-        var expectedPath = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var expectedPath = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         await ctx.ExecuteAsync(
             $"Set-Location '{expectedPath}'",
@@ -228,7 +230,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
     public async Task GetEnvironmentInfo_CwdReflectsNavigation(string contextType)
     {
         var ctx = GetContext(contextType);
-        var expectedPath = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var expectedPath = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         await ctx.ExecuteAsync(
             $"Set-Location '{expectedPath}'",

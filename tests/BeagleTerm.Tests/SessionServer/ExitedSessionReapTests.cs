@@ -110,7 +110,7 @@ public class ExitedSessionReapTests
         ConcurrentDictionary<string, ManagedSession> sessions, string id, bool keepRunning = false)
     {
         var pty = new RecordingPty(keepRunning);
-        var session = new ManagedSession(id, id, "x", "/tmp", pty);
+        var session = new ManagedSession(id, id, "x", "/work", pty);
         sessions[id] = session;
         return (pty, session);
     }

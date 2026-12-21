@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class TranscriptSharedReadTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "transcripts-shared-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _temp = TestTempDir.Create("tx-shared");
+    private string _root => _temp.File("transcripts");
 
     public Task InitializeAsync()
     {
@@ -26,7 +27,7 @@ public sealed class TranscriptSharedReadTests : IAsyncLifetime
 
     public Task DisposeAsync()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _temp.Dispose();
         return Task.CompletedTask;
     }
 

@@ -119,36 +119,33 @@ public sealed class LiveUpgradeSuspendTests
         Assert.Equal(0, ptsname_r(master, name, (nuint)name.Length));
         var tty = Encoding.ASCII.GetString(name, 0, Array.IndexOf(name, (byte)0));
 
-        var pidFile = Path.Combine(Path.GetTempPath(), "bt-orphan-" + Guid.NewGuid().ToString("N"));
-        try
+        using var temp = TestTempDir.Create("orphan");
+        var pidFile = temp.File("pid");
+        var (bash, args) = JobControlParent.Wrap(JobControlParent.FindBash()!, "sh", ["-c", ClaudeLike, "sh", pidFile],
+            new Dictionary<string, string>());
+        var start = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+        foreach (var a in (string[])["-c", "t=$1; shift; exec setsid --fork --ctty \"$@\" <\"$t\" >\"$t\" 2>&1", "sh", tty, bash, .. args])
+            start.ArgumentList.Add(a);
+        using (var launcher = Process.Start(start)!) await launcher.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+
+        int pid;
+        var waited = Stopwatch.StartNew();
+        while (!File.Exists(pidFile) || !int.TryParse(await File.ReadAllTextAsync(pidFile), out pid))
         {
-            var (bash, args) = JobControlParent.Wrap(JobControlParent.FindBash()!, "sh", ["-c", ClaudeLike, "sh", pidFile],
-                new Dictionary<string, string>());
-            var start = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
-            foreach (var a in (string[])["-c", "t=$1; shift; exec setsid --fork --ctty \"$@\" <\"$t\" >\"$t\" 2>&1", "sh", tty, bash, .. args])
-                start.ArgumentList.Add(a);
-            using (var launcher = Process.Start(start)!) await launcher.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
-
-            int pid;
-            var waited = Stopwatch.StartNew();
-            while (!File.Exists(pidFile) || !int.TryParse(await File.ReadAllTextAsync(pidFile), out pid))
-            {
-                if (waited.Elapsed > TestTimeouts.Hang) throw new TimeoutException("the program never started");
-                await Task.Delay(20);
-            }
-            var stat = await File.ReadAllTextAsync($"/proc/{pid}/stat");
-            var parent = int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1]);
-            Assert.NotEqual(Environment.ProcessId, parent); // the case under test
-
-            var model = new ProcessModel
-            {
-                Id = "process:" + Guid.NewGuid().ToString("N"), SessionManagerId = smId, Pid = pid, Kind = ProcessKind.Pty,
-                Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
-            };
-            var connection = new AdoptedPtyConnection(master, UnixHandles.PidfdOpen(pid), pid);
-            return (new ManagedProcess(model, connection, onExited: null) { UnderJobParent = true }, pid);
+            if (waited.Elapsed > TestTimeouts.Hang) throw new TimeoutException("the program never started");
+            await Task.Delay(20);
         }
-        finally { File.Delete(pidFile); }
+        var stat = await File.ReadAllTextAsync($"/proc/{pid}/stat");
+        var parent = int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1]);
+        Assert.NotEqual(Environment.ProcessId, parent); // the case under test
+
+        var model = new ProcessModel
+        {
+            Id = "process:" + Guid.NewGuid().ToString("N"), SessionManagerId = smId, Pid = pid, Kind = ProcessKind.Pty,
+            Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        };
+        var connection = new AdoptedPtyConnection(master, UnixHandles.PidfdOpen(pid), pid);
+        return (new ManagedProcess(model, connection, onExited: null) { UnderJobParent = true }, pid);
     }
 
     private const int ORdwr = 2, ONoctty = 0x100;

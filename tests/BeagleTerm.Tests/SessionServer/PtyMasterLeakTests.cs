@@ -74,7 +74,7 @@ public class PtyMasterLeakTests
             CommandLine = ["-c", "exec sleep 60"],
             Cols = 80,
             Rows = 24,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin", ["TERM"] = "xterm-256color" },
             UseAsyncIo = useAsyncIo,
         }, CancellationToken.None).WaitAsync(Budget);
@@ -218,7 +218,7 @@ public class PtyMasterLeakTests
         SkipUnlessProc();
         var pty = await Spawn("exit 0");
         var master = Master.Of(pty);
-        var session = new ManagedSession("s-leak", "t", "sh", Path.GetTempPath(), pty);
+        var session = new ManagedSession("s-leak", "t", "sh", AppContext.BaseDirectory, pty);
         var sessions = new ConcurrentDictionary<string, ManagedSession>();
         sessions["s-leak"] = session;
         session.StartReading();
@@ -236,7 +236,7 @@ public class PtyMasterLeakTests
         SkipUnlessProc();
         var pty = await Spawn("exec sleep 60");
         var master = Master.Of(pty);
-        var session = new ManagedSession("s-live", "t", "sh", Path.GetTempPath(), pty);
+        var session = new ManagedSession("s-live", "t", "sh", AppContext.BaseDirectory, pty);
         session.StartReading();
 
         await Task.Run(session.Dispose).WaitAsync(Budget);
@@ -257,7 +257,7 @@ public class PtyMasterLeakTests
             CommandLine = ["-c", script],
             Cols = 80,
             Rows = 24,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin", ["TERM"] = "xterm-256color" },
         }, CancellationToken.None).WaitAsync(Budget);
 

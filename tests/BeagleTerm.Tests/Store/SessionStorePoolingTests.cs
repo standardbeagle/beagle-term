@@ -20,15 +20,14 @@ namespace BeagleTerm.Tests.Store;
 /// </summary>
 public sealed class SessionStorePoolingTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"beagle-pooling-{Guid.NewGuid():N}");
+    private readonly TestTempDir _temp = TestTempDir.Create("pooling");
+    private string _dir => _temp.File("d");
 
     public SessionStorePoolingTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [Fact]

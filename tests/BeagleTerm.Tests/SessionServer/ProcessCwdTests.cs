@@ -11,13 +11,10 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class ProcessCwdTests : IDisposable
 {
-    private readonly string _root = Directory.CreateDirectory(
-        Path.Combine(Path.GetTempPath(), "bt-proc-cwd-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("proc-cwd");
+    private string _root => _temp.Path;
 
-    public void Dispose()
-    {
-        try { Directory.Delete(_root, recursive: true); } catch (Exception) { }
-    }
+    public void Dispose() => _temp.Dispose();
 
     /// <summary>A reader that answers from a table, and can be made to throw.</summary>
     private sealed class TableReader(Dictionary<int, string> cwds, int? foregroundChild = null, bool throws = false) : IProcessCwdReader

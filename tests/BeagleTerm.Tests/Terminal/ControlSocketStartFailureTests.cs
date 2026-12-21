@@ -26,36 +26,30 @@ public class ControlSocketStartFailureTests
     {
         // A regular file standing where the socket's parent directory must be: CreateDirectory
         // fails, which is the shape of every real-world start failure here.
-        var blocker = Path.Combine(Path.GetTempPath(), $"beagle-ctl-blocker-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("ctl");
+        var blocker = dir.File("blocker");
         await File.WriteAllTextAsync(blocker, "not a directory");
 
-        try
-        {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
+        await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
 
-            // Fire-and-forget callers cannot observe an exception, so it must not escape...
-            await socket.StartAsync();
+        // Fire-and-forget callers cannot observe an exception, so it must not escape...
+        await socket.StartAsync();
 
-            // ...but the failure must be visible, or the caller advertises a dead socket.
-            Assert.False(socket.IsListening);
-        }
-        finally
-        {
-            File.Delete(blocker);
-        }
+        // ...but the failure must be visible, or the caller advertises a dead socket.
+        Assert.False(socket.IsListening);
     }
 
     [Fact]
     public async Task StartAsync_OnSuccess_ReportsListening()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-ctl-ok-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("ctl");
         // ControlSocketInfo writes to a FIXED per-user discovery path. Redirect it, or starting a
         // socket here would overwrite the real running app's control.json with this fake path.
         var priorStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", Path.Combine(dir, "state"));
+        Environment.SetEnvironmentVariable("XDG_STATE_HOME", dir.File("state"));
         try
         {
-            await using var socket = new ControlSocket(Path.Combine(dir, "control.sock"));
+            await using var socket = new ControlSocket(dir.File("control.sock"));
 
             await socket.StartAsync();
 
@@ -64,28 +58,21 @@ public class ControlSocketStartFailureTests
         finally
         {
             Environment.SetEnvironmentVariable("XDG_STATE_HOME", priorStateHome);
-            try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
 
     [Fact]
     public async Task StartAsync_AfterFailure_IsNotListening_SoTheSocketIsNeverAdvertised()
     {
-        var blocker = Path.Combine(Path.GetTempPath(), $"beagle-ctl-blocker-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("ctl");
+        var blocker = dir.File("blocker");
         await File.WriteAllTextAsync(blocker, "not a directory");
 
-        try
-        {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
-            await socket.StartAsync();
+        await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"));
+        await socket.StartAsync();
 
-            // Disposing a never-started socket must also be clean (the failure path leaves no
-            // half-initialized listener behind).
-            Assert.False(socket.IsListening);
-        }
-        finally
-        {
-            File.Delete(blocker);
-        }
+        // Disposing a never-started socket must also be clean (the failure path leaves no
+        // half-initialized listener behind).
+        Assert.False(socket.IsListening);
     }
 }

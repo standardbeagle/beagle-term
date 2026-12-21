@@ -92,7 +92,7 @@ public class PaneRpcTests
         var window = NewPeer(clients);
         handler.SeedOwnerForTest("p1", window.Client.Id);
         var number = handler.Panes.Allocate();
-        handler.Panes.Bind("p1", number, number, cwd: Path.GetTempPath());
+        handler.Panes.Bind("p1", number, number, cwd: AppContext.BaseDirectory);
 
         var rig = new Rig
         {
@@ -153,7 +153,7 @@ public class PaneRpcTests
     public async Task Split_JoinsTheSourcesWindow_AndTellsTheWindowHoldingIt()
     {
         var rig = NewRig();
-        var cwd = Path.GetTempPath();
+        var cwd = AppContext.BaseDirectory;
         var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), argv = new[] { "cat" }, cwd });
 
         var result = reply.GetProperty("result");
@@ -292,7 +292,7 @@ public class PaneRpcTests
     {
         var rig = NewRig();
         await CallAsync(rig, "pane.respawn", new { target = LeaderId(rig), kill = true, caller = LeaderId(rig) });
-        Assert.Equal(Path.GetTempPath(), Assert.Single(rig.Spawns).Cwd);
+        Assert.Equal(AppContext.BaseDirectory, Assert.Single(rig.Spawns).Cwd);
     }
 
     [Fact]
@@ -435,37 +435,30 @@ public class PaneRpcTests
     public async Task Split_FromATemplate_StartsItsArgv_NamedAndTagged()
     {
         var rig = NewRig();
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-pane-templates-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
-        try
-        {
-            File.WriteAllText(Path.Combine(dir, "reviewer.kdl"),
-                "command \"claude\" \"--append-system-prompt\" \"{role}\"\nrole \"Read only.\"\nenv \"MODE\" \"review\"\nname-prefix \"rev\"\n");
-            rig.Handler.Templates = new BeagleTerm.SessionServer.Templates.AgentTemplateStore(() => dir);
-            const string task = "look at \"x\" $(id)\nthen y";
+        using var temp = TestTempDir.Create("pane-templates");
+        var dir = temp.Path;
+        File.WriteAllText(Path.Combine(dir, "reviewer.kdl"),
+            "command \"claude\" \"--append-system-prompt\" \"{role}\"\nrole \"Read only.\"\nenv \"MODE\" \"review\"\nname-prefix \"rev\"\n");
+        rig.Handler.Templates = new BeagleTerm.SessionServer.Templates.AgentTemplateStore(() => dir);
+        const string task = "look at \"x\" $(id)\nthen y";
 
-            var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", task });
+        var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", task });
 
-            var result = reply.GetProperty("result");
-            var spawn = Assert.Single(rig.Spawns);
-            Assert.Equal("claude", spawn.Command);
-            Assert.Equal(["--append-system-prompt", "Read only.", task], spawn.Args);
-            Assert.Equal("review", spawn.Env!["MODE"]);
-            var processId = result.GetProperty("processId").GetString()!;
-            Assert.Contains("template:reviewer", rig.Handler.TagsOf(processId));
-            Assert.True(rig.Handler.Panes.TryGet(processId, out var pane));
-            Assert.Equal($"rev-{pane.Number}", pane.Title);
+        var result = reply.GetProperty("result");
+        var spawn = Assert.Single(rig.Spawns);
+        Assert.Equal("claude", spawn.Command);
+        Assert.Equal(["--append-system-prompt", "Read only.", task], spawn.Args);
+        Assert.Equal("review", spawn.Env!["MODE"]);
+        var processId = result.GetProperty("processId").GetString()!;
+        Assert.Contains("template:reviewer", rig.Handler.TagsOf(processId));
+        Assert.True(rig.Handler.Panes.TryGet(processId, out var pane));
+        Assert.Equal($"rev-{pane.Number}", pane.Title);
 
-            var missing = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "nope", task });
-            Assert.Equal("template-not-found", missing.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
-            var both = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", argv = new[] { "cat" } });
-            Assert.Equal("template-and-command", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
-            Assert.Single(rig.Spawns); // neither refusal started anything
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var missing = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "nope", task });
+        Assert.Equal("template-not-found", missing.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        var both = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", argv = new[] { "cat" } });
+        Assert.Equal("template-and-command", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Single(rig.Spawns); // neither refusal started anything
     }
 
     [Fact]

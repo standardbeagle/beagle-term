@@ -31,7 +31,8 @@ namespace BeagleTerm.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class DbCapabilityParityTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-parity-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("db-parity");
+    private string _directory => _temp.Path;
 
     [Fact]
     public async Task DbCapabilityParity_DirectHandlerChannel_MatchesTypedScenario()
@@ -182,8 +183,8 @@ public sealed class DbCapabilityParityTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_directory, recursive: true); }
-        catch (IOException) { /* a server-held sqlite handle may still be releasing; temp dir is disposable */ }
+        // A server-held sqlite handle may still be releasing: TestTempDir retries, then leaves it to the run root.
+        _temp.Dispose();
     }
 
     // ── Channel abstraction: one scenario, many transports ─────────────────────────

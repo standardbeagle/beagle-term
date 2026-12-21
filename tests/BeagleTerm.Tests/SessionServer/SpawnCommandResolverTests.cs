@@ -18,14 +18,15 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("ProcessEnvironment")] // shares AgentExecutableResolver's static shell-PATH cache
 public sealed class SpawnCommandResolverTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-spawn-resolve").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("spawn-resolve");
+    private string _dir => _temp.Path;
 
     public SpawnCommandResolverTests() => AgentExecutableResolver.ResetCacheForTest();
 
     public void Dispose()
     {
         AgentExecutableResolver.ResetCacheForTest();
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     /// <summary>A runnable stub that prints a marker: <c>name.cmd</c> on Windows, an executable sh script elsewhere.</summary>

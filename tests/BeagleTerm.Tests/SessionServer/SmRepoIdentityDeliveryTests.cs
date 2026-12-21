@@ -18,7 +18,8 @@ public sealed class SmRepoIdentityDeliveryTests : IAsyncLifetime
 {
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-repodel-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _temp = TestTempDir.Create("repodel");
+    private string _root => _temp.File("root");
 
     public async Task InitializeAsync()
     {
@@ -29,7 +30,7 @@ public sealed class SmRepoIdentityDeliveryTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [Fact]

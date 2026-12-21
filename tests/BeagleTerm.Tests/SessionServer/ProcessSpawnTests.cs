@@ -170,33 +170,27 @@ public class ProcessSpawnTests : IAsyncLifetime
     {
         SkipIfNoUnixShell();
         var smId = await CreateSessionManagerAsync();
-        var dir = Directory.CreateTempSubdirectory("spawn-cwd-").FullName;
-        try
+        using var temp = TestTempDir.Create("spawn-cwd");
+        var dir = temp.Path;
+        var spawned = await _bridge.SendRequestAsync("process.spawn", new
         {
-            var spawned = await _bridge.SendRequestAsync("process.spawn", new
-            {
-                sessionManagerId = smId, command = "bash", args = new[] { "-c", "pwd" }, cols = 80, rows = 24, cwd = dir
-            });
-            Assert.False(spawned.IsError, spawned.Error?.Message);
-            var processId = spawned.Result!.Value.GetProperty("processId").GetString();
-            // The reply says what was started and where: that is what the GUI records for a
-            // restart, so nothing has to be guessed from the session's cwd after the fact.
-            Assert.Equal("bash", spawned.Result!.Value.GetProperty("command").GetString());
-            Assert.Equal(new[] { "-c", "pwd" },
-                spawned.Result!.Value.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray());
-            Assert.Equal(dir, spawned.Result!.Value.GetProperty("cwd").GetString());
+            sessionManagerId = smId, command = "bash", args = new[] { "-c", "pwd" }, cols = 80, rows = 24, cwd = dir
+        });
+        Assert.False(spawned.IsError, spawned.Error?.Message);
+        var processId = spawned.Result!.Value.GetProperty("processId").GetString();
+        // The reply says what was started and where: that is what the GUI records for a
+        // restart, so nothing has to be guessed from the session's cwd after the fact.
+        Assert.Equal("bash", spawned.Result!.Value.GetProperty("command").GetString());
+        Assert.Equal(new[] { "-c", "pwd" },
+            spawned.Result!.Value.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray());
+        Assert.Equal(dir, spawned.Result!.Value.GetProperty("cwd").GetString());
 
-            var waited = await _bridge.SendRequestAsync("operation.wait",
-                new { operationId = "op-" + processId, timeoutMs = 20_000 });
+        var waited = await _bridge.SendRequestAsync("operation.wait",
+            new { operationId = "op-" + processId, timeoutMs = 20_000 });
 
-            var result = waited.Result!.Value;
-            Assert.True(result.GetProperty("done").GetBoolean());
-            Assert.Contains(Path.GetFileName(dir), result.GetProperty("tail").GetString());
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var result = waited.Result!.Value;
+        Assert.True(result.GetProperty("done").GetBoolean());
+        Assert.Contains(Path.GetFileName(dir), result.GetProperty("tail").GetString());
     }
 
     [SkippableFact]
@@ -206,30 +200,24 @@ public class ProcessSpawnTests : IAsyncLifetime
         // have reported that repository, so the spawn reply is the only place the GUI can learn it.
         SkipIfNoUnixShell();
         var smId = await CreateSessionManagerAsync();
-        var repo = Directory.CreateTempSubdirectory("spawn-repo-").FullName;
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(repo, ".git"));
-            File.WriteAllText(Path.Combine(repo, ".git", "HEAD"), "ref: refs/heads/feature-x\n");
-            File.WriteAllText(Path.Combine(repo, ".git", "config"),
-                "[remote \"origin\"]\n\turl = git@github.com:acme/spawn-repo.git\n");
-            var inside = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
+        using var temp = TestTempDir.Create("spawn-repo");
+        var repo = temp.Path;
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        File.WriteAllText(Path.Combine(repo, ".git", "HEAD"), "ref: refs/heads/feature-x\n");
+        File.WriteAllText(Path.Combine(repo, ".git", "config"),
+            "[remote \"origin\"]\n\turl = git@github.com:acme/spawn-repo.git\n");
+        var inside = Directory.CreateDirectory(Path.Combine(repo, "src")).FullName;
 
-            var spawned = await _bridge.SendRequestAsync("process.spawn", new
-            {
-                sessionManagerId = smId, command = "bash", args = new[] { "-c", "true" }, cols = 80, rows = 24, cwd = inside
-            });
-            Assert.False(spawned.IsError, spawned.Error?.Message);
-
-            var identity = spawned.Result!.Value.GetProperty("repo");
-            Assert.Equal("repo", identity.GetProperty("state").GetString());
-            Assert.Equal("feature-x", identity.GetProperty("branch").GetString());
-            Assert.Equal("github.com/acme/spawn-repo", identity.GetProperty("originUrl").GetString());
-        }
-        finally
+        var spawned = await _bridge.SendRequestAsync("process.spawn", new
         {
-            Directory.Delete(repo, recursive: true);
-        }
+            sessionManagerId = smId, command = "bash", args = new[] { "-c", "true" }, cols = 80, rows = 24, cwd = inside
+        });
+        Assert.False(spawned.IsError, spawned.Error?.Message);
+
+        var identity = spawned.Result!.Value.GetProperty("repo");
+        Assert.Equal("repo", identity.GetProperty("state").GetString());
+        Assert.Equal("feature-x", identity.GetProperty("branch").GetString());
+        Assert.Equal("github.com/acme/spawn-repo", identity.GetProperty("originUrl").GetString());
     }
 
     [SkippableFact]
@@ -243,7 +231,9 @@ public class ProcessSpawnTests : IAsyncLifetime
         var smId = await CreateSessionManagerAsync();
 
         // Change session manager CWD to a cross-platform temp directory
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var completeTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
         {
@@ -550,7 +540,8 @@ public class ProcessSpawnTests : IAsyncLifetime
     public async Task ProcessSpawn_AProgramThatIsNotInstalled_Fails_AndStartsNothing()
     {
         var smId = await CreateSessionManagerAsync();
-        var marker = Path.Combine(Path.GetTempPath(), "bt-ssh-missing-" + Guid.NewGuid().ToString("N"));
+        using var temp = TestTempDir.Create("ssh-missing");
+        var marker = temp.File("ran");
 
         var response = await _bridge.SendRequestAsync("process.spawn", new
         {

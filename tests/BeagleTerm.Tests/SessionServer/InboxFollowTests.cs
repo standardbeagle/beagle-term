@@ -312,22 +312,16 @@ public sealed class InboxFollowTests : IDisposable
     [Fact]
     public void A_resolution_survives_a_restart()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "bt-inbox-follow-" + Guid.NewGuid().ToString("N")[..12]);
-        try
-        {
-            var path = Path.Combine(dir, "notices.db");
-            var store = new PostStore(path, _time);
-            var n = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "t", null, null, [],
-                new PostFrom(Agent, null, null), default, default, null, null)).Post;
-            store.Resolve([n.Id], InboxRule.Answered);
-            var reopened = new PostStore(path, _time);
-            Assert.Equal(InboxRule.Answered, reopened.Get(n.Id)?.Resolved?.Reason);
-            Assert.NotNull(reopened.Get(n.Id)?.ReadAt);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
+        using var temp = TestTempDir.Create("inbox-follow");
+        var dir = temp.File("d");
+        var path = Path.Combine(dir, "notices.db");
+        var store = new PostStore(path, _time);
+        var n = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "t", null, null, [],
+            new PostFrom(Agent, null, null), default, default, null, null)).Post;
+        store.Resolve([n.Id], InboxRule.Answered);
+        var reopened = new PostStore(path, _time);
+        Assert.Equal(InboxRule.Answered, reopened.Get(n.Id)?.Resolved?.Reason);
+        Assert.NotNull(reopened.Get(n.Id)?.ReadAt);
     }
 
     [Theory]

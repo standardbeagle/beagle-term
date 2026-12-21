@@ -30,14 +30,15 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
     private readonly DirectoryInfo _root = TestTemp.CreateSubdirectory("lu2p-");
     // Short: the socket path counts against sun_path's 108 bytes.
-    private readonly string _runtime = Path.Combine(Path.GetTempPath(), "bt-2p-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("2p");
+    private string _runtime => _temp.Path;
     private readonly StringBuilder _stderr = new();
 
     private string SocketPath => Path.Combine(_runtime, "session-server.sock");
 
     public void Dispose()
     {
-        try { Directory.Delete(_runtime, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
         try { _root.Delete(recursive: true); } catch (IOException) { }
     }
 

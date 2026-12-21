@@ -127,34 +127,27 @@ public class AcpPermissionRpcTests : IAsyncLifetime
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
         await using var window = await ConnectAsync();
-        var project = Path.Combine(Path.GetTempPath(), "bt-acp-perm-project-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(project);
-        try
-        {
-            Ok(await RequestAsync(window, "acp.create", new { sessionId = "perm-first", command, cwd = project, window = true }));
-            await ReadUntilAsync(window, "acp.created");
-            var set = await RequestAsync(window, "acp.setPermission", new { sessionId = "perm-first", level = "accept-edits", window = true });
-            Ok(set);
+        using var temp = TestTempDir.Create("acp-perm");
+        var project = temp.Path;
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "perm-first", command, cwd = project, window = true }));
+        await ReadUntilAsync(window, "acp.created");
+        var set = await RequestAsync(window, "acp.setPermission", new { sessionId = "perm-first", level = "accept-edits", window = true });
+        Ok(set);
 
-            window.Notifications.Clear();
-            Ok(await RequestAsync(window, "acp.create", new { sessionId = "perm-second", command, cwd = project, window = true, defaultPermission = "ask" }));
-            var second = Last(await ReadUntilAsync(window, "acp.created"), "acp.created");
-            Assert.Equal("accept-edits", second.GetProperty("permission").GetString());
-            Assert.Equal("remembered", second.GetProperty("permissionSource").GetString());
+        window.Notifications.Clear();
+        Ok(await RequestAsync(window, "acp.create", new { sessionId = "perm-second", command, cwd = project, window = true, defaultPermission = "ask" }));
+        var second = Last(await ReadUntilAsync(window, "acp.created"), "acp.created");
+        Assert.Equal("accept-edits", second.GetProperty("permission").GetString());
+        Assert.Equal("remembered", second.GetProperty("permissionSource").GetString());
 
-            // An agent's own change is not the user's choice, and is not remembered.
-            Ok(await RequestAsync(window, "acp.detach", new { sessionId = "perm-second" }));
-            await using var agent = await ConnectAsync();
-            Ok(await RequestAsync(agent, "acp.attach", new { sessionId = "perm-second", correlationId = "agent" }));
-            Ok(await RequestAsync(agent, "acp.setPermission", new { sessionId = "perm-second", level = "ask" }));
-            window.Notifications.Clear();
-            await RequestAsync(window, "acp.create", new { sessionId = "perm-third", command, cwd = project, window = true });
-            Assert.Equal("accept-edits", Last(await ReadUntilAsync(window, "acp.created"), "acp.created").GetProperty("permission").GetString());
-        }
-        finally
-        {
-            try { Directory.Delete(project, recursive: true); } catch (IOException) { }
-        }
+        // An agent's own change is not the user's choice, and is not remembered.
+        Ok(await RequestAsync(window, "acp.detach", new { sessionId = "perm-second" }));
+        await using var agent = await ConnectAsync();
+        Ok(await RequestAsync(agent, "acp.attach", new { sessionId = "perm-second", correlationId = "agent" }));
+        Ok(await RequestAsync(agent, "acp.setPermission", new { sessionId = "perm-second", level = "ask" }));
+        window.Notifications.Clear();
+        await RequestAsync(window, "acp.create", new { sessionId = "perm-third", command, cwd = project, window = true });
+        Assert.Equal("accept-edits", Last(await ReadUntilAsync(window, "acp.created"), "acp.created").GetProperty("permission").GetString());
     }
 
     /// <summary>
