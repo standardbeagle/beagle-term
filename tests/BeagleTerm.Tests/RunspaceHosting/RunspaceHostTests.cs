@@ -26,7 +26,7 @@ internal static class RunspaceHostTestSetup
     /// </summary>
     internal static readonly string Root = RepoRoot() is { } repo
         ? Path.Combine(repo, "test-results", "pshost")
-        : Path.Combine(Path.GetTempPath(), "bt-pshost-tests");
+        : Directory.CreateTempSubdirectory("bt-pshost-tests-").FullName;
 
     private static string? RepoRoot()
     {
@@ -209,7 +209,7 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task HostedSession_ADirectoryThatCannotBeEntered_RefusesTheCommand()
     {
         var sm = await ManagerAsync();
-        var missing = Path.Combine(Path.GetTempPath(), "bt-no-such-" + Guid.NewGuid().ToString("N"));
+        var missing = TestTemp.NewPath("bt-no-such-");
         var ex = await Assert.ThrowsAsync<CwdSyncException>(() => RunAsync(sm, "'should not run'", syncCwd: missing));
         Assert.Equal(missing, ex.Path);
     }

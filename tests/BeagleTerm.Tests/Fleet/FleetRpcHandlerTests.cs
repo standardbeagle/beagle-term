@@ -22,7 +22,7 @@ namespace BeagleTerm.Tests.Fleet;
 public sealed class FleetRpcHandlerTests : IDisposable
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagleterm-fleet-tests", Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagleterm-fleet-tests-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly HashSet<string> _live = [];
     private readonly List<string> _issued = [];
 

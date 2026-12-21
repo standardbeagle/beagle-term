@@ -254,7 +254,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        var dir = TestTemp.NewPath("beagle-honest-resume-");
         Directory.CreateDirectory(dir);
         try
         {
@@ -289,7 +289,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        var dir = TestTemp.NewPath("beagle-honest-resume-");
         Directory.CreateDirectory(dir);
         try
         {
