@@ -219,7 +219,7 @@ public class ServerLogTests
     [Fact]
     public void ARotationShiftsEveryBackup_AndDropsOnlyTheOldest()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
@@ -244,7 +244,7 @@ public class ServerLogTests
     [Fact]
     public void BackupsBeyondALoweredBoundAreRemovedAtTheNextRotation()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
@@ -266,7 +266,7 @@ public class ServerLogTests
     [Fact]
     public void ASmallFileIsNotRotatedByTheBoundedRotationEither()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
