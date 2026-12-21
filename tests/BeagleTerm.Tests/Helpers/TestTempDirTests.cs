@@ -39,4 +39,22 @@ public sealed class TestTempDirTests
         // The name is the prefix (capped at 16) plus 13 characters, so a socket's room is decided by the run root.
         Assert.True(Path.GetFileName(dir.Path).Length <= 16 + 13, Path.GetFileName(dir.Path));
     }
+
+    [Fact]
+    public void AShortSocketDirectory_IsEmpty_Private_AndGoneWithItsOwnerFileOnDispose()
+    {
+        var dir = ShortSocketDir.Create("t");
+        var owned = Path.GetDirectoryName(dir.Path)!;
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(dir.Path));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir.Path));
+            Assert.True(File.Exists(Path.Combine(owned, "owner.json")), "the sweep needs the owner beside the directory");
+        }
+
+        dir.Dispose();
+        Assert.False(Directory.Exists(dir.Path));
+        if (!OperatingSystem.IsWindows()) Assert.False(Directory.Exists(owned));
+    }
 }
