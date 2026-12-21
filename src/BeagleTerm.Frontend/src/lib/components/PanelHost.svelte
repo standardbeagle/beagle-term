@@ -12,6 +12,7 @@
   import { resolvePanelView } from '$lib/stores/panel-views.svelte';
   import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
   import { closeActFor } from '$lib/stores/process-close';
+  import { dockStore } from '$lib/stores/dock.svelte';
   import { closePanel } from '$lib/utils/panel-close';
   import { programOf } from '$lib/utils/tile-title';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
@@ -31,6 +32,11 @@
     const d = desktopId;
     if (d) closePanel({ close: () => closeActFor(d, processId)?.run() });
   }
+  const hostDocked = $derived.by(() => {
+    const host = proc?.panelHostProcessId;
+    const d = host ? desktopStore.desktops.find((x) => x.processes.some((p) => p.id === host)) : undefined;
+    return !!(d && host && dockStore.isDocked(d.id, host));
+  });
   const hostName = $derived.by(() => {
     const host = proc?.panelHostProcessId;
     const p = host ? desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === host) : undefined;
@@ -40,9 +46,12 @@
 
 <div class="panel-host" data-testid="panel-host" data-process-id={processId} data-tab-key={proc?.command ?? ''}>
   <div class="bar">
-    <span class="from">{hostName ? `From ${hostName}` : 'A panel of its own'}</span>
+    <span class="from" data-testid="panel-host-from">{hostName
+      ? (hostDocked ? `${hostName}'s panel — ${hostName} is running on the dock` : `${hostName}'s panel`)
+      : 'A panel of its own'}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
-      title={refusal ?? `Put it back as a tab of ${hostName}`} onclick={() => putBack(processId)}>⇲ Put back</button>
+      title={refusal ?? `Make it a tab of ${hostName} again, beside its command line`}
+      onclick={() => putBack(processId)}>⇲ {hostName ? `Back into ${hostName}` : 'Put back'}</button>
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>

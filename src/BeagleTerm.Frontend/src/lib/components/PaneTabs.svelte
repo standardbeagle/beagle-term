@@ -15,7 +15,8 @@
    * own panel, the command runs on (on the dock, as any tile's × leaves running work). Put back is the peeled
    * panel's (PanelHost), or a drop on this bar while it is carried.
    *
-   * Narrow (a phone, a slim pane): the bar is a plain segmented switch — no ⇱, no ×.
+   * Narrow (a phone, a slim pane): the bar is a plain segmented switch — no Move, no × (by design: the phone
+   * switches views; it does not lay them out).
    */
   import { untrack, type Snippet } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -193,7 +194,7 @@
         <!-- svelte-ignore a11y_interactive_supports_focus -->
         <div class="tab" class:on class:cli={!view} role="tab" aria-selected={on} tabindex={on ? 0 : -1}
           data-testid="pane-tab" data-tab-key={key} data-tab-kind={view?.kind ?? 'cli'}
-          title={view ? `${view.title} — drag out, or ⇱, to give it a panel of its own` : `${cliLabel} — the command line`}
+          title={view ? `${view.title} — drag it out, or Move, to give it a pane of its own` : `${cliLabel} — the command line`}
           bind:this={tabEls[key]}
           onclick={() => select(key)}
           onkeydown={(e) => onTabKey(e, key)}
@@ -207,7 +208,8 @@
             <button type="button" class="act peel" data-testid="pane-tab-peel" tabindex="-1"
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
-              onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}>⇱</button>
+              onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
+              >⇱{#if on}<span class="act-label">Move</span>{/if}</button>
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
               title={view ? `Close ${view.title}` : `Close this view: ${cliLabel} keeps running on the dock, the panel stays`}
               aria-label={view ? `Close ${view.title}` : `Close ${cliLabel}'s view`}
@@ -328,6 +330,7 @@
     color: var(--fg-primary);
     background: var(--bg-primary);
     border-color: var(--border-color);
+    box-shadow: inset 0 2px 0 var(--border-focus);
     font-weight: 600;
   }
   .tab:focus-visible {
@@ -367,12 +370,23 @@
     font-size: 12px;
     line-height: 1;
     cursor: pointer;
-    opacity: 0;
+    opacity: 0.45;
   }
   .tab.on .act,
   .tab:hover .act,
   .tab:focus-within .act {
     opacity: 1;
+  }
+  /* The selected tab says what its ⇱ does: Move (a menu — a pane, the dock, a desktop). */
+  .act.peel:has(.act-label) {
+    width: auto;
+    gap: 3px;
+    padding: 0 5px;
+    border: 1px solid var(--border-color);
+  }
+  .act-label {
+    font-size: 11px;
+    font-weight: 500;
   }
   .act:hover {
     background: var(--bg-hover);
@@ -419,7 +433,8 @@
       border-radius: 0 6px 6px 0;
     }
     .tab.on {
-      background: var(--bg-hover);
+      background: var(--bg-primary);
+      box-shadow: inset 0 -2px 0 var(--border-focus);
     }
     .act {
       display: none;

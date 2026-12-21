@@ -14,6 +14,7 @@ import { paneTabs } from './pane-tabs.svelte';
 import { resolvePanelView } from './panel-views.svelte';
 import { CLI_TAB } from '$lib/utils/pane-tabs';
 import { closeActFor } from './process-close';
+import { dockStore } from './dock.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 /** Where a peeled-out panel goes: the four targets of the console's drop bar. */
@@ -75,6 +76,8 @@ export function putBack(panelProcessId: string): boolean {
   desktopStore.removeProcess(found.desktopId, panelProcessId);
   paneTabs.select(hostAt.desktopId, host, key);
   if (desktopStore.activeDesktopId !== hostAt.desktopId) desktopStore.setActiveDesktop(hostAt.desktopId);
+  // Its CLI closed to the dock (the CLI tab's ×): putting the panel back brings the pane back with it.
+  if (dockStore.isDocked(hostAt.desktopId, host)) dockStore.undock(hostAt.desktopId, host);
   desktopStore.foregroundProcess(hostAt.desktopId, host);
   return true;
 }
