@@ -53,6 +53,14 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         """;
 
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Arms the hold from inside bash's loop, right before the program it is to be held at: a builtin with a redirection,
+    /// so bash forks, waits and sets no group for it. The test used to arm it itself once it saw the loop run, which had to
+    /// land inside the <c>sleep 1</c> before the <c>sleep 600</c>: a test thread held up for that second (two test hosts
+    /// side by side) armed it with bash already waiting out the <c>sleep 600</c>, and the test timed out waiting for the hold.
+    /// </summary>
+    private const string ArmHold = ": >arm";
     private readonly string _dir = Directory.CreateTempSubdirectory("bt-close-").FullName;
     private readonly string _terminal = Guid.NewGuid().ToString("N");
 
@@ -132,9 +140,7 @@ public sealed class TerminalSessionLinuxTests : IDisposable
     public async Task ClosingATerminal_WhereverBashIsInItsLoop_EndsBashAndWhatTheLoopStarted(string call, bool asJob, bool heldInUserSpace = false)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/gcc"), "needs Linux and gcc");
-        using var pty = await BashAsync("while :; do sleep 1; sleep 600; done", asJob, call, heldInUserSpace);
-        await UntilAsync(() => Running().Count >= (asJob ? 3 : 2), "the loop");
-        File.WriteAllText(At("arm"), "");
+        using var pty = await BashAsync($"while :; do sleep 1; {ArmHold}; sleep 600; done", asJob, call, heldInUserSpace);
         await UntilAsync(() => File.Exists(At("held")), $"bash at {call}");
 
         var (outcome, why) = Close(pty, Grace);
@@ -164,9 +170,8 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/gcc") && File.Exists("/usr/bin/setsid"), "needs Linux, gcc and setsid");
         using var pty = await BashAsync(
             "setsid sh -c 'echo $$ >setsid; exec sleep 601' & nohup sleep 602 >/dev/null 2>&1 & echo $! >nohup; sleep 603 & echo $! >disown; disown; " +
-            "sleep 604 & echo $! >job; touch ready; while :; do sleep 1; sleep 600; done", asJob, "fork");
+            $"sleep 604 & echo $! >job; touch ready; while :; do sleep 1; {ArmHold}; sleep 600; done", asJob, "fork");
         await UntilAsync(() => File.Exists(At("ready")) && File.Exists(At("setsid")), "the jobs");
-        File.WriteAllText(At("arm"), "");
         await UntilAsync(() => File.Exists(At("held")), "bash about to start the loop's next program");
 
         var (outcome, why) = Close(pty, Grace);

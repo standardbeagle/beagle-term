@@ -33,11 +33,11 @@ func noticeMCPTools() []mcpTool {
 				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
 				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
 				"free_text for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
-				"(else call notice_wait); a plain question (no project, severity, category, summary, html or actions) " +
+				"(else call notice_wait; an answer you do not wait for comes to your mailbox); a plain question (no project, severity, category, summary, html or actions) " +
 				"goes through the terminal's Program Question Protocol where it offers one, and its id is then the round's " +
 				"q_… (notice_wait takes it the same way). A kind-action notice with no question and no actions takes a free-text " +
 				"reply (to notice_wait and your mailbox), and only that reply resolves it - the fallback, not a shape to " +
-				"choose. Returns {notice, replaced, hint?} (hint: the daemon's note when the post asks something the user cannot answer in place) and, when you " +
+				"choose. Returns {notice, replaced, hint?, answerComes?} (hint: the daemon's note when the post asks something the user cannot answer in place; answerComes: where the answer goes if you do not wait) and, when you " +
 				"waited, the answer: {choices, labels, text} for a question, {actionId} for a pressed action.",
 			InputSchema: schema(map[string]map[string]any{
 				"title":     str("One line the queue shows (up to 200 characters)."),
@@ -216,6 +216,9 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 	})
 }
 
+// answerComesHint is where an answer goes when the asker does not wait (AnswerMail.ComesHint in the daemon).
+const answerComesHint = `If you do not wait for it (notice_wait), the answer comes to your mailbox, from "user (answer)".`
+
 // mcpAskRound asks p as a round and, with wait, waits for it. Replies keep notice_post's shape ({notice: {id},
 // round} posted; {posted, answer} waited), so an agent reads either path the same way.
 func mcpAskRound(p noticePost, env func(string) string, wait float64) (string, bool, error) {
@@ -228,7 +231,8 @@ func mcpAskRound(p noticePost, env func(string) string, wait float64) (string, b
 	}
 	posted := fmt.Sprintf(`{"notice":{"id":%q},"round":%s}`, r.ID, raw)
 	if wait <= 0 {
-		return posted, true, nil
+		// The daemon's notice.post says the same in answerComes.
+		return fmt.Sprintf(`{"notice":{"id":%q},"round":%s,"answerComes":%q}`, r.ID, raw, answerComesHint), true, nil
 	}
 	_, done, err := pqWaitRound(r.ID, waitDuration(wait), env)
 	if err != nil {

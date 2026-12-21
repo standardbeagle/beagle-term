@@ -1,5 +1,6 @@
 /**
- * The CLI's live strip (docs/features/cli.md, Decision 3): everything alive the CLI started, where it is and whether it
+ * The CLI's live items (docs/features/cli.md): once a strip between the entry and the list, now the pane's corner
+ * (PaneCorner.svelte, its needs-you cluster) and the live list. Everything alive the CLI started, where it is and whether it
  * needs you, in five fixed zones — the needs-you cluster, live chips grouped by machine, `⊘ N` disconnected, `+N
  * more`, then the `All │ Live` filter and the count. Pure layout; the states come from the activity vocabulary.
  */

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,10 +23,10 @@ const properties = [
   '-p:SkipFrontend=true',
   '-p:RestoreLockedMode=true',
 ];
-// The same as fixtures/build-layout.ts `packages`.
+// The same rule as fixtures/build-layout.ts `packages`: the caller's NuGet folder, else NuGet's default.
 const environment = {
   ...process.env,
-  NUGET_PACKAGES: resolve(buildRoot, 'packages'),
+  NUGET_PACKAGES: process.env.NUGET_PACKAGES?.trim() || resolve(homedir(), '.nuget', 'packages'),
   DOTNET_CLI_USE_MSBUILD_SERVER: '0',
 };
 
