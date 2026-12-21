@@ -118,11 +118,14 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
 | `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
-### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?}`
+### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?, hook?}`
 
 Returns `{address, messages: [...], remaining, context?}`. With `render: "agent"` it peeks, and
 `context` is the messages framed for an agent (`AgentMessageFraming`, at most 48 KB). `messages` is
 then exactly the ones in `context`, which is what the plugin's hooks ack.
+
+- `hook` (`session-start`, `user-prompt-submit`, `post-tool-use`, `stop`; sent by `bctl msg hook`) says where the agent's turn
+  is, before the read: see [Answers reach the asker](#answers-reach-the-asker).
 
 - With `willAck: true` (feature `msg.recv.willAck`), the returned messages are handed to this connection and stay in
   the mailbox until it sends `msg.ack`. No other reader is given them meanwhile. If the connection ends first they
@@ -197,7 +200,7 @@ replies, restarts and live upgrades included, are generated from the models that
 
 - [mailbox-durable](../states/mailbox-durable.md): a message's whole life, over the file;
 - [mailbox](../states/mailbox.md): the unread count and the [idle ping](#idle-ping-mailboxping);
-- [mailbox-handover-race](../states/mailbox-handover-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
+- [handover-requests-race](../states/handover-requests-race.md), [mailbox-reader-gone-race](../states/mailbox-reader-gone-race.md)
   and [mailbox-ids](../states/mailbox-ids.md): what the freeze, the look at the reader's connection and the ids protect.
 
 **typed**: the daemon writes a single line into the target's PTY:
@@ -384,10 +387,47 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   masked. Reading or dropping a message deletes its text. The newest 4 096 settled rows stay, without text, for
   `msg.status`, `replyTo` and the duplicate check.
 - **Live upgrade**: the old daemon stops taking and handing out mail before it gives up its socket. The new one gives
-  each adopted terminal its mailbox back. If the hand-over fails, the old daemon carries on with the same mail.
+  each adopted terminal its mailbox back. A message sent or acknowledged meanwhile waits and is passed on to the new
+  daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
+  fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
 - **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
   an agent whose conversation is known: then the mail waits for the process that resumes it.
+
+## Answers reach the asker
+
+An agent that asks the user something (`notice_post` with `question`, a page's actions, an interview, a `q_…` round) is often
+gone on to other work by the time the user answers, and never calls `notice_wait`. The user's act was queued for a wait and
+saved (`unheard_answers`), and nothing else told the agent: the agent kept telling the user it was waiting for them.
+
+Now every act — an answer, a pressed action, a dismissal — that no wait is open on is also a message in the asker's mailbox
+(`AnswerMail`), signed `user (answer)`, with the id `a-<eventId>`. It arrives as mail does: the plugin's hooks put it in the
+agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
+id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
+wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
+card was since asked again under the same key, taken back, or no longer exists, it says that too, so the agent does not act
+on a stale question.
+
+**One record, not two copies.** The message is the act's. Reading it is hearing the act (its row goes); a wait that takes the
+act takes the message back, unread or not, without it counting as read twice. While a wait is open on the act's surface the
+act is not mailed at all, so the normal case adds nothing anyone sees; an act whose wait's reply was then lost (`Release`) is
+mailed then. A reply to a notice that asked for free text only was already mail (`via: "mailbox"`) and is not mailed again.
+
+**Heard when the turn ends.** An agent whose hooks report its turns (the beagleterm plugin in Claude Code: `bctl msg hook`
+sends `hook` on every read) has not heard an answer when it was shown it: a turn that is interrupted, crashes or is
+compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read. The `Stop`
+hook ends the turn and makes what was shown heard; the next `SessionStart` or `UserPromptSubmit` shows anything still `Shown`
+again. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+(Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
+
+**When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.
+neverHeard`; the window reads "never received: its terminal ended first"). An agent that can be resumed gets the message
+when it is resumed, as any mail ([below](#an-agent-that-is-closed-and-resumed)).
+
+**Acts saved before this.** At start the daemon mails every act still in `unheard_answers` to its asker, with the time it
+was given. Mailing one twice is one message (its id is the act's).
+
+Modelled in `tests/Statewalk/models/answer-is-heard.kdl`.
 
 ## An agent that is closed and resumed
 

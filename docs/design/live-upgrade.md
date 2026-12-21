@@ -119,7 +119,9 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | An exit the old daemon already collected | its code |
 | An agent terminal's fleet slot | the hold itself where tman has `tman hold transfer` and the adopter's `hello` says `slots: "transfer"`: the manifest's `agentSlot` names the booking (`tmanId`, `holdLabel`), the donor moves it to the successor's pid once it serves (`--from <donor> --to <successor>`), and the adopter claims it (`--to <self>`, a success if it is already there) once the donor has exited (or after 30 s) — the booking never leaves the queue, so no waiter takes the slot in between. Otherwise (an older tman or peer, a failed move) the donor releases it once the successor serves and the adopter books it again with `tman hold --running`; that rebook left a gap a waiter could take. Either way exactly one daemon books each terminal. A second upgrade before the claim hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
-| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below) |
+| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below). Also what the screen was last read as (a prompt or an idle footer holds through its repaints only against the reading before it), the steps of its task list, which background tasks its last report said run, and how long the user's unsent line is with their last key (never its text), so a typed message still waits for it |
+| The agent's turns | `HandedTurn`, what the activity tick keeps (`ActivityPublisher.Describe` / `Restore`): the state and since when, when the current turn began (`turnStartedAt`), when it last needed input, and the ended turn nobody has read (the "To review" row). No output says any of it again. The new daemon used to make it up at its first tick, so every agent had "worked" since the upgrade, and an unread ended turn left every Inbox. It is restored before the terminal is indexed, with the tick held, and the events already raised are not raised again. A donor that does not say (an older build) leaves the time **unknown** (`turnStartedAt` and `stateSinceMs` null) until the turn ends, also on the daemon after that one; never the upgrade's time. The time totals by state are per daemon, and say so |
+| A linked child's needs-input note | `HandedAttention`: whether this wait was told to its parent, so it is told once |
 | Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
 | Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it. The acts are also on disk (`unheard_answers`), and `answersOnDisk` in the manifest tells the adopter to trust the disk for which are still unheard |
 
@@ -140,7 +142,7 @@ What does **not** move, and why — each of these takes the existing fallback pa
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
   requests, subscriptions) is cheaper to rebuild than to serialize.
-- **In-flight activity heuristics** (prompt classification caches, draft tracking). They are
+- **In-flight activity heuristics** (the prompt match of a screen, CPU samples). They are
   re-derived from the screen and from new output within a tick. What no output re-derives — the
   agent's own reports and the questions it waits on — moves (above). Badges and program status records
   used to be listed here; nothing re-derives them — a program says each once — so an agent's dock
@@ -308,6 +310,7 @@ whose ancillary data carries up to 200 descriptors.
 ```
 adopter → donor  hello     {format: [1], build}                     (within 60s of the spawn)
 donor  → adopter offer     {format: 1, manifest-parts...}           the chosen format
+                 close the request gate and finish what is under way (§5.6)
                  freeze every terminal (stop reading; see 5.3), snapshot it
 donor  → adopter manifest  {format: 1, donor, processes, sessions, managers}  + fds messages
 adopter → donor  ready     {}            every fd received and wrapped; nothing read yet
@@ -319,8 +322,8 @@ donor  → adopter released  {}
 adopter          constructs its SessionServer, binds the socket, adopts the terminals,
                  starts reading, rebuilds session managers in the background
 adopter → donor  serving   {pid, instanceId}
-donor            forgets the terminals WITHOUT killing them, replies to server.upgrade,
-                 exits through its normal shutdown
+donor            forgets the terminals WITHOUT killing them, passes the waiting requests on,
+                 replies to server.upgrade, waits (bounded) for those answers, exits through its normal shutdown
 ```
 
 The donor's answer to `server.upgrade` is `{upgraded: true, pid, instanceId, moved, casualties}` or
@@ -358,12 +361,81 @@ mode 0600, and the adopter is the donor's own child: the donor accepts exactly o
 checks its peer credentials (`SO_PEERCRED`: same uid, pid = the child it started). Tokens cross
 only this socket. Nothing in the manifest is logged.
 
+### 5.6 Requests during the hand-over
+
+The donor keeps serving the connections it has until it exits, while the adopter works from the manifest and
+from files it read once. Anything a client changed on the donor in between reached nobody, though the
+client was told it was done. That is one fault, not one per store:
+
+| Request in that window | What became of it before the gate |
+|---|---|
+| `msg.ack` | marked read in the donor: the message was offered again |
+| `post.answer`, `post.dismiss` and other post, notice and surface writes | delivered by the donor, still open in the adopter, so a question could be answered twice |
+| `msg.send`, `msg.recv` | refused as `upgrading`, for the sender to repeat |
+| desktop writes; `process.rename`, `process.tag`, activity, waits | kept by the donor; the adopter had loaded or been sent the older state |
+| `fleet.lease`, `fleet.renew`, `fleet.release` on the host that keeps the table | a lease the adopter never heard of (two holders), or a released one that came back |
+| `secret.*` writes, leases and revocations; backup settings | unknown to the adopter's vault |
+| check, status, project and backlog writes, review rules, `events.emit` | lost, or lost until the next reload, depending on what the adopter had read |
+| what the user gives for a host that is away, or takes back; how such an item ended (`delivery.give`, `.settle`, ...) | refused as `upgrading` to the user; the Inbox notice about it written where nobody reads |
+| `process.spawn` and other new work | a terminal that was not in the manifest and ended with the donor |
+
+`HandoverGate` stands in front of every request (`SessionServer.DispatchAsync`). It closes **before the freeze**:
+requests under way are finished (at most 5 s, with every terminal still running; a change that takes longer calls the
+upgrade off at stage `requests`), the ones that arrive wait, and only then is anything described. Then either the
+adopter serves, and each waiting request is settled by its rule, or the hand-over failed and the donor serves it
+itself. A request waits for about as long as the terminals do.
+
+`HandoverPolicy` is the table of rules. A handler whose rules depend on more than the method states them itself
+(`RpcHandlerBase.HandoverRuleOf`; the fleet requests wait only on the host that keeps the table). A registered method
+with no rule fails `HandoverGateTests`:
+
+| Rule | Requests | Once the adopter serves |
+|---|---|---|
+| `Here` | reads, streams, input, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
+| `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
+| `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
+| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
+| `HangUp` | `surface.waitEvent`, `fleet.renew` | no answer: the connection ends and its clients ask the adopter |
+| `StartThere` | new work (`RpcWork.NewWork`) | refused as a draining daemon does (with `upgrading: true`): the window starts it on the new server |
+
+`bctl` repeats a request refused as `upgrading` on the new daemon by itself, for up to 30 s.
+A passed-on request goes over the adopter's own socket, one connection each, as the caller it came from: the token in its
+parameters, and the window declaration when the client is a window. Parameters are never logged. If the adopter
+could not be reached the request was not done and is refused as `upgrading`; if it was sent and not answered in 10 s the
+client gets no answer, because "not done" would be a guess.
+
+**A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has
+ended (`SessionServer.HandOverAsync`): three tries in all, waiting at most 30 s for such requests, with everything served
+between two tries. It is the daemon's and not the requester's, so the window, a deploy, an installer and the command line
+all have it, and it fits in the 120 s a deploy gives its swap. Then `stage: "requests"` goes to the requester, and the window's
+automatic upgrade does what it does for every refusal (§5.1b): it asks the user, and "Later" keeps the older server marked on the
+host's tag. An upgrade is never dropped without a word.
+
+What can take that long, and why it is waited for or not:
+
+| Request | How long | Rule |
+|---|---|---|
+| any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 60 s for the user's answer, before anything is done | `AskAgain` |
+| `secret.restore` without a vault, `secret.store` | until the user answers | `AskAgain` |
+| `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
+| `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
+| `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
+| `desktop.shutdown` | as many stops as the desktop has, one after another; asked by a terminal or `bctl`, until the window has ended what is on other hosts | `PassOn`: its last step forgets the desktop, which the adopter would otherwise bring back |
+| `secret.lease` | no wait: the window asked the user before it lends | `PassOn` |
+
+The other `PassOn` requests write a file or memory, or have a shorter limit of their own (the git read of `process.place` 1.5 s,
+the connect of `msg.registerInbox` 5 s).
+
+The order of the calls is a checked model, [handover-requests-race](../states/handover-requests-race.md). `server.log` has
+how long the terminals were paused and how many requests were held.
+
 ## 6. Failure: never lose a process silently
 
 | Where it fails | What happens |
 |---|---|
 | Preflight (non-Linux, no pidfd, a terminal without cancellable reads, a `psremote` manager owning a terminal) | nothing has been touched; `{upgraded: false}`. The caller takes the ledger path |
 | The adopter does not start, does not say `hello`, speaks no common format | the donor deletes the socket and carries on; nothing was frozen |
+| A request under way does not finish within 5 s | nothing was frozen; the gate opens and the waiting requests are served here. Tried again when it has ended, three times in all (§5.6); then `stage: "requests"` |
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
@@ -445,6 +517,10 @@ adopter resolves to the same process.
 - **A daemon crash still ends host-held pipes processes**, as it ends host terminals (§10.4): an
   adopter needs the crashed daemon's records (process id, manager, tokens) and its line-protocol
   state, which only a handover writes.
+- **The gate (§5.6) is for requests.** What the donor does by itself while handing over (a lease that expires, a timer)
+  is not held. A start or a wait that was let in and outlasts the 5 s is cut off with the donor, as before.
+- **Over-use answers are not carried.** An open over-use incident and the agent's answer to it are only in memory
+  (`FleetOveruse`), so any upgrade loses them, whenever the answer came.
 - **A kernel older than 5.3** (no pidfd) refuses the handover.
 - **A handed question is held 3 minutes** for its caller to poll again (§4). A caller that does
   not follow the daemon (a `bctl` older than this, or a script's own client) finds the
@@ -641,7 +717,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
-  (`process.recovered`), and the window attaches them by itself.
+  (`process.recovered`), and the window attaches them by itself. `sm.connect` says `stillRunning` too: until it
+  is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
@@ -749,17 +826,24 @@ The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only
 control object with an `op`) is used. Field names are camelCase.
 
 ```
-daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?, accepts?: ["reply-parts"]}
 host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
                          running?: {executionId, command}, info: {psVersion, cwd, hostName,
                          psBashLoaded, psBashError, psBashRcSource}}
 daemon → host  call     {id, method, args}                 any read or write (table below)
 host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+host → daemon  replyPart {id, data, last}                  a reply over one frame, base64 slices in order
 daemon → host  cancel   {id}                               cancel the call's token (completions)
 host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
 host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
 host → daemon  taken    {}                                 another client said hello; this one is closed
 ```
+
+**Every call is answered.** A reply larger than one frame (8 MB; a directory of a few thousand
+entries is one) goes as `replyPart` slices, up to the daemon's own client frame bound (128 MB), to a
+daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a daemon that takes no
+parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
+dropped, and the daemon waited out its deadline and reported the host as lost.
 
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor

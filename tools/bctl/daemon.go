@@ -91,6 +91,11 @@ func DiscoverDaemon() (DaemonEndpoint, error) {
 
 // withKey reads the key a daemon keeps beside its socket, if it keeps one.
 func withKey(ep DaemonEndpoint) DaemonEndpoint {
+	// A key file someone else could have written is not the daemon's key: leave it unread, and the connect (which
+	// checks the socket's directory the same way) says why.
+	if whyNotSecretFile(ep.SocketPath+".key") != "" {
+		return ep
+	}
 	if key, err := os.ReadFile(ep.SocketPath + ".key"); err == nil {
 		ep.AuthKey = strings.TrimSpace(string(key))
 	}
@@ -121,6 +126,7 @@ func ConnectDaemon() (*Client, error) {
 		}
 	}
 	client.token = processTokenFor(ep.SocketPath, os.Getenv)
+	client.redial = ConnectDaemon
 	return client, nil
 }
 

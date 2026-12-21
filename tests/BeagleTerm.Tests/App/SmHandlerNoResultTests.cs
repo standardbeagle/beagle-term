@@ -38,6 +38,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
     {
         var sender = new MessageSender(_transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        // The routes' "sm-1" is a manager this backend connected (an exec naming an unknown one is refused before the bridge).
+        _registry.Register("sm-1", new LocalTransportConfig());
         _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), _registry);
         // The stub manager never announces a reconnect, so the dead-bridge path must fall
         // through to its plain re-acquire quickly rather than wait the production budget.
@@ -106,6 +108,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     /// Retiring silently left the page's panes naming an id that every later keystroke was refused
     /// under; and the retired id is remembered, so a request still naming it is answered as a
     /// casualty, never as an unknown.
+    /// A daemon from before <c>stillRunning</c> answers like this one, without it: its word is final at once, as before.
     /// </summary>
     [Fact]
     public async Task Connect_ToAReplacedDaemon_AnnouncesTheRetiredManager()
@@ -125,6 +128,58 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("d-old", retired.GetProperty("previousDaemonInstanceId").GetString());
         Assert.False(_registry.TryGet("sm-old", out _));
         Assert.True(_registry.TryGetRetirement("sm-old", out _));
+    }
+
+    /// <summary>
+    /// The daemon that replaced a crashed one has terminals of it still to take over. They run, so the page is not told they
+    /// were lost: it marked them so for good, refused what was typed into them, and offered to start them a second time.
+    /// Once the daemon has them all its word on the old manager is final, either way.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"ids":["p-1"],"unnamed":false}""", true)]
+    [InlineData("""{"ids":[],"unnamed":true}""", true)]
+    [InlineData("""{"ids":["p-1"],"unnamed":false}""", false)]
+    public async Task Connect_WhileTerminalsAreStillToBeTakenOver_RetiresTheirManagerOnlyOnceItIsProvenGone(string stillRunning, bool takenOver)
+    {
+        _handler.AskAgainEvery = TimeSpan.FromMilliseconds(5);
+        _registry.Register("sm-old", new LocalTransportConfig(), "uri:local", "d-old");
+        var settled = false;
+        var asked = 0;
+        _bridge.ResultFor = method => method switch
+        {
+            "sm.connect" => $$"""{ "sessionManagerId": "sm-new", "daemonInstanceId": "d-new", "stillRunning": {{stillRunning}} }""",
+            "sm.reconcile" when Volatile.Read(ref settled) => $$"""{ "known": {{(takenOver ? "true" : "false")}}, "daemonInstanceId": "d-new" }""",
+            "sm.reconcile" when Interlocked.Increment(ref asked) > 0 =>
+                $$"""{ "known": false, "daemonInstanceId": "d-new", "stillRunning": {{stillRunning}} }""",
+            "process.listActivity" => """{ "processes": [] }""",
+            _ => null,
+        };
+
+        await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
+        await UntilAsync(() => Volatile.Read(ref asked) > 1, "the daemon is asked again");
+        Assert.Equal(0, RetiredCount());
+        Assert.True(_registry.TryGet("sm-old", out _));
+
+        Volatile.Write(ref settled, true);
+        if (takenOver)
+        {
+            // Held by the new daemon now, and known as its own.
+            await UntilAsync(() => _registry.Supersession("sm-new").Retired.Count == 0, "it is the new daemon's");
+            Assert.True(_registry.TryGet("sm-old", out _));
+            Assert.Equal(0, RetiredCount());
+            return;
+        }
+        await UntilAsync(() => RetiredCount() > 0, "the page is told");
+        Assert.Equal(1, RetiredCount());
+        Assert.True(_registry.TryGetRetirement("sm-old", out _));
+    }
+
+    private int RetiredCount() => _transport.Snapshot().Count(raw => raw.Contains("\"sm:retired\""));
+
+    private static async Task UntilAsync(Func<bool> condition, string what)
+    {
+        for (var by = DateTime.UtcNow + TestTimeouts.Hang; !condition(); await Task.Delay(5))
+            Assert.True(DateTime.UtcNow < by, what);
     }
 
     [Fact]
@@ -750,6 +805,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <summary>Raw JSON for the next result, or null for a <c>result: null</c> answer.</summary>
         public string? NextResult { get; set; }
 
+        /// <summary>The raw JSON result by method, in place of <see cref="NextResult"/>; nothing is recorded, as it may be called off the test's thread.</summary>
+        public Func<string, string?>? ResultFor { get; set; }
+
         /// <summary>
         /// How many of the next requests fail as a DEAD bridge fails — the IOException
         /// <c>SessionBridge.SendRequestAsync</c> throws once the transport has closed under it.
@@ -772,6 +830,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
             CancellationToken ct = default)
         {
+            if (ResultFor is { } resultFor)
+                return Task.FromResult(new JsonRpcResponse(1L, resultFor(method) is { } raw ? JsonDocument.Parse(raw).RootElement.Clone() : null, null));
             Sent.Add(method);
             SentParams.Add(JsonSerializer.SerializeToElement(@params));
             if (DeadForNextRequests > 0)

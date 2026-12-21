@@ -156,6 +156,26 @@ describe('mobile inbox store', () => {
     store.stop();
   });
 
+  it('shows the answer that was given when another window answered first, and no error', async () => {
+    const answered = askPost({ state: 'answered', answerable: false, updatedAt: new Date(NOW).toISOString(), answer: { actionId: 'reject', label: 'Request changes', via: 'event', at: new Date(NOW).toISOString() } });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:answer': () => ({ ok: false, error: new RpcError('backend', 'post:answer', 'c', 'Already answered on the desktop', { code: 'answered', on: 'desktop' }) }),
+      'post:get': () => ok({ post: answered })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const row = store.inbox.needs[0];
+    if (row.kind !== 'post') throw new Error('expected a post row');
+    expect(await store.answer(row.post, { actionId: 'approve' })).toBeNull();
+    expect(store.rowStatus('post:n-ask')).toBeUndefined();
+    expect(store.inbox.needs).toEqual([]);
+    const done = store.inbox.done[0];
+    expect(done.kind === 'post' && done.post.answer?.label).toBe('Request changes');
+    store.stop();
+  });
+
   it('keeps a refused answer on the row, and the question where it was', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),

@@ -1,0 +1,340 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.Tests.Helpers;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// The requests that reach a daemon while it hands over, over the wire, in a real hand-over between two daemons
+/// (<see cref="LiveUpgradeTests"/> says how): what a client is told is done is so in the daemon that serves afterwards,
+/// whichever that is. The order of the calls is modelled in tests/Statewalk/models/handover-requests-race.kdl.
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("LiveUpgrade")]
+public sealed class LiveUpgradeRequestTests
+{
+    private static JsonElement Result(JsonElement reply, string what) => LiveUpgradeTests.Result(reply, what);
+
+    private static string? Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) && e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r) ? r.GetString() : null;
+
+    private static async Task<DaemonWireClient> WindowAsync(Daemon daemon)
+    {
+        var client = await DaemonWireClient.ConnectAsync(daemon);
+        Result(await client.RequestAsync("client.supersede", new { clientIds = Array.Empty<string>(), window = true }), "client.supersede");
+        return client;
+    }
+
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task ARequestDuringTheHandOver_IsDoneByTheDaemonThatServesNext(string? fault)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            var token = ProcessTokens.TokenOf(processId);
+            successor = Daemon.CreateSuccessorForTests(donor); // has read every file before any of this
+            await using var window = await WindowAsync(donor);
+            await using var terminal = await DaemonWireClient.ConnectAsync(donor);
+
+            async Task<string> AskAsync(string id)
+            {
+                Result(await terminal.RequestAsync("surface.post", new
+                {
+                    callerToken = token, id, kind = "markdown", title = id, carrier = "mcp",
+                    data = new { markdown = "Go?" }, actions = new[] { new { id = "approve", label = "Approve" } },
+                }), "surface.post");
+                // Waiting for the press is what makes it a question to the user.
+                Result(await terminal.RequestAsync("surface.waitEvent", new { callerToken = token, surfaceId = id, waitMs = 1, ack = Array.Empty<string>() }), "surface.waitEvent");
+                return Result(await window.RequestAsync("post.list", new { all = true }), "post.list").GetProperty("posts").EnumerateArray()
+                    .Single(p => p.GetProperty("title").GetString() == id).GetProperty("id").GetString()!;
+            }
+            var answered = await AskAsync("answered");
+            var dismissed = await AskAsync("dismissed");
+            var mail = Result(await terminal.RequestAsync("msg.send", new { to = processId, text = "before", callerToken = token }), "msg.send")
+                .GetProperty("messageId").GetString()!;
+
+            var sent = new Dictionary<string, (DaemonWireClient Client, int Id)>();
+            donor.WhileRequestsWaitForTests = async () =>
+            {
+                void Send(DaemonWireClient client, string method, object args) => sent[method] = (client, client.Send(method, args));
+                Send(terminal, "msg.ack", new { ids = new[] { mail }, callerToken = token });
+                Send(terminal, "msg.send", new { to = processId, text = "during", callerToken = token });
+                Send(window, "post.answer", new { id = answered, actionId = "approve" });
+                Send(window, "post.dismiss", new { ids = new[] { dismissed } });
+                Send(window, "desktop.create", new { id = "d1", name = "During" });
+                Send(window, "process.rename", new { processId, name = "renamed" });
+                Send(terminal, "msg.recv", new { callerToken = token });
+                Send(window, "process.spawn", new { sessionManagerId = smId, command = "bash", args = new[] { "--norc" }, cols = 80, rows = 24 });
+                using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+                while (donor.HandoverGateForTests.Unsettled < 5) await Task.Delay(5, bound.Token);
+                // A read is answered meanwhile.
+                Result(await window.RequestAsync("health", new { }), "health");
+                Assert.All(sent.Values, s => Assert.Null(s.Client.TryFindReply(s.Id)));
+            };
+
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = fault;
+            try { outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.Equal(fault is null, outcome.Upgraded);
+
+            var replies = new Dictionary<string, JsonElement>();
+            foreach (var (method, (client, id)) in sent) replies[method] = await client.AwaitReplyAsync(id);
+            foreach (var method in new[] { "msg.ack", "msg.send", "post.answer", "post.dismiss", "desktop.create", "process.rename" })
+                Result(replies[method], method);
+            if (fault is null)
+            {
+                // Nothing was done, and both clients ask again by themselves: bctl, and the window's held spawn.
+                Assert.Equal("upgrading", Reason(replies["msg.recv"]));
+                Assert.Equal("draining", Reason(replies["process.spawn"]));
+                Assert.True(await donor.HandoverGateForTests.SettledAsync(TestTimeouts.Hang));
+                await adoption!.WaitAsync(TestTimeouts.Hang);
+                await donor.DisposeAsync();
+            }
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+
+            await using var after = await WindowAsync(fault is null ? successor : donor);
+            static string[] Texts(JsonElement reply) =>
+                [.. Result(reply, "msg.recv").GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
+            // The msg.recv of a failed hand-over was answered, and reading takes: nothing orders it against the msg.send and msg.ack
+            // sent beside it, so the new message is in its reply or still waiting, never both and never neither.
+            string[] taken = fault is null ? [] : Texts(replies["msg.recv"]);
+            var left = Texts(await after.RequestAsync("msg.recv", new { callerToken = token, peek = true }));
+            Assert.DoesNotContain("before", left);
+            // The user's two acts nobody waited on are mail too (AnswerMail), once each, whichever daemon took them.
+            static bool IsAct(string m) => m.StartsWith("[beagleterm] The user ", StringComparison.Ordinal);
+            var acts = taken.Concat(left).Where(IsAct).ToList();
+            Assert.Equal(2, acts.Count);
+            Assert.Single(acts, m => m.Contains("answered \"answered\"", StringComparison.Ordinal));
+            Assert.Single(acts, m => m.Contains("dismissed \"dismissed\"", StringComparison.Ordinal));
+            Assert.Equal(["during"], taken.Concat(left).Where(m => m != "before" && !IsAct(m)));
+            foreach (var id in new[] { answered, dismissed })
+                Assert.NotEqual("open", Result(await after.RequestAsync("post.get", new { id }), "post.get").GetProperty("post").GetProperty("state").GetString());
+            Assert.Contains("During", Result(await after.RequestAsync("desktop.list", new { }), "desktop.list").GetRawText());
+            Assert.Contains("renamed", Result(await after.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
+            if (fault is not null)
+                await after.RequestAsync("process.kill", new { processId = Result(replies["process.spawn"], "process.spawn").GetProperty("processId").GetString() });
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The fleet's leases on the host that keeps them. While requests wait, the holder gives the machine back, the terminal next in line
+    /// renews its place and a third asks for the machine: afterwards one terminal has it, in the daemon that serves and in its file.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task ALeaseThatChangesHandsDuringTheHandOver_HasOneHolder(string? fault)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests(hub: true);
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var holder = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var next = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var third = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            string? Token(string processId) => ProcessTokens.TokenOf(processId);
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("fleet.addResource", new { name = "box", kind = "e2e" }), "fleet.addResource");
+            await using var first = await DaemonWireClient.ConnectAsync(donor);
+            await using var second = await DaemonWireClient.ConnectAsync(donor);
+            await using var last = await DaemonWireClient.ConnectAsync(donor);
+            async Task<(string Id, string State)> LeaseAsync(DaemonWireClient client, string processId)
+            {
+                var lease = Result(await client.RequestAsync("fleet.lease", new { target = "box", callerToken = Token(processId) }), "fleet.lease").GetProperty("lease");
+                return (lease.GetProperty("id").GetString()!, lease.GetProperty("state").GetString()!);
+            }
+            var held = await LeaseAsync(first, holder);
+            var queued = await LeaseAsync(second, next);
+            Assert.Equal(("held", "queued"), (held.State, queued.State));
+
+            int release = 0, renew = 0, lease = 0;
+            donor.WhileRequestsWaitForTests = async () =>
+            {
+                release = first.Send("fleet.release", new { leaseId = held.Id, callerToken = Token(holder) });
+                renew = second.Send("fleet.renew", new { leaseId = queued.Id, callerToken = Token(next) });
+                lease = last.Send("fleet.lease", new { target = "box", callerToken = Token(third) });
+                using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+                while (donor.HandoverGateForTests.Unsettled < 3) await Task.Delay(5, bound.Token);
+            };
+
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = fault;
+            try
+            {
+                outcome = await donor.UpgradeAsync(path =>
+                {
+                    // As the real one starts: it reads the leases when the old daemon has let go of the endpoint.
+                    adoption = Task.Run(async () =>
+                    {
+                        using var launch = (await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]))!;
+                        successor = Daemon.CreateSuccessorForTests(donor);
+                        await successor.StartAsync();
+                        await launch.CompleteAsync(successor);
+                    });
+                    return 0;
+                }, CancellationToken.None);
+            }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.Equal(fault is null, outcome.Upgraded);
+
+            Assert.Equal(held.Id, Result(await first.AwaitReplyAsync(release), "fleet.release").GetProperty("released")[0].GetProperty("id").GetString());
+            var asked = await last.AwaitReplyAsync(lease);
+            if (fault is null)
+            {
+                Assert.Equal("upgrading", Reason(asked));
+                Assert.True(await donor.HandoverGateForTests.SettledAsync(TestTimeouts.Hang));
+                Assert.Null(second.TryFindReply(renew)); // its terminal renews at the next daemon
+                await adoption!.WaitAsync(TestTimeouts.Hang);
+                await donor.DisposeAsync();
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+                Result(asked, "fleet.lease");
+                Result(await second.AwaitReplyAsync(renew), "fleet.renew");
+            }
+
+            var serving = fault is null ? successor! : donor;
+            await using var after = await DaemonWireClient.ConnectAsync(serving);
+            // Both that had no answer, or were told to, ask the daemon that serves now.
+            if (fault is null)
+            {
+                Assert.Equal("held", Result(await after.RequestAsync("fleet.renew", new { leaseId = queued.Id, callerToken = Token(next) }), "fleet.renew")
+                    .GetProperty("lease").GetProperty("state").GetString());
+                Assert.Equal("queued", (await LeaseAsync(after, third)).State);
+            }
+            var status = Result(await after.RequestAsync("fleet.status", new { }), "fleet.status");
+            Assert.Equal(queued.Id, Assert.Single(Assert.Single(status.GetProperty("resources").EnumerateArray()).GetProperty("held").EnumerateArray()).GetString());
+            Assert.Equal([(next, "held"), (third, "queued")], status.GetProperty("leases").EnumerateArray()
+                .Select(l => (l.GetProperty("holder").GetProperty("processId").GetString()!, l.GetProperty("state").GetString()!)).OrderBy(l => l.Item2));
+            // What the next daemon would read.
+            Assert.Equal([next], FleetLeaseFile.Beside(new FleetResourceFile(Path.Combine(serving.IsolatedStateRootForTests!, "fleet-resources.json"))).Load()
+                .Where(l => l.State == "held").Select(l => l.ProcessId));
+            foreach (var id in new[] { holder, next, third }) await after.RequestAsync("process.kill", new { processId = id });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>A request that outlasts the wait calls the upgrade off, with everything served meanwhile; once it has ended the upgrade is tried again by itself.</summary>
+    [SkippableFact]
+    public async Task AnUpgradeARequestCalledOff_IsTriedAgainWhenTheRequestHasEnded()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            donor.RequestDrainTimeoutForTests = TimeSpan.FromMilliseconds(50);
+            donor.RequestRetryWait = TestTimeouts.Hang;
+            var processId = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var slow = new TaskCompletionSource();
+            var running = donor.HandoverGateForTests.RunAsync(HandoverRule.PassOn, "a slow request", () => slow.Task, () => Task.CompletedTask);
+
+            var tries = 0;
+            Task? calledOff = null, adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                if (++tries > 1)
+                {
+                    successor = Daemon.CreateSuccessorForTests(donor);
+                    adoption = LiveUpgradeTests.AdoptAsync(successor, path);
+                    return 0;
+                }
+                calledOff = Task.Run(async () =>
+                {
+                    await Assert.ThrowsAnyAsync<Exception>(() => LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]));
+                    // Served here between the two tries, as if no upgrade had been asked for.
+                    await using var client = await WindowAsync(donor);
+                    Result(await client.RequestAsync("process.rename", new { processId, name = "renamed" }), "process.rename");
+                    slow.SetResult();
+                });
+                return 0;
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            Assert.Equal(2, tries);
+            await calledOff!;
+            await running;
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            await donor.DisposeAsync();
+            await using var after = await DaemonWireClient.ConnectAsync(successor!);
+            Assert.Contains("renamed", Result(await after.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>The tries are counted and the wait between them is bounded: the refusal then goes to whoever asked, which the window tells the user.</summary>
+    [SkippableTheory]
+    [InlineData(false, 1)]
+    [InlineData(true, Daemon.MaxRequestTries)]
+    public async Task AnUpgradeThatRequestsKeepCallingOff_IsRefusedInTheEnd(bool eachEnds, int tries)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        try
+        {
+            donor.RequestDrainTimeoutForTests = TimeSpan.FromMilliseconds(50);
+            donor.RequestRetryWait = eachEnds ? TestTimeouts.Hang : TimeSpan.FromMilliseconds(50);
+            var processId = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var requests = new List<TaskCompletionSource>();
+            var running = new List<Task>();
+            var adopters = new List<Task>();
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                var slow = new TaskCompletionSource();
+                requests.Add(slow);
+                running.Add(donor.HandoverGateForTests.RunAsync(HandoverRule.PassOn, "a slow request", () => slow.Task, () => Task.CompletedTask));
+                adopters.Add(Task.Run(async () =>
+                {
+                    await Assert.ThrowsAnyAsync<Exception>(() => LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]));
+                    if (eachEnds) slow.TrySetResult();
+                }));
+                return 0;
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal((false, "requests"), (outcome.Upgraded, outcome.Stage));
+            Assert.Equal(tries, requests.Count);
+            foreach (var r in requests) r.TrySetResult();
+            await Task.WhenAll(running.Concat(adopters)).WaitAsync(TestTimeouts.Hang);
+            await using var client = await WindowAsync(donor);
+            Result(await client.RequestAsync("process.rename", new { processId, name = "still here" }), "process.rename");
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+        }
+    }
+}

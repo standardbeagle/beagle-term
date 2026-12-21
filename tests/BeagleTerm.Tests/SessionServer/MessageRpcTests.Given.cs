@@ -147,7 +147,30 @@ public partial class MessageRpcTests
         var cancelled = Result(await CallAsync(near.Rig, phone, "delivery.cancelDevice", new { window = true, remote = true, device = "dev-a" }));
         Assert.Equal(1, cancelled.GetProperty("cancelled").GetInt32());
         Assert.Equal([ItemId(2), ItemId(3)], (await GivenAsync(near)).Select(i => i.GetProperty("id").GetString()).Order());
-        Assert.Equal("not-for-devices", Reason(await CallAsync(near.Rig, phone, "delivery.give", Give(ItemId(4), to: "post-4", device: "dev-a", remote: true))));
+        // Nor by the daemon that serves next: an answer on its way through a live upgrade is passed on to that one.
+        near.Restart();
+        Assert.Equal("not-for-devices", Reason(await CallAsync(near.Rig, near.Rig.Other, "delivery.give",
+            new { window = true, remote = true, proof = CourierProof.For(Key, near.Id), id = ItemId(4), host = FarLabel, kind = DeliveryKinds.Answer, to = "post-4", title = "Which one?", device = "dev-a", data = new { seen = SeenAt, choices = new[] { "yes" } } })));
+    }
+
+    /// <summary>An item that ends while this daemon hands over is told by the one that serves next: a notice written here now is in an Inbox nobody reads.</summary>
+    [Fact]
+    public async Task WhatEndsDuringAHandOver_IsToldByTheDaemonThatServesNext()
+    {
+        using Host near = new(), far = new();
+        Heard(near, far);
+        var told = new List<string>();
+        near.Rig.Handler.GivenEnded = end => { told.Add("old"); return true; };
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1))));
+        near.Rig.Handler.Mailboxes.Freeze();
+        Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.settle", new { window = true, id = ItemId(1), outcome = new { state = "refused", reason = "gone" } }));
+        Assert.Equal("refused", near.Store.Get(ItemId(1))!.State);
+        Assert.Empty(told);
+
+        near.Restart();
+        near.Rig.Handler.GivenEnded = end => { told.Add("new"); return true; };
+        near.Rig.Handler.StartDeliveries();
+        Assert.Equal(["new"], told);
     }
 
     /// <summary>What a removed phone gave and a courier had in hand may be there: it is not handed over again, and the user is told so.</summary>
@@ -178,7 +201,7 @@ public partial class MessageRpcTests
         var got = Takes(far);
         Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1))));
         Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(2), DeliveryKinds.DesktopName, "d1", Name("New", "Seen"))));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         var lost = 0;
         // Its first answer is lost on the way back: the same one is handed over again, and is not given twice.
@@ -198,7 +221,7 @@ public partial class MessageRpcTests
         string? told = null;
         near.Rig.Handler.GivenEnded = end => { told = $"{end.Title}: {end.Body}"; return true; };
         Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1), DeliveryKinds.DesktopName, "d1", Name("New", "Seen"), title: "Seen")));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.Get(ItemId(1))!.State == "refused" && near.Store.Untold().Count == 0, "it was refused");
@@ -224,7 +247,7 @@ public partial class MessageRpcTests
         Assert.Equal("B,A", await SeenByAsync(2, "C", "B"));
         Assert.Null(near.Store.Get(ItemId(1)));
         // Delivered: A there now is somebody's own choice.
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         var got = Takes(far, name: "A");
         Join(courier, null, new Link(near));
         var link = Join(courier, Far, new Link(far));
@@ -264,7 +287,7 @@ public partial class MessageRpcTests
             return (item.GetProperty("state").GetString(), item.GetProperty("needsUpdate").GetBoolean());
         }
         Assert.Equal(("waiting", false), await StandsAsync());
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         var old = Join(courier, Far, new Link(far) { Instance = "i-old", BeforeGiven = true });
         await Eventually(() => near.Store.PeerOf(far.Id) is { Given: false }, "it is known to be too old");
@@ -285,7 +308,7 @@ public partial class MessageRpcTests
         Heard(near, far);
         far.Rig.Handler.ApplySetting = (_, _, _, _) => new(MessageRpcHandler.SettingState.NotSaved);
         Result(await CallAsync(near.Rig, near.Rig.Window, "delivery.give", Give(ItemId(1), DeliveryKinds.DesktopName, "d1", Name("New", "Seen"))));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         var link = Join(courier, Far, new Link(far));
         await Eventually(() => link.Calls.Contains("delivery.accept") && near.Store.Get(ItemId(1))!.State == "queued", "it was handed over and not taken");

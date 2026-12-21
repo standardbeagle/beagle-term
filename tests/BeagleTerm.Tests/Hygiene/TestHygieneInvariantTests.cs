@@ -264,6 +264,37 @@ public class TestHygieneInvariantTests
             "BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests() for an in-process remote-mode daemon.");
     }
 
+    // What reaches the developer's REAL control socket and its discovery file (control.json in the state directory):
+    // a ServiceContainer that makes a control socket, a ControlSocket, any ControlSocketInfo call. Each names the
+    // paths it uses (`paths:`, from Helpers/PrivatePaths) or says it makes no socket (`controlSocket: false`).
+    private static readonly Regex RealControlState = new(
+        @"\bnew\s+(?<type>ServiceContainer|ControlSocket)\s*\(|\bControlSocketInfo\s*\.\s*(?<type>\w+)\s*\(");
+
+    [Fact]
+    public void R7_TheRealControlSocketFile_IsNeverUsedByTests()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            foreach (var st in file.Statements)
+            {
+                var text = file.Skeleton.Substring(st.Start, st.End - st.Start);
+                var m = RealControlState.Match(text);
+                if (!m.Success) continue;
+                if (text.Contains("paths:", StringComparison.Ordinal)) continue;
+                if (m.Groups["type"].Value == "ServiceContainer" && text.Contains("controlSocket: false", StringComparison.Ordinal)) continue;
+                violations.Add(new Violation("R7", file, st.Start, file.KeyText(st),
+                    $"{m.Value.Trim()} without paths: reads or writes the developer's real control.json"));
+            }
+        }
+
+        AssertClean("R7", violations,
+            "A test never reaches the real control socket or its discovery file (control.json): two tests doing it race, " +
+            "and each overwrites the developer's. Pass `paths: PrivatePaths.Create(...)` to ServiceContainer, ControlSocket " +
+            "and ControlSocketInfo, or `controlSocket: false` to a ServiceContainer that needs none.");
+    }
+
     // A literal TimeSpan, or a bare millisecond count, shorter than the hang bound.
     private static readonly Regex LiteralSpan = new(
         @"^\s*TimeSpan\s*\.\s*From(?<unit>Milliseconds|Seconds|Minutes)\s*\(\s*(?<n>[0-9][0-9_]*(?:\.[0-9]+)?)\s*\)\s*$");

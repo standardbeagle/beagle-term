@@ -36,6 +36,12 @@ describe('post answers', () => {
     expect(answerSummary(surface)).toBe('You answered: Request changes (delivered).');
   });
 
+  it('never says delivered for an answer the asker never received', () => {
+    const p = base({ question, state: 'answered', answer: { choices: ['pg'], via: 'event', at: 'x', neverHeard: true } });
+    expect(p.answer?.neverHeard).toBe(true);
+    expect(answerSummary(p)).toBe('You answered: Postgres (never received: its terminal ended first).');
+  });
+
   it('says why an unanswered question is closed', () => {
     expect(closedWord(base({ question, state: 'dismissed' }))).toBe('Dismissed without an answer.');
     expect(closedWord(base({ question, state: 'withdrawn' }))).toBe('Withdrawn by the agent that asked.');

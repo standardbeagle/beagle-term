@@ -286,7 +286,9 @@ internal sealed class PowerShellCompletionEngine
             {
                 ReplacementIndex = live.ReplacementIndex,
                 ReplacementLength = live.ReplacementLength,
-                Completions = live.CompletionMatches.Take(50).Select(m => new TabCompletionItem
+                // One entry per text: on a usrmerge system `ech` matched the alias and /bin/echo and /usr/bin/echo,
+                // three rows reading "echo" that all insert the same thing.
+                Completions = live.CompletionMatches.DistinctBy(m => m.CompletionText).Take(50).Select(m => new TabCompletionItem
                 {
                     CompletionText = m.CompletionText,
                     ListItemText = m.ListItemText,
@@ -302,12 +304,13 @@ internal sealed class PowerShellCompletionEngine
         if (matches is null) return null;
 
         var items = new List<TabCompletionItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var raw in matches)
         {
             if (items.Count >= 50) break;
             if (raw is not PSObject m) continue;
             var text = m.Properties["CompletionText"]?.Value?.ToString();
-            if (string.IsNullOrEmpty(text)) continue;
+            if (string.IsNullOrEmpty(text) || !seen.Add(text)) continue;
             var typeText = m.Properties["ResultType"]?.Value?.ToString();
             items.Add(new TabCompletionItem
             {

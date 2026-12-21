@@ -20,7 +20,8 @@ internal sealed record ReserveSpec(
     string? AgentLabel = null,
     string? Parent = null,
     TimeSpan? Ttl = null,
-    bool Running = false);
+    bool Running = false,
+    string? Origin = null);
 
 /// <summary>A tman hold this daemon started and supervises. Mutable only under <see cref="FleetHolds"/>' lock.</summary>
 internal sealed class FleetHold
@@ -667,6 +668,8 @@ internal sealed class FleetHolds : IDisposable
         Label("kind", spec.Kind);
         Label("agent", spec.AgentLabel);
         Label("parent", spec.Parent);
+        // Where the terminal it books was started (host/processId, OriginStamp), so every view can name it while it waits.
+        Label(Provenance.OriginStamp.OriginLabel, spec.Origin);
         Label("owner", "beagleterm");
         Label("bthold", holdId);
         if (caps.HoldJson) args.Add("--json");
@@ -722,17 +725,19 @@ internal sealed record TmanCaps(
     bool Watch,
     bool HoldWait = false,
     bool HoldRunning = false,
-    bool HoldTransfer = false)
+    bool HoldTransfer = false,
+    bool RunService = false,
+    bool RunSize = false)
 {
     public bool HasTman => State == "ok";
     public static readonly TmanCaps Unknown = new("unknown", new HashSet<string>(), new HashSet<string>(), false, false);
     public static readonly TmanCaps NoTman = new("no-tman", new HashSet<string>(), new HashSet<string>(), false, false);
 
     public static TmanCaps From(TmanQueueReport report, bool holdJson, bool watch, bool holdWait = false, bool holdRunning = false,
-        bool holdTransfer = false) => new("ok",
+        bool holdTransfer = false, bool runService = false, bool runSize = false) => new("ok",
         report.Queues.Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
         report.Queues.Where(q => q.Budget.Slots is not null).Select(q => q.Name).ToHashSet(StringComparer.Ordinal),
-        holdJson, watch, holdWait, holdRunning, holdTransfer);
+        holdJson, watch, holdWait, holdRunning, holdTransfer, runService, runSize);
 }
 
 /// <summary>Starts <c>tman hold</c> as a real child process, reading both of its streams line by line.</summary>
@@ -740,6 +745,7 @@ internal sealed class ProcessHoldLauncher : IHoldLauncher
 {
     public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
     {
+        if (!FleetToolGate.Allows(file, args)) return null;
         var psi = new ProcessStartInfo(file)
         {
             RedirectStandardOutput = true,

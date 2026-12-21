@@ -45,6 +45,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "releasing another's lease as the user"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
             (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "Fleet/FleetRpcHandler.Allocation.cs::: client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is { ValueKind: JsonValueKind.Object } ob"] =
+            (Needs.Local, "fleet.overuseReply: who answered, for a terminal on another host, is the desktop window's to say"),
         [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
             (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
@@ -124,6 +126,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
+        [Ss + "Fleet/SpawnAdmission.cs::caller.IsWindow"] =
+            (Needs.Any, "an agent terminal the user starts from a window starts at once: the phone's window is the user too, and it only skips the wait, its slot is still booked"),
         [Ss + "ProcessRpcHandler.Why.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.reportWaits: facts for the why-line (a run queued for a terminal); display text under a TTL, it acts on nothing"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =
@@ -141,6 +145,8 @@ public class WindowAuthorityInvariantTests
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
         [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
             (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =
+            (Needs.Any, "a request passed on to the next daemon says what its own connection said; a remote window is passed on as one"),
         [Ss + "ClientSupersession.cs::if (!caller.IsWindow) return superseded;"] =
             (Needs.Any, "client.supersede: only a window may end its own earlier connection"),
         [Ss + "ClientSupersession.cs::if (!earlier.IsWindow || earlier.WindowOrigin != caller.WindowOrigin || earlier.IsFaulted) continue;"] =
