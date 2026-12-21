@@ -1,5 +1,6 @@
 #!/usr/bin/env pwsh
-# The state documentation (docs/states/), generated from the state models in tests/Statewalk/models by statewalk.
+# The state documentation (docs/states/), generated from the state models in tests/Statewalk/models (driven against the
+# daemon) and tests/Statewalk/models/checked (checked alone) by statewalk. A page is named for its model, wherever it is.
 #
 #   tman state-docs              write every page and the index (docs/states/index.md)
 #   tman state-docs -Check       write nothing; exit 1 when a page differs from what its model generates now
@@ -20,7 +21,8 @@ param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
-$modelsDir = Join-Path $root 'tests/Statewalk/models'
+# Each directory of models, as the repository spells it; each has its own unprotected/ variants.
+$modelDirs = @('tests/Statewalk/models', 'tests/Statewalk/models/checked')
 $pagesDir = Join-Path $root 'docs/states'
 if (-not (Get-Command statewalk -ErrorAction SilentlyContinue)) {
     Write-Error 'statewalk is not on PATH: dotnet tool install -g Statewalk' -ErrorAction Continue
@@ -88,12 +90,12 @@ function Format-Refusal($refusal) {
     $text
 }
 
-function Format-Page([IO.FileInfo]$file, $contract, $explored, [string[]]$diagrams, $unprotected) {
+function Format-Page([string]$dir, [IO.FileInfo]$file, $contract, $explored, [string[]]$diagrams, $unprotected) {
     $name = $file.BaseName
     $md = [Collections.Generic.List[string]]::new()
     $md.Add("# States: $name")
     $md.Add('')
-    $md.Add("Generated from [``tests/Statewalk/models/$name.kdl``](../../tests/Statewalk/models/$name.kdl) by ``tman state-docs``. Change the model, not this page.")
+    $md.Add("Generated from [``$dir/$name.kdl``](../../$dir/$name.kdl) by ``tman state-docs``. Change the model, not this page.")
     $md.Add('')
     $md.Add((Format-Text (Get-Header (Read-Text $file.FullName))).TrimEnd())
     $md.Add('')
@@ -145,7 +147,7 @@ function Format-Page([IO.FileInfo]$file, $contract, $explored, [string[]]$diagra
     }
     foreach ($u in $unprotected) {
         $md.AddRange([string[]]@('', '## Without the protection', ''))
-        $md.Add("[``unprotected/$($u.File.Name)``](../../tests/Statewalk/models/unprotected/$($u.File.Name)) is the same model with the protection taken out. statewalk finds the shortest way it goes wrong:")
+        $md.Add("[``unprotected/$($u.File.Name)``](../../$dir/unprotected/$($u.File.Name)) is the same model with the protection taken out. statewalk finds the shortest way it goes wrong:")
         $md.Add('')
         $n = 0
         foreach ($step in $u.Violation.path) { $n++; $md.Add("$n. ``$step``") }
@@ -161,26 +163,31 @@ function Add-Stamp([string]$source, [string]$modelHash, [string]$body) {
 $pages = [ordered]@{}
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
-    $unprotectedOf = @{}
-    foreach ($file in Get-Models (Join-Path $modelsDir 'unprotected')) {
-        if ((Read-Text $file.FullName) -notmatch '^// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl') { throw "$($file.Name): its first line does not name the model it is a variant of" }
-        $of = $Matches[1]
-        if (-not (Test-Path (Join-Path $modelsDir "$of.kdl"))) { throw "$($file.Name): there is no model $of" }
-        $result = Invoke-Statewalk check $file.FullName
-        if ($result.ok -or -not $result.violations) { throw "$($file.Name) must break a rule of $of, and statewalk finds nothing wrong with it" }
-        $unprotectedOf[$of] = @($unprotectedOf[$of] | Where-Object { $_ }) + @([pscustomobject]@{ File = $file; Violation = $result.violations[0] })
-    }
-    foreach ($file in Get-Models $modelsDir) {
-        $explored = Invoke-Statewalk check $file.FullName
-        if (-not $explored.ok) { throw "$($file.Name) does not pass statewalk check; fix the model first" }
-        $contract = Invoke-Statewalk contract $file.FullName
-        $mermaid = Read-Text (@($explored.files) -like '*.mmd' | Select-Object -First 1)
-        $diagrams = @($mermaid -split '(?m)^(?=stateDiagram-v2)' | Where-Object { $_.Trim() })
-        if ($diagrams.Count -ne $contract.machines.Count) { throw "$($file.Name): $($diagrams.Count) diagrams for $($contract.machines.Count) machines" }
-        $unprotected = @($unprotectedOf[$file.BaseName] | Where-Object { $_ })
-        $sources = @(Read-Text $file.FullName) + @($unprotected | ForEach-Object { Read-Text $_.File.FullName })
-        $body = Format-Page $file $contract $explored $diagrams $unprotected
-        $pages["$($file.BaseName).md"] = Add-Stamp "tests/Statewalk/models/$($file.Name)" (Get-Hash ($sources -join "`n")) $body
+    foreach ($dir in $modelDirs) {
+        $modelsDir = Join-Path $root $dir
+        $unprotectedOf = @{}
+        $variantsDir = Join-Path $modelsDir 'unprotected'
+        foreach ($file in @(if (Test-Path $variantsDir) { Get-Models $variantsDir })) {
+            if ((Read-Text $file.FullName) -notmatch '^// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl') { throw "$($file.Name): its first line does not name the model it is a variant of" }
+            $of = $Matches[1]
+            if (-not (Test-Path (Join-Path $modelsDir "$of.kdl"))) { throw "$dir/unprotected/$($file.Name): there is no model $of in $dir" }
+            $result = Invoke-Statewalk check $file.FullName
+            if ($result.ok -or -not $result.violations) { throw "$($file.Name) must break a rule of $of, and statewalk finds nothing wrong with it" }
+            $unprotectedOf[$of] = @($unprotectedOf[$of] | Where-Object { $_ }) + @([pscustomobject]@{ File = $file; Violation = $result.violations[0] })
+        }
+        foreach ($file in Get-Models $modelsDir) {
+            if ($pages.Contains("$($file.BaseName).md")) { throw "$dir/$($file.Name): another directory has a model of that name, and both would be docs/states/$($file.BaseName).md" }
+            $explored = Invoke-Statewalk check $file.FullName
+            if (-not $explored.ok) { throw "$($file.Name) does not pass statewalk check; fix the model first" }
+            $contract = Invoke-Statewalk contract $file.FullName
+            $mermaid = Read-Text (@($explored.files) -like '*.mmd' | Select-Object -First 1)
+            $diagrams = @($mermaid -split '(?m)^(?=stateDiagram-v2)' | Where-Object { $_.Trim() })
+            if ($diagrams.Count -ne $contract.machines.Count) { throw "$($file.Name): $($diagrams.Count) diagrams for $($contract.machines.Count) machines" }
+            $unprotected = @($unprotectedOf[$file.BaseName] | Where-Object { $_ })
+            $sources = @(Read-Text $file.FullName) + @($unprotected | ForEach-Object { Read-Text $_.File.FullName })
+            $body = Format-Page $dir $file $contract $explored $diagrams $unprotected
+            $pages["$($file.BaseName).md"] = Add-Stamp "$dir/$($file.Name)" (Get-Hash ($sources -join "`n")) $body
+        }
     }
 }
 finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -190,7 +197,8 @@ $index = @(
     'How the session server''s lifecycles work, state by state. Each page is generated from a statewalk model that is also',
     'a test: statewalk searches every state the model can reach, and most models are then driven against the daemon''s own',
     'handlers, with each state compared after every step ([how](../../tests/Statewalk/README.md)). A page therefore says what the daemon does.', '',
-    'Do not edit a page. Change the model in `tests/Statewalk/models`, run `tman state-docs`, and commit both. The fast gate',
+    'Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/checked`, the models checked alone), run',
+    '`tman state-docs`, and commit both. The fast gate',
     'fails when a page and its model are out of step.', '',
     'There is one page per model, named for it, in this folder: the folder''s listing (or the sidebar) is the index. A',
     'list of them here would be one file that every branch adding a model edits, so two of them could never merge alone.')

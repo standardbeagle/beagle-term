@@ -6,8 +6,8 @@ using Xunit;
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// docs/states/ is generated from the state models (scripts/state-docs.ps1, <c>tman state-docs</c>). Each page records the
-/// hash of its model, with the model's <c>unprotected/</c> variants, and of its own text, so this can tell without
+/// docs/states/ is generated from the state models in tests/Statewalk/models and models/checked (scripts/state-docs.ps1,
+/// <c>tman state-docs</c>). Each page records the hash of its model, with the variants in its directory's <c>unprotected/</c>, and of its own text, so this can tell without
 /// statewalk that a model changed and its page did not, that a page was edited by hand, and that a model has no page or
 /// a page no model. The index lists no model, so that branches that each add one merge. <c>tman state-docs -Check</c>,
 /// where statewalk is installed, compares the whole text.
@@ -23,14 +23,16 @@ public partial class StateDocsTests
     private static partial Regex VariantOf();
 
     private static readonly string s_root = RepoRoot();
-    private static readonly string s_models = Path.Combine(s_root, "tests", "Statewalk", "models");
+    // The model directories as the repository spells them (the page's stamp names its model this way).
+    private static readonly string[] s_modelDirs = ["tests/Statewalk/models", "tests/Statewalk/models/checked"];
     private static readonly string s_pages = Path.Combine(s_root, "docs", "states");
 
     [Fact]
     public void EveryModel_HasAPage_AndEveryPageAModel()
     {
-        var models = Names(s_models, "*.kdl");
+        var models = s_modelDirs.SelectMany(d => Names(Path.Combine(s_root, d), "*.kdl")).ToArray();
         Assert.NotEmpty(models);
+        Assert.True(models.Distinct(StringComparer.Ordinal).Count() == models.Length, "two model directories hold a model of one name, and a page is named for its model alone");
         Assert.Equal(models.Append("index").Order(StringComparer.Ordinal), Names(s_pages, "*"));
     }
 
@@ -45,8 +47,12 @@ public partial class StateDocsTests
     [Fact]
     public void EveryPage_IsWhatItsModelGenerated()
     {
-        var variants = Directory.GetFiles(Path.Combine(s_models, "unprotected"), "*.kdl")
-            .OrderBy(Path.GetFileNameWithoutExtension, StringComparer.Ordinal)
+        var models = s_modelDirs
+            .SelectMany(d => Directory.GetFiles(Path.Combine(s_root, d), "*.kdl").Select(f => (Dir: d, Name: Path.GetFileNameWithoutExtension(f))))
+            .ToDictionary(m => m.Name, m => m.Dir, StringComparer.Ordinal);
+        var variants = s_modelDirs
+            .Select(d => Path.Combine(s_root, d, "unprotected")).Where(Directory.Exists)
+            .SelectMany(u => Directory.GetFiles(u, "*.kdl").OrderBy(Path.GetFileNameWithoutExtension, StringComparer.Ordinal))
             .Select(Read).ToLookup(text => VariantOf().Match(text).Groups[1].Value);
         Assert.All(Directory.GetFiles(s_pages), page =>
         {
@@ -56,9 +62,11 @@ public partial class StateDocsTests
             var stamp = Stamp().Match(text);
             Assert.True(stamp.Success, $"docs/states/{name}.md does not start with the generator's line." + Remedy);
             Assert.True(Hash(text[stamp.Length..]) == stamp.Groups[3].Value, $"docs/states/{name}.md was edited by hand: change its model instead." + Remedy);
-            Assert.Equal($"tests/Statewalk/models/{name}.kdl", stamp.Groups[1].Value);
-            var source = string.Join('\n', variants[name].Prepend(Read(Path.Combine(s_models, name + ".kdl"))));
-            Assert.True(Hash(source) == stamp.Groups[2].Value, $"tests/Statewalk/models/{name}.kdl changed and docs/states/{name}.md did not." + Remedy);
+            Assert.True(models.TryGetValue(name, out var dir), $"docs/states/{name}.md has no model." + Remedy);
+            var model = $"{dir}/{name}.kdl";
+            Assert.True(model == stamp.Groups[1].Value, $"docs/states/{name}.md was generated from {stamp.Groups[1].Value}, and its model is {model}." + Remedy);
+            var source = string.Join('\n', variants[name].Prepend(Read(Path.Combine(s_root, model))));
+            Assert.True(Hash(source) == stamp.Groups[2].Value, $"{model} changed and docs/states/{name}.md did not." + Remedy);
         });
     }
 

@@ -1,25 +1,22 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer.Kdl;
-using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// testwalk.kdl names every state model in tests/Statewalk/models, a few nodes each, and every new model adds its nodes at
-/// the end of each tier: two branches that each added one always touched the same lines. <c>.gitattributes</c> merges it
-/// with <c>merge=union</c>, which keeps both sides' lines. A union merge can also keep both versions of a line two
-/// branches each changed, so this holds the merged file to what a hand merge would have made: it parses, no tier names a
-/// model twice for one kind of node, every model is checked by both tiers, and a model with no <c>run</c> node says in its
-/// header that it is checked only (the list that used to sit in tests/Statewalk/README.md, and conflicted the same way).
+/// testwalk.kdl names the state models by directory, never one by one: a glob over tests/Statewalk/models (checked, then
+/// driven against the daemon) and over tests/Statewalk/models/checked (checked alone). It named every model in four
+/// nodes once, and every two branches that each added a model conflicted on those lines. Which directory a model is in
+/// is what decides whether it is run, so a model in checked/ says in its header what drives its cases instead, and no
+/// other model says so.
 /// </summary>
 public partial class TestwalkFileTests
 {
     private static readonly string s_root = RepoRoot();
     private static readonly string s_file = Path.Combine(s_root, "testwalk.kdl");
-    private static readonly string s_models = Path.Combine(s_root, "tests", "Statewalk", "models");
-    private const string ModelPrefix = "tests/Statewalk/models/";
+    private const string Run = "tests/Statewalk/models";
+    private const string Checked = "tests/Statewalk/models/checked";
 
     [GeneratedRegex(@"^// (Checked only|Check and TLC only):", RegexOptions.Multiline)]
     private static partial Regex CheckedOnly();
@@ -33,125 +30,49 @@ public partial class TestwalkFileTests
     }
 
     [Fact]
-    public void NoTier_NamesAModelTwice_ForOneKindOfNode()
-    {
-        foreach (var (tier, nodes) in Tiers(Read(s_file)))
-        {
-            var twice = nodes.GroupBy(Key).Where(g => g.Count() > 1).Select(g => $"{g.Key} (lines {string.Join(", ", g.Select(n => n.Line))})");
-            Assert.True(!twice.Any(), $"tier \"{tier}\" in testwalk.kdl has a node twice, as a union merge leaves both versions of a line two branches each changed: {string.Join("; ", twice)}");
-        }
-    }
-
-    [Fact]
-    public void EveryModel_IsCheckedByTheModelsTier_AndByTlc_AndEveryNodeNamesAModelThatExists()
+    public void EveryStatewalkNode_IsAGlobOverAModelDirectory_AndEachDirectoryIsCheckedAndTlcd_AndOnlyTheRunOneRun()
     {
         var tiers = Tiers(Read(s_file));
-        var models = Models();
-        Assert.NotEmpty(models);
-        Assert.Equal(models, ModelsOf(tiers["models"], "check"));
-        Assert.Equal(models, ModelsOf(tiers["models-tlc"], "tlc"));
-        var named = tiers.Values.SelectMany(n => n).Where(n => n.Name == "statewalk" && n.Args.Count > 1).Select(n => ModelName((string)n.Args[1]!));
-        Assert.All(named, m => Assert.Contains(m, models));
+        var nodes = tiers.Values.SelectMany(n => n).Where(n => n.Name == "statewalk").ToList();
+        Assert.All(nodes, n => Assert.True(n.Args.Count > 1 && (string)n.Args[1]! is $"{Run}/*.kdl" or $"{Checked}/*.kdl",
+            $"testwalk.kdl line {n.Line} names {string.Join(' ', n.Args)}: a statewalk node is a glob over {Run} or {Checked}, so adding a model edits nothing here."));
+        Assert.Equal([$"check {Run}/*.kdl", $"check {Checked}/*.kdl", $"gen {Run}/*.kdl", $"run {Run}/*.kdl"], Kinds(tiers["models"]));
+        Assert.Equal([$"tlc {Run}/*.kdl", $"tlc {Checked}/*.kdl"], Kinds(tiers["models-tlc"]));
+        foreach (var n in nodes.Where(n => (string)n.Args[0]! is "gen" or "run"))
+            Assert.Contains(n.Args.Skip(2).OfType<string>(), a => a == "{reports}/features/{model}");
     }
 
     [Fact]
-    public void AModelWithNoRunNode_SaysInItsHeaderThatItIsCheckedOnly_AndOnlyThen()
+    public void AModelInChecked_SaysInItsHeaderThatItIsCheckedOnly_AndNoOtherModelDoes()
     {
-        var run = ModelsOf(Tiers(Read(s_file))["models"], "run").ToHashSet(StringComparer.Ordinal);
-        Assert.All(Models(), m =>
-        {
-            var header = string.Join('\n', Read(Path.Combine(s_models, m + ".kdl")).Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)));
-            var says = CheckedOnly().IsMatch(header);
-            Assert.True(says != run.Contains(m), run.Contains(m)
-                ? $"{m} has a run node in testwalk.kdl, and its header says it is checked only."
-                : $"{m} has no run node in testwalk.kdl: its header needs a line that begins \"// Checked only:\" (or \"// Check and TLC only:\") naming what drives its cases.");
-        });
-    }
-
-    [Fact]
-    public void TheFile_IsUnionMerged()
-    {
-        var attributes = File.Exists(Path.Combine(s_root, ".gitattributes")) ? Read(Path.Combine(s_root, ".gitattributes")) : "";
-        Assert.Contains("testwalk.kdl merge=union", attributes.Split('\n').Select(l => l.Trim()));
-    }
-
-    /// <summary>What git makes of two branches that each add a model: both models' nodes, in a file that passes the checks above.</summary>
-    [Fact]
-    public void TwoBranchesThatEachAddAModel_UnionMerge_IntoAFileWithBoth()
-    {
-        var original = Read(s_file);
-        var dir = Directory.CreateTempSubdirectory("testwalk-union-");
-        try
-        {
-            var basePath = Write(dir, "base.kdl", original);
-            var ours = Write(dir, "ours.kdl", AddModel(original, "zz-ours"));
-            var theirs = Write(dir, "theirs.kdl", AddModel(original, "zz-theirs"));
-            var merged = MergeFileUnion(ours, basePath, theirs);
-            var tiers = Tiers(merged);
-            foreach (var (tier, kind) in new[] { ("models", "check"), ("models-tlc", "tlc") })
+        Assert.NotEmpty(Models(Run));
+        Assert.NotEmpty(Models(Checked));
+        foreach (var (dir, says) in new[] { (Run, false), (Checked, true) })
+            Assert.All(Models(dir), m =>
             {
-                var named = ModelsOf(tiers[tier], kind).ToList();
-                Assert.Contains("zz-ours", named);
-                Assert.Contains("zz-theirs", named);
-                Assert.Equal(named.Count, named.Distinct(StringComparer.Ordinal).Count());
-            }
-        }
-        finally { dir.Delete(recursive: true); }
+                var header = string.Join('\n', Read(Path.Combine(s_root, dir, m + ".kdl")).Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)));
+                Assert.True(CheckedOnly().IsMatch(header) == says, says
+                    ? $"{dir}/{m}.kdl is checked alone: its header needs a line that begins \"// Checked only:\" (or \"// Check and TLC only:\") naming what drives its cases."
+                    : $"{dir}/{m}.kdl says it is checked only, and its scenarios are run: move it to {Checked}, or drop the line.");
+            });
     }
 
-    // The branch that adds a model puts its check and tlc nodes after the last of their kind, as every branch does.
-    private static string AddModel(string text, string model)
+    [Fact]
+    public void NoModelName_IsInBothDirectories()
     {
-        var lines = text.Split('\n').ToList();
-        foreach (var kind in new[] { "check", "tlc" })
-        {
-            var last = lines.FindLastIndex(l => l.TrimStart().StartsWith($"statewalk \"{kind}\" \"{ModelPrefix}", StringComparison.Ordinal));
-            Assert.True(last >= 0, $"testwalk.kdl has no statewalk \"{kind}\" node");
-            var indent = lines[last][..(lines[last].Length - lines[last].TrimStart().Length)];
-            lines.Insert(last + 1, $"{indent}statewalk \"{kind}\" \"{ModelPrefix}{model}.kdl\"");
-        }
-        return string.Join('\n', lines);
+        Assert.Empty(Models(Run).Intersect(Models(Checked), StringComparer.Ordinal));
     }
 
-    private static string MergeFileUnion(string ours, string basePath, string theirs)
-    {
-        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var a in new[] { "merge-file", "--union", "-p", ours, basePath, theirs }) psi.ArgumentList.Add(a);
-        using var git = Process.Start(psi)!;
-        var stdout = git.StandardOutput.ReadToEndAsync();
-        var stderr = git.StandardError.ReadToEndAsync();
-        Assert.True(git.WaitForExit(TestTimeouts.Hang), "git merge-file did not finish");
-        Assert.True(git.ExitCode == 0, $"git merge-file --union exited {git.ExitCode}: {stderr.Result}");
-        return stdout.Result.ReplaceLineEndings("\n");
-    }
+    private static string[] Kinds(List<KdlNode> nodes) => nodes
+        .Where(n => n.Name == "statewalk" && n.Args.Count > 1)
+        .Select(n => $"{n.Args[0]} {n.Args[1]}")
+        .Order(StringComparer.Ordinal).ToArray();
 
-    private static string Key(KdlNode node) => node.Name == "statewalk" && node.Args.Count > 1
-        ? $"statewalk {node.Args[0]} {node.Args[1]}"
-        : $"{node.Name} {string.Join(' ', node.Args)}";
-
-    private static IEnumerable<string> ModelsOf(List<KdlNode> nodes, string kind) => nodes
-        .Where(n => n.Name == "statewalk" && n.Args.Count > 1 && (string?)n.Args[0] == kind)
-        .Select(n => ModelName((string)n.Args[1]!))
-        .Order(StringComparer.Ordinal);
-
-    private static string ModelName(string path)
-    {
-        Assert.StartsWith(ModelPrefix, path, StringComparison.Ordinal);
-        return Path.GetFileNameWithoutExtension(path);
-    }
-
-    private static string[] Models() =>
-        Directory.GetFiles(s_models, "*.kdl").Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal).ToArray();
+    private static string[] Models(string dir) =>
+        Directory.GetFiles(Path.Combine(s_root, dir), "*.kdl").Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal).ToArray();
 
     private static Dictionary<string, List<KdlNode>> Tiers(string text) =>
         new KdlTreeReader(text).ReadDocument().Where(n => n.Name == "tier").ToDictionary(n => (string)n.Args[0]!, n => n.Children, StringComparer.Ordinal);
-
-    private static string Write(DirectoryInfo dir, string name, string text)
-    {
-        var path = Path.Combine(dir.FullName, name);
-        File.WriteAllText(path, text);
-        return path;
-    }
 
     private static string Read(string path) => File.ReadAllText(path).ReplaceLineEndings("\n");
 

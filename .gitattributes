@@ -1,3 +1,0 @@
-# testwalk.kdl: every new state model adds its nodes at the end of each tier, so two such branches always
-# touched the same lines. A union merge keeps both; TestwalkFileTests checks the result parses and has no node twice.
-testwalk.kdl merge=union
