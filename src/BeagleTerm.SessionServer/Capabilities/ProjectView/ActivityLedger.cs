@@ -18,10 +18,13 @@ internal sealed class ActivityLedger
     internal static readonly TimeSpan MaxGap = TimeSpan.FromSeconds(30);
     internal const int MaxEntries = 2048;
 
-    /// <summary>One terminal's totals. Durations in milliseconds; times UTC.</summary>
+    /// <summary>
+    /// One terminal's totals. Durations in milliseconds; times UTC. <c>StateSince</c> is null when nobody knows: the state
+    /// was already so when a live upgrade brought the terminal here from a daemon that did not say since when.
+    /// </summary>
     internal sealed record Totals(
         string State,
-        DateTime StateSince,
+        DateTime? StateSince,
         long WorkingMs,
         long NeedsInputMs,
         long IdleMs,
@@ -31,8 +34,9 @@ internal sealed class ActivityLedger
 
     private sealed class Entry
     {
-        public required string State;
-        public DateTime StateSince;
+        /// <summary>Null until the first observation, for a terminal adopted from a daemon that did not say.</summary>
+        public required string? State;
+        public DateTime? StateSince;
         public DateTime LastAt;
         public long WorkingMs, NeedsInputMs, IdleMs, UnknownMs;
         public DateTime? LastNeedsInputAt;
@@ -59,12 +63,29 @@ internal sealed class ActivityLedger
             }
             Charge(e, now);
             if (agent is not null) e.Agent = agent;
-            if (e.State != state)
+            if (e.State is null) e.State = state; // the first reading: since when is not known
+            else if (e.State != state)
             {
                 e.State = state;
                 e.StateSince = now;
             }
             if (state == ActivityClassifier.NeedsInput) e.LastNeedsInputAt = now;
+        }
+    }
+
+    /// <summary>
+    /// A terminal adopted in a live upgrade: the state it had, since when, and its last question. The totals stay this
+    /// daemon's. A null <paramref name="state"/> is a donor that did not say: the first state seen has no known start.
+    /// </summary>
+    public void Restore(string processId, string? state, DateTime? since, DateTime? lastNeedsInputAt, DateTime now)
+    {
+        lock (_gate)
+        {
+            if (_entries.Count >= MaxEntries && !_entries.ContainsKey(processId)) return;
+            _entries[processId] = new Entry
+            {
+                State = state, StateSince = state is null ? null : since, LastAt = now, LastNeedsInputAt = lastNeedsInputAt,
+            };
         }
     }
 
@@ -96,8 +117,8 @@ internal sealed class ActivityLedger
     public Totals? Get(string processId)
     {
         lock (_gate)
-            return _entries.TryGetValue(processId, out var e)
-                ? new Totals(e.State, e.StateSince, e.WorkingMs, e.NeedsInputMs, e.IdleMs, e.UnknownMs, e.LastNeedsInputAt, e.Agent)
+            return _entries.TryGetValue(processId, out var e) && e.State is { } state
+                ? new Totals(state, e.StateSince, e.WorkingMs, e.NeedsInputMs, e.IdleMs, e.UnknownMs, e.LastNeedsInputAt, e.Agent)
                 : null;
     }
 

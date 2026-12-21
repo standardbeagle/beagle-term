@@ -234,6 +234,20 @@ function createSurfacesStore() {
     flushSync();
   }
 
+  /**
+   * The question `s` showed was settled before this window's answer got there (first answer wins): no error. One the user
+   * reviews stays, as answered: its post shows what was said, and where. Any other goes, as the daemon's surface.removed
+   * says. A frame that came since is the daemon's own word and stands: the question may have been asked again.
+   */
+  function settleCopy(s: Surface) {
+    const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
+    const held = byKey[key];
+    if (!held || held.seq !== s.seq) return;
+    if (!held.review) return removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+    byKey = { ...byKey, [key]: { ...held, review: { ...held.review, state: 'submitted' } } };
+    flushSync();
+  }
+
   async function refresh(sessionManagerId: string): Promise<void> {
     const outcome = await tryRequest<ListResult>('surface:list', { sessionManagerId });
     // A host without surfaces (an older daemon) simply has none: not an error to show.
@@ -288,7 +302,7 @@ function createSurfacesStore() {
       const given = opts?.partial ? null : answerer?.(s, actionId, values);
       if (given) {
         const { refused, settled } = await given;
-        if (settled) removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+        if (settled) settleCopy(s);
         return refused;
       }
       const outcome = await tryRequest('surface:action', {
@@ -298,10 +312,8 @@ function createSurfacesStore() {
         ...(opts?.partial ? { partial: true } : {})
       });
       if (outcome.ok) return null;
-      // A question settled before this answer reached the daemon — answered in another window or on the phone (first
-      // answer wins), or it ended: the card goes, as the daemon's surface.removed already says, and nothing is an error.
       if (settledElsewhere(outcome.error.payload)) {
-        removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+        settleCopy(s);
         return null;
       }
       return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;

@@ -44,6 +44,13 @@ describe('the shell never overflows the window', () => {
     });
   }
 
+  it('the box of the tiles and the question panel shrinks and clips as they do', () => {
+    const body = ruleBody(styleOf('lib/components/NoticeFrame.svelte'), '.notice-frame');
+    expect(body).toMatch(/min-width:\s*0\b/);
+    expect(body).toMatch(/min-height:\s*0\b/);
+    expect(body).toMatch(/overflow:\s*clip\b/);
+  });
+
   it('#app keeps every overflow out of the viewport, which is always scrollable', () => {
     const body = ruleBody(readFileSync(SRC + 'styles/global.css', 'utf8'), '#app');
     expect(body).toMatch(/overflow:\s*clip\b/);

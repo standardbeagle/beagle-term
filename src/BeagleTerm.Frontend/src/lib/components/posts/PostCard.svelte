@@ -48,9 +48,11 @@
     onError?: (message: string | null) => void;
     /** Called after a dismissal went through. */
     onDismissed?: () => void;
+    /** False where the holder's own control dismisses (the notice column's × on a notice only to read). */
+    showDismiss?: boolean;
   }
 
-  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {} }: Props = $props();
+  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true }: Props = $props();
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -259,7 +261,7 @@
       {#if open && !post.readAt}
         <button type="button" class="link" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
       {/if}
-      {#if open}
+      {#if open && showDismiss}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>
       {/if}
     </div>
@@ -289,7 +291,13 @@
   .who {
     font-weight: 600;
     color: var(--text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .asker .link {
+    flex: none;
   }
   .where,
   .muted {
@@ -362,6 +370,8 @@
     color: var(--text-primary);
     font: inherit;
     resize: vertical;
+    /* Brought into view with its focus ring. */
+    scroll-margin: 6px;
   }
   .answered {
     margin: 0;

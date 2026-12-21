@@ -80,7 +80,7 @@ async function recordHandoverFrames(p: Page) {
     w.__handoverHooked = true;
     const original = WebSocket.prototype.send;
     const watched = new WeakSet<WebSocket>();
-    WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+    WebSocket.prototype.send = function (this: WebSocket, data: Parameters<WebSocket['send']>[0]) {
       (w as unknown as { __framesSent?: number }).__framesSent = ((w as unknown as { __framesSent?: number }).__framesSent ?? 0) + 1;
       if (typeof data === 'string' && data.includes('process:handover')) w.__handoverFrames?.push(`> ${data.slice(0, 400)}`);
       if (!watched.has(this)) {

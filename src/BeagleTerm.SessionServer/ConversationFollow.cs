@@ -364,7 +364,8 @@ internal sealed class ConversationFollow : IDisposable
     private List<SurfaceEvent> Unmailed(string process, PostStore.Waiting waiting)
     {
         var mailed = _posts.List(filter: p => p.From.ProcessId == process && p.Answer?.Via == "mailbox").Select(p => p.AnswerThread).ToHashSet(StringComparer.Ordinal);
-        return [.. waiting.Answers.Where(e => !mailed.Contains(e.SurfaceId))];
+        // An act that is mail of its own (AnswerMail) follows as that mail: told once, not again here.
+        return [.. waiting.Answers.Where(e => !mailed.Contains(e.SurfaceId) && !_mail.HoldsAnswer(e.EventId))];
     }
 
     /// <summary>What an act is when the user closed the question without an answer: an outcome to tell, not something to read.</summary>

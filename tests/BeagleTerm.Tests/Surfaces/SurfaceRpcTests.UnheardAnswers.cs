@@ -259,6 +259,7 @@ public partial class SurfaceRpcTests
         await CallAsync(donor, donor.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
         var successor = file.Rig(); // it has read the file before the answers are given
         Result(await PressAsync(donor, "reject"));
+        await CallAsync(donor, donor.Cli, "surface.post", Approval()); // shown again, so it takes another answer
         Result(await PressAsync(donor, "approve"));
         var handed = donor.Handler.Store.ExportOwner("p-agent")!;
         var given = await WaitAsync(donor);
