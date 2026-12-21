@@ -133,6 +133,9 @@ func TestAgentHereAgentArgv(t *testing.T) {
 		{"opencode", "go", []string{"opencode", "--prompt", "go"}},
 		{"opencode", "", []string{"opencode"}},
 		{"shell", "ignored", []string{}},
+		// A prompt is never an option.
+		{"claude", "--dangerously-skip-permissions", []string{"claude", " --dangerously-skip-permissions"}},
+		{"opencode", "-x", []string{"opencode", "--prompt", " -x"}},
 	} {
 		got := agentArgv(c.agent, c.prompt)
 		if strings.Join(got, "\x00") != strings.Join(c.want, "\x00") || got == nil {
@@ -499,5 +502,43 @@ func TestAgentHereRemoveRefusesAnythingButALinkedWorktreesRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(clone); err != nil {
 		t.Fatal("the main tree was touched")
+	}
+}
+
+func TestAgentHereRemoveNamesIgnoredFilesThatAreTheUsers(t *testing.T) {
+	root, clone := newClone(t, "app")
+	wt := addWorktree(t, root, clone, "secrets")
+	for name, body := range map[string]string{".gitignore": ".env\nnode_modules/\n", ".env": "KEY=1\n", "node_modules/x.js": "x\n"} {
+		p := filepath.Join(wt, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitT(t, wt, "add", ".gitignore")
+	gitT(t, wt, "commit", "-q", "-m", "ignore")
+	gitT(t, wt, "push", "-q", "-u", "origin", "HEAD")
+
+	c := &sequenceCaller{replies: map[string][]string{
+		"notice.post":       {`{"notice":{"id":"n1"}}`},
+		"notice.waitAction": {`{"answer":{"choices":["keep"]}}`},
+		"action.result":     {`{"runId":"r1","run":{}}`},
+	}}
+	h, _, _ := newAgentHereT(t, c, map[string]string{"BEAGLE_ACTION_PATH": wt})
+	if code := h.removeWorktree(""); code != 0 {
+		t.Fatalf("keep exits %d", code)
+	}
+	posts := callsOf(c.calls, "notice.post")
+	if len(posts) != 1 {
+		t.Fatalf("an ignored .env is the user's: asked %d times", len(posts))
+	}
+	text := posts[0].Params["title"].(string) + "\n" + posts[0].Params["body"].(string)
+	if !strings.Contains(text, "1 ignored file (.env)") {
+		t.Fatalf("the question does not name the ignored file (node_modules is not counted):\n%s", text)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".env")); err != nil {
+		t.Fatal("Keep it removed something")
 	}
 }
