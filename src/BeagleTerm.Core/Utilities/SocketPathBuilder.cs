@@ -31,11 +31,10 @@ public static class SocketPathBuilder
     /// <summary>
     /// Returns the base directory for beagle-term Unix domain sockets.
     /// Uses <c>$XDG_RUNTIME_DIR/beagle-term</c> when available, otherwise
-    /// falls back to <c>{TempPath}/beagle-term-{UID|UserName}</c>.
+    /// falls back to <c>{TempPath}/beagle-term-{account name}</c>.
     /// <para>
-    /// Note <c>UID</c> is a shell variable, not an exported one, so in practice this is almost
-    /// always <c>UserName</c>. Both are per-user and stable, which is all the path needs; the
-    /// name is kept for the case where a launcher does export it.
+    /// The account name, never an exported <c>UID</c>: the host prologue uses <c>id -un</c>, and the
+    /// three implementations must name the same directory (<see cref="UserTagFrom"/>).
     /// </para>
     /// </summary>
     private static string GetBaseDir(SocketInputs inputs, bool compactInstance = false)
@@ -85,9 +84,20 @@ public static class SocketPathBuilder
 
     private static string UserTag() => UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName);
 
-    /// <summary>The user part of a fallback socket directory, from the environment and the OS account name.</summary>
-    internal static string UserTagFrom(Func<string, string?> environment, string? account) =>
-        environment("UID") ?? (string.IsNullOrEmpty(account) ? environment("USERNAME") ?? environment("USER") ?? "" : account[(account.LastIndexOf('\\') + 1)..]);
+    /// <summary>
+    /// The user part of a fallback socket directory: the account name the OS reports for this process
+    /// (<paramref name="account"/>, a <c>DOMAIN\user</c> taken as <c>user</c>), the same name the host prologue
+    /// gets from <c>id -un</c>. The environment is read only when there is no account name. An exported
+    /// <c>UID</c> used to come first, so with it exported the daemon bound one directory while the prologue
+    /// and discovery looked in another. Held to <c>tests/fixtures/paths-vectors.json</c> ("userTags").
+    /// </summary>
+    internal static string UserTagFrom(Func<string, string?> environment, string? account)
+    {
+        if (!string.IsNullOrEmpty(account)) return account[(account.LastIndexOf('\\') + 1)..];
+        return environment("USERNAME") is { Length: > 0 } windows ? windows
+            : environment("USER") is { Length: > 0 } unix ? unix
+            : "";
+    }
 
     /// <summary>
     /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the

@@ -192,7 +192,7 @@ func currentSocketInputs(s pathSettings) socketInputs {
 	return in
 }
 
-// userTag is the daemon's `UID ?? Environment.UserName`.
+// userTag is the daemon's SocketPathBuilder.UserTag: the account name (id -un).
 func userTag() string {
 	account := ""
 	if u, err := user.Current(); err == nil {
@@ -201,11 +201,11 @@ func userTag() string {
 	return userTagFrom(os.Getenv, account)
 }
 
-// userTagFrom is the user part of a fallback socket directory, from the environment and the OS account name.
+// userTagFrom is the user part of a fallback socket directory: the OS account name (id -un, as the
+// host prologue uses), DOMAIN\user taken as user. The environment is read only when there is no account
+// name; an exported UID used to come first, and then the daemon and the prologue named different
+// directories. Held to tests/fixtures/paths-vectors.json ("userTags").
 func userTagFrom(getenv func(string) string, account string) string {
-	if uid := getenv("UID"); uid != "" {
-		return uid
-	}
 	if account != "" {
 		if i := strings.LastIndexAny(account, `\`); i >= 0 { // DOMAIN\user on Windows
 			account = account[i+1:]
