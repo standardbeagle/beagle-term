@@ -2807,9 +2807,13 @@ internal sealed class ServerClient : IAsyncDisposable
     /// authenticated client can make the daemon accumulate. Content that escapes pathologically
     /// (a max-size file of control characters) is refused at this layer; that is the trade.
     /// </summary>
-    internal const int MaxFrameChars = 128 * 1024 * 1024;
+    internal const int MaxFrameChars = JsonRpcProtocol.MaxFrameChars;
 
-    /// <summary>The longest frame this client is sent (a test narrows it).</summary>
+    /// <summary>
+    /// The longest frame this client is SENT: the reader on the other end stops at <see cref="MaxFrameChars"/> and drops
+    /// the whole connection, so a longer reply is answered <see cref="JsonRpcProtocol.FrameTooLarge"/> for its request
+    /// instead, and a longer notification is left out and logged. A test narrows it.
+    /// </summary>
     internal int MaxSendChars { get; init; } = MaxFrameChars;
 
     // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
@@ -3053,7 +3057,19 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
     {
-        await WriteCoreAsync(() => JsonRpcProtocol.SerializeResponse(id, result), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeResponse(id, result)), null, default, 0, cancellationToken);
+    }
+
+    /// <summary>
+    /// <paramref name="frame"/>, or a <see cref="JsonRpcProtocol.FrameTooLarge"/> error for <paramref name="id"/> when the
+    /// frame is longer than the other side reads. The caller learns at once, in words, and the connection carries on: the
+    /// reply used to be written whole, the reader threw on it, and the bridge went down with every request in flight.
+    /// </summary>
+    private string FitReply(object? id, string frame)
+    {
+        if (frame.Length <= MaxSendChars) return frame;
+        ServerLog.Log($"Client {Id}: reply to request {id} is {frame.Length} chars, over the {MaxSendChars}-char frame limit; answered too-large");
+        return JsonRpcProtocol.SerializeFrameTooLarge(id, "reply", frame.Length, MaxSendChars);
     }
 
     public async Task WriteErrorAsync(object? id, int code, string message,
@@ -3069,7 +3085,7 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message, object? data,
         CancellationToken cancellationToken)
     {
-        await WriteCoreAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), null, default, 0, cancellationToken);
+        await WriteCoreAsync(() => FitReply(id, JsonRpcProtocol.SerializeErrorResponse(id, code, message, data)), null, default, 0, cancellationToken);
     }
 
     // The reply forms: a JSON-RPC notification carries no id and must get no answer, so these
@@ -3153,6 +3169,13 @@ internal sealed class ServerClient : IAsyncDisposable
             else
             {
                 line ??= serialize!();
+                if (line.Length > MaxSendChars)
+                {
+                    // Not a reply (those are fitted above): a notification nobody waits on. Sending it would end the
+                    // connection at the reader, so it is left out, and said where someone will look.
+                    ServerLog.Log($"Client {Id}: a {line.Length}-char notification is over the {MaxSendChars}-char frame limit; not sent");
+                    return;
+                }
                 await _writer.WriteLineAsync(line.AsMemory(), timeout);
             }
         }
