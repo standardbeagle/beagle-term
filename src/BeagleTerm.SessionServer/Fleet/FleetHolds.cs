@@ -740,6 +740,7 @@ internal sealed class ProcessHoldLauncher : IHoldLauncher
 {
     public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
     {
+        if (!FleetToolGate.Allows(file, args)) return null;
         var psi = new ProcessStartInfo(file)
         {
             RedirectStandardOutput = true,

@@ -18,6 +18,7 @@ public sealed class SmExecRoutingTests : IDisposable
 {
     private readonly RecordingTransport _transport = new();
     private readonly ScriptedBridge _bridge = new();
+    private readonly SessionTransportRegistry _registry = new();
     private readonly SmHandler _handler;
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
@@ -25,16 +26,19 @@ public sealed class SmExecRoutingTests : IDisposable
     {
         var sender = new MessageSender(_transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), new SessionTransportRegistry());
+        // The tab's manager is one this backend connected: an exec naming an id it does not know is refused (see
+        // UnknownManager_IsRefused_NeverRunOnTheLocalRoute), never sent to this computer's daemon.
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), _registry);
         _handler.Register((type, handler) => _routes[type] = handler);
     }
 
     public void Dispose() => _handler.Dispose();
 
-    private Task Exec(string command, bool routePty = true)
+    private Task Exec(string command, bool routePty = true, string sessionManagerId = "sm-1")
         => _routes["sm:exec"](JsonDocument.Parse(JsonSerializer.Serialize(new
         {
-            sessionManagerId = "sm-1",
+            sessionManagerId,
             command,
             executionId = "pending-1",
             correlationId = "c1",
@@ -75,6 +79,52 @@ public sealed class SmExecRoutingTests : IDisposable
         Assert.Equal("pending-1", messages[0].Payload.GetProperty("executionId").GetString());
         Assert.Equal("pending-1", messages[1].Payload.GetProperty("executionId").GetString());
         Assert.Equal(0, messages[1].Payload.GetProperty("exitCode").GetInt32());
+    }
+
+    /// <summary>
+    /// A command names its tab's manager, and the tab's badge names that manager's host. An id this backend does not
+    /// know used to fall through to the LOCAL route: an SSH tab whose manager had been retired (its daemon said it no
+    /// longer held it) ran <c>cd /tmp; Get-Location</c> on this computer and printed <c>C:\tmp</c> under a badge that
+    /// named the host. It is refused before any bridge is asked, with the code the page recovers from by reconnecting
+    /// the tab on its own host and sending the command again.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownManager_IsRefused_NeverRunOnTheLocalRoute(bool wasRemote)
+    {
+        if (wasRemote)
+        {
+            // What the failing run had: an SSH tab's manager, retired by SessionManagerRetirement.
+            _registry.Register("sm-gone", new WorkspaceTransportConfig { Hostname = "fixture-host", Port = 2232, Username = "testuser" });
+            _registry.Unregister("sm-gone");
+        }
+
+        await Exec("cd /tmp; Get-Location", sessionManagerId: "sm-gone");
+
+        Assert.Empty(_bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:error", type);
+        Assert.Equal(BridgeRefusals.SessionManagerGoneCode, payload.GetProperty("code").GetString());
+        Assert.Equal("pending-1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-gone", payload.GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>A manager retired with its replaced daemon is refused the same way: its processes went with it.</summary>
+    [Fact]
+    public async Task ManagerRetiredWithItsDaemon_IsRefused_NeverRunOnTheLocalRoute()
+    {
+        _registry.Register("sm-old", new WorkspaceTransportConfig { Hostname = "fixture-host", Port = 2232, Username = "testuser" },
+            "proc-1", "d-old");
+        Assert.NotNull(_registry.RetireWithDaemon("sm-old"));
+
+        await Exec("Get-Location", sessionManagerId: "sm-old");
+
+        Assert.Empty(_bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:exec:error", type);
+        Assert.Equal(BridgeRefusals.SessionManagerGoneCode, payload.GetProperty("code").GetString());
     }
 
     [Fact]
