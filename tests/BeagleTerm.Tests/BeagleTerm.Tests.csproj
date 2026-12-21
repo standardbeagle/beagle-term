@@ -51,6 +51,9 @@
   <ItemGroup>
     <None Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- LogLevel Error for the PowerShell SDK this host loads: every suspicious script block a test runs was a syslog line
+         (2.4 GB a day on a CI runner). The shipped app decides its own at startup (PowerShellLogging). -->
+    <Content Include="powershell.config.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

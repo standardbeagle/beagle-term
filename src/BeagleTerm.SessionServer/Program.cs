@@ -163,6 +163,9 @@ static void ConfigurePowerShellSdk()
     // the embedded PS assemblies live) before any PS SDK code is loaded.
     Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
 
+    // What the SDK writes to syslog, decided before the SDK reads its config (PowerShellLogging says the rule).
+    ServerLog.Log(BeagleTerm.Core.PowerShell.PowerShellLogging.ApplyForThisProcess(), "PowerShellLogging");
+
     // Route PowerShellHost's construction timings into the daemon log. Session construction is the
     // slowest operation this process performs and almost all of it happens inside that constructor,
     // so the breakdown has to be visible in the log a user can actually send us.
