@@ -42,6 +42,9 @@ internal static class WebControlClient
         }
     }
 
+    /// <summary>An answer over <see cref="MaxLineBytes"/>.</summary>
+    internal sealed class AnswerTooLargeException(int limit) : IOException($"the web host's answer is over {limit} bytes");
+
     /// <summary>One line of at most <see cref="MaxLineBytes"/>; null when it is longer, or nothing came.</summary>
     internal static async Task<string?> ReadLineAsync(Stream stream, CancellationToken ct)
     {

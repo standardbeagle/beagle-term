@@ -290,6 +290,9 @@ internal sealed class AcpConnection : IDisposable
         catch (Exception ex) { AcpLog($"reply to agent failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
+    /// <summary>The id of the reply an oversized line begins.</summary>
+    internal static long? ReplyIdOf(string head) => null;
+
     private static object? JsonIdToObject(JsonElement id) => id.ValueKind switch
     {
         JsonValueKind.Number => id.GetInt64(),
