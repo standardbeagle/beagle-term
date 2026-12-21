@@ -50,27 +50,29 @@ internal static class WindowsOwnerOnly
     }
 
     /// <summary>
-    /// A directory the user chose: created owner-only when absent, otherwise checked, never changed. Null when this
-    /// user owns it and no one else may write in it (SYSTEM and Administrators, who can anyway, are not "anyone
-    /// else"); otherwise the reason.
+    /// A directory the user chose (<c>runtime=</c>): created owner-only when absent, otherwise checked, never changed.
+    /// <see cref="UserChosenCheck.Refusal"/> only when another account owns it, the one thing that lets someone else
+    /// decide who may replace the socket. Grants that let other accounts write in it are a
+    /// <see cref="UserChosenCheck.Warning"/>, not a refusal: almost every folder outside the profile inherits one
+    /// (<c>Authenticated Users: Modify</c> on a second drive, <c>Users: CreateDirectories</c> under <c>C:\</c>), so
+    /// refusing would make the setting unusable on Windows, and the user chose the folder. The daemon still refuses a
+    /// client proven to be another user (<see cref="LocalDaemonProof.WhyRefuseClient(System.Net.Sockets.Socket)"/>),
+    /// and every directory BeagleTerm makes beneath the root is owner-only (<see cref="TryEnsure"/>).
     /// </summary>
-    internal static string? CheckUserChosen(string path)
+    internal static UserChosenCheck CheckUserChosen(string path)
     {
         var me = WindowsIdentity.GetCurrent().User!;
-        if (!Directory.Exists(path)) return TryEnsure(path) ? null : $"{path} could not be created owner-only";
+        if (!Directory.Exists(path))
+            return TryEnsure(path) ? default : new UserChosenCheck($"{path} could not be created owner-only", null);
         var acl = new DirectoryInfo(path).GetAccessControl();
-        if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me)) return $"{path} is owned by another account";
-        const FileSystemRights writes = FileSystemRights.WriteData | FileSystemRights.AppendData
-            | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions
-            | FileSystemRights.TakeOwnership;
-        foreach (FileSystemAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
-            if (r.AccessControlType != AccessControlType.Allow || (r.FileSystemRights & writes) == 0) continue;
-            var who = (SecurityIdentifier)r.IdentityReference;
-            if (who.Equals(me) || who.Equals(LocalSystem) || who.Equals(Admins)) continue;
-            return $"{path} lets {Name(who)} write in it";
-        }
-        return null;
+        if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me))
+            return new UserChosenCheck($"{path} is owned by another account", null);
+        var aces = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(r => new RuntimeRootAcl.Ace(r.IdentityReference.Value, r.AccessControlType == AccessControlType.Allow,
+                r.FileSystemRights, r.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)));
+        return RuntimeRootAcl.OtherWriter(aces, me.Value) is { } sid
+            ? new UserChosenCheck(null, $"{path} lets {Name(new SecurityIdentifier(sid))} write in it")
+            : default;
     }
 
     private static readonly SecurityIdentifier LocalSystem = new(WellKnownSidType.LocalSystemSid, null);
@@ -112,5 +114,41 @@ internal static class WindowsOwnerOnly
     {
         try { return sid.Translate(typeof(NTAccount)).Value; }
         catch (IdentityNotMappedException) { return sid.Value; }
+    }
+}
+
+/// <summary>What <see cref="WindowsOwnerOnly.CheckUserChosen"/> found: a reason to refuse, or one to warn, or neither.</summary>
+internal readonly record struct UserChosenCheck(string? Refusal, string? Warning);
+
+/// <summary>
+/// Which grant on a user-chosen runtime root lets another account write in it. Plain data (SID strings), so the rule
+/// is tested on every platform; <see cref="WindowsOwnerOnly"/> reads the ACL into it.
+/// </summary>
+internal static class RuntimeRootAcl
+{
+    /// <summary>One access rule: who, allow or deny, which rights, and whether it applies only to what is made inside.</summary>
+    internal readonly record struct Ace(string Sid, bool Allow, FileSystemRights Rights, bool InheritOnly);
+
+    internal const string LocalSystemSid = "S-1-5-18";
+    internal const string AdministratorsSid = "S-1-5-32-544";
+
+    private const FileSystemRights Writes = FileSystemRights.WriteData | FileSystemRights.AppendData
+        | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions
+        | FileSystemRights.TakeOwnership;
+
+    /// <summary>
+    /// The SID of the first account other than <paramref name="mySid"/> that may write in the directory itself, or null.
+    /// An inherit-only rule (<c>CREATOR OWNER</c>, and the like) grants nothing on the directory, so it is skipped;
+    /// SYSTEM and Administrators can write anywhere anyway, so they are not "anyone else".
+    /// </summary>
+    internal static string? OtherWriter(IEnumerable<Ace> aces, string mySid)
+    {
+        foreach (var a in aces)
+        {
+            if (!a.Allow || a.InheritOnly || (a.Rights & Writes) == 0) continue;
+            if (a.Sid == mySid || a.Sid == LocalSystemSid || a.Sid == AdministratorsSid) continue;
+            return a.Sid;
+        }
+        return null;
     }
 }

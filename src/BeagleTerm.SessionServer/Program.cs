@@ -167,6 +167,7 @@ static void ConfigurePowerShellSdk()
     // slowest operation this process performs and almost all of it happens inside that constructor,
     // so the breakdown has to be visible in the log a user can actually send us.
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
+    BeagleTerm.Utilities.PrivateDirectory.Warn = m => ServerLog.Log(m);
 }
 
 /// <summary>

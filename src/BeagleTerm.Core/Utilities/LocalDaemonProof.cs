@@ -101,6 +101,23 @@ public static class LocalDaemonProof
         return null;
     }
 
+    /// <summary>
+    /// The daemon's side of <see cref="WhyNotSamePeer"/>: null when the client that connected to its socket may stay,
+    /// otherwise why it is refused. The same rule as the client's, from the same <see cref="PeerOf"/>: only a peer the
+    /// kernel PROVES to be another user is refused. A peer it cannot describe is let through, because on Windows that
+    /// is an ordinary case, not an attack: a build without <c>SIO_AF_UNIX_GETPEERPID</c>, or an elevated GUI or
+    /// beaglectl talking to a non-elevated daemon (or the reverse), whose token the daemon may not open. The socket's
+    /// owner-only directory is what keeps other users out (<see cref="PrivateDirectory.EnsureSocketDirectory"/>); this
+    /// is the second check. On Linux and macOS the 0600 socket in a 0700 directory is the check and nothing here
+    /// changes what connects (root, which passes any mode, is not turned away by a peer check either).
+    /// </summary>
+    public static string? WhyRefuseClient(Socket accepted) =>
+        OperatingSystem.IsWindows() ? WhyRefuseClient(PeerOf(accepted)) : null;
+
+    /// <summary>The rule of <see cref="WhyRefuseClient(Socket)"/> over what the kernel said (null = it could not say).</summary>
+    internal static string? WhyRefuseClient(Peer? peer) =>
+        peer is { SameUser: false } p ? $"process {p.Pid} runs as another user" : null;
+
     /// <summary>Whether the live process <paramref name="pid"/> has the recorded start time (a fresh read).</summary>
     internal static bool StartTimeMatches(int pid, long recordedStartTicks)
     {

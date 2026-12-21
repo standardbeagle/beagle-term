@@ -41,6 +41,14 @@ public static class PrivateDirectory
         else Ensure(path);
     }
 
+    /// <summary>
+    /// Where a warning about a user-chosen runtime root goes (the daemon points it at its log). Null: the trace.
+    /// </summary>
+    public static Action<string>? Warn { get; set; }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> WarnedPaths =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     internal static bool IsConfiguredRuntimeRoot(string path) =>
         BeagleTermPaths.RuntimeRoot(PathSettings.Current) is { } root && SamePath(root, path);
 
@@ -50,14 +58,20 @@ public static class PrivateDirectory
 
     /// <summary>
     /// A directory the user chose: created owner-only when absent, otherwise left exactly as it is
-    /// and refused (with the reason) only when it is not this user's or others may write in it.
+    /// and refused (with the reason) only when it is not this user's or others may write in it. On Windows a grant to
+    /// others is logged, not refused (<see cref="WindowsOwnerOnly.CheckUserChosen"/> says why).
     /// </summary>
     internal static void EnsureUserChosen(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            if (WindowsOwnerOnly.CheckUserChosen(path) is { } why)
+            var check = WindowsOwnerOnly.CheckUserChosen(path);
+            if (check.Refusal is { } why)
                 throw new UnauthorizedAccessException($"{why}; the daemon's socket would be open to others. Fix it, or set another runtime directory.");
+            if (check.Warning is { } warning && WarnedPaths.TryAdd(path, 0))
+                (Warn ?? (m => System.Diagnostics.Trace.TraceWarning(m)))(
+                    $"{warning}: another account could replace the socket there. Using it, as configured; remove that grant, " +
+                    "or set a runtime directory in your profile, to keep them out.");
             return;
         }
 
