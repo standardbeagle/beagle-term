@@ -84,7 +84,7 @@ either, `register` is refused with `too-many`. A refusal is `InvalidParams` with
 | `action.list {subscribe?, window?, target?, path?}` | anyone | `{daemonInstanceId, actions}`; with `target` only that target's; with `path` each action carries `applicable` (its `when` for that folder) and the reply carries the resolved `context`. `subscribe` sends each change as `action.changed {daemonInstanceId, actions}` (the whole list) |
 | `action.run {id, context: {path?, desktopId?, paneId?, processId?}, window?}` | a window (the user), or a terminal (its token: the caller) | validates the context, runs the command; replies `{runId, processId, context}` |
 | `action.get {runId, waitMs?}` | anyone | the run; with `waitMs` (≤ 600000) it waits for the run to end |
-| `action.result {toast?, tone?, open?, message?}` | the run's own process (token) | records the run's result and carries it out (below); replies `{runId, opened?}` |
+| `action.result {toast?, tone?, open?}` | the run's own process (token) | records the run's result and carries it out (below); replies `{runId, run}` (the run, with `result.opened` when a terminal was opened) |
 
 `action.resulted {daemonInstanceId, run}` goes to the window that started the run (for a run a
 terminal started: the window holding that terminal), when the command reports a result and when it
@@ -137,7 +137,9 @@ the next thing they expect.
 - `open {argv, cwd, title?, placement: "tile"|"desktop"}`: the daemon starts that terminal on this
   host in `cwd` (absolute, an existing directory) and asks the window to show it focused, beside what
   the user was looking at (`tile`, on the run's desktop) or on a new desktop named `title` (`desktop`);
-- `message` (≤ 2000 characters): mail to the terminal that ran the action, when one did.
+
+To tell the terminal that ran the action (an agent), the command mails it itself:
+`bctl msg send "$BEAGLE_ACTION_CALLER" "…"` — messaging is the mailbox's, not a second path here.
 
 A run that ends without a result and exits non-zero is shown as a failed toast naming the action and
 its exit code. A run is kept for 10 minutes after it ends (at most 64), so `action.get` can answer.
@@ -149,12 +151,12 @@ its exit code. A run is kept for 10 minutes after it ends (at most 64), so `acti
 From a folder (file tree or viewer), a project's screen or the palette, on any host. Built only on the
 API above (`bctl agent-here new`):
 
-1. Reads the folder's repository. With none, it asks once whether to start the agent in the folder
-   itself, without a worktree.
+1. Reads the folder's repository. With none, it asks whether to start the agent in the folder itself,
+   without a worktree, and then for the same choices as step 2 less the branch and base.
 2. Asks in one form, every field filled in: the branch (`agent/<slug>-<yyyymmdd-hhmm>`), the base
    (origin's default branch, fetched first), the agent (claude, codex, agy, opencode, or a shell),
    where to open it (a tile beside you, or a new desktop) and an optional first prompt. The form says
-   where the worktree will be made (`<repo-parent>/<repo>-wt/<slug>`) and that uncommitted changes in
+   where the worktree will be made (`<repo-parent>/<repo>-wt/<last part of the branch>`, so a folder that is taken is fixed by editing the branch) and that uncommitted changes in
    the checkout are not carried over.
 3. Makes the worktree (`git worktree add -b <branch> <path> origin/<default>`). A branch or folder that
    already exists is never reused or overwritten: the form comes back saying which.

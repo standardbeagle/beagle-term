@@ -329,6 +329,12 @@ public static class BeagleTermPaths
            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins");
 
     /// <summary>
+    /// Installed UI actions (docs/features/ui-actions.md): one <c>&lt;id&gt;.json</c> each in <c>actions</c> under the plugins
+    /// directory, so they follow the <c>plugins</c> setting. Not per instance: like plugins, they are the user's.
+    /// </summary>
+    public static string ActionsDirectory(PathSettings settings) => Path.Combine(PluginsDirectory(settings), "actions");
+
+    /// <summary>
     /// The user's own tool config (docs/features/project-config.md): <c>*.kdl</c> in <c>~/.beagleterm/config</c>,
     /// beside <c>~/.beagleterm/plugins</c> — the same schema as a repository's <c>.beagleterm/</c>, and trusted
     /// because it is the user's. Not per instance (the user's configuration, like templates), and read by the
