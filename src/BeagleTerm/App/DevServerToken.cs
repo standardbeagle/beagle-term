@@ -30,11 +30,29 @@ internal sealed class DevServerToken : IDisposable
         FilePath = filePath;
     }
 
-    /// <summary>The file the token goes in: the variable's, else devserver-&lt;port&gt;.token in the state directory.</summary>
-    internal static string FileFor(int port, Func<string, string?> getenv, PathSettings settings) =>
-        getenv(FileVariable) is { Length: > 0 } configured
-            ? Path.GetFullPath(configured)
-            : Path.Combine(BeagleTermPaths.StateDirectory(settings), $"devserver-{port}.token");
+    /// <summary>
+    /// The file the token goes in: the variable's; else, for a backend run from a source tree, the one Vite's proxy
+    /// reads by default (<c>&lt;repo&gt;/.beagle-dev/devserver-&lt;port&gt;.token</c>), so a bare <c>dotnet run --dev-server</c>
+    /// works with <c>pnpm dev</c> as it is; else devserver-&lt;port&gt;.token in the state directory.
+    /// </summary>
+    internal static string FileFor(int port, Func<string, string?> getenv, PathSettings settings, string? startDirectory = null)
+    {
+        if (getenv(FileVariable) is { Length: > 0 } configured) return Path.GetFullPath(configured);
+        var name = $"devserver-{port}.token";
+        return SourceTreeRoot(startDirectory ?? AppContext.BaseDirectory) is { } repo
+            ? Path.Combine(repo, ".beagle-dev", name)
+            : Path.Combine(BeagleTermPaths.StateDirectory(settings), name);
+    }
+
+    /// <summary>The nearest directory at or above <paramref name="start"/> holding BeagleTerm.sln; null when none does.</summary>
+    internal static string? SourceTreeRoot(string start)
+    {
+        for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) return dir.FullName;
+        }
+        return null;
+    }
 
     /// <summary>A fresh token, written owner-only to <paramref name="filePath"/> (its directory made 0700).</summary>
     internal static DevServerToken Create(string filePath)

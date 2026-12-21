@@ -465,9 +465,12 @@ plain collection, serial with itself only; the latency-bound runspace tests live
 but `/` and `/health*` on :5280 must carry `X-Beagle-Dev-Token`, or get 401: the Origin check holds off a browser
 page, but any local process of any user sends no Origin. `scripts/start-backend.*` name the file
 (`BEAGLE_DEV_TOKEN_FILE`, default `<repo>/.beagle-dev/devserver-<port>.token`, directory 0700, file 0600); the
-backend writes a fresh token there at each start. Vite's proxy adds the header to what it forwards
+backend writes a fresh token there at each start (a backend run from the source tree without the variable uses the same
+`<repo>/.beagle-dev` file, so a bare `dotnet run --dev-server` works with `pnpm dev`). Vite's proxy adds the header to what it forwards
 (`src/dev-server/dev-token.ts`), so the page and the agnt proxy never see it; the E2E suite's direct clients use
-`fixtures/dev-token.ts`. A backend started without the scripts writes it to its state directory and logs the path.
+`fixtures/dev-token.ts`. The demo-video stack sets the variable for both halves. A backend outside a source tree writes it to its state
+directory and logs the path. Only `/health*` is reached directly by `run-e2e.ps1`, tman and agnt; everything else goes
+through Vite.
 
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The

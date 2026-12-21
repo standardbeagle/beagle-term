@@ -52,6 +52,24 @@ public sealed class DevServerTokenTests : IDisposable
         Assert.True(File.Exists(file));
     }
 
+    [Fact]
+    public void TheFile_IsTheVariables_ElseTheSourceTreesOne_ElseTheStateDirectorys()
+    {
+        var repo = Path.Combine(_dir, "repo");
+        var bin = Directory.CreateDirectory(Path.Combine(repo, "src", "BeagleTerm", "bin")).FullName;
+        File.WriteAllText(Path.Combine(repo, "BeagleTerm.sln"), "");
+        var settings = BeagleTerm.Utilities.PathSettings.Resolve(
+            name => name == "BEAGLE_STATE_DIR" ? Path.Combine(_dir, "state") : null, filePath: null, fileText: null, home: _dir);
+
+        Assert.Equal(Path.GetFullPath(Path.Combine(_dir, "t.token")),
+            DevServerToken.FileFor(5280, n => n == DevServerToken.FileVariable ? Path.Combine(_dir, "t.token") : null, settings, bin));
+        Assert.Equal(Path.Combine(repo, ".beagle-dev", "devserver-5281.token"),
+            DevServerToken.FileFor(5281, _ => null, settings, bin));
+        var outside = Directory.CreateDirectory(Path.Combine(_dir, "installed")).FullName;
+        Assert.EndsWith("devserver-5282.token", DevServerToken.FileFor(5282, _ => null, settings, outside));
+        Assert.DoesNotContain(".beagle-dev", DevServerToken.FileFor(5282, _ => null, settings, outside));
+    }
+
     [Theory]
     [InlineData("/", true)]
     [InlineData("/health", true)]
