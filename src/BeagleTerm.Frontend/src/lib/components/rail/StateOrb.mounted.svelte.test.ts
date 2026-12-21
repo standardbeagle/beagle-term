@@ -74,7 +74,8 @@ describe('StateOrb: a stopped spinner is a solid ring', () => {
     const { readFileSync } = await import('node:fs');
     const css = readFileSync('src/lib/components/rail/StateOrb.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
     const media = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(media).toMatch(/\.orb\.flow \.still-dot\s*\{\s*display:\s*inline;/);
+    // The background orb (the arc dimmed and slow) stops the same way, with the same dot.
+    expect(media).toMatch(/\.orb\.flow \.still-dot,\s*\.orb\[data-s='background'\] \.still-dot\s*\{\s*display:\s*inline;/);
     expect(media).not.toMatch(/stroke-dasharray:\s*none/);
     const el = await orb({ state: 'working', flow: true });
     expect(el.querySelector('.still-dot')).not.toBeNull();
