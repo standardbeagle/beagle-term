@@ -85,6 +85,8 @@ describe('a run\'s report', () => {
 
   it('a running report with no toast shows nothing', () => {
     expect(toastsForRun(parseRunState({ runId: 'r3', title: 'Lint', state: 'running' })!)).toEqual([]);
+    const asked = parseRunState({ runId: 'r4', title: 'New agent here…', state: 'done', result: { toast: 'Worktree x', tone: 'ok' } })!;
+    expect(toastsForRun(asked)[0].title).toBe('New agent here');
   });
 
   it('refuses a report with no run id', () => {
