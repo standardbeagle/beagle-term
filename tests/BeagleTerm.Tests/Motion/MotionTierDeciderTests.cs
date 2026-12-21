@@ -140,6 +140,23 @@ public class MotionTierDeciderTests
     }
 
     [Fact]
+    public void TheUsersChoice_AppliesAtOnce_NeverHeldByTheInterval()
+    {
+        // A busy machine went static at start; the user picks Always a few seconds later. Held for 30 s, a window the user
+        // had just told to animate stayed still (an E2E box under load showed it: Always, and data-motion static).
+        var d = new MotionTierDecider();
+        var busy = new MotionFacts(OnBattery: false, CpuPercent: 5, CpuPressure: 90);
+        Assert.Equal(MotionTier.Static, d.Decide(busy, Auto, T0));
+        Assert.Equal(MotionTier.Full, d.Decide(busy, new MotionPageFacts(MotionPreference.Always), T0.AddSeconds(3)));
+        Assert.DoesNotContain("settling", d.Reasons);
+        // And back to Auto: what the machine says, at once too.
+        Assert.Equal(MotionTier.Static, d.Decide(busy, Auto, T0.AddSeconds(5)));
+        var quiet = Plugged;
+        Assert.Equal(MotionTier.Full, d.Decide(quiet, new MotionPageFacts(MotionPreference.Always), T0.AddSeconds(6)));
+        Assert.Equal(MotionTier.Full, d.Decide(quiet, Auto, T0.AddSeconds(7)));
+    }
+
+    [Fact]
     public void BackOnAC_StaysCalmForTwoMinutes()
     {
         var d = new MotionTierDecider();
