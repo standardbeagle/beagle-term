@@ -270,7 +270,7 @@ func serveRun(c caller, path, name string, wait bool, timeoutSec int) (map[strin
 		}
 		return result, nil
 	}
-	opID, processID, err := startSpawn(c, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title})
+	opID, processID, err := startSpawn(c, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title, longLived: true})
 	if err != nil {
 		return nil, err
 	}
