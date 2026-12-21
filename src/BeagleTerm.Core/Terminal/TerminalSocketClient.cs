@@ -42,7 +42,11 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
     private readonly TimeSpan _unauthenticatedSilence;
 
-    public TerminalSocketClient(Socket socket, string? connectionId = null, TimeSpan? unauthenticatedSilence = null)
+    /// <summary>Whether a write failed and the connection is being ended.</summary>
+    internal bool IsFaulted => Volatile.Read(ref _faulted) == 1;
+
+    public TerminalSocketClient(Socket socket, string? connectionId = null, TimeSpan? unauthenticatedSilence = null,
+        TimeSpan? writeTimeout = null)
     {
         _socket = socket;
         _unauthenticatedSilence = unauthenticatedSilence ?? UnauthenticatedSilenceTimeout;
