@@ -174,6 +174,24 @@ describe('surfaces: reviews', () => {
     expect(mockTryRequest.mock.lastCall?.[1]).not.toHaveProperty('partial');
   });
 
+  it('shows a question that another window answered first as answered, with no error', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('q', { placement: 'panel', seq: 4, review: { state: 'pending', since: 't' } }) });
+    mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'Already answered on the desktop', payload: { code: 'answered' } } });
+    expect(await surfaces.act(surfaces.get('sm1', 'p1', 'q')!, 'reject')).toBeNull();
+    expect(surfaces.get('sm1', 'p1', 'q')?.review?.state).toBe('submitted');
+    expect(surfaces.forProcess('p1', 'panel')).toEqual([]);
+  });
+
+  it('keeps a question that was asked again while its late answer was refused', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('q', { seq: 4, review: { state: 'pending', since: 't' } }) });
+    mockTryRequest.mockImplementation(async () => {
+      surfaces.changed({ sessionId: 'sm1', surface: wire('q', { seq: 6, review: { state: 'pending', since: 'u' } }) });
+      return { ok: false, error: { message: 'Already answered', payload: { code: 'answered' } } };
+    });
+    expect(await surfaces.act(surfaces.get('sm1', 'p1', 'q')!, 'reject')).toBeNull();
+    expect(surfaces.get('sm1', 'p1', 'q')?.review?.state).toBe('pending');
+  });
+
   it('holds a focus request until the card answers that one', () => {
     surfaces.requestFocus({ ownerProcessId: 'p1', id: 'q' });
     const req = surfaces.focusRequest!;

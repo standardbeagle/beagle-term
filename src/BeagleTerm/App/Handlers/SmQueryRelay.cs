@@ -287,6 +287,9 @@ internal sealed class SmQueryRelay : IMessageHandler
         var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
         rpcParams["input"] = input;
         rpcParams["cursorPosition"] = cursorPosition;
+        // The bar's mode: a bash-mode path is completed the bash way by the daemon (BashModeCompletion).
+        if (payload.TryGetProperty("bashMode", out var bashEl) && bashEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            rpcParams["bashMode"] = bashEl.GetBoolean();
         if (requestId is not null) rpcParams["requestId"] = requestId;
 
         // Cancellable: a completion is superseded at keystroke rate, and an abandoned one would
