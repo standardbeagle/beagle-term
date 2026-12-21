@@ -236,7 +236,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
     context: 'global' as KeyContext,
     tier: 3 as const
   })),
-  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: "Focus the console's live strip (the live shelf in other panes)", context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: "Focus the pane's corner: what needs you, the undo offer, the live list (the live shelf in other panes)", context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
 

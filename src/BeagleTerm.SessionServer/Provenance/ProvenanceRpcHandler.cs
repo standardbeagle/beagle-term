@@ -193,7 +193,14 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
     /// <summary>One of this daemon's terminals, described; null when it runs none by that id.</summary>
     internal TerminalInfo? DescribeLocal(string processId)
     {
-        if (!_processes.TryGetLiveProcess(processId, out var m)) return null;
+        if (!_processes.TryGetLiveProcess(processId, out var m))
+        {
+            // A tab whose shell is a session manager (a PowerShell tab) runs no process of its own: its desktop names it.
+            (string Id, string Name) tab = default;
+            try { if (!_desktops().TryGetValue(processId, out tab)) return null; }
+            catch (Exception ex) { ServerLog.Log($"provenance: desktop read failed ({ex.GetType().Name})"); return null; }
+            return new TerminalInfo(OriginStamp.HostId, processId, null, null, null, null, null, tab.Id, tab.Name);
+        }
         string? pane = null, paneCwd = null;
         if (_processes.Panes.TryGet(processId, out var p)) { pane = PaneRegistry.PaneId(p.Number); paneCwd = p.Cwd; }
         (string Key, string Name)? project = null;
@@ -323,7 +330,7 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty("found", out var f) && f.ValueKind == JsonValueKind.True
             && S(e, "processId") is { } id && OriginStamp.IsProcessId(id)
             ? new TerminalInfo(S(e, "host") ?? "?", id, S(e, "paneAddress"), S(e, "name"), S(e, "agent"), S(e, "projectKey"), S(e, "projectName"),
-                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"))
+                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"), S(e, "hostId") is { } hid && DeliveryStore.IsHostId(hid) ? hid : null)
             : null;
 
     internal static SocketAnswer? ReadSocket(JsonElement e)

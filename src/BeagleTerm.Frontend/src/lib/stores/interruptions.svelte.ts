@@ -768,6 +768,15 @@ function createInterruptionStore() {
       settleQuiet(sessionId);
       const entry = interruptions.find((i) => i.sessionIds.includes(sessionId));
       entry?.retire?.(sessionId);
+      store.recovered(sessionId);
+    },
+
+    /**
+     * Takes the report of one session back and leaves its record: the daemon holds a terminal that was reported lost
+     * with the one before it.
+     */
+    recovered(sessionId: string) {
+      settleQuiet(sessionId);
       interruptions = interruptions
         .map((i) => (i.sessionIds.includes(sessionId)
           ? { ...i, sessionIds: i.sessionIds.filter((s) => s !== sessionId) }
