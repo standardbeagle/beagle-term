@@ -693,6 +693,22 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             }
             Assert.Fail($"the list never said the terminal was lost: {list.GetRawText()}");
         }
-        finally { await server.DisposeAsync(); }
+        finally
+        {
+            await server.DisposeAsync();
+            // A killed host ends nothing: the kernel's hangup reaches the session's leader and the group holding the
+            // terminal, never the shell whose loop command held it. The server reports that shell as a leftover of an
+            // ended terminal for a person to reap (LeftoverRules); this test killed the host, so it is that person.
+            EndLeftovers();
+        }
+    }
+
+    /// <summary>Ends what this test's terminals left running, as reaping a leftover does.</summary>
+    private void EndLeftovers()
+    {
+        List<StartedProcess> left;
+        lock (_started) left = _started.Where(p => p.Runs()).ToList();
+        foreach (var p in left) p.Kill();
+        lock (_started) _started.RemoveAll(p => left.Contains(p));
     }
 }
