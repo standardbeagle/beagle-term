@@ -413,6 +413,21 @@
   }
 
   /** The controls a terminal process has, for a chat: split, dock, step aside. */
+  /** The last segment of a folder path, for a Back button. */
+  function folderName(path: string): string {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    return trimmed.split(/[\\/]/).pop() || trimmed || path;
+  }
+
+  /**
+   * A chat's ✕: the view closes and the agent keeps running, docked (panel-close.ts — closing a view onto
+   * running work detaches it). A chat with no process of its own has no dock card to go to; it closes.
+   */
+  function closeChatView(kind: 'claude' | 'acp', slot: AgentChatSlot) {
+    if (desktopId && slot.processId) controlsFor(slot).dock();
+    else overlay.closeChat(kind, slot.id);
+  }
+
   function controlsFor(slot: AgentChatSlot): ChatPaneControls {
     return {
       get split() { return splitOther(slot) !== null; },
@@ -744,6 +759,11 @@
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
   <div class="overlay-layer editor-layer" tabindex="-1">
+    {#if overlayManager.editorBackTo(overlay)}
+      <!-- Back is its own control: the editor's Close closes it outright (panel-close.ts). -->
+      <button type="button" class="layer-back" data-testid="editor-back" title={`Back to ${overlayManager.editorBackTo(overlay)}`}
+        onclick={() => overlayManager.closeEditor(overlay, { back: true })}>&#x2039; {folderName(overlayManager.editorBackTo(overlay) ?? '')}</button>
+    {/if}
     <!-- The draft lives on the overlay (editorContent/editorDirty), not in the component, so the
          editor mounting a moment later on its first open loses nothing. Once loaded the module
          is cached and the await resolves before a pending state is ever shown. -->
@@ -780,6 +800,11 @@
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
   <div class="overlay-layer viewer-layer" tabindex="-1">
+    {#if overlayManager.viewerBackTo(overlay)}
+      <!-- Back is its own control: the viewer's Close closes it outright (panel-close.ts). -->
+      <button type="button" class="layer-back" data-testid="viewer-back" title={`Back to ${overlayManager.viewerBackTo(overlay)}`}
+        onclick={() => overlayManager.closeViewer(overlay, { back: true })}>&#x2039; {folderName(overlayManager.viewerBackTo(overlay) ?? '')}</button>
+    {/if}
     <!-- Drawn through ViewerPanelBody, as a panel is: keyed by its DURABLE binding (owner, path) and
          by the session that binding resolves to NOW, so a new file or owner is a new request (the
          old instance's destroy aborts its in-flight load), and so is the same file once its owner's
@@ -859,7 +884,8 @@
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
-            onClose={() => overlay.closeChat('claude', slot.id)}
+            onClose={() => closeChatView('claude', slot)}
+            onEnd={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
             onOpenTerminal={(terminalProcessId, info) => {
@@ -940,7 +966,8 @@
               sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
               ownerProcessId: slot.ownerProcessId
             })}
-            onClose={() => overlay.closeChat('acp', slot.id)}
+            onClose={() => closeChatView('acp', slot)}
+            onEnd={() => overlay.closeChat('acp', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />
@@ -1044,6 +1071,22 @@
   }
 
   /* Stand-in while a lazily loaded overlay's module arrives, or the reason it did not. */
+  /* Back to the folder a file was opened from: above the overlay's own header, at its left. */
+  .layer-back {
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    border: 1px solid var(--border-color, var(--border));
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary, var(--text-primary));
+    font: inherit;
+    font-size: var(--fs-meta, 12px);
+    padding: 1px 8px;
+    cursor: pointer;
+  }
   .lazy-state {
     flex: 1;
     display: flex;

@@ -27,27 +27,10 @@ const ALLOWED: Record<string, string> = {
     'deliberate: the card IS the surface, so closing it is dismissing it, in one press; nothing of the user\'s is lost',
   'lib/components/AcpChat.svelte::acp-permission-dismiss':
     'deliberate: a permission prompt whose request already failed; its Dismiss only takes the dead prompt away',
-  'lib/components/AiChat.svelte::chat-close':
-    'debt: the × ends the agent (acp:close / process:kill); fixed by "a chat\'s × detaches" (PR 2 of panel-close)',
-  'lib/components/PaneCloseButton.svelte::pane-close':
-    'debt: a tile\'s × ends a running agent or terminal behind a confirm; fixed by "a tile\'s × detaches" (PR 2)',
-  'lib/components/AgentHost.svelte::Close':
-    'debt: closing a chat still restoring kills its process; PR 2',
-  'lib/components/BrowserHost.svelte::Close':
-    'debt: closing a page still loading kills its process record; PR 2',
   'lib/components/ConsoleTarget.svelte::Close':
-    'debt: the second press of an inline confirm that is asked even for an idle shell; PR 2',
+    'deliberate: a row act in the console picker that ends one machine\'s shell, not a panel\'s ×; its one inline question names the shell',
   "lib/components/ConsoleTarget.svelte::Close ${m.label}'s shell":
-    'debt: asks inline even for an idle shell; PR 2',
-  'lib/components/FileEditor.svelte::Close (Ctrl+Q — has unsaved changes)':
-    'debt: asks before dropping the draft instead of keeping it; fixed by "the editor keeps its draft" (PR 3)',
-  'lib/components/viewers/ViewerOverlay.svelte::Close':
-    'debt: Close walks back through the folders a file was opened from instead of closing; PR 3',
-  'lib/components/viewers/ViewerOverlay.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/MarkdownViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/MediaViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/TextViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
-  'lib/components/viewers/TreeViewer.svelte::Close (Esc)': 'debt: as above; PR 3'
+    'deliberate: as above, the row\'s ✕ that asks that question'
 };
 
 interface Button {
@@ -169,7 +152,7 @@ function isCloseControl(b: Button): boolean {
 const keyOf = (b: Button) => `${b.file}::${b.attrs.get('data-testid') ?? labelsOf(b)[0] ?? (b.text || `line ${b.line}`)}`;
 
 /** Calls a close must not make on its way out. */
-const NOT_A_CLOSE = /\b(dismiss\w*|kill\w*|advance\w*|next\w*|stop\w*|end(Process|Session|Agent)\w*|terminate\w*)\s*\(/i;
+const NOT_A_CLOSE = /\b(dismiss\w*|kill\w*|advance\w*|next\w*|stop(?!(Immediate)?Propagation)\w*|end(Process|Session|Agent)\w*|terminate\w*)\s*\(/i;
 /** Words a close's label must not promise. */
 const NOT_A_CLOSE_LABEL = /\b(dismiss\w*|ends?|kills?|stops?)\b/i;
 
