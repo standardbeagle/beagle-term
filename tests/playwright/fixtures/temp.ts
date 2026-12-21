@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -16,6 +16,38 @@ import { tmpdir } from 'node:os';
 export function e2eTmpdir(): string {
   const root = process.env.BEAGLE_E2E_TEMP_ROOT;
   return root && existsSync(root) ? root : tmpdir();
+}
+
+/**
+ * The parent's name. Outside the runner it sits in the shared temp directory, so it is the user's own
+ * (`beagle-e2e-tmp-<uid>`) and checked before use (see {@link ensureOwnedPrivateDir}).
+ */
+function parentName(): string {
+  const root = process.env.BEAGLE_E2E_TEMP_ROOT;
+  if (root && existsSync(root)) return 'beagle-e2e-tmp';
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  return uid === undefined ? 'beagle-e2e-tmp' : `beagle-e2e-tmp-${uid}`;
+}
+
+/**
+ * Creates `dir` (mode 0700) or accepts an existing one only if it is a real directory owned by this
+ * user; a group/other mode bit on one we own is cleared. `mkdirSync`'s mode does nothing to a directory
+ * that already exists, and in the shared temp directory one may: another user's, or a link planted in
+ * its place. Anything else throws rather than put a spec's files where another user can reach them.
+ */
+export function ensureOwnedPrivateDir(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`e2e temp: ${dir} is not a directory (a link or a file is in its place); refusing to use it`);
+  }
+  if (typeof process.getuid === 'function') {
+    if (st.uid !== process.getuid()) {
+      throw new Error(`e2e temp: ${dir} belongs to uid ${st.uid}, not this user (${process.getuid()}); refusing to use it`);
+    }
+    if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+  }
+  return dir;
 }
 
 /** A spec's own directory: see {@link testTempDir}. */
@@ -38,8 +70,7 @@ export interface TestTempDir {
  * container) is that host's business; a spec that needs one makes it there with `mktemp -d` and removes it.
  */
 export function testTempDir(prefix = 't'): TestTempDir {
-  const root = join(e2eTmpdir(), 'beagle-e2e-tmp');
-  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const root = ensureOwnedPrivateDir(join(e2eTmpdir(), parentName()));
   // mkdtemp creates the directory with mode 0700.
   const path = mkdtempSync(join(root, `${prefix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)}-`));
   let disposed = false;
