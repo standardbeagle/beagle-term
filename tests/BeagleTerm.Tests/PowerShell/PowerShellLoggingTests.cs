@@ -116,6 +116,16 @@ public sealed class PowerShellLoggingTests : IDisposable
     }
 
     [Fact]
+    public void The_test_host_reads_a_quiet_config_from_where_the_sdk_was_loaded()
+    {
+        // the directory PowerShell itself reads (runtimes/<os>/lib/<tfm>/ in this portable build, not the output root)
+        var dir = PowerShellLogging.SdkDirectory();
+        Assert.True(File.Exists(Path.Combine(dir, "System.Management.Automation.dll")), dir);
+        var config = (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(dir, PowerShellLogging.ConfigFileName)))!;
+        Assert.Equal("Error", (string?)config["LogLevel"]);
+    }
+
+    [Fact]
     public void An_app_directory_it_cannot_write_is_reported_not_thrown()
     {
         var why = PowerShellLogging.Apply(Path.Combine(_root, "no", "such", "dir"), isWindows: false, []);

@@ -1660,8 +1660,9 @@ silently drops messages (classically `ps.complete`).
 
 **What the hosted SDK writes to syslog has one owner: `PowerShellLogging`** (`BeagleTerm.Core/PowerShell`), applied
 right after PSHOME by every process that hosts PowerShell (GUI, daemon, `--ps-host`). PowerShell reads its logging
-settings only from `powershell.config.json` beside System.Management.Automation.dll — the app directory, never the
-machine pwsh's — and on Linux/macOS, with no setting, it logs every script block it judges suspicious (Add-Type,
+settings only from `powershell.config.json` in the directory System.Management.Automation.dll was loaded from —
+the app directory in a published build, `runtimes/<os>/lib/<tfm>/` in a portable one (dev backend, test host), never
+the machine pwsh's — and on Linux/macOS, with no setting, it logs every script block it judges suspicious (Add-Type,
 Marshal, reflection) to syslog at Warning, the block's text included: the user's commands in the system journal, and
 2.4 GB a day on a CI runner from the test host alone. The rule: **Windows** writes nothing (those settings are Unix-only,
 and Group Policy's ScriptBlockLogging outranks the file anyway, so an admin's policy is honoured as it always was);

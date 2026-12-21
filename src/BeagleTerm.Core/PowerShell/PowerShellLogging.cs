@@ -5,8 +5,8 @@ namespace BeagleTerm.Core.PowerShell;
 
 /// <summary>
 /// The one owner of what the hosted PowerShell SDK writes to the system log. It decides the
-/// <c>powershell.config.json</c> beside the SDK (PowerShell reads its logging settings from that file, in the directory of
-/// System.Management.Automation.dll, which is the app directory) and is applied at startup, before any SDK call, by every
+/// <c>powershell.config.json</c> beside the SDK (PowerShell reads its logging settings from that file, in the directory
+/// System.Management.Automation.dll was loaded from: <see cref="SdkDirectory"/>) and is applied at startup, before any SDK call, by every
 /// process that hosts PowerShell (the GUI, the daemon, a <c>--ps-host</c>).
 /// <para>
 /// Why: on Linux and macOS PowerShell logs to syslog, and with no setting it logs every script block it judges suspicious
@@ -42,9 +42,18 @@ public static class PowerShellLogging
     static readonly JsonDocumentOptions ReadOptions = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
     static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
-    /// <summary>Applies the rule to this process's app directory, before any PowerShell SDK call. Returns what it did, for the log.</summary>
+    /// <summary>Applies the rule to the SDK's directory, before any PowerShell SDK call. Returns what it did, for the log.</summary>
     public static string ApplyForThisProcess() =>
-        Apply(AppContext.BaseDirectory, OperatingSystem.IsWindows(), OperatingSystem.IsWindows() ? [] : AdminConfigCandidates());
+        Apply(SdkDirectory(), OperatingSystem.IsWindows(), OperatingSystem.IsWindows() ? [] : AdminConfigCandidates());
+
+    /// <summary>Where PowerShell looks for its system config: the directory System.Management.Automation.dll was loaded
+    /// from, else the app directory (PowerShell's own Utils.GetApplicationBase). That is the app directory in a published,
+    /// RID-specific build, but <c>runtimes/unix/lib/&lt;tfm&gt;/</c> in a portable one (the dev backend, the test host):
+    /// a file in the app directory there is never read. Naming the type loads the assembly; it runs none of its code.</summary>
+    public static string SdkDirectory() =>
+        Path.GetDirectoryName(typeof(System.Management.Automation.PSObject).Assembly.Location) is { Length: > 0 } dir
+            ? dir
+            : AppContext.BaseDirectory;
 
     /// <summary>The rule, applied to <paramref name="appBase"/>. Never throws: a directory it cannot write is reported.</summary>
     public static string Apply(string appBase, bool isWindows, IEnumerable<string> adminConfigs)
