@@ -74,8 +74,11 @@ internal sealed partial class ProcessRpcHandler
         ReportTags(processId, result);
     }
 
-    /// <summary>Reads a tag list param, or says why it is not one.</summary>
-    internal static (List<string>? Tags, string? Error) ReadTags(JsonRpcRequest request, string name)
+    /// <summary>
+    /// Reads a tag list param, or says why it is not one. <paramref name="daemonSelf"/>: the request is the daemon's own
+    /// (<see cref="ServerClient.IsDaemonSelf"/>), the only caller that may put an add-on's tag on what it spawns.
+    /// </summary>
+    internal static (List<string>? Tags, string? Error) ReadTags(JsonRpcRequest request, string name, bool daemonSelf = false)
     {
         var list = new List<string>();
         if (request.GetParam(name) is not { } el || el.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return (list, null);
@@ -85,7 +88,7 @@ internal sealed partial class ProcessRpcHandler
             var tag = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
             if (tag is null || !TagPattern.IsMatch(tag))
                 return (null, $"A tag is 1-{MaxTagChars} letters, digits, '.', '_', ':' or '-' (e.g. team:refactor)");
-            if (IsReservedTag(tag))
+            if (IsReservedTag(tag) && !(daemonSelf && IsAddonTag(tag)))
                 return (null, $"'{tag}' is set by the daemon, never by a client");
             if (!list.Contains(tag)) list.Add(tag);
             if (list.Count > MaxTags) return (null, $"At most {MaxTags} tags");
@@ -149,8 +152,18 @@ internal sealed partial class ProcessRpcHandler
         await client.WriteResponseAsync(request.Id, new { processId, tags = result }, ct);
     }
 
-    /// <summary>A tag only the daemon sets (<see cref="ReadonlyTag"/>): refused from every client.</summary>
-    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal);
+    /// <summary>
+    /// A tag only the daemon sets, refused from every client: <see cref="ReadonlyTag"/>, and an add-on's
+    /// (<see cref="AddonTagPrefix"/>). The add-on supervisor adopts and ends processes by their tag
+    /// (<c>Addons/AddonSupervisor</c>), so a client that could add one would make it end or adopt any terminal, and one
+    /// that could remove one would make it start a second copy. Only the daemon's own spawn sets it.
+    /// </summary>
+    internal static bool IsReservedTag(string tag) => string.Equals(tag, ReadonlyTag, StringComparison.Ordinal) || IsAddonTag(tag);
+
+    /// <summary>The prefix of an add-on's process tag (<c>AddonRules.Tag</c>).</summary>
+    internal const string AddonTagPrefix = "addon:";
+
+    internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
 
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

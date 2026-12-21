@@ -50,15 +50,17 @@ func TestAddonAddParsesFlagsAndKeepsTheCommandWhole(t *testing.T) {
 
 func TestAddonAddRefusesWhatItCannotSend(t *testing.T) {
 	for _, args := range [][]string{
-		{"--", "cmd"},                    // no name
-		{"a", "b", "--", "cmd"},          // two names
-		{"a"},                            // no command
-		{"a", "--"},                      // empty command
-		{"a", "--cores", "0", "--", "c"}, // no cores
-		{"a", "--mem", "8", "--", "c"},   // too little memory
-		{"a", "--on", " ", "--", "c"},    // blank machine
-		{"a", "--colour", "--", "c"},     // unknown flag
-		{"a", "--mem"},                   // flag without value
+		{"--", "cmd"},                     // no name
+		{"a", "b", "--", "cmd"},           // two names
+		{"a"},                             // no command
+		{"a", "--"},                       // empty command
+		{"a", "--cores", "0", "--", "c"},  // no cores
+		{"a", "--mem", "8", "--", "c"},    // too little memory
+		{"a", "--mem", "8192", "--", "c"}, // more than a service booking takes
+		{"a", "--cores", "8", "--", "c"},  // more than a service booking takes
+		{"a", "--on", " ", "--", "c"},     // blank machine
+		{"a", "--colour", "--", "c"},      // unknown flag
+		{"a", "--mem"},                    // flag without value
 	} {
 		if _, err := parseAddonAdd(args); err == nil {
 			t.Errorf("addon add %v was accepted", args)

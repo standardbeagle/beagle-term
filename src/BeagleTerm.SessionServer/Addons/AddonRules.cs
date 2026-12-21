@@ -94,5 +94,5 @@ internal static class AddonRules
     }
 
     /// <summary>The process tag the daemon puts on an add-on's process: how the next server finds it still running.</summary>
-    public static string Tag(string name) => "addon:" + name;
+    public static string Tag(string name) => ProcessRpcHandler.AddonTagPrefix + name;
 }

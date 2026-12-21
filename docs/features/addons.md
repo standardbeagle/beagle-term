@@ -29,19 +29,26 @@ addon "usage" {
     args "--status"
     // host "build-box"        the machine it runs on when one file is shared; default: this host
     // enabled #false          declared, not started
-    // service cores=0.1 mem=256   the service booking's floor where tman runs work (default 0.05 cores, 128 MB)
+    // service cores=0.1 mem=256   the service booking's floor where tman runs work (default 0.05 cores, 128 MB;
+    //                             0.01-4 cores, 16-4096 MB — a value outside is reported and the default used)
     // service #false          start it as is, never under tman
 }
 ```
 
-The server notices an edit within a few seconds. A file it cannot read is reported in `addon list` and Settings and is
-never rewritten by `bctl addon` until it is fixed.
+The server notices an edit within a few seconds. A file it cannot use — a syntax error, larger than 256 KB, unreadable —
+changes nothing: every add-on keeps running as last read, the problem is reported in `addon list`, Settings and one
+Inbox notice, and `bctl addon` / Settings refuse to rewrite it until it is fixed. An entry with a problem (its `command`
+line missing while you edit it) holds that add-on as it was rather than removing it. An edit that would end a running
+add-on is taken once the file reads the same a few seconds later, so an editor caught between truncating and writing the
+file ends nothing.
 
 ## What the server does
 
 The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and `bctl addon` only ask it.
 
-- **Once.** Each enabled add-on is started once, tagged `addon:<name>`. When the server starts — after a restart, a
+- **Once.** Each enabled add-on is started once, tagged `addon:<name>`. The tag is the daemon's: `process.tag` and every
+  client's spawn refuse an `addon:` tag, so no client can make a terminal look like an add-on (to be ended or adopted) or
+  an add-on look gone (to be started twice). When the server starts — after a restart, a
   crash or a live upgrade — it first looks for a live process with that tag and takes it back; it starts one only when
   there is none, and ends any extra copy it finds. The supervisor starts after a live upgrade's terminals are taken, so a
   copy the old server handed over is found rather than doubled.
@@ -53,6 +60,8 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   or with `service #false`, the command runs as is.
 - **Restarted after a crash.** An add-on that exits on its own is started again after 5 s, then 10 s, 20 s … up to 5 min.
   Ten minutes of running resets the wait. One that ends while the server is stopping or being replaced did not crash.
+- **Restart.** Restart ends the running copy and starts it again. A copy still alive when the stop's wait (10 s) runs out
+  is never taken back as the add-on; the new one starts once it has gone.
 - **Stopped after a crash loop.** Three crashes within ten minutes stop it (`crash-loop`) and raise an Inbox notice naming
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
@@ -70,6 +79,6 @@ never two copies, whichever way the server went.
 
 `addon.list` → `{addons: [...], problems: [...], path, host}`; `addon.add {name, command, args?, host?, enabled?,
 service?, cores?, mem?, replace?}`, `addon.enable|disable|restart {name}` → `{addon}`; `addon.remove {name}`. A refusal
-carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `exists`, `too-many`, `not-found`, `disabled`, `unreadable`, `unsupported`. The window
-relays them as `addon:*`. An add-on added from a terminal raises an Inbox notice, so the user sees what now starts with
-their server.
+carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `not-found`, `disabled`, `unreadable`, `unsupported`. The window
+relays them as `addon:*`. An add-on added by anything but the window — a terminal, or a client that presented no identity
+— raises an Inbox notice, so the user sees what now starts with their server.

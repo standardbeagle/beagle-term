@@ -1131,7 +1131,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _hostNotices, _processHandler.Ledger);
         _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
         _addonHandler = new Addons.AddonRpcHandler(_addons, (name, commandLine) => _hostNotices.Addon(name + ".added",
-            $"A terminal added the add-on {name}",
+            $"The add-on {name} was added outside Settings",
             $"It starts with this session server from now on: `{commandLine}`. Settings > Add-ons turns it off or removes it."));
     }
 
@@ -3023,6 +3023,12 @@ internal sealed class ServerClient : IAsyncDisposable
 
     /// <summary>Whether this connection has ever presented a terminal's token.</summary>
     internal bool IsProcessCaller => Volatile.Read(ref _processCaller) == 1;
+
+    /// <summary>
+    /// The daemon itself (<see cref="Shutdown.DaemonSelfClient"/>): an in-process client no socket can be. The only caller
+    /// that may set a tag the daemon reserves for its own decisions (an add-on's, <see cref="ProcessRpcHandler.IsReservedTag"/>).
+    /// </summary>
+    internal bool IsDaemonSelf { get; init; }
 
     /// <summary>The daemon's directory of its clients; null for a bare test client.</summary>
     internal CallerDirectory? Callers { get; set; }

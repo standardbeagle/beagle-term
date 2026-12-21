@@ -8,9 +8,12 @@
 // spawns a copy only while serving, after the add-on is due and while no copy runs (StartOrAdoptAsync: a live process
 // tagged addon:<name> is taken back instead). A crash is restarted after a growing wait, three crashes in ten minutes stop
 // it (Looped), a command that is not there is said once and waits for its entry to change (Missing). A daemon that goes
-// forgets what it tracked; what it wrote down (Looped, Missing, Disabled) stands for the next one.
+// forgets what it tracked; what it wrote down (Looped, Missing, Disabled) stands for the next one. A restart of a running
+// copy asks it to end; one whose stop wait ran out is still alive and still tagged (Ending): it is never taken back as the
+// add-on, and nothing is spawned beside it until it has gone. The tag itself is the daemon's (process.tag refuses addon:),
+// so no client makes a copy look ended or another terminal look like one; a file that cannot be read changes nothing.
 //
-// Safety: never two copies (`one-copy`). Progress: whichever way a daemon went, the next one ends serving with the add-on
+// Safety: never two live copies, a dying one included (`one-copy`). Progress: whichever way a daemon went, the next one ends serving with the add-on
 // tracked, waiting or stopped for a reason the user can see (`statewalk check` reports a deadlock otherwise).
 // The unprotected variant (unprotected/addon-lifecycle.kdl) starts the add-on on a daemon's start without looking for a
 // copy still running: statewalk check finds two copies after a restart.
@@ -35,7 +38,7 @@ machine "Daemon" {
     action "nextDaemonServes" environment=#true description="the next daemon starts, after a live upgrade's terminals are taken" {
         move from="Gone" to="Fresh"
         roles "os"
-        requires "not (addon is Due or addon is Tracking or addon is Backoff)"
+        requires "not (addon is Due or addon is Tracking or addon is Backoff or addon is Restarting)"
     }
     action "reconciled" description="StartAddons: the supervisor's first pass has decided the add-on" {
         move from="Fresh" to="Serving"
@@ -51,6 +54,7 @@ machine "Addon" {
     state "Looped" terminal=#true observe="addon.list says crash-loop; a host notice names it with its last output"
     state "Missing" terminal=#true observe="addon.list says missing; a host notice said so once"
     state "Disabled" terminal=#true observe="addon.list says disabled; enabled #false in addons.kdl"
+    state "Restarting" observe="addon.restart was asked of a running copy; the supervisor is ending it"
     state "Lost" observe="a daemon that went had it running, due or waiting; nothing remembers which"
     instance "addon"
 
@@ -66,6 +70,11 @@ machine "Addon" {
     }
     action "forgetBackoff" environment=#true description="the daemon that knew it went" {
         move from="Backoff" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "forgetRestarting" environment=#true description="the daemon that knew it went" {
+        move from="Restarting" to="Lost"
         roles "os"
         requires "daemon is Gone"
     }
@@ -106,6 +115,15 @@ machine "Addon" {
         move from="Looped" to="Due"
         roles "user"
     }
+    action "userRestartsRunning" description="Settings' Restart, or bctl addon restart, of a running copy" {
+        move from="Tracking" to="Restarting"
+        roles "user"
+    }
+    action "oldCopyLetGo" description="RestartAsync: the stop asked and waited (at most 10 s); it starts over" {
+        move from="Restarting" to="Due"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)"
+    }
     action "disable" description="Settings' switch, or bctl addon disable" {
         move from="Tracking" to="Disabled"
         roles "user"
@@ -118,16 +136,26 @@ machine "Addon" {
 
 machine "First" {
     state "Absent" initial=#true terminal=#true observe="no live process is tagged addon:<name> in this slot"
+    state "Ending" observe="asked to end by a restart and still alive (its stop wait ran out); still tagged, never taken back"
     state "Running" terminal=#true observe="a live process tagged addon:<name>; its status item is on the bar"
     instance "first"
 
     action "spawnFirst" description="process.spawn with the tag, under tman run --service where tman runs work" {
         move from="Absent" to="Running"
         roles "daemon"
-        requires "addon is Due and daemon is Serving and not (second is Running)"
+        requires "addon is Due and daemon is Serving and not (second is Running) and not (second is Ending)"
     }
     action "firstCrashes" environment=#true description="it exits on its own" {
         move from="Running" to="Absent"
+        roles "os"
+    }
+    action "firstAskedToEnd" description="a restart: the supervisor asks it to end" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "addon is Restarting"
+    }
+    action "firstEnds" environment=#true description="it has gone, within the stop's wait or after it" {
+        move from="Ending" to="Absent"
         roles "os"
     }
     action "firstStopped" description="disabled: the supervisor ends it" {
@@ -139,16 +167,26 @@ machine "First" {
 
 machine "Second" {
     state "Absent" initial=#true terminal=#true observe="no second live process is tagged addon:<name>"
+    state "Ending" observe="asked to end by a restart and still alive (its stop wait ran out); still tagged, never taken back"
     state "Running" terminal=#true observe="a second live process tagged addon:<name>; a second status item"
     instance "second"
 
     action "spawnSecond" description="process.spawn with the tag, under tman run --service where tman runs work" {
         move from="Absent" to="Running"
         roles "daemon"
-        requires "addon is Due and daemon is Serving and not (first is Running)"
+        requires "addon is Due and daemon is Serving and not (first is Running) and not (first is Ending)"
     }
     action "secondCrashes" environment=#true description="it exits on its own" {
         move from="Running" to="Absent"
+        roles "os"
+    }
+    action "secondAskedToEnd" description="a restart: the supervisor asks it to end" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "addon is Restarting"
+    }
+    action "secondEnds" environment=#true description="it has gone, within the stop's wait or after it" {
+        move from="Ending" to="Absent"
         roles "os"
     }
     action "secondStopped" description="disabled: the supervisor ends it" {
@@ -158,4 +196,4 @@ machine "Second" {
     }
 }
 
-invariant "one-copy" "not (first is Running and second is Running)"
+invariant "one-copy" "not ((first is Running or first is Ending) and (second is Running or second is Ending))"

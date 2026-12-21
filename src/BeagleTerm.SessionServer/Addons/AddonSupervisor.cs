@@ -83,6 +83,9 @@ internal sealed class AddonSupervisor : IDisposable
     /// <summary>How often the file is looked at for a change made by hand.</summary>
     internal static readonly TimeSpan ConfigPoll = TimeSpan.FromSeconds(5);
 
+    /// <summary>The key of the one notice about the file itself: not a valid add-on name, so it never meets one's.</summary>
+    internal const string FileNoticeName = "-file";
+
     private sealed class Runtime(AddonEntry entry, AddonRecord record)
     {
         public AddonEntry Entry = entry;
@@ -107,6 +110,11 @@ internal sealed class AddonSupervisor : IDisposable
     private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
     private readonly CancellationTokenSource _cts = new();
     private (long, DateTime)? _stamp;
+    /// <summary>A hand edit that would end a running add-on, seen once: taken when the file still reads the same next pass.</summary>
+    private (long, DateTime)? _settling;
+    private bool _hasSettling;
+    /// <summary>Processes the supervisor asked to end (pid → tag): never taken back as the add-on while they are dying.</summary>
+    private readonly ConcurrentDictionary<string, string> _ending = new();
     private bool _readOnce;
     private bool _forgotCuts;
     private IReadOnlyList<string> _problems = [];
@@ -176,9 +184,22 @@ internal sealed class AddonSupervisor : IDisposable
         var stamp = AddonConfigFile.Stamp(_configPath);
         if (force || !_readOnce || stamp != _stamp)
         {
-            _stamp = stamp;
-            _readOnce = true;
-            Apply(AddonConfigFile.Read(_configPath));
+            var config = AddonConfigFile.Read(_configPath);
+            // A hand edit that would end a running add-on is taken only once the file reads the same on the next pass: an
+            // editor that truncates the file and then writes it is caught between the two, and that is not a removal.
+            if (!force && _readOnce && EndsARunningAddon(config) && !(_hasSettling && _settling == stamp))
+            {
+                _settling = stamp;
+                _hasSettling = true;
+                ServerLog.Log($"addons: {Path.GetFileName(_configPath)} changed and would end a running add-on; taken if it reads the same next pass");
+            }
+            else
+            {
+                _stamp = stamp;
+                _hasSettling = false;
+                _readOnce = true;
+                Apply(config);
+            }
         }
 
         if (!_forgotCuts)
@@ -201,8 +222,20 @@ internal sealed class AddonSupervisor : IDisposable
     /// <summary>Takes the file's entries in: new ones start pending, a changed one starts over, a removed one is stopped.</summary>
     private void Apply(AddonConfig config)
     {
-        _problems = config.Problems;
         foreach (var p in config.Problems) ServerLog.Log($"addons: {p}");
+        if (!config.Usable)
+        {
+            // The file cannot be used at all (a syntax error, too large, unreadable): it says nothing about which add-ons
+            // should run, so what runs keeps running as last read — a typo saved by hand must never end every add-on.
+            _problems = [.. config.Problems, "The add-ons are kept as they were until the file reads again."];
+            ServerLog.Log($"addons: {Path.GetFileName(_configPath)} cannot be used; the add-ons are kept as last read");
+            _host.Notice(FileNoticeName, $"{Path.GetFileName(_configPath)} has a problem",
+                $"{config.Problems[0]}\n\nThe add-ons keep running as they were last read; nothing is started, stopped or "
+                + $"changed until the file reads again. Fix it in `{_configPath}`.");
+            return;
+        }
+        _problems = config.Problems;
+        _host.Notice(FileNoticeName, null, "");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in config.Entries)
         {
@@ -231,15 +264,24 @@ internal sealed class AddonSupervisor : IDisposable
         }
 
         List<Runtime> removed;
-        lock (_addons) removed = _addons.Values.Where(rt => !seen.Contains(rt.Entry.Name)).ToList();
+        // An add-on whose entry has a problem is held as it was (Held): only one the file no longer names is removed.
+        lock (_addons) removed = _addons.Values.Where(rt => !seen.Contains(rt.Entry.Name) && !config.Declares(rt.Entry.Name)).ToList();
         foreach (var rt in removed)
         {
             ServerLog.Log($"addons: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
-            if (rt.ProcessId is { } pid) _ = StopQuietlyAsync(pid);
+            if (rt.ProcessId is { } pid) _ = StopQuietlyAsync(pid, rt.Entry.Name);
             lock (_addons) _addons.Remove(rt.Entry.Name);
             _records.Remove(rt.Entry.Name);
             _host.Notice(rt.Entry.Name, null, "");
         }
+    }
+
+    /// <summary>Whether applying <paramref name="config"/> would end an add-on that is running now.</summary>
+    private bool EndsARunningAddon(AddonConfig config)
+    {
+        if (!config.Usable) return false;
+        lock (_addons)
+            return _addons.Values.Any(rt => rt.ProcessId is not null && !config.Declares(rt.Entry.Name));
     }
 
     /// <summary>Back to pending with a clean slate: the user's act (enable, restart, a changed entry) after a stop.</summary>
@@ -291,7 +333,18 @@ internal sealed class AddonSupervisor : IDisposable
     {
         var entry = rt.Entry;
         var tag = AddonRules.Tag(entry.Name);
-        var live = _host.Tagged(tag);
+        var tagged = _host.Tagged(tag);
+        // A copy the supervisor asked to end (a restart whose stop wait ran out) is dying, not the add-on: never taken back.
+        foreach (var (pid, endingTag) in _ending)
+            if (endingTag == tag && !tagged.Any(p => p.ProcessId == pid)) _ending.TryRemove(pid, out _);
+        var live = tagged.Where(p => !_ending.ContainsKey(p.ProcessId)).ToList();
+        if (live.Count == 0 && tagged.Count > 0)
+        {
+            // Started only once it has gone: two copies at once is what the supervisor exists to prevent.
+            rt.State = AddonStates.Pending;
+            ServerLog.Log($"addons: {entry.Name}: an ended copy is still going away; started once it has");
+            return;
+        }
         if (live.Count > 0)
         {
             var keep = live[0];
@@ -365,8 +418,9 @@ internal sealed class AddonSupervisor : IDisposable
         foreach (var extra in _host.Tagged(AddonRules.Tag(rt.Entry.Name)))
         {
             if (extra.ProcessId == keep) continue;
+            if (_ending.ContainsKey(extra.ProcessId)) continue;
             ServerLog.Log($"addons: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
-            _ = StopQuietlyAsync(extra.ProcessId);
+            _ = StopQuietlyAsync(extra.ProcessId, rt.Entry.Name);
         }
     }
 
@@ -445,11 +499,12 @@ internal sealed class AddonSupervisor : IDisposable
         rt.Record.ProcessId = null;
         rt.StartedAt = null;
         ServerLog.Log($"addons: {rt.Entry.Name}: stopping {pid}");
-        await StopQuietlyAsync(pid).ConfigureAwait(false);
+        await StopQuietlyAsync(pid, rt.Entry.Name).ConfigureAwait(false);
     }
 
-    private async Task StopQuietlyAsync(string processId)
+    private async Task StopQuietlyAsync(string processId, string name)
     {
+        _ending[processId] = AddonRules.Tag(name);
         try { await _host.StopAsync(processId).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"addons: stopping {processId} failed: {ex.GetType().Name}"); }
     }
@@ -550,11 +605,14 @@ internal sealed class AddonSupervisor : IDisposable
         finally { _gate.Release(); }
     }
 
-    /// <summary>The entries as the file has them now; a file that does not read is refused rather than overwritten.</summary>
+    /// <summary>
+    /// The entries as the file has them now. A file with any problem is refused rather than overwritten: rewriting it from
+    /// what did read would drop the entry (or the whole text) the user is in the middle of fixing.
+    /// </summary>
     private IReadOnlyList<AddonEntry> Current()
     {
         var config = AddonConfigFile.Read(_configPath);
-        if (config.Entries.Count == 0 && config.Problems.Count > 0 && File.Exists(_configPath))
+        if (config.Problems.Count > 0 && File.Exists(_configPath))
             throw new AddonRefusal("unreadable", $"{Path.GetFileName(_configPath)} has a problem, so it is not rewritten: {config.Problems[0]}");
         return config.Entries;
     }

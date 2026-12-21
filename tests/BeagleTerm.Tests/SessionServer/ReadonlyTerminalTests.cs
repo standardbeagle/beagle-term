@@ -465,6 +465,37 @@ public sealed class ReadonlyTerminalTests : IDisposable
         await Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task AnAddonsTag_IsTheDaemons_NoClientMayPutItOnOrTakeItOff()
+    {
+        // The add-on supervisor adopts and ends processes by this tag: a client that could add it would have the
+        // supervisor end or adopt any terminal, and one that could remove it would have it start a second copy.
+        var model = new ProcessModel
+        {
+            Id = "shell-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm", Kind = ProcessKind.Pty,
+            Command = "sh", Name = "sh", StartedAt = DateTime.UtcNow, Cols = 40, Rows = 6,
+        };
+        var shell = new ManagedProcess(model, new QuietPty(), onExited: null, hasScreen: true);
+        lock (_made) _made.Add(shell);
+        _handler.SeedProcessForTest(shell);
+        var c = Connect();
+        Assert.Equal("bad-tags", Reason(await CallAsync(c, "process.tag", new { processId = shell.Id, add = new[] { "addon:ai-usage" } })));
+        Assert.Equal("bad-tags", Reason(await CallAsync(c, "process.tag", new { processId = shell.Id, remove = new[] { "addon:ai-usage" } })));
+        Assert.Empty(_handler.TagsOf(shell.Id));
+
+        // A spawn's tags: refused from every client, taken from the daemon's own (the supervisor's spawn).
+        var spawn = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.spawn", new { tags = new[] { "addon:ai-usage" } }))!;
+        Assert.Null(ProcessRpcHandler.ReadTags(spawn, "tags").Tags);
+        Assert.Equal(new[] { "addon:ai-usage" }, ProcessRpcHandler.ReadTags(spawn, "tags", daemonSelf: true).Tags!);
+        await using var self = new global::BeagleTerm.SessionServer.Shutdown.DaemonSelfClient(null);
+        Assert.True(self.Client.IsDaemonSelf);
+        Assert.False(c.Client.IsDaemonSelf);
+
+        // A desktop row never makes a terminal an add-on.
+        _handler.AdoptRecordedTags(shell.Id, ["addon:ai-usage", "team:dev"]);
+        Assert.Equal(new[] { "team:dev" }, _handler.TagsOf(shell.Id));
+    }
+
     // ---- the window is told -------------------------------------------------------------------------------
 
     [Fact]

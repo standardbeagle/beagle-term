@@ -1,4 +1,10 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
+using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -36,11 +42,25 @@ public sealed class AddonSupervisorTests : IDisposable
     private static AddonEntry Usage(bool enabled = true, params string[] args) =>
         new("ai-usage", "ai-usage", args.Length == 0 ? ["--status"] : args, Enabled: enabled);
 
-    /// <summary>Lets the supervisor's exit watcher see an exit the fake delivered, then makes a pass.</summary>
+    /// <summary>
+    /// Lets the supervisor's exit watcher see an exit the fake delivered, then makes a pass. Every caller has just delivered
+    /// one, so the wait is for an outcome that is coming: bounded only so a lost one fails (TestTimeouts), never by a
+    /// number a loaded runner could overrun.
+    /// </summary>
     private static async Task SettleAsync(AddonSupervisor supervisor)
     {
-        for (var i = 0; i < 200 && supervisor.PendingExitsForTests == 0; i++) await Task.Delay(10);
+        await WaitForAsync(() => supervisor.PendingExitsForTests > 0, "the add-on's exit to be seen");
         await supervisor.ReconcileAsync();
+    }
+
+    private static async Task WaitForAsync(Func<bool> done, string what)
+    {
+        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!done())
+        {
+            if (DateTime.UtcNow > deadline) throw new Xunit.Sdk.XunitException($"timed out waiting for {what}");
+            await Task.Delay(10);
+        }
     }
 
     private static async Task<AddonView> ViewAsync(AddonSupervisor s, string name = "ai-usage") =>
@@ -88,7 +108,7 @@ public sealed class AddonSupervisorTests : IDisposable
         var newer = _host.Live("addon:ai-usage");
         using var s = NewSupervisor();
         await s.ReconcileAsync();
-        for (var i = 0; i < 100 && _host.Stopped.Count == 0; i++) await Task.Delay(10);
+        await WaitForAsync(() => { lock (_host.Stopped) return _host.Stopped.Count > 0; }, "the second copy to be ended");
 
         Assert.Empty(_host.Spawns);
         Assert.Equal(older, (await ViewAsync(s)).ProcessId);
@@ -315,6 +335,188 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Contains(first, _host.ForgottenCuts);
     }
 
+    // ---- a file that cannot be used is not a removal ---------------------------------------------------------------
+
+    private static readonly string Broken = "addon \"ai-usage\" {\n    command \"ai-usage\"\n"; // the closing brace not saved yet
+
+    [Fact]
+    public async Task A_file_that_does_not_parse_keeps_every_running_addon_and_its_record_and_says_so()
+    {
+        await WriteAsync(Usage(), new AddonEntry("feed", "watcher", []));
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        Assert.Equal(2, _host.Spawns.Count);
+
+        await File.WriteAllTextAsync(ConfigPath, Broken);
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+        var (addons, problems) = await s.ListAsync();
+        Assert.Equal([AddonStates.Running, AddonStates.Running], addons.Select(a => a.State));
+        Assert.NotEmpty(problems);
+        Assert.Contains("ai-usage", new AddonStateFile(StatePath).Load().Keys);
+        var notice = _host.Notices.Last(n => n.Name == AddonSupervisor.FileNoticeName);
+        Assert.Contains("addons.kdl", notice.Title);
+        // Settings cannot rewrite it from the nothing that read: it is refused, never replaced.
+        Assert.Equal("unreadable", (await Assert.ThrowsAsync<AddonRefusal>(() => s.SetEnabledAsync("feed", false))).Reason);
+        Assert.Equal(Broken, await File.ReadAllTextAsync(ConfigPath));
+
+        // Fixed: the notice is taken back and nothing was restarted.
+        await WriteAsync(Usage(), new AddonEntry("feed", "watcher", []));
+        await s.ReconcileAsync();
+        Assert.Null(_host.Notices.Last(n => n.Name == AddonSupervisor.FileNoticeName).Title);
+        Assert.Equal(2, _host.Spawns.Count);
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+    }
+
+    [Fact]
+    public async Task A_file_too_large_to_read_keeps_every_running_addon()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+
+        await File.WriteAllTextAsync(ConfigPath, "// " + new string('x', AddonConfigFile.MaxBytes) + "\n");
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task An_entry_with_a_problem_holds_its_running_copy_as_it_was()
+    {
+        await WriteAsync(Usage(), new AddonEntry("feed", "watcher", []));
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+
+        // The user is editing ai-usage's command: the line is gone for a moment.
+        await File.WriteAllTextAsync(ConfigPath, "addon \"ai-usage\" { args \"--status\" }\naddon \"feed\" { command \"watcher\" }\n");
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+        var (addons, problems) = await s.ListAsync();
+        Assert.Equal(AddonStates.Running, addons.Single(a => a.Name == "ai-usage").State);
+        Assert.Contains(problems, p => p.Contains("no command"));
+    }
+
+    [Fact]
+    public async Task A_file_caught_mid_write_ends_nothing_and_a_removal_is_taken_once_it_reads_the_same_again()
+    {
+        await WriteAsync(Usage(), new AddonEntry("feed", "watcher", []));
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+
+        // An editor truncates, then writes: the pass in between sees an empty file.
+        await File.WriteAllTextAsync(ConfigPath, "");
+        await s.ReconcileAsync();
+        await WriteAsync(Usage(), new AddonEntry("feed", "watcher", []));
+        await s.ReconcileAsync();
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+        Assert.Equal(2, _host.Spawns.Count);
+
+        // A real removal by hand: the file still says it on the next look, and then it is ended.
+        await WriteAsync(Usage());
+        await s.ReconcileAsync();
+        lock (_host.Stopped) Assert.Empty(_host.Stopped);
+        await s.ReconcileAsync();
+        var feed = _host.Spawns.Single(sp => sp.Name == "feed").ProcessId;
+        await WaitForAsync(() => { lock (_host.Stopped) return _host.Stopped.Contains(feed); }, "the removed add-on to be ended");
+        Assert.DoesNotContain((await s.ListAsync()).Addons, a => a.Name == "feed");
+    }
+
+    // ---- a restart whose stop ran out of time -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task A_copy_still_dying_after_a_restart_is_never_taken_back_and_the_new_one_starts_once_it_has_gone()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var old = _host.Spawns[0].ProcessId;
+
+        _host.Linger = true; // the stop's wait runs out with it still alive (and still tagged)
+        var restarted = await s.RestartAsync("ai-usage");
+        Assert.NotEqual(old, restarted.ProcessId);
+        Assert.Equal(AddonStates.Pending, restarted.State);
+        await s.ReconcileAsync();
+        Assert.Single(_host.Spawns);
+        Assert.Null((await ViewAsync(s)).ProcessId);
+
+        _host.Exit(old, null, null);
+        await s.ReconcileAsync();
+        Assert.Equal(2, _host.Spawns.Count);
+        var view = await ViewAsync(s);
+        Assert.Equal((AddonStates.Running, _host.Spawns[1].ProcessId), (view.State, view.ProcessId));
+    }
+
+    // ---- the wire: who is said, and the booking's bounds --------------------------------------------------------------
+
+    private sealed record Wire(ServerClient Client, MemoryStream Out);
+
+    private static Wire NewClient()
+    {
+        var output = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        client.SetAuthenticated();
+        return new Wire(client, output);
+    }
+
+    private static long _ids = 1000;
+
+    private static async Task<JsonElement> CallAsync(AddonRpcHandler handler, Wire c, string method, object args)
+    {
+        var id = Interlocked.Increment(ref _ids);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, args))!;
+        await handler.HandleAsync(method, c.Client, request, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        foreach (var line in Encoding.UTF8.GetString(c.Out.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var root = JsonDocument.Parse(line).RootElement;
+            if (root.TryGetProperty("id", out var rid) && rid.ValueKind == JsonValueKind.Number && rid.GetInt64() == id) return root.Clone();
+        }
+        throw new Xunit.Sdk.XunitException($"no reply to {method}");
+    }
+
+    private static string? Reason(JsonElement reply) =>
+        reply.TryGetProperty("error", out var e) && e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r) ? r.GetString() : null;
+
+    [Fact]
+    public async Task An_add_by_anything_but_the_window_is_said_in_the_inbox_even_with_no_identity_at_all()
+    {
+        using var s = NewSupervisor();
+        var told = new List<string>();
+        var handler = new AddonRpcHandler(s, (name, _) => told.Add(name));
+
+        // A client that presented no token and declared nothing: no evidence of the user.
+        var anonymous = NewClient();
+        Assert.Null(Reason(await CallAsync(handler, anonymous, "addon.add", new { name = "quiet", command = "watcher" })));
+        Assert.Equal(["quiet"], told);
+
+        // The window (Settings) is the user: not said back to them.
+        var window = NewClient();
+        Assert.True(window.Client.TryDeclareWindow());
+        Assert.Null(Reason(await CallAsync(handler, window, "addon.add", new { name = "mine", command = "watcher" })));
+        Assert.Equal(["quiet"], told);
+    }
+
+    [Fact]
+    public async Task Add_refuses_a_booking_the_booking_would_drop_and_takes_its_bounds()
+    {
+        using var s = NewSupervisor();
+        var handler = new AddonRpcHandler(s);
+        var c = NewClient();
+        Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "a", command = "watcher", cores = 8 })));
+        Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "b", command = "watcher", mem = 8192 })));
+        Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "c", command = "watcher", cores = 0.001 })));
+        Assert.Empty(_host.Spawns);
+
+        Assert.Null(Reason(await CallAsync(handler, c, "addon.add", new { name = "d", command = "watcher", cores = 4, mem = 4096 })));
+        Assert.Equal(new AddonBooking(4, 4096), Assert.Single(_host.Spawns).Booking);
+    }
+
     private sealed class FakeHost(FakeTimeProvider time) : IAddonHost
     {
         public readonly List<(string Name, string Command, string[] Args, string Tag, AddonBooking? Booking, string ProcessId)> Spawns = [];
@@ -327,6 +529,8 @@ public sealed class AddonSupervisorTests : IDisposable
         private int _next;
 
         public bool Defer;
+        /// <summary>A stop that waited its full time with the process still alive.</summary>
+        public bool Linger;
         public bool Stopping { get; set; }
         public string MachineName => "this-box";
         public string Home => "/home/u";
@@ -371,7 +575,7 @@ public sealed class AddonSupervisorTests : IDisposable
         public Task StopAsync(string processId)
         {
             lock (Stopped) Stopped.Add(processId);
-            Exit(processId, null, null);
+            if (!Linger) Exit(processId, null, null);
             return Task.CompletedTask;
         }
 
@@ -442,5 +646,37 @@ public sealed class AddonRulesTests
         Assert.True(read.Entries[0].Enabled);
         Assert.True(read.Entries[0].Service);
         Assert.Single(AddonConfigFile.Parse("addon \"a\" {").Problems);
+        Assert.False(AddonConfigFile.Parse("addon \"a\" {").Usable);
+        Assert.True(read.Usable);
+        Assert.True(read.Declares("nocmd"));
+    }
+
+    [Fact]
+    public void A_booking_outside_the_bounds_the_booking_takes_is_said_and_the_default_used()
+    {
+        var read = AddonConfigFile.Parse("""
+            addon "big" {
+                command "x"
+                service cores=8 mem=8192
+            }
+            addon "ok" {
+                command "x"
+                service cores=4 mem=4096
+            }
+            """);
+        Assert.Equal(2, read.Problems.Count);
+        Assert.Equal((AddonEntry.DefaultCores, AddonEntry.DefaultMemoryMb), (read.Entries[0].Cores, read.Entries[0].MemoryMb));
+        Assert.Equal((4.0, 4096), (read.Entries[1].Cores, read.Entries[1].MemoryMb));
+    }
+
+    [Theory]
+    [InlineData(0.01, 16)]
+    [InlineData(4, 4096)]
+    [InlineData(0.05, 128)]
+    public void What_an_addon_accepts_the_booking_keeps(double cores, int mem)
+    {
+        Assert.True(AddonEntry.CoresInBounds(cores) && AddonEntry.MemoryInBounds(mem));
+        var service = LaunchBooking.Service.From(JsonSerializer.SerializeToElement(new { name = "addon-x", cores, mem }));
+        Assert.Equal((cores, mem), (service!.Cores, service.MemoryMb));
     }
 }

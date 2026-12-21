@@ -30,6 +30,16 @@ internal static class LaunchBooking
     {
         private static readonly System.Text.RegularExpressions.Regex NamePattern = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$");
 
+        /// <summary>
+        /// The floor a service booking may ask for: the one bound <c>addons.kdl</c>, <c>addon.add</c> and this spawn param all
+        /// check (<see cref="Addons.AddonEntry"/>), so a value one accepts is never silently dropped by another.
+        /// </summary>
+        internal const double MinCores = 0.01, MaxCores = 4;
+        internal const int MinMemoryMb = 16, MaxMemoryMb = 4096;
+
+        internal static bool CoresInBounds(double cores) => cores is >= MinCores and <= MaxCores;
+        internal static bool MemoryInBounds(int mb) => mb is >= MinMemoryMb and <= MaxMemoryMb;
+
         /// <summary>The tman run name, scoped to this daemon's instance so two instances never replace each other's.</summary>
         internal string RunName(string instance) => $"beagleterm-{instance}-{Name}";
 
@@ -38,8 +48,8 @@ internal static class LaunchBooking
         {
             if (value is not { ValueKind: System.Text.Json.JsonValueKind.Object } v) return null;
             if (!v.TryGetProperty("name", out var n) || n.GetString() is not { } name || !NamePattern.IsMatch(name)) return null;
-            double? cores = v.TryGetProperty("cores", out var c) && c.TryGetDouble(out var cd) && cd is >= 0.01 and <= 4 ? cd : null;
-            int? mem = v.TryGetProperty("mem", out var m) && m.TryGetInt32(out var mi) && mi is >= 16 and <= 4096 ? mi : null;
+            double? cores = v.TryGetProperty("cores", out var c) && c.TryGetDouble(out var cd) && CoresInBounds(cd) ? cd : null;
+            int? mem = v.TryGetProperty("mem", out var m) && m.TryGetInt32(out var mi) && MemoryInBounds(mi) ? mi : null;
             return new Service(name, cores, mem);
         }
     }

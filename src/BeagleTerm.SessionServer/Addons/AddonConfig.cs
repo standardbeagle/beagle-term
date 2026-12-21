@@ -40,6 +40,15 @@ internal sealed record AddonEntry(
 
     public static bool IsValidName(string? name) => name is not null && NamePattern.IsMatch(name);
 
+    /// <summary>A service booking's floor, in the bounds the booking itself takes (<see cref="Fleet.LaunchBooking.Service"/>).</summary>
+    public static bool CoresInBounds(double cores) => Fleet.LaunchBooking.Service.CoresInBounds(cores);
+
+    public static bool MemoryInBounds(int mb) => Fleet.LaunchBooking.Service.MemoryInBounds(mb);
+
+    public static string CoresBounds => FormattableString.Invariant($"{Fleet.LaunchBooking.Service.MinCores}-{Fleet.LaunchBooking.Service.MaxCores} cores");
+
+    public static string MemoryBounds => FormattableString.Invariant($"{Fleet.LaunchBooking.Service.MinMemoryMb}-{Fleet.LaunchBooking.Service.MaxMemoryMb} MB");
+
     /// <summary>
     /// What the daemon would start, in one string: a change to any of it is a new configuration, which is what lets a
     /// stopped add-on (missing command, crash loop) try again. <see cref="Enabled"/> is not part of it: turning an add-on
@@ -69,10 +78,22 @@ internal sealed record AddonEntry(
         || string.Equals(Host, machineName, StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>What <see cref="AddonConfigFile.Parse"/> read: the entries, and a problem per entry (or for the file) it could not use.</summary>
-internal sealed record AddonConfig(IReadOnlyList<AddonEntry> Entries, IReadOnlyList<string> Problems)
+/// <summary>
+/// What <see cref="AddonConfigFile.Parse"/> read: the entries, and a problem per entry (or for the file) it could not use.
+/// <paramref name="Usable"/> is false when the file as a whole could not be used (a syntax error, too large, unreadable):
+/// then its entries say nothing about which add-ons should run, and the supervisor keeps what it had. <paramref name="Held"/>
+/// names the add-ons declared in it whose entry has a problem: a typo in one is not that add-on's removal.
+/// </summary>
+internal sealed record AddonConfig(IReadOnlyList<AddonEntry> Entries, IReadOnlyList<string> Problems, bool Usable = true,
+    IReadOnlySet<string>? Held = null)
 {
     public static readonly AddonConfig Empty = new([], []);
+
+    public static AddonConfig Unusable(string problem) => new([], [problem], Usable: false);
+
+    /// <summary>Whether the file names <paramref name="name"/> at all, usable or not.</summary>
+    public bool Declares(string name) =>
+        Entries.Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) || Held?.Contains(name) == true;
 }
 
 /// <summary>Reads and writes <c>addons.kdl</c>. The daemon is its only writer (<c>addon.add</c>, <c>addon.enable</c> …).</summary>
@@ -85,22 +106,23 @@ internal static class AddonConfigFile
     {
         List<KdlNode> nodes;
         try { nodes = new KdlTreeReader(text).ReadDocument(); }
-        catch (FormatException ex) { return new AddonConfig([], [$"addons.kdl: {ex.Message}"]); }
+        catch (FormatException ex) { return AddonConfig.Unusable($"addons.kdl: {ex.Message}"); }
 
         var entries = new List<AddonEntry>();
         var problems = new List<string>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in nodes)
         {
             if (node.Name != "addon") { problems.Add($"line {node.Line}: unknown node '{node.Name}' (expected addon \"<name>\" {{ … }})"); continue; }
             var name = node.Args.FirstOrDefault() as string;
             if (!AddonEntry.IsValidName(name)) { problems.Add($"line {node.Line}: an add-on's name is 1-48 letters, digits, '.', '_' or '-'"); continue; }
             if (!names.Add(name!)) { problems.Add($"line {node.Line}: add-on '{name}' is declared twice; the first one is used"); continue; }
-            if (entries.Count >= AddonEntry.MaxAddons) { problems.Add($"line {node.Line}: at most {AddonEntry.MaxAddons} add-ons; '{name}' is ignored"); continue; }
-            if (node.Value("command") is not string { Length: > 0 } command) { problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
+            if (entries.Count >= AddonEntry.MaxAddons) { held.Add(name!); problems.Add($"line {node.Line}: at most {AddonEntry.MaxAddons} add-ons; '{name}' is ignored"); continue; }
+            if (node.Value("command") is not string { Length: > 0 } command) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
 
             var args = node.Child("args")?.Args.Select(a => Convert.ToString(a, CultureInfo.InvariantCulture) ?? "").ToList() ?? [];
-            if (args.Count > AddonEntry.MaxArgs) { problems.Add($"line {node.Line}: add-on '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
+            if (args.Count > AddonEntry.MaxArgs) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
             var host = node.Value("host") as string is { Length: > 0 } h ? h : AddonEntry.LocalHost;
             var enabled = node.Value("enabled") is not false;
 
@@ -110,12 +132,21 @@ internal static class AddonConfigFile
             if (node.Child("service") is { } svc)
             {
                 if (svc.Args.FirstOrDefault() is false) service = false;
-                if (svc.Props.TryGetValue("cores", out var c) && c is double cd && cd > 0 && cd <= 64) cores = cd;
-                if (svc.Props.TryGetValue("mem", out var m) && m is double md && md >= 16 && md <= 65536) mem = (int)md;
+                // The bounds the booking itself checks (LaunchBooking.Service): a value outside them is said, never dropped unseen.
+                if (svc.Props.TryGetValue("cores", out var c))
+                {
+                    if (c is double cd && AddonEntry.CoresInBounds(cd)) cores = cd;
+                    else problems.Add($"line {svc.Line}: add-on '{name}': cores is {AddonEntry.CoresBounds}; booked at the default {AddonEntry.DefaultCores}");
+                }
+                if (svc.Props.TryGetValue("mem", out var m))
+                {
+                    if (m is double md && md == Math.Floor(md) && md <= int.MaxValue && AddonEntry.MemoryInBounds((int)md)) mem = (int)md;
+                    else problems.Add($"line {svc.Line}: add-on '{name}': mem is {AddonEntry.MemoryBounds}; booked at the default {AddonEntry.DefaultMemoryMb}");
+                }
             }
             entries.Add(new AddonEntry(name!, command, args, host, enabled, service, cores, mem));
         }
-        return new AddonConfig(entries, problems);
+        return new AddonConfig(entries, problems, Held: held);
     }
 
     /// <summary>The file's text for <paramref name="entries"/>: every value quoted, so it reads back exactly.</summary>
@@ -155,12 +186,12 @@ internal static class AddonConfigFile
         {
             var info = new FileInfo(path);
             if (!info.Exists) return AddonConfig.Empty;
-            if (info.Length > MaxBytes) return new AddonConfig([], [$"addons.kdl is larger than {MaxBytes / 1024} KB; nothing in it is started"]);
+            if (info.Length > MaxBytes) return AddonConfig.Unusable($"addons.kdl is larger than {MaxBytes / 1024} KB");
             return Parse(File.ReadAllText(path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new AddonConfig([], [$"addons.kdl could not be read: {ex.GetType().Name}"]);
+            return AddonConfig.Unusable($"addons.kdl could not be read: {ex.GetType().Name}");
         }
     }
 

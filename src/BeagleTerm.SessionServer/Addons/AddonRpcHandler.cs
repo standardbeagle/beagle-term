@@ -10,21 +10,21 @@ namespace BeagleTerm.SessionServer.Addons;
 /// <para>
 /// Any authenticated client may list, turn an add-on on or off, restart it, add or remove one: an agent can already run
 /// any command as the user, and the requirement is that agents can do what Settings does. What an agent must not do is
-/// add one unseen, since an add-on starts again with every server: an add or replace from a terminal is said in the
-/// Inbox, naming the command.
+/// add one unseen, since an add-on starts again with every server: an add or replace from any caller that is not the
+/// window (a terminal, or a client that presented no identity at all) is said in the Inbox, naming the command.
 /// </para>
 /// </summary>
 internal sealed class AddonRpcHandler : RpcHandlerBase
 {
     private readonly AddonSupervisor? _addons;
-    private readonly Action<string, string>? _addedByTerminal;
+    private readonly Action<string, string>? _addedUnseen;
 
     /// <param name="addons">Null on a test daemon that runs none: every method says so.</param>
-    /// <param name="addedByTerminal">Told (name, command line) when a terminal adds or replaces an add-on.</param>
-    public AddonRpcHandler(AddonSupervisor? addons, Action<string, string>? addedByTerminal = null)
+    /// <param name="addedUnseen">Told (name, command line) when anything but the window adds or replaces an add-on.</param>
+    public AddonRpcHandler(AddonSupervisor? addons, Action<string, string>? addedUnseen = null)
     {
         _addons = addons;
-        _addedByTerminal = addedByTerminal;
+        _addedUnseen = addedUnseen;
         // Literal names: bctl's capability test reads the daemon's source for them.
         Register("addon.list", RpcWork.Plumbing, HandleListAsync);
         Register("addon.add", RpcWork.Plumbing, HandleAddAsync);
@@ -91,14 +91,31 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         var host = request.GetStringParam("host") is { Length: > 0 and <= 255 } h && !h.Any(char.IsControl) ? h : AddonEntry.LocalHost;
         var enabled = request.GetParam("enabled") is not { ValueKind: JsonValueKind.False };
         var service = request.GetParam("service") is not { ValueKind: JsonValueKind.False };
-        var cores = request.GetParam("cores") is { ValueKind: JsonValueKind.Number } c && c.TryGetDouble(out var cd) && cd > 0 && cd <= 64 ? cd : AddonEntry.DefaultCores;
-        var mem = GetIntParam(request, "mem") is int m and >= 16 and <= 65536 ? m : AddonEntry.DefaultMemoryMb;
+        // The booking's own bounds (LaunchBooking.Service): a floor it would drop is refused here, never stored and ignored.
+        var cores = AddonEntry.DefaultCores;
+        if (request.GetParam("cores") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } c)
+        {
+            if (c.ValueKind != JsonValueKind.Number || !c.TryGetDouble(out cores) || !AddonEntry.CoresInBounds(cores))
+            {
+                await RefuseAsync(client, request, "bad-booking", $"An add-on's cores is {AddonEntry.CoresBounds}", ct);
+                return;
+            }
+        }
+        var mem = AddonEntry.DefaultMemoryMb;
+        if (request.GetParam("mem") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } m)
+        {
+            if (m.ValueKind != JsonValueKind.Number || !m.TryGetInt32(out mem) || !AddonEntry.MemoryInBounds(mem))
+            {
+                await RefuseAsync(client, request, "bad-booking", $"An add-on's mem is {AddonEntry.MemoryBounds}", ct);
+                return;
+            }
+        }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
         var entry = new AddonEntry(name!, command, args, host, enabled, service, cores, mem);
         try
         {
             var view = await _addons!.AddAsync(entry, replace, ct).ConfigureAwait(false);
-            if (FromTerminal(client, request)) _addedByTerminal?.Invoke(entry.Name, entry.CommandLine);
+            if (!FromTheWindow(client, request)) _addedUnseen?.Invoke(entry.Name, entry.CommandLine);
             await client.ReplyAsync(request, new { addon = view.Wire() }, ct);
         }
         catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
@@ -148,6 +165,9 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
     private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, string reason, string message, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason }, ct);
 
-    private static bool FromTerminal(ServerClient client, JsonRpcRequest request) =>
-        CallerIdentity.Of(client, request).ProcessId is not null || client.IsProcessCaller;
+    /// <summary>
+    /// Only the window (the user, in Settings) adds unseen; everyone else is said: a terminal, and a client that presented
+    /// no identity at all, which is no evidence of the user.
+    /// </summary>
+    private static bool FromTheWindow(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request).IsWindow;
 }

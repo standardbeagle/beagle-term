@@ -93,8 +93,9 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 				return nil, err
 			}
 			f, err := strconv.ParseFloat(v, 64)
-			if err != nil || f <= 0 || f > 64 {
-				return nil, fmt.Errorf("--cores takes a number of cores above 0, at most 64 (e.g. 0.05)")
+			// The daemon's booking bounds (LaunchBooking.Service): it refuses anything outside them as bad-booking.
+			if err != nil || f < 0.01 || f > 4 {
+				return nil, fmt.Errorf("--cores takes a number of cores from 0.01 to 4 (e.g. 0.05)")
 			}
 			params["cores"] = f
 		case "--mem":
@@ -103,8 +104,8 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 				return nil, err
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil || n < 16 || n > 65536 {
-				return nil, fmt.Errorf("--mem takes megabytes, 16 to 65536")
+			if err != nil || n < 16 || n > 4096 {
+				return nil, fmt.Errorf("--mem takes megabytes, 16 to 4096")
 			}
 			params["mem"] = n
 		case "--on":
