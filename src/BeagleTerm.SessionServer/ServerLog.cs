@@ -367,10 +367,13 @@ internal static class ServerLog
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var name = Path.GetFileName(path);
         var numbered = new SortedDictionary<int, string>();
+        // The search pattern is only a prefilter: .NET's "name.*" also matches "name" itself.
         foreach (var file in Directory.EnumerateFiles(dir, name + ".*"))
         {
-            var suffix = Path.GetFileName(file)[(name.Length + 1)..];
-            if (suffix.Length > 0 && suffix.All(char.IsAsciiDigit) && int.TryParse(suffix, out var n) && n > 0)
+            var fileName = Path.GetFileName(file);
+            if (fileName.Length <= name.Length + 1 || !fileName.StartsWith(name + ".", StringComparison.Ordinal)) continue;
+            var suffix = fileName[(name.Length + 1)..];
+            if (suffix.All(char.IsAsciiDigit) && int.TryParse(suffix, out var n) && n > 0)
                 numbered[n] = file;
         }
 
