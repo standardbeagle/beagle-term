@@ -98,6 +98,15 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       const [rootBox, viewBox] = [await root.boundingBox(), await panelView(page).boundingBox()];
       expect(viewBox!.height, 'the panel did not get its pane').toBeGreaterThan(rootBox!.height * 0.85);
       await shoot('1-panel-takes-the-pane');
+      // DIAG (temporary): what paints the panel's area.
+      console.log('[pane-tabs diag]', JSON.stringify(await page.evaluate(() => {
+        const v = document.querySelector('.desktop-content:not(.hidden) [data-testid="pane-panel-view"]')!.getBoundingClientRect();
+        const stack = document.elementsFromPoint(v.left + v.width / 2, v.top + v.height * 0.8).slice(0, 10)
+          .map((e) => `${e.tagName}.${String((e as HTMLElement).className).slice(0, 60)} bg=${getComputedStyle(e).backgroundColor} op=${getComputedStyle(e).opacity}`);
+        const sel = getSelection();
+        return { stack, selRanges: sel?.rangeCount ?? 0, selType: sel?.type, active: document.activeElement?.tagName,
+          scheme: getComputedStyle(document.documentElement).colorScheme };
+      })));
 
       await tabOf(page, 'cli').click();
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
