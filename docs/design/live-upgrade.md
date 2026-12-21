@@ -718,7 +718,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
-  (`process.recovered`), and the window attaches them by itself.
+  (`process.recovered`), and the window attaches them by itself. `sm.connect` says `stillRunning` too: until it
+  is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
@@ -826,17 +827,24 @@ The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only
 control object with an `op`) is used. Field names are camelCase.
 
 ```
-daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?, accepts?: ["reply-parts"]}
 host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
                          running?: {executionId, command}, info: {psVersion, cwd, hostName,
                          psBashLoaded, psBashError, psBashRcSource}}
 daemon → host  call     {id, method, args}                 any read or write (table below)
 host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+host → daemon  replyPart {id, data, last}                  a reply over one frame, base64 slices in order
 daemon → host  cancel   {id}                               cancel the call's token (completions)
 host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
 host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
 host → daemon  taken    {}                                 another client said hello; this one is closed
 ```
+
+**Every call is answered.** A reply larger than one frame (8 MB; a directory of a few thousand
+entries is one) goes as `replyPart` slices, up to the daemon's own client frame bound (128 MB), to a
+daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a daemon that takes no
+parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
+dropped, and the daemon waited out its deadline and reported the host as lost.
 
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor

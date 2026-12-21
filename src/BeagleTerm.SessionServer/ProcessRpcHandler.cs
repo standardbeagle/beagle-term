@@ -2091,9 +2091,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
             // that it is gone, so it is never said of one that runs.
             if (RetryLeft is { } retry) await retry(cancellationToken);
+            // Read before the index (SessionServer.LeftRunning).
+            var leftNow = LeftRunning?.Invoke();
             if (!_processIndex.TryGetValue(processId, out managed))
             {
-                if (LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Contains(processId)))
+                if (leftNow is { } left && (left.Unnamed || left.StillRunning.Contains(processId)))
                     await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
                         left.StillRunning.Contains(processId) ? SessionServer.StillRunningMessage : "It may still be running; BeagleTerm is still reconnecting to terminals.", cancellationToken);
                 else

@@ -229,7 +229,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public string Cwd
     {
-        get { lock (_cwdLock) return _cwd; }
+        get
+        {
+            if (_cwdUnread) RereadCwdIfIdle();
+            lock (_cwdLock) return _cwd;
+        }
     }
 
     /// <summary>
@@ -686,9 +690,10 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     /// <summary>
-    /// Execute a command. After completion, CWD is refreshed from the runspace.
-    /// If the command was a cd to a nonexistent path, Set-Location will have failed
-    /// inside PowerShell, so GetCurrentDirectory() returns the unchanged value.
+    /// Execute a command. However it ends, CWD is refreshed from the runspace before this returns,
+    /// so every completion report carries where the session is: a command that threw or was cancelled
+    /// may have moved first (<c>cd x; throw</c>). If the command was a cd to a nonexistent path,
+    /// Set-Location will have failed inside PowerShell, so the unchanged directory is read.
     /// </summary>
     /// <param name="syncCwd">
     /// A directory the client believes the session is in, applied INSIDE this command's turn on
@@ -752,6 +757,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 }
                 return;
             }
+            if (_cwdUnread) RereadCwd();
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {
                 // A command that is about to write relative paths must not run somewhere the
@@ -784,10 +790,13 @@ internal sealed class SessionManagerInstance : IDisposable
                 await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 LastExitCode = 0;
             }
-            RefreshCwd();
         }
         finally
         {
+            // In the finally, under the gate: recorded before the completion is announced, whatever the ending.
+            try { if (_hosted is null) RefreshCwd(); }
+            catch (Exception ex) { ServerLog.Log($"working directory not recorded for {Id}: {ex.GetType().Name}: {ex.Message}"); }
+
             // Persist for ArrowUp recall (ps.getHistory reads this file). Only the legacy GUI-side
             // SessionManager did this; once execution moved to the daemon nothing recorded the
             // command, so history recall silently returned nothing for anything typed in the app.
@@ -1365,6 +1374,9 @@ internal sealed class SessionManagerInstance : IDisposable
             return null;
         }
     }
+
+    /// <summary>Test seam: runs before every read of the runspace's location (in-process runspace only).</summary>
+    internal Action? BeforeLocationReadForTest { set => _host.BeforeLocationReadForTest = value; }
 
     /// <summary>Test seam: whether a real version has been cached.</summary>
     internal string? CachedPsVersionForTest => _psVersion;
@@ -2297,8 +2309,35 @@ internal sealed class SessionManagerInstance : IDisposable
         NoteVisit(old, cwd);
     }
 
+    // The runspace's location could not be read when it last mattered: _cwd is where the session WAS.
+    private volatile bool _cwdUnread;
+
+    /// <summary>Reads the location again after a failed read. The caller holds the exec gate.</summary>
+    private void RereadCwd()
+    {
+        _host.RereadLocation();
+        RefreshCwd();
+    }
+
+    /// <summary>
+    /// Before an answer that names the directory, after a read of it failed. Never waits: a busy runspace is read at
+    /// the end of its command anyway. A remote runspace is left for its next command, because reading it is a
+    /// round trip to a host that may not answer, and this is a property.
+    /// </summary>
+    private void RereadCwdIfIdle()
+    {
+        if (_hosted is not null || _remote is not null || _runspaceAbandoned || IsStopping || !_execGate.Wait(0)) return;
+        try { RereadCwd(); }
+        finally { _execGate.Release(); }
+    }
+
     private void RefreshCwd()
     {
+        var failure = _host.LocationReadFailure;
+        if (failure is not null && !_cwdUnread)
+            ServerLog.Log($"session-manager {Id}: the working directory could not be read ({failure}); it is read again before the next answer");
+        _cwdUnread = failure is not null;
+
         var newCwd = _host.GetCurrentDirectory();
         string? old;
         lock (_cwdLock)

@@ -822,6 +822,18 @@ function createProcessStore() {
     flushSync();
   }
 
+  /** The daemon holds a process that {@link interruptProcesses} had taken for gone: it runs, and its keys go to it again. */
+  function reviveProcess(processId: string): void {
+    const existing = processes.get(processId);
+    if (existing?.state !== 'exited') return;
+    exitedOrder.delete(processId);
+    earlyExits.delete(processId);
+    const next = new Map(processes);
+    next.set(processId, { ...existing, state: 'running', exitCode: null, exitedAt: null });
+    processes = next;
+    flushSync();
+  }
+
   function updateProcessState(processId: string, state: ProcessModelState): void {
     const existing = processes.get(processId);
     if (!existing) return;
@@ -1070,6 +1082,7 @@ function createProcessStore() {
     resyncProcess,
     takeOverProcess,
     interruptProcesses,
+    reviveProcess,
     backgroundProcess,
     foregroundProcess,
     killProcess,

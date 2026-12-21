@@ -94,11 +94,12 @@
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
 import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
-  import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
+  import { queueStopControl } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
-  import LiveStrip from './LiveStrip.svelte';
+  import PaneCorner from './PaneCorner.svelte';
+  import HostSetupCard from './HostSetupCard.svelte';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
@@ -1063,7 +1064,7 @@ import type { Execution } from '$lib/types';
   let liveOnly = $state(false);
   const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
-  let liveStrip = $state<{ focusStrip: () => boolean; openLiveList: () => void } | undefined>(undefined);
+  let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
     ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
@@ -1489,6 +1490,9 @@ import type { Execution } from '$lib/types';
       : undefined) ?? desktop.processes[0];
     return fg?.sessionId ? fg : undefined;
   });
+
+  /** The front process's failed connect when its host needs setup first (HostSetupCard): shown in the output area. */
+  const setupFailure = $derived(foregroundId ? restoreStatus.connectFailure(foregroundId) : undefined);
 
   /** The front process when it is already gone, with its Close (process-clear.ts). */
   const endedForeground = $derived.by(() => {
@@ -2264,10 +2268,10 @@ import type { Execution } from '$lib/types';
       if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
-  // With the console in front the live strip replaces the main pane's shelf (docs/features/cli.md, Decision 3). The
+  // With the console in front its header, live list and the pane's corner replace the main pane's shelf (docs/features/cli.md). The
   // shelf is unmounted then without telling its last height, and what it took would stay in `--shelf-took`: the
   // full-pane agent card was drawn that much taller than its pane, so no scroll could bring its bottom into view.
-  // Its height is forgotten when the strip takes over (the strip does not change with scrolling, so it takes nothing).
+  // Its height is forgotten when the console takes over (the corner floats, so it takes nothing).
   $effect(() => {
     if (!cliInFront || splitActive) return;
     untrack(() => {
@@ -2366,8 +2370,9 @@ import type { Execution } from '$lib/types';
 
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
-    // With the CLI in front, Ctrl+Alt+L focuses its live strip (the strip replaced the shelf there).
-    if (cliInFront && !splitActive) return liveStrip?.focusStrip() ?? false;
+    // With the CLI in front, Ctrl+Alt+L focuses the pane's corner (it carries what the live strip did that has no
+    // other home: needs-you items, the undo offer, the live list).
+    if (cliInFront && !splitActive) return paneCorner?.focusCorner() ?? false;
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2642,11 +2647,11 @@ import type { Execution } from '$lib/types';
     {/if}
   {/if}
   {#if cliInFront && !splitActive && cliRow}
-    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length}
+    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length + cliStubs.filter((st) => !st.endedAt).length}
       needsYou={cliLive.filter((e) => processActivity.get(liveSessionOf(e.id))?.state === 'needs-input').length}
       {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
       stubs={cliStubs} olderDaemon={consoleStore.isUnsupported(cliRow.id)}
-      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => liveStrip?.openLiveList()}
+      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
       onShow={(st) => showMoved({ daemonProcessId: st.daemonProcessId })} onBringBack={bringBack}
       onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
   {/if}
@@ -2684,6 +2689,21 @@ import type { Execution } from '$lib/types';
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
     onfocusout={() => { blockCursorActive = false; }}
   >
+    <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
+    <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
+      scroller={() => outputContainer} onLeave={focusInput}
+      cli={cliInFront && !splitActive ? {
+        live: cliLive, stubs: cliStubs, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
+        onStop: (executionId) => desktopStore.stopExecution(executionId)
+      } : null} />
+    {#if setupFailure?.setup}
+      <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->
+      <HostSetupCard
+        setup={setupFailure.setup}
+        host={setupFailure.host ?? processById.get(setupFailure.processId)?.name ?? 'The host'}
+        onRetry={() => restoreStatus.retryConnect(setupFailure.processId, true)}
+      />
+    {/if}
     {#if unverifiedProcess?.sessionId}
       <PaneInterruptionMarker
         sessionId={unverifiedProcess.sessionId}
@@ -2910,36 +2930,6 @@ import type { Execution } from '$lib/types';
     {/if}
 
 
-    {#if showSpinner}
-      <div class="executing">
-        <span class="spinner"></span>
-        <span>Running...{#if desktopStore.activeExecutionIds.length > 1} ({desktopStore.activeExecutionIds.length - 1} queued){/if}</span>
-        <button
-          type="button"
-          class="background-btn"
-          onclick={backgroundCurrentExecution}
-          title="Move to background"
-        >
-          Background
-        </button>
-        {#if queueControl}
-          <button
-            type="button"
-            class="queue-stop-btn"
-            class:dismiss={queueControl === 'dismiss'}
-            data-testid="queue-stop"
-            data-state={queueControl}
-            disabled={queueControl === 'stopping'}
-            onclick={stopQueue}
-            title={queueControl === 'dismiss'
-              ? 'The server did not confirm — dismiss what is still listed as running'
-              : 'Stop every running and queued command in this tab'}
-          >
-            {stopControlLabel(queueControl, true)}
-          </button>
-        {/if}
-      </div>
-    {/if}
   </div>
 
   <!-- Floating key hints while the history cursor is active; it vanishes when focus leaves. -->
@@ -2979,16 +2969,9 @@ import type { Execution } from '$lib/types';
     <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
   {/if}
 
-  {#if cliInFront && !splitActive}
-    <div class="strip-slot">
-      <!-- (the strip) -->
-      <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
-        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf}
-        onStop={(executionId) => desktopStore.stopExecution(executionId)} />
-    </div>
-  {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId} />
+    <CommandInput bind:this={commandInputRef} {desktopId}
+      busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>
 
@@ -3153,16 +3136,14 @@ import type { Execution } from '$lib/types';
     color: var(--fg-secondary);
   }
 
-  /* Input at the top: move the command input above the scrolling output and flip its
-     divider from a top border to a bottom border so it reads as a header. */
+  /* Input at the top: the command input sits directly on the scrolling output, as it does at the bottom — the pane's
+     headers (title, shelf, console header, notices) stay above it, never between the entry and the list. The output
+     is ordered last, so the entry (the last in-flow item in the markup) lands just above it. */
   .terminal.input-top .command-input-slot {
     display: block;
-    order: -2;
   }
-
-  /* The strip sits on the entry's side: under it at the top, above it at the bottom. */
-  .terminal.input-top .strip-slot {
-    order: -1;
+  .terminal.input-top .output-container {
+    order: 1;
   }
 
   .exec-slot.lifting { opacity: 0.45; }
@@ -3217,78 +3198,10 @@ import type { Execution } from '$lib/types';
     font-size: 12px;
   }
 
-  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it
-     (then the entry, then the console's live strip). */
+  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it. */
   .terminal.input-top > .pane-title.lone {
     order: -3;
   }
 
 
-  .executing {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    color: var(--fg-secondary);
-    padding: var(--spacing-sm) 0;
-  }
-
-  .spinner {
-    width: 12px;
-    height: 12px;
-    border: 2px solid var(--fg-secondary);
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  .background-btn {
-    margin-left: auto;
-    padding: 4px 12px;
-    background-color: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-secondary);
-    font-size: 0.85em;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .background-btn:hover {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-    border-color: var(--accent-blue);
-  }
-
-  .queue-stop-btn {
-    padding: 4px 12px;
-    background-color: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-secondary);
-    font-size: 0.85em;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .queue-stop-btn:hover:not(:disabled) {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-    border-color: var(--stderr);
-  }
-
-  .queue-stop-btn:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
-
-  .queue-stop-btn.dismiss {
-    color: var(--accent-yellow);
-    border-color: var(--accent-yellow);
-  }
 </style>
