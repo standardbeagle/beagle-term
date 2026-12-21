@@ -39,7 +39,53 @@ with `too-many`.
 
 `bctl status` with no subcommand is still the terminal-status call it always was.
 
-**MCP:** `status_set {key, text, title?, tone?, click?}`, `status_clear {key}` and `status_list` (from
+## Rich items
+
+When `bctl capabilities` reports the `status.items.rich` feature, a pushed item can carry more than its line. Every
+part is optional. `<text>` stays required: it is what an older window shows, so a rich item degrades to a plain one.
+
+```
+bctl status set <key> <text> [--icon <glyph>] [--short <text>] [--long <text>] [--meter <v>[/<max>]]
+                             [--rich <json | @file | ->]
+```
+
+| Part | What the bar does with it | Bounds |
+|---|---|---|
+| `icon` | Shown before the text. | One or two characters: a symbol or an emoji. |
+| `short`, `long` | The bar shows `long` when the item has room for it, `<text>` when that fits, and `short` when it does not. The **+N** menu shows `long`. | 24 and 160 characters, cleaned like `<text>`. |
+| `meter` | A small bar after the icon, `value` out of `max`, filled in the item's tone. | `max` > 0 (default 1); `value` is clamped to 0..max. |
+| `segments` | Shown in place of the text: one button per segment, each with its own tone dot, icon, meter, tooltip (`title`) and click. A segment's `click` runs in a new terminal like `--click`; a segment without one does what the item's click does. | At most 6; `text` 40 characters, required. |
+| `tooltip` | A formatted card in place of the plain tooltip: the item's line as its heading, then sections of a `heading`, `rows` of `label` / `value` / `meter` / `tone`, and a muted `note`, then what a click does. | 8 sections, 12 rows each, 40 in all; heading 80, label 40, value 120, note 300 characters. |
+
+`--rich` takes any of these as one JSON object (inline, `@file`, or `-` for stdin); `--icon`, `--short`, `--long` and
+`--meter` win over the same part in it.
+
+```sh
+bctl status set usage '✻ 0% ◎ 86%' --rich '{
+  "segments": [
+    {"text": "✻ 0%", "tone": "bad", "title": "alice: out in ~3h", "click": "ai-usage --open alice"},
+    {"text": "◎ 86%"}
+  ],
+  "tooltip": [
+    {"heading": "10 accounts on 7 hosts · 2 low"},
+    {"heading": "✻ Claude · alice", "rows": [{"label": "week", "value": "0% left · resets in 4d", "tone": "bad",
+      "meter": {"value": 100, "max": 100}}], "note": "out in ~3h at 12%/h"}
+  ]
+}'
+```
+
+The session server checks every part: a malformed one refuses the whole `set` with `bad-rich` and names the field
+(`segments[0].click`). Every string is cleaned with the same rules as `<text>` (escapes and control characters
+removed, one line, bounded), and the window renders all of it as text, never as markup. An empty tooltip section is
+dropped. Setting the same rich item again changes nothing, as for a plain one.
+
+The card follows the app's type scale: the heading line in bold, section headings in semi-bold, labels and notes in
+the muted colour, values in tabular numbers so they line up, a maximum width with wrapping. Like the bar, it marks a
+tone with a dot or a meter's fill, never with coloured text. It opens on hover (after a short delay) or keyboard focus,
+closes on leave, blur or Escape, and takes no focus itself. An item with a card has no native tooltip, so the two never
+show together; its accessible name still has the whole text, the `--title` and what a click does.
+
+**MCP:** `status_set {key, text, title?, tone?, click?, icon?, short?, long?, meter?, segments?, tooltip?}`, `status_clear {key}` and `status_list` (from
 `bctl mcp`). **Capability:** `bctl capabilities` reports the `status.items` feature when the host's
 session server supports it.
 
@@ -100,7 +146,9 @@ do not fit go into a **+N** menu at the end.
 | GUI relay (`status:list`, `status:configure`, `status:run`; `status.changed` → `status:changed`) | `App/Handlers/StatusMessageHandler.cs`, `SmHandler` |
 | The window's copy of every host's items, and sending the configured commands | `lib/stores/status-items.svelte.ts`, `status-items-wiring.ts` |
 | The configured list (persisted) | `lib/stores/status-commands.svelte.ts` |
+| Rich parts: checks and bounds | `SessionServer/StatusItems/StatusItemRich.cs` |
 | The bar and the +N menu | `lib/components/StatusItems.svelte` (in `StatusBar.svelte`) |
+| The structured tooltip | `lib/components/StatusCard.svelte` |
 | Settings page | `lib/components/settings/StatusBarSettings.svelte` |
 | CLI and MCP | `tools/bctl/status_items.go` |
 
