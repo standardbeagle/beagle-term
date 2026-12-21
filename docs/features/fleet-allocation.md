@@ -295,6 +295,24 @@ Efficiency section (`fleet:stats`) render it.
   the desktop store ends the block with a note ("… claude did not start", an info output and an
   end the user caused, not a failed start). In the snapshot that wait
   is an allocation owned by `{host: <this machine>, name: <program>}` until the terminal starts.
+- **The user's own terminals never wait** (`SpawnAdmission`, model `spawn-admission`). The cap is for
+  agent-launched work. A spawn the user makes from the window — the window's own connection, with no
+  terminal's token, acting for nobody (`onBehalfOf`), and for a launch (`launch`: a template, a rerun) marked
+  `byUser: true`, which the window sets on a click and the daemon never sets — books its hold the
+  same way but starts at once (`AdmitAgentAsync(waits: false)`, the spawn reply's `fleet.note`
+  `user-starts-at-once`). Its hold stays in tman's line until a slot frees, bound to the terminal and
+  released when it exits, so the queue counts it and agent-launched work waits behind it; the host may
+  go over its slots meanwhile. Everything else waits as above: a terminal's `bctl` or MCP call (its
+  token proves which terminal; one this daemon did not issue still counts as a terminal), a relay through
+  the window for one, a launch the daemon makes by itself (a backlog drain, an operation re-run after a
+  replace). The window's claim is unverified (security requirement 6): a same-user process posing as the window
+  could skip the wait. A caller cannot claim the user's rule: a
+  token marks its connection a terminal's, which is never a window.
+- **A slot names where its terminal came from.** Each agent hold carries an `origin=<host>/<processId>`
+  label (`OriginStamp`): the spawning terminal its token proves, else the tab the command was typed in
+  (its session manager's key). The snapshot's trace of the hold reads it, so `fleet top` names the
+  terminal and its desktop (`origin.desktop`) while the hold still waits, instead of `unknown`. A
+  PowerShell tab runs no daemon process of its own; provenance describes it from its desktop row.
 - **A waiting slot is re-taken when tman will not admit it** (`SlotRetake.cs`, `FleetHolds.RetakeAsync`).
   tman up to 0.8.1 judges a waiter by the budget it read when it STARTED waiting, so raising the
   `agents` slots (4 → 5) never admits a terminal that was already waiting; a new `tman hold` reads the
@@ -585,6 +603,12 @@ runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{ch
 hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
 (`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
 its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
+session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
+window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
+alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
+origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's

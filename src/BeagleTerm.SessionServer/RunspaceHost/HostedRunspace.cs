@@ -191,6 +191,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         RunspaceHostProtocol.Errors.Stopping => new InvalidOperationException(SessionManagerInstance.StoppingMessage),
         RunspaceHostProtocol.Errors.Abandoned => new InvalidOperationException(SessionManagerInstance.RunspaceAbandonedMessage),
         RunspaceHostProtocol.Errors.Cancelled => new OperationCanceledException(),
+        RunspaceHostProtocol.Errors.TooLarge => new InvalidOperationException("the answer is too large to send"),
         // A host older than this daemon that lacks a read answers like a busy runspace: every caller
         // of a read already handles that, and says to try again.
         RunspaceHostProtocol.Errors.UnknownMethod => new RunspaceBusyException(),

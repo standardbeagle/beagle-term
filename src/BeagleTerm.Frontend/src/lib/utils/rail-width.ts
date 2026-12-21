@@ -26,3 +26,16 @@ export function clampStoredRailWidth(value: string | null | undefined): number |
   if (!Number.isFinite(w)) return null;
   return Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, w));
 }
+
+/** The least width the work keeps beside an open rail. */
+export const RAIL_MIN_WORK_WIDTH = 400;
+
+/**
+ * The window is too narrow to give the rail its width and leave the work {@link RAIL_MIN_WORK_WIDTH}: a phone-sized
+ * or snapped window, where a 264 px rail beside a 390 px window left the pane 126 px. Then the rail SHOWS collapsed
+ * whatever the user's stored choice, and opening it lays it over the work instead of taking the work's width. The
+ * stored choice is not touched, so the window widened again shows the rail as the user left it.
+ */
+export function railCrowdsWork(windowWidth: number, railWidth: number): boolean {
+  return windowWidth > 0 && windowWidth - railWidth < RAIL_MIN_WORK_WIDTH;
+}

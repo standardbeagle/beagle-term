@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler,
     ];
 
     /// <summary>
@@ -239,6 +239,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
+    /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
+    private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
     // Status-bar items (docs/features/status-items.md): pushed by terminals, and the window's configured commands.
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
@@ -475,6 +477,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
+        _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
         _noticeHandler.WaitOnUser = (pid, thread, evidence) =>
         {
             if (!_processHandler.TryGetLiveProcess(pid, out var p)) return null;
@@ -501,7 +504,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = follow.Settled;
-        follow.OnSettled = _messageHandler.StartDeliveries;
+        follow.OnSettled = () =>
+        {
+            _messageHandler.StartDeliveries();
+            _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+        };
         follow.LetGo = pid =>
         {
             _noticeHandler.Delivery.OwnerGone(pid);
@@ -2798,7 +2805,10 @@ internal sealed class ServerClient : IAsyncDisposable
 
     // One send-timeout source per client, re-armed per write under _writeLock, instead of a new
     // CancellationTokenSource and timer for every frame. Replaced only once it has fired.
-    private CancellationTokenSource _sendTimeout = new();
+    private CancellationTokenSource? _sendTimeout;
+
+    /// <summary>The clock the send timeout runs on. A test replaces it to stall a write past the timeout without waiting it out.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Ceiling on a single newline-delimited frame. Sized to clear the largest legitimate inbound
@@ -3036,9 +3046,7 @@ internal sealed class ServerClient : IAsyncDisposable
                 pending ??= new StringBuilder();
                 if (pending.Length + available.Length > MaxFrameChars)
                 {
-                    Console.Error.WriteLine(
-                        $"Client {Id}: frame exceeded {MaxFrameChars} chars without a newline; dropping connection");
-                    MarkFaulted();
+                    MarkFaulted($"a frame exceeded {MaxFrameChars} chars without a newline");
                     return null;
                 }
 
@@ -3127,6 +3135,19 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
+        // A frame larger than the whole budget could never be queued: that is this frame's fault, not a backlog's,
+        // so it alone is refused and said. It used to fault the client, cutting every terminal and chat on the
+        // connection for one oversized notification.
+        if (serialize is null && retainedBytes > PendingWriteByteBudget)
+        {
+            var method = FrameMethod(line, utf8);
+            Console.Error.WriteLine($"Client {Id}: a {method ?? "frame"} of {retainedBytes} bytes is over the " +
+                $"{PendingWriteByteBudget}-byte write budget; sent {FrameTooLargeMethod} in its place");
+            await WriteCoreAsync(null, JsonRpcProtocol.SerializeNotification(FrameTooLargeMethod,
+                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, 0, cancellationToken);
+            return;
+        }
+
         var count = Interlocked.Increment(ref _pendingWrites);
         var bytes = Interlocked.Add(ref _pendingWriteBytes, retainedBytes);
         var lockTaken = false;
@@ -3134,9 +3155,7 @@ internal sealed class ServerClient : IAsyncDisposable
         {
             if (count > MaxPendingWrites || bytes > PendingWriteByteBudget)
             {
-                Console.Error.WriteLine($"Client {Id}: outbound backlog exceeded " +
-                    $"({count} writes, {bytes} bytes); dropping connection");
-                MarkFaulted();
+                MarkFaulted($"outbound backlog exceeded ({count} writes, {bytes} bytes)");
                 return;
             }
 
@@ -3158,7 +3177,14 @@ internal sealed class ServerClient : IAsyncDisposable
             // that has started is written whole. A handler token can now be one request's
             // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
             // line on a connection that stays open — every later frame unparseable.
-            var timeout = ArmSendTimeout();
+            //
+            // Only a socket has a peer that can go half-open. A stream-backed client (the
+            // in-process transport tests speak, a relaunch's reply capture) writes to a pipe or a
+            // buffer in this process, and on Windows an anonymous pipe's WriteAsync is queued to
+            // the thread pool and checks its token when it starts: a pool stall past the timeout
+            // cancelled a frame to a healthy peer before it began, faulted the client, and every
+            // later frame was dropped (ServerClientStalledWriteTests).
+            var timeout = _socket is null ? CancellationToken.None : ArmSendTimeout();
             if (serialize is null && line is null)
             {
                 // Past the StreamWriter, so whatever it holds must reach the stream first. The
@@ -3182,15 +3208,15 @@ internal sealed class ServerClient : IAsyncDisposable
         catch (OperationCanceledException) when (lockTaken)
         {
             // Only the send timeout can cancel once the lock is held.
-            MarkFaulted();
+            MarkFaulted($"a write did not finish within {SendTimeout.TotalSeconds:0}s");
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            MarkFaulted();
+            MarkFaulted($"a write failed: {ex.GetType().Name}: {ex.Message}");
         }
         catch (ObjectDisposedException)
         {
-            MarkFaulted();
+            MarkFaulted("its transport was closed during a write");
         }
         finally
         {
@@ -3204,6 +3230,19 @@ internal sealed class ServerClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Sent in place of a frame too large to send: <c>{method, bytes, limit}</c>, bytes as held while queued.</summary>
+    internal const string FrameTooLargeMethod = "$/frameTooLarge";
+
+    /// <summary>The <c>method</c> a frame's head names, if it names one: for saying which frame was refused.</summary>
+    internal static string? FrameMethod(string? line, ReadOnlyMemory<byte> utf8)
+    {
+        var head = line is not null
+            ? line[..Math.Min(line.Length, 512)]
+            : System.Text.Encoding.UTF8.GetString(utf8.Span[..Math.Min(utf8.Length, 512)]);
+        var m = System.Text.RegularExpressions.Regex.Match(head, "\"method\"\\s*:\\s*\"([^\"\\\\]{1,128})\"");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
     /// <summary>
     /// The send timeout for the write about to start. Under <see cref="_writeLock"/> only.
     /// <see cref="CancellationTokenSource.TryReset"/> stops the previous write's timer and fails
@@ -3212,7 +3251,7 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     private CancellationToken ArmSendTimeout()
     {
-        if (!_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource();
+        if (_sendTimeout is null || !_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource(Timeout.InfiniteTimeSpan, Time);
         _sendTimeout.CancelAfter(SendTimeout);
         return _sendTimeout.Token;
     }
@@ -3231,11 +3270,16 @@ internal sealed class ServerClient : IAsyncDisposable
     /// (<c>client.supersede</c>). The same as a dead transport: the read loop unwinds and the
     /// disconnect cleanup releases — never closes — what it held.
     /// </summary>
-    internal void Supersede() => MarkFaulted();
+    internal void Supersede() => MarkFaulted("superseded by a newer connection from its window");
 
-    private void MarkFaulted()
+    /// <summary>
+    /// Gives up on this client, says why in the daemon log, and closes its connection BOTH ways, so the peer reads an end
+    /// at once rather than silence: whatever it is waiting for fails now, as a closed connection.
+    /// </summary>
+    private void MarkFaulted(string why)
     {
         if (Interlocked.Exchange(ref _faulted, 1) == 1) return;
+        ServerLog.Log($"client {Id[..8]}: {why}; its connection is closed");
 
         if (_socket is not null)
         {
@@ -3244,9 +3288,15 @@ internal sealed class ServerClient : IAsyncDisposable
         }
         else
         {
-            // Stream-backed (in-process test) client with no socket: dispose the reader to unblock
-            // the pending ReadLineAsync so the read loop can unwind the same way.
+            // Stream-backed (in-process) client with no socket: dispose the reader to unblock the
+            // pending ReadLineAsync so the read loop can unwind the same way, and the writer's
+            // stream so the peer reads an end. With the reader alone the peer saw silence: a
+            // faulted test window waited out 2 minutes for a reply that would never come
+            // (FaultedClientClosesTests). The stream, not the StreamWriter: disposing a writer
+            // with a write in flight throws instead of closing. A frame in flight fails on it,
+            // which is already the fault being handled.
             try { _reader.Dispose(); } catch { }
+            try { _rawOut.Dispose(); } catch { }
         }
     }
 

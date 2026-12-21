@@ -658,6 +658,11 @@ internal sealed class SessionBridge : ISessionBridge
             if (_streamingSeen.Add(method))
                 DiagnosticLog.Log($"Bridge [{_hostDisplay}] first {method} notification received");
         }
+        else if (method == FrameTooLargeMethod)
+        {
+            // The daemon refused one frame as too large to send and said so; the frame itself never arrives.
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] the daemon refused a frame too large to send: {@params}");
+        }
         else
         {
             DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification: {method}");
@@ -679,6 +684,9 @@ internal sealed class SessionBridge : ISessionBridge
 
     /// <summary>JSON-RPC method the daemon heartbeats in-flight requests with.</summary>
     private const string ProgressMethod = "$/progress";
+
+    /// <summary>The daemon's <c>ServerClient.FrameTooLargeMethod</c>: one frame refused as too large to send.</summary>
+    private const string FrameTooLargeMethod = "$/frameTooLarge";
 
     /// <summary>
     /// Restarts the silence deadline for the request a <c>$/progress</c> heartbeat names.

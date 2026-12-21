@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.Provenance;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -65,9 +66,14 @@ internal sealed partial class ProcessRpcHandler
 
         if (ActivityClassifier.IsAgentProgram(program))
         {
-            var spawner = CallerIdentity.Of(client, request).ProcessId;
+            var caller = CallerIdentity.Of(client, request);
+            var spawner = caller.ProcessId;
             var parent = extraEnv?.GetValueOrDefault(ReportToEnvVar) is { Length: > 0 } reportTo ? reportTo : spawner;
             var correlationId = request.GetStringParam("correlationId");
+            var startRule = SpawnAdmission.Decide(caller, request);
+            // The terminal it came from: the proven spawner, else the tab whose shell it was typed in (its manager's key).
+            var shellKey = _sessionManagers.TryGetValue(sessionManagerId, out var shell) ? SessionManagerRegistry.SessionKeyOf(shell.IndexKey) : null;
+            var from = spawner ?? (OriginStamp.IsProcessId(shellKey) ? shellKey : null);
             var outcome = await fleet.AdmitAgentAsync(program!, EventTypes.Bound(request.GetStringParam("name"), 64) ?? program, parent,
                 holder: null,
                 onWaiting: (hold, retaken) => client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.slotWaiting", new
@@ -81,7 +87,9 @@ internal sealed partial class ProcessRpcHandler
                     program, // the program name only, never its arguments
                     // Set once, on the notice after a re-take: slots-added | room | retry.
                     retaken,
-                }), CancellationToken.None), ct).ConfigureAwait(false);
+                }), CancellationToken.None), ct,
+                waits: startRule == SpawnAdmission.Rule.Waits,
+                origin: from is null ? null : OriginStamp.Origin(from)).ConfigureAwait(false);
             if (!outcome.Start)
             {
                 // The requesting client may be the one that went: the reply is best effort, never a throw.
@@ -103,7 +111,7 @@ internal sealed partial class ProcessRpcHandler
                 Slot = outcome.Hold,
                 Fleet = fleet,
                 Wire = outcome.Hold is { } h
-                    ? new { kind = "agent", allocationId = h.Id, queue = h.BookedQueue, host = fleet.LocalMachine }
+                    ? new { kind = "agent", allocationId = h.Id, queue = h.BookedQueue, host = fleet.LocalMachine, note = outcome.Note }
                     : outcome.Note is { } note ? new { kind = "agent", note, host = fleet.LocalMachine } : null,
             };
         }
@@ -112,7 +120,8 @@ internal sealed partial class ProcessRpcHandler
         if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
-            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token) is { } w)
+            var server = Capabilities.Serve.ServeDetector.IsServer(request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, server) is { } w)
                 return new FleetAdmission
                 {
                     Command = w.Command,

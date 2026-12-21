@@ -140,8 +140,16 @@ internal sealed partial class FleetAllocations : IDisposable
         ProvenanceHandler = provenance;
         if (!Aggregates) return;
         // relayed: the source reads every machine this daemon polls, so a run it cannot find is not the window's to find.
-        var origins = new FleetOrigins(async (machine, id, ct) =>
-            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time);
+        UseOrigins(new FleetOrigins(async (machine, id, ct) =>
+            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time));
+    }
+
+    /// <summary>Where the runs came from, on the aggregating daemon once its provenance has started.</summary>
+    internal FleetOrigins? Origins { get; private set; }
+
+    internal void UseOrigins(FleetOrigins origins)
+    {
+        Origins = origins;
         AddAnnotation(origins.Annotate);
     }
 
@@ -400,6 +408,9 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <param name="Why">For a refusal, how the wait ended (the hold's end: <c>cancelled-by-user</c>, <c>expired</c>, …).</param>
     internal sealed record GateOutcome(bool Start, FleetHold? Hold, string? Note, string? Refusal, string? Why = null);
 
+    /// <summary>The gate's note for a user-started terminal: it started without waiting for its booked slot.</summary>
+    internal const string UserStartsAtOnce = "user-starts-at-once";
+
     /// <summary>
     /// The agent-slot gate (contract: Enforcement inside BeagleTerm). Takes a hold in this host's
     /// <c>agents</c> queue BEFORE the agent program starts and waits for tman's admission, telling
@@ -416,8 +427,13 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <c>room</c>, <c>retry</c>), so the window can say what happened.
     /// </para>
     /// </summary>
+    /// <param name="waits">False for a terminal the user started from the window (<see cref="SpawnAdmission"/>): its hold
+    /// is booked all the same, so the queue counts it, but the program starts at once — the cap is for agent-launched
+    /// work, never between the user and their own terminal. The hold stays in tman's line until a slot frees.</param>
+    /// <param name="origin">The <c>host/processId</c> the terminal was started from, put on the hold as its
+    /// <c>origin</c> label.</param>
     public async Task<GateOutcome> AdmitAgentAsync(string program, string? agentLabel, string? parent, FleetHolder? holder,
-        Func<FleetHold, string?, Task>? onWaiting, CancellationToken ct)
+        Func<FleetHold, string?, Task>? onWaiting, CancellationToken ct, bool waits = true, string? origin = null)
     {
         if (!GateEnabled) return new GateOutcome(true, null, null, null);
         var poller = Poller(LocalMachine);
@@ -431,12 +447,17 @@ internal sealed partial class FleetAllocations : IDisposable
             return new GateOutcome(true, null, "no-tman", null);
         }
         var spec = new ReserveSpec(LocalMachine, AgentsQueue, "agent", Slots: 1, Holder: holder, Program: program,
-            AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal");
+            AgentLabel: agentLabel ?? program, Parent: parent, Reason: "agent terminal", Origin: origin);
         var (hold, error) = Holds.Start(spec);
         if (hold is null)
         {
             ServerLog.Log($"fleet: agent slot for {program} not taken ({error}); starting without one");
             return new GateOutcome(true, null, error, null);
+        }
+        if (!waits)
+        {
+            ServerLog.Log($"fleet: {program} started by the user starts now; its agent slot {hold.Id} is booked and admitted when one frees");
+            return new GateOutcome(true, hold, UserStartsAtOnce, null);
         }
         // Wait for admission, reporting the place in line as it moves (from tman's JSON, else its queue report).
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -531,13 +552,22 @@ internal sealed partial class FleetAllocations : IDisposable
     }
 
     /// <summary>
+    /// The booking floor of a launched server (<see cref="WrapForQueue"/>). tman books 1 core for a command it has no
+    /// history of; a static server measured 10.7 CPU-seconds over 28 hours (about 0.0001 core) and 20 MB at its peak, and
+    /// held a core of a 2-core queue all that time. tman raises the floor from its own measurement of the command, so a
+    /// dev server that really rebuilds books what it uses.
+    /// </summary>
+    internal const string ServerCores = "0.05";
+    internal const string ServerMemMb = "64";
+
+    /// <summary>
     /// A launcher-started command (op start, a template run, a Checks rerun) as it runs under tman:
     /// <c>tman run --label kind=… --label owner=beagleterm --label btop=… -- cmd args</c>, or null to
     /// run it as given (no tman here, the wrap is off, or the command is already a tman / fleet-run
     /// booking). The caller binds <paramref name="token"/> to the process after the spawn.
     /// </summary>
     public (string Command, string[] Args, string Kind, string? Queue)? WrapForQueue(string command, string[]? args, string? statedKind,
-        string? agentLabel, string? token)
+        string? agentLabel, string? token, bool server = false)
     {
         if (!WrapEnabled) return null;
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
@@ -552,6 +582,12 @@ internal sealed partial class FleetAllocations : IDisposable
         wrapped.Add("--label"); wrapped.Add("owner=beagleterm");
         if (FleetHolds.Word(agentLabel) is { } a) { wrapped.Add("--label"); wrapped.Add("agent=" + a); }
         if (FleetHolds.Word(token) is { } t) { wrapped.Add("--label"); wrapped.Add("btop=" + t); }
+        if (server)
+        {
+            // A server never ends and is idle most of its life: booked like a hold, at a floor tman raises from what it measures.
+            if (caps.RunService) wrapped.Add("--service");
+            if (caps.RunSize) { wrapped.Add("--cores"); wrapped.Add(ServerCores); wrapped.Add("--mem"); wrapped.Add(ServerMemMb); }
+        }
         wrapped.Add("--");
         wrapped.Add(command);
         if (args is not null) wrapped.AddRange(args);

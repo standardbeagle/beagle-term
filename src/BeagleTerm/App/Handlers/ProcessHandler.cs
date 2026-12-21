@@ -310,6 +310,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (ids.CorrelationId is { } spawnCorrelation) rpcParams["correlationId"] = spawnCorrelation;
         if (JsonPayload.String(payload, "launch") is { } launch && launch is "template" or "rerun" or "operation") rpcParams["launch"] = launch;
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
+        // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
+        // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
+        if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
         // "Start again" after an agent-slot wait ended: the daemon runs the request IT kept under this id
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
