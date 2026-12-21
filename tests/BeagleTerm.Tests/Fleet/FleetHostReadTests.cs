@@ -281,12 +281,15 @@ public sealed class FleetHostReadTests : IDisposable
     public async Task AFailingMachine_IsNotAskedAtTheWatchingPace_AndAnsweringAgainEndsTheBackOff()
     {
         // Opening the fleet wakes every poller, so it is opened once the loop is waiting: a wake given before the loop starts
-        // makes it poll twice in a row, and the wait it chose in between is gone before anything can see it.
+        // makes it poll twice in a row, and the wait it chose in between is gone before anything can see it. The clock is moved
+        // only once the loop's timer exists (NapEnds): the loop says its wait before it makes the timer.
+        _time.Count = true;
         _sshAnswers = false;
         _poller.Start();
         await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);   // nobody looks: the long wait outlasts the back-off
         _alloc.SnapshotSince(null, null);   // the fleet opens: asked at once, and failing again it waits 60 s, not the watching 15 s
         await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(2));
+        await WaitFor(() => _time.NapEnds == _time.GetUtcNow() + FleetMachinePoller.FailingWait(2));
         _sshAnswers = true;
         _time.Advance(FleetMachinePoller.FailingWait(2));
         await WaitFor(() => _poller.WaitChosen == FleetAllocations.RemoteInterval);
