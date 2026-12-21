@@ -2,7 +2,8 @@
   /**
    * A `panel` process's pane: a panel peeled out of its pane's tab group (model `pane-tabs`), drawn to the
    * pane's every edge, with one way back — Put back, which makes it a tab of the pane it came from again, in
-   * front (pane-tab-peel.ts). Its × is the pane's ordinary Close, which closes the panel (process-state).
+   * front (pane-tab-peel.ts). Its × is the process's ordinary Close, which closes the panel (process-state): one
+   * press, nothing asked — a panel holds no work of its own.
    *
    * A panel not listed (yet) says so instead of vanishing: after a reload its program's surfaces arrive a moment
    * after the layout, and a program that has ended leaves its panel to its own ×.
@@ -10,6 +11,8 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { resolvePanelView } from '$lib/stores/panel-views.svelte';
   import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
+  import { closeActFor } from '$lib/stores/process-close';
+  import { closePanel } from '$lib/utils/panel-close';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
 
@@ -22,6 +25,11 @@
   const proc = $derived(desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === processId));
   const view = $derived(proc?.command ? resolvePanelView(proc.command, desktopStore.desktops.map((d) => d.id)) : null);
   const refusal = $derived(proc ? putBackRefusal(processId) : 'This is not a panel.');
+  const desktopId = $derived(desktopStore.desktops.find((d) => d.processes.some((p) => p.id === processId))?.id ?? null);
+  function close() {
+    const d = desktopId;
+    if (d) closePanel({ close: () => closeActFor(d, processId)?.run() });
+  }
   const hostName = $derived.by(() => {
     const host = proc?.panelHostProcessId;
     const p = host ? desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === host) : undefined;
@@ -34,6 +42,8 @@
     <span class="from">{hostName ? `From ${hostName}` : 'A panel of its own'}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
       title={refusal ?? `Put it back as a tab of ${hostName}`} onclick={() => putBack(processId)}>⇲ Put back</button>
+    <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
+      aria-label="Close this panel" onclick={close}>×</button>
   </div>
   <div class="body">
     {#if view?.kind === 'surface'}
@@ -80,6 +90,12 @@
     padding: 1px 8px;
     font-size: 11px;
     cursor: pointer;
+  }
+  .bar .x {
+    border: none;
+    background: transparent;
+    font-size: 13px;
+    padding: 0 6px;
   }
   .bar button:disabled {
     opacity: 0.5;

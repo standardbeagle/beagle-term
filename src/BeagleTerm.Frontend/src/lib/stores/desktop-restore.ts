@@ -804,6 +804,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const agents = agentRecordsOf(attachments);
       if (agents.length > 0) recordedAgents.set(d.id, agents);
 
+      // Each pane's tab group (which tab is in front, which panels it has seen): a binding too. Read back before
+      // anything that can draw a pane's panels (the widget panels below), so a pane never meets a panel it has
+      // seen as a new one and writes over the desktop's record.
+      paneTabs.restore(d.id, attachments);
+
       // Widget panels need no liveness check — a binding cannot be "gone", only unresolvable —
       // so they are restored immediately. Panels whose owning process has not reconnected yet
       // come back frozen and are adopted by bindSession once it does.
@@ -833,9 +838,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       // The agent detail view's choices (carousel collapsed, terminals left un-stretched): a binding too.
       agentDetail.restore(d.id, attachments);
-
-      // Each pane's tab group (which tab is in front, which panels it has seen): a binding too.
-      paneTabs.restore(d.id, attachments);
 
       // Which panel each folder panel opens its files in: a binding over two viewer processes.
       viewerFolderLinks.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
@@ -1437,8 +1439,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /** Loads the page of every browser panel process a restored desktop holds. */
   function restoreBrowserPages(desktopId: string): void {
     for (const p of ctx.getDesktops().find((x) => x.id === desktopId)?.processes ?? []) {
-      if (p.type === 'viewer') {
-        // A viewer has nothing to load before it can be in front: it says "Opening…" itself.
+      if (p.type === 'viewer' || p.type === 'panel') {
+        // A viewer or a peeled-out panel has nothing to load before it can be in front: it says so itself.
         const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
         if (agentProcesses.takeRestoredFront(desktopId, p.id, desktop?.foregroundProcessId ?? null)) {
           flushSync(() => ctx.setForeground(desktopId, p.id));

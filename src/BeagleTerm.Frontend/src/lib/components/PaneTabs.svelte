@@ -24,6 +24,7 @@
   import { cliCanLeave, closeCliTab, peelCli, peelTab, PEEL_TARGETS, putBack, type PeelTarget } from '$lib/stores/pane-tab-peel';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { closePanel } from '$lib/utils/panel-close';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
   import { CLI_TAB } from '$lib/utils/pane-tabs';
   import { portal } from '$lib/actions/portal';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
@@ -71,10 +72,15 @@
       return;
     }
     // One press: the panel closes, nothing else does (its program is told, as a card's Dismiss tells it).
+    // A host that refuses or does not answer keeps the panel: it stays a tab the pane has seen (so it never comes
+    // back to the front), and the user is told why.
+    const d = desktopId, h = hostId;
     closePanel({
       close: () => {
-        closePanelView(key, desktopStore.desktops.map((d) => d.id));
-        paneTabs.forget(desktopId!, hostId!, key);
+        void closePanelView(key, desktopStore.desktops.map((x) => x.id)).then((why) => {
+          if (why) notificationStore.showToast('The panel is still open', why, 'warning');
+          else paneTabs.forget(d, h, key);
+        });
       }
     });
   }

@@ -21,7 +21,6 @@ import type { AgentProcessKind, DesktopProcess, ProcessSource } from '$lib/types
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { servedPageLinks } from './served-page-links.svelte';
-import { closePanelView } from './panel-views.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
 import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
@@ -529,7 +528,16 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     } else if (proc.type === 'panel') {
       // A peeled-out panel: closing it closes its panel (the surface is dismissed, the widget panel closed),
       // or the panel would come straight back as a tab of the pane it came from. Its program keeps running.
-      closePanelView(proc.command ?? '', ctx.getDesktops().map((d) => d.id));
+      // A host that refuses or does not answer leaves the panel up: it shows as its pane's tab again (already seen,
+      // so it does not take the front), and the user is told why.
+      // Loaded at the close, not with this module: it brings the surfaces store, which subscribes as it loads.
+      const key = proc.command ?? '';
+      const desktopIds = ctx.getDesktops().map((d) => d.id);
+      void import('./panel-views.svelte')
+        .then((m) => m.closePanelView(key, desktopIds))
+        .then((why) => {
+          if (why) notificationStore.showToast('The panel is still open', why, 'warning');
+        });
     } else if (proc.type === 'powershell') {
       // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
       // bridge registry keyed by sessionManagerId, not the process .sessionId.

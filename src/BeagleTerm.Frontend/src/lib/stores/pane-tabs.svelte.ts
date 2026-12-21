@@ -78,12 +78,18 @@ export function createPaneTabs(deps: PaneTabsDeps = { send }) {
       for (const host of Object.keys(groups)) change(desktopId, host, (r) => forgetTab(r, key));
   }
 
-  // A surface the daemon removed is gone: posted again, it is a new panel and takes its pane again.
-  on<{ id?: unknown; ownerProcessId?: unknown }>('surface:removed', (p) => {
-    if (typeof p?.id !== 'string' || typeof p?.ownerProcessId !== 'string') return;
-    forgetEverywhere(surfaceTabKey(p.ownerProcessId, p.id));
-    flushSync();
-  });
+  // A surface the daemon removed is gone: posted again, it is a new panel and takes its pane again. Subscribed at
+  // the first pane drawn, not as the module loads (desktop-restore imports this, and loads before the bus).
+  let subscribed = false;
+  function subscribe() {
+    if (subscribed) return;
+    subscribed = true;
+    on<{ id?: unknown; ownerProcessId?: unknown }>('surface:removed', (p) => {
+      if (typeof p?.id !== 'string' || typeof p?.ownerProcessId !== 'string') return;
+      forgetEverywhere(surfaceTabKey(p.ownerProcessId, p.id));
+      flushSync();
+    });
+  }
 
   return {
     /**
@@ -91,6 +97,7 @@ export function createPaneTabs(deps: PaneTabsDeps = { send }) {
      * takes the front. Returns the tab in front.
      */
     see(desktopId: string, host: string, keys: readonly string[]): string {
+      subscribe();
       let byHost = present.get(desktopId);
       if (!byHost) present.set(desktopId, (byHost = new Map()));
       byHost.set(host, [...keys]);

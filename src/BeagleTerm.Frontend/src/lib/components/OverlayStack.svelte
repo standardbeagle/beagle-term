@@ -93,10 +93,10 @@
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
-  // A panel whose process is on this desktop is a tab of that process's pane (PaneTabs, model `pane-tabs`), or a
+  // A panel whose process is on any desktop is a tab of that process's pane (PaneTabs, model `pane-tabs`), or a
   // panel of its own once peeled out (PanelHost). Only one no pane here owns is drawn in the desktop's strip.
   const strayWidgetPanels = $derived.by(() => {
-    const here = new Set(desktopStore.desktops.find((d) => d.id === desktopId)?.processes.map((p) => p.id) ?? []);
+    const here = new Set(desktopStore.desktops.flatMap((d) => d.processes.map((p) => p.id)));
     const peeled = peeledKeys(desktopStore.desktops);
     return widgetPanels.filter((p) => !(p.ownerProcessId && here.has(p.ownerProcessId)) && !peeled.has(widgetTabKey(p.id)));
   });

@@ -65,10 +65,13 @@ export function panelsOfPane(desktopId: string, hostProcessId: string, owners: r
     const key = surfaceTabKey(s.ownerProcessId, s.id);
     if (!peeled.has(key)) out.push({ key, kind: 'surface', title: surfaceTitle(s), surface: s });
   }
-  for (const p of widgetPanelStore.panelsFor(desktopId)) {
-    if (p.ownerProcessId !== hostProcessId) continue;
-    const key = widgetTabKey(p.id);
-    if (!peeled.has(key)) out.push({ key, kind: 'widget', title: widgetTitle(p), desktopId, panel: p });
+  // Its process's widget panels wherever they were made: a pane moved to another desktop keeps its panels.
+  for (const d of desktops.some((x) => x.id === desktopId) ? desktops : [{ id: desktopId, processes: [] }]) {
+    for (const p of widgetPanelStore.panelsFor(d.id)) {
+      if (p.ownerProcessId !== hostProcessId) continue;
+      const key = widgetTabKey(p.id);
+      if (!peeled.has(key)) out.push({ key, kind: 'widget', title: widgetTitle(p), desktopId: d.id, panel: p });
+    }
   }
   return out;
 }
@@ -93,11 +96,16 @@ export function resolvePanelView(key: string, desktopIds: readonly string[]): Pa
  * Closes the panel a tab key shows, for good: a surface is dismissed (its program is told), a widget panel is
  * closed. Closing a panel ends nothing else — its command keeps running.
  */
-export function closePanelView(key: string, desktopIds: readonly string[]): void {
+/**
+ * Closes what a tab key shows. Resolves to null once it is closed (or was gone already), or to why its host
+ * refused or did not answer — then the panel is still there, and the caller keeps it where it was.
+ */
+export async function closePanelView(key: string, desktopIds: readonly string[]): Promise<string | null> {
   const view = resolvePanelView(key, desktopIds);
-  if (!view) return;
-  if (view.kind === 'surface') void surfaces.dismiss(view.surface);
-  else widgetPanelStore.close(view.desktopId, view.panel.id);
+  if (!view) return null;
+  if (view.kind === 'surface') return surfaces.dismiss(view.surface);
+  widgetPanelStore.close(view.desktopId, view.panel.id);
+  return null;
 }
 
 /** The tab key that names the CLI. */
