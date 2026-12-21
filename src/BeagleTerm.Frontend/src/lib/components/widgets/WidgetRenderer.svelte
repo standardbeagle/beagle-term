@@ -6,6 +6,7 @@
   import PluginWidgetWrapper from './PluginWidgetWrapper.svelte';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
   import { telemetryStore, widgetKey } from '$lib/stores/telemetry.svelte';
+  import { loadWithRetry } from '$lib/utils/load-retry';
 
   /** A widget that only renders the payload it was handed. */
   type PlainWidget = Component<{ data: Record<string, unknown> }>;
@@ -48,8 +49,10 @@
     if (cached) return cached;
     const loader = loaders[kind];
     if (!loader) return null;
-    const promise = loader().then((mod) => mod.default);
+    const promise = loadWithRetry(loader).then((mod) => mod.default);
     cache.set(kind, promise);
+    // Forgotten, so the next widget of this kind asks again.
+    promise.catch(() => cache.delete(kind));
     return promise;
   }
 

@@ -1,0 +1,45 @@
+// UNPROTECTED VARIANT of ../page-load.kdl, for evidence only: there is no guard, so a lost file leaves the page blank
+// `statewalk check` on it must report the deadlock; testwalk does not run it.
+// A page whose start-up files did not all arrive (public/load-guard.js in the frontend). The browser gives up every
+// request in flight when the computer's network changes, and one missing module stops the whole page.
+//
+// The guard asks again for what is missing, a few times; then it reloads the page once; then it says so, with a Reload
+// button, and reloads by itself once more when the browser is online again.
+//
+// Safety: the page is never left blank with nothing left to happen (no deadlock: `Blank` is not a resting state), and the
+// reloads nobody asked for are counted, so there is no reload loop (`told-only-after-trying`).
+//
+// Check and TLC only: this is the page's own state, which the daemon's driver does not host. load-guard.test.ts and
+// page-load-retries.spec.ts drive the cases.
+model "unprotected-page-load"
+fixture "a-page-being-opened"
+
+actor "user" role="user"
+actor "page" role="page"
+actor "network" role="network"
+
+machine "Page" {
+    state "Loading" initial=#true observe="the start-up files are on their way"
+    state "Blank" observe="a start-up file did not arrive; nothing is shown"
+    state "Told" terminal=#true observe="the page says it could not load, with a Reload button"
+    state "Started" terminal=#true observe="the app is up"
+    instance "page"
+
+    action "arrive" environment=#true description="every file is there; the app starts" {
+        move from="Loading" to="Started"
+        roles "network"
+    }
+    action "lose" environment=#true description="the network changes under the load" {
+        move from="Loading" to="Blank"
+        roles "network"
+    }
+}
+
+machine "Reloads" {
+    state "None" initial=#true terminal=#true observe="the page has not reloaded by itself"
+    state "Once" terminal=#true observe="it reloaded after its retries"
+    state "Twice" terminal=#true observe="it reloaded again when the browser was online"
+    instance "r"
+}
+
+invariant "told-only-after-trying" "page is Told => not (r is None)"
