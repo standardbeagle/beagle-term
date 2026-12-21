@@ -172,6 +172,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
+| `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
