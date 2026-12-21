@@ -478,18 +478,35 @@ internal sealed class HostSession
     {
         // A tree kill then ends what is left of the terminal's session (SessionEnding): the program's own tree walk misses
         // what its leader's death hands to init, and a job-control shell's command group.
-        var sid = tree && !Stdio ? _pty.Pid : 0;
+        var (sid, groups) = tree ? SessionGroups() : (0, new HashSet<int>());
         try { await _pty.KillAsync(tree, grace).ConfigureAwait(false); }
         catch (Exception ex) { _log.Write($"session {Id} kill failed: {ex.GetType().Name}: {ex.Message}"); }
-        if (sid > 0) HangUpSession(sid);
+        HangUpSession(sid, groups);
+    }
+
+    /// <summary>
+    /// The terminal's session and its groups, read before the kill: while the leader runs, the id is unambiguous. A leader
+    /// reaped while they were read may have freed its pid, so that reading is not trusted.
+    /// </summary>
+    private (int Sid, HashSet<int> Groups) SessionGroups()
+    {
+        if (Stdio || _pty.HasExited) return (0, []);
+        try
+        {
+            var sid = _pty.Pid;
+            var groups = SessionEnding.Groups(sid);
+            return _pty.HasExited ? (0, []) : (sid, groups);
+        }
+        catch (Exception ex) { _log.Write($"session {Id} could not read its terminal's session: {ex.GetType().Name}"); return (0, []); }
     }
 
     /// <summary>Hangs up what is left of the terminal's session once the program's own kill has run (SessionEnding).</summary>
-    private void HangUpSession(int sid)
+    private void HangUpSession(int sid, HashSet<int> before)
     {
+        if (sid <= 0) return;
         try
         {
-            var groups = SessionEnding.HangUp(sid);
+            var groups = SessionEnding.HangUp(sid, before);
             if (groups > 0) _log.Write($"session {Id}: hung up {groups} process group(s) of its terminal that outlived the kill");
         }
         catch (Exception ex) { _log.Write($"session {Id} could not hang up its terminal's session: {ex.GetType().Name}: {ex.Message}"); }
@@ -504,13 +521,13 @@ internal sealed class HostSession
         _ = Task.Run(async () =>
         {
             // The session id is the leader's pid; it outlives the leader, so it finds the rest after the program's own kill.
-            var sid = Stdio ? 0 : _pty.Pid;
+            var (sid, groups) = SessionGroups();
             try
             {
                 if (!_pty.HasExited) await _pty.KillAsync(entireProcessTree: true, grace: TimeSpan.FromSeconds(1)).ConfigureAwait(false);
             }
             catch { /* already gone */ }
-            if (sid > 0) HangUpSession(sid);
+            HangUpSession(sid, groups);
             try { _pty.Dispose(); } catch { }
             _kick.Release();
         });

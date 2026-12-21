@@ -60,11 +60,23 @@ internal static class SessionEnding
         return members;
     }
 
-    /// <summary>Hangs up every process group of session <paramref name="sid"/> (SIGHUP, then SIGCONT so a stopped one hears it).</summary>
-    internal static int HangUp(int sid)
+    /// <summary>
+    /// The process groups of session <paramref name="sid"/>, read while its leader still runs, so the number cannot be
+    /// another session's. Empty when this process may not end it.
+    /// </summary>
+    internal static HashSet<int> Groups(int sid) =>
+        Endable(sid) ? Members(sid).Select(m => m.Group).Where(g => g > 1).ToHashSet() : [];
+
+    /// <summary>
+    /// Hangs up each of <paramref name="before"/> (from <see cref="Groups"/>) that still has a member in session
+    /// <paramref name="sid"/>: SIGHUP, then SIGCONT so a stopped one hears it. Once the leader is gone its pid is free for
+    /// reuse, but not while a process still has it as its session or group: a group that still has a member in the session
+    /// is the one that was read, never a new one with the same number.
+    /// </summary>
+    internal static int HangUp(int sid, IReadOnlySet<int> before)
     {
-        if (!Endable(sid)) return 0;
-        var groups = Members(sid).Select(m => m.Group).Where(g => g > 1).Distinct().ToList();
+        if (before.Count == 0 || !Endable(sid)) return 0;
+        var groups = Members(sid).Select(m => m.Group).Where(before.Contains).Distinct().ToList();
         foreach (var g in groups)
         {
             Kill(-g, SIGHUP);
