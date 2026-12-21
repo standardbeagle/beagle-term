@@ -93,21 +93,28 @@ public sealed partial class FleetOveruseTests
             null, 240, 100, 0.05, exitCode, endReason, Hold: false, Service: true, Nested: false, KillReason: killReason,
             RecordedOutcome: FleetRunOutcome.Recorded(outcome, null, cancelledBy));
 
-    public static TheoryData<string, TmanRunRecord?> StoppedServices => new()
+    private static readonly Dictionary<string, TmanRunRecord?> StoppedServices = new()
     {
-        { "tman kill by its agent", Ended("svc", 143, "killed", "killed via tman kill", "cancelled", "owner") },
-        { "an older tman's kill", Ended("svc", null, "killed", "killed via tman kill") },
-        { "Ctrl+C", Ended("svc", 130, "exit") },
-        { "SIGTERM from the agent", Ended("svc", 143) },
-        { "SIGKILL", Ended("svc", -9) },
-        { "a tman limit", Ended("svc", 137, "mem") },
-        { "no record", null },
+        ["tman kill by its agent"] = Ended("svc", 143, "killed", "killed via tman kill", "cancelled", "owner"),
+        ["an older tman's kill"] = Ended("svc", null, "killed", "killed via tman kill"),
+        ["Ctrl+C"] = Ended("svc", 130, "exit"),
+        ["SIGTERM from the agent"] = Ended("svc", 143),
+        ["SIGKILL"] = Ended("svc", -9),
+        ["a tman limit"] = Ended("svc", 137, "mem"),
+        ["no record"] = null,
     };
 
     [Theory]
-    [MemberData(nameof(StoppedServices))]
-    public async Task AServiceItsOwnerStoppedWithinMinutes_IsNotTakenForABuild(string how, TmanRunRecord? end)
+    [InlineData("tman kill by its agent")]
+    [InlineData("an older tman's kill")]
+    [InlineData("Ctrl+C")]
+    [InlineData("SIGTERM from the agent")]
+    [InlineData("SIGKILL")]
+    [InlineData("a tman limit")]
+    [InlineData("no record")]
+    public async Task AServiceItsOwnerStoppedWithinMinutes_IsNotTakenForABuild(string how)
     {
+        var end = StoppedServices[how];
         var rig = WithIdleAgent();
         rig.EndOf = _ => end;
         rig.Runs.Add(Service(0.4));   // a dev server that served two minutes of E2E: as busy as the build-shaped one
