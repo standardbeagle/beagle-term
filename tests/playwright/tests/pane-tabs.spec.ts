@@ -109,6 +109,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await tabOf(page, 'cli').click();
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
       await expect(panelView(page)).toHaveCount(0);
+      // The tile's own × and its CLI tab's × are one act: its panels stay, the command runs on the dock.
+      await expect(page.locator(`${active} [data-testid="pane-cli-view"] [data-testid="pane-close"]`).first(),
+        'the tile\'s × would take its panels with it').toHaveAttribute('title', /panels stay/);
       await shoot('1-cli-tab');
       await page.keyboard.press('Control+Alt+O');
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
@@ -128,6 +131,10 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(panelHost(page), 'the peeled panel has no pane of its own').toBeVisible({ timeout: 10_000 });
       await expect(panelHost(page).locator(`[data-testid="surface-${id}"]`)).toHaveCount(1);
       await expect(tabBar(page), 'the peeled panel is still a tab too').toHaveCount(0);
+      // One header: the panel's own bar names it; no pane title sits above it.
+      await expect(panelHost(page).getByTestId('panel-host-bar')).toContainText('AI usage');
+      await expect(page.locator(`${active} [data-testid="layout-pane"]:has([data-testid="panel-host"]) [data-testid="pane-title"]`),
+        'the peeled panel has two headers').toHaveCount(0);
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
@@ -157,7 +164,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-host-from'), 'the panel does not say where its command went')
         .toContainText('on the dock');
-      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Back into usage-fake');
+      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Back as a tab');
       await shoot('5-cli-detached');
       await expect(panelHost(page).getByTestId('panel-host-close')).toHaveAttribute('data-panel-close', '');
       await panelHost(page).getByTestId('panel-host-close').click();
