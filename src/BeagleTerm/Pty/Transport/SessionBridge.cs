@@ -303,13 +303,52 @@ internal sealed class SessionBridge : ISessionBridge
         if (PerfTrace.IsEnabled) PerfTrace.RecordSince("rpc.writelock", lockStart, _hostDisplay);
         try
         {
+            // A write that failed part-way left an unknown part of its frame on the wire; whatever is written next would
+            // be read as the rest of that line. Nothing is written after it.
+            if (Volatile.Read(ref _writeTorn) == 1)
+                throw new IOException($"Session bridge to {_hostDisplay} is closed: an earlier write was cut off mid-frame");
             using var _perf = PerfTrace.Span("rpc.socketwrite", _hostDisplay);
-            await _writeLine(line, ct);
+            try
+            {
+                await _writeLine(line, ct);
+            }
+            catch (Exception ex)
+            {
+                // Cancelled (the send's deadline, the caller's token) or broken after the lock was ours: some of the line
+                // may be out. A cancel that lands while WAITING for the lock (above) wrote nothing and is harmless.
+                TearDownAfterTornWrite(ex);
+                throw;
+            }
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    private int _writeTorn;
+    private int _disconnectRaised;
+
+    /// <summary>
+    /// Ends the bridge after a write that may have left half a frame: pending requests fail with the reason, the read
+    /// loop is stopped, and <see cref="Disconnected"/> is raised now (a reader that ignores cancellation would otherwise
+    /// keep the bridge looking alive) so its owner reconnects to a clean stream.
+    /// </summary>
+    private void TearDownAfterTornWrite(Exception ex)
+    {
+        if (Interlocked.Exchange(ref _writeTorn, 1) == 1) return;
+        var reason = $"a write was cut off mid-frame ({ex.GetType().Name})";
+        DiagnosticLog.Log($"[SessionBridge] {_hostDisplay}: {reason}; closing the bridge");
+        Volatile.Write(ref _pendingClosed, 1);
+        FailAllPending(new IOException($"Session bridge to {_hostDisplay} closed: {reason}"));
+        Shutdown();
+        RaiseDisconnected($"Session bridge to {_hostDisplay} closed: {reason}");
+    }
+
+    private void RaiseDisconnected(string reason)
+    {
+        if (Interlocked.Exchange(ref _disconnectRaised, 1) == 1) return;
+        Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(reason));
     }
 
     /// <summary>Fails all pending requests with the given exception.</summary>
@@ -404,8 +443,7 @@ internal sealed class SessionBridge : ISessionBridge
             // Fail all pending requests with context about why
             FailAllPending(new IOException($"Session bridge disconnected ({_hostDisplay})"));
 
-            Disconnected?.Invoke(this,
-                new TransportDisconnectedEventArgs($"Session bridge to {_hostDisplay} closed"));
+            RaiseDisconnected($"Session bridge to {_hostDisplay} closed");
         }
     }
 
