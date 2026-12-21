@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.Terminal;
 
@@ -13,7 +14,7 @@ public class ControlSocketTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _socket = new ControlSocket();
+        _socket = new ControlSocket(paths: PrivatePaths.Scratch());
 
         // Wire up a simple exec handler for testing
         _socket.ExecHandler = (command, sessionId) =>
@@ -214,39 +215,29 @@ public class ControlSocketTests : IAsyncLifetime
     }
 }
 
-[Collection("ControlDiscoverySerial")]
 public class ControlSocketInfoTests
 {
     [Fact]
-    public void GetInfoPath_IsNotEmpty()
+    public void GetInfoPath_IsControlJson_InTheStateDirectory()
     {
-        var path = ControlSocketInfo.GetInfoPath();
-        Assert.NotEmpty(path);
-        Assert.EndsWith("control.json", path);
+        using var paths = PrivatePaths.Create();
+        var path = ControlSocketInfo.GetInfoPath(paths: paths);
+        Assert.Equal(Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.StateDirectory(paths), "control.json"), path);
     }
 
     [Fact]
     public void WriteAndRead_RoundTrips()
     {
-        // Use a temp XDG_STATE_HOME to avoid polluting the real one
-        using var temp = TestTempDir.Create("bctl");
-        var tempDir = temp.Path;
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", tempDir);
+        using var paths = PrivatePaths.Create();
+        ControlSocketInfo.Write("/work/test.sock", "test-key-123", 12345, paths: paths);
 
-        try
-        {
-            ControlSocketInfo.Write("/work/test.sock", "test-key-123", 12345);
+        var info = ControlSocketInfo.Read(paths: paths);
+        Assert.NotNull(info);
+        Assert.Equal("/work/test.sock", info.SocketPath);
+        Assert.Equal("test-key-123", info.AuthKey);
+        Assert.Equal(12345, info.Pid);
 
-            var info = ControlSocketInfo.Read();
-            Assert.NotNull(info);
-            Assert.Equal("/work/test.sock", info.SocketPath);
-            Assert.Equal("test-key-123", info.AuthKey);
-            Assert.Equal(12345, info.Pid);
-        }
-        finally
-        {
-            ControlSocketInfo.Delete();
-            Environment.SetEnvironmentVariable("XDG_STATE_HOME", null);
-        }
+        ControlSocketInfo.Delete(paths: paths);
+        Assert.Null(ControlSocketInfo.Read(paths: paths));
     }
 }

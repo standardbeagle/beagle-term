@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand } from '../fixtures';
+import { resetAppState, textarea, runCommand, statusMenu } from '../fixtures';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 
 test.describe.configure({ mode: 'serial' });
@@ -61,7 +61,7 @@ test.beforeEach(async ({ localPage }) => {
 
 async function addSecondProcess(page: import('@playwright/test').Page) {
   const before = Math.max(1, await page.locator('.children[data-active] [data-testid="process-row"]').count());
-  await page.keyboard.press('Shift+Alt+N');
+  await statusMenu(page, 'new');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');

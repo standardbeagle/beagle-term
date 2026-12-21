@@ -232,11 +232,14 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
         var ctx = GetContext(contextType);
         var expectedPath = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-        await ctx.ExecuteAsync(
+        var errors = new List<string>();
+        var exitCode = await ctx.ExecuteAsync(
             $"Set-Location '{expectedPath}'",
             _ => { },
             _ => { },
-            _ => { });
+            errors.Add);
+        Assert.Empty(errors);
+        Assert.Equal(0, exitCode);
 
         var info = await ctx.GetEnvironmentInfoAsync();
         Assert.Equal(expectedPath, info.Cwd);
@@ -246,18 +249,14 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(ContextTypes))]
-    public async Task Cancel_WhenNothingRunning_DoesNotThrow(string contextType)
+    public async Task Cancel_WhenNothingRunning_LeavesTheNextCommandAlone(string contextType)
     {
         var ctx = GetContext(contextType);
         ctx.Cancel();
 
-        // BridgeSessionContext.Cancel() is fire-and-forget: the ps.cancel request is
-        // sent on a background Task that is not awaited by the caller. Without a barrier,
-        // the ps.cancel races with the next test's ps.execute on the shared bridge.
-        // A no-op execute here acts as that barrier — it ensures the cancel completes
-        // before the test method returns and the next test begins.
-        if (contextType == "Remote")
-            await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+        // The cancel is fire-and-forget, so it used to reach the daemon beside whatever ran next (the next
+        // test's Set-Location, once) and end that command with a -1 nobody checked.
+        Assert.Equal(0, await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { }));
     }
 
     // --- ClearScreen ---

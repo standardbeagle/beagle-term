@@ -63,8 +63,13 @@ public static class DaemonStartScriptShellTests
             // the kernel's 108) waited out the whole budget watching a socket nobody was binding.
             _socketPath = CanRun ? ResolveSocketPath() : Path.Combine(_runtime, "beagle-term-" + _instance, RemoteHostLayout.SocketName + ".sock");
             Directory.CreateDirectory(Path.GetDirectoryName(_socketPath)!);
-            // The product's own start-log location (a shell expression; the uid filled in here).
-            _startLog = RemoteConnectionBase.DaemonLogPathFor(_instance).Replace("$(id -u)", Uid());
+            // The product's own start-log location, a shell expression evaluated here as the script will.
+            // Today that is /tmp/beagle-term-daemon-<uid>-<instance>.log: the SHARED /tmp of the machine the
+            // test runs on (the instance is random, so no other run collides, and Dispose removes it). That is
+            // the product's location, not the test's choice, which is why R9 does not see it here; #636 moves
+            // it into the instance's install directory ($HOME/<server dir>/daemon-start.log), and with this
+            // test's HOME that lands inside its own directory with no change here.
+            _startLog = RemoteConnectionBase.DaemonLogPathFor(_instance).Replace("$(id -u)", Uid()).Replace("$HOME", _home);
         }
 
         protected static bool CanRun => OperatingSystem.IsLinux() && File.Exists("/bin/sh") && Directory.Exists("/proc/self");

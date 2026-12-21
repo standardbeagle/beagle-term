@@ -5,7 +5,7 @@
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState, textarea, focusXterm, xtermContainer, addDesktop, checkWslFixture, getDefaultWslDistro,
-  unfoldActiveDesktop, localBashUnavailable,
+  unfoldActiveDesktop, localBashUnavailable, statusMenu,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -144,8 +144,7 @@ test('a finished block keeps its exit-status bars when its process is switched a
   const ranBash = (await processTabs.count())
     ? await page.locator('.children[data-active] [data-testid="process-row"].foreground').getAttribute('data-process-id')
     : null;
-  await textarea(page).focus(); // the exited terminal would swallow the chord
-  await page.keyboard.press('Shift+Alt+N');
+  await statusMenu(page, 'new');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');

@@ -78,7 +78,6 @@ R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var
 R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::caller.CancelAfter(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::using var stage = new CancellationTokenSource(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
-R8::tests/BeagleTerm.Tests/Services/ProcessRunnerSecurityTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/SessionServer/AcpReconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/SessionServer/AcpRpcHandlerTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
@@ -210,6 +209,11 @@ R9::tests/BeagleTerm.Tests/Surfaces/SurfaceRpcTests.UnheardAnswers.cs::class Pos
 R9::tests/BeagleTerm.Tests/Templates/AgentTemplateTests.cs::class AgentTemplateTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Updates/ReleaseListUpdateEngineTests.cs::class ReleaseListUpdateEngineTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Wsl/WslCliTests.cs::class WslCliTests  # debt: R9 migration — move to TestTempDir (written before the rule)
+R9::tests/BeagleTerm.Tests/Helpers/PrivatePaths.cs::class PrivatePaths  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
+R9::tests/BeagleTerm.Tests/HubGuard/HubStepGuardTests.cs::class HubStepGuardTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
+R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class CwdAfterCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
+R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class PsCancelNamesItsCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
+R9::tests/BeagleTerm.Tests/Sessions/ClientSocketProofTests.cs::class ClientSocketProofTests  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ChatPlaceChip.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ExecutionBlock.header.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
 R9-vitest::src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
@@ -320,3 +324,4 @@ R9-go::tools/bctl/resume_test.go::file  # debt: R9 migration — move to t.TempD
 R9-go::tools/bctl/shortdir_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/tmux_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/widget_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
+R9-go::tools/bctl/safesock_test.go::file  # debt: R9 migration — arrived from main after the rule was written; shortDir: use shortTempDir(t)

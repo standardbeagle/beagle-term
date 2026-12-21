@@ -63,10 +63,19 @@ func noticeRoundParams(p noticePost, pid int) map[string]any {
 func pqAskNotice(p noticePost, getenv func(string) string) (raw json.RawMessage, r *pqRound, handled bool, err error) {
 	c, err := pqConnect(getenv)
 	if err != nil {
+		// No endpoint is not a fault (a terminal that is not BeagleTerm); one that is named and fails is said.
+		if _, _, named := pqEnv(getenv); named {
+			pqFallbackLog(fmt.Sprintf("bctl: program question not used (%v); posting a notice instead", err))
+		}
 		return nil, nil, false, nil
 	}
 	defer c.Close()
 	if h, err := c.hello(); err != nil || h.Protocols["question"] == nil {
+		why := "the terminal offers no question protocol"
+		if err != nil {
+			why = err.Error()
+		}
+		pqFallbackLog(fmt.Sprintf("bctl: program question not used (%s); posting a notice instead", why))
 		return nil, nil, false, nil
 	}
 	raw, err = c.call("question.ask", noticeRoundParams(p, askerPid()))
