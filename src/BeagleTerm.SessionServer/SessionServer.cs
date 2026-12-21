@@ -3142,7 +3142,14 @@ internal sealed class ServerClient : IAsyncDisposable
             // that has started is written whole. A handler token can now be one request's
             // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
             // line on a connection that stays open — every later frame unparseable.
-            var timeout = ArmSendTimeout();
+            //
+            // Only a socket has a peer that can go half-open. A stream-backed client (the
+            // in-process transport tests speak, a relaunch's reply capture) writes to a pipe or a
+            // buffer in this process, and on Windows an anonymous pipe's WriteAsync is queued to
+            // the thread pool and checks its token when it starts: a pool stall past the timeout
+            // cancelled a frame to a healthy peer before it began, faulted the client, and every
+            // later frame was dropped (ServerClientStalledWriteTests).
+            var timeout = _socket is null ? CancellationToken.None : ArmSendTimeout();
             if (serialize is null && line is null)
             {
                 // Past the StreamWriter, so whatever it holds must reach the stream first. The
