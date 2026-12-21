@@ -20,6 +20,8 @@ fails when a page and its model are out of step.
 
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
 
+- [command-host](command-host.md): A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync, RefuseUnknownForCommand).
+
 - [desktops](desktops.md): A host's desktops as its daemon keeps them (AGENTS.md, "Closing a desktop detaches it; shutting one down ends its work" and "The window always has a tab is the WINDOW's promise, never a host's").
 
 - [file-stage-race](file-stage-race.md): Two daemons writing one fleet file during a live upgrade (FleetLeaseFile, FleetResourceFile, FleetRunHistoryFile — FleetFiles.StagePath).
@@ -91,6 +93,8 @@ fails when a page and its model are out of step.
 - [overuse-escalation-race](overuse-escalation-race.md): An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply, TryAnswer).
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
+
+- [question-panel-close](question-panel-close.md): When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.
 
 - [question-panel-placement](question-panel-placement.md): Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags its resize handle (NoticeFrame, notice-placement.ts).
 

@@ -33,7 +33,7 @@ async function dropOutbound(page: Page, types: string[]): Promise<void> {
       return;
     }
     const kept = ((window as unknown as { __droppedFrames?: unknown[] }).__droppedFrames ??= []);
-    socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
+    socket.send = (data: Parameters<WebSocket['send']>[0]) => {
       if (typeof data === 'string' && dropped.some((t) => data.includes(`"type":"${t}"`))) {
         kept.push(JSON.parse(data));
         return;
@@ -528,7 +528,7 @@ test('on an SSH host: the attach dialog, a named pipe, real downloads and silent
           const socket = w.__beagleBackendSocket;
           w.__beagleOrigSend ??= socket.send.bind(socket);
           const orig = w.__beagleOrigSend;
-          socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
+          socket.send = (data: Parameters<WebSocket['send']>[0]) => {
             if (typeof data === 'string' && data.includes('"type":"transfer:download"')) {
               const msg = JSON.parse(data) as { payload: Record<string, unknown> };
               msg.payload.localPath = dir;
