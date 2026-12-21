@@ -313,6 +313,18 @@ R9-playwright::tests/playwright/tests/window-hears-hosts.spec.ts::file  # debt: 
 R9-playwright::tests/playwright/tests/windows-crash-recovery.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/wsl-hung-independence.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/tests/wsl-pty.spec.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
+R9-playwright::tests/playwright/tests/agent-why.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/dock-identity.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/focus.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/inbox-background.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/interactive.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/launch-where.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/perf-pty-throughput.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/rail-card-stability.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/sessions-rail-hosts.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/terminal-names.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/typed-in-order.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
+R9-playwright::tests/playwright/tests/output-meets-command-bar.spec.ts::file  # keep: names e2eTmpdir() only to redact it from captured output ("<temp>"); opens nothing there
 R9-go::tools/bctl/main_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/operations_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
 R9-go::tools/bctl/paths_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
