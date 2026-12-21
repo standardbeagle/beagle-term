@@ -1533,22 +1533,20 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         // Running. Stop exactly this execution's pipeline (StopRunning).
-        await StopRunningAsync(target, record, sessionId, executionId);
+        await StopRunningAsync(record);
         _ = AbandonIfStillRunningAsync(target, record, executionId);
         await Reply(new { cancelled = true, executionId, state = "running" });
     }
 
     /// <summary>
-    /// Stops a running execution's pipeline: its token is what ExecuteAsync polls, and the host cancel is checked against
-    /// the running id so that a cancel never stops the DIFFERENT execution actually on the runspace.
+    /// Stops a running execution's pipeline through its own token, which the engine (or the runspace host, by
+    /// execution id) stops it on. Never <see cref="SessionManagerInstance.Cancel"/>, which stops whatever runs: this
+    /// used to call it too, after checking the running id, and the next command could start in between.
     /// </summary>
-    private async Task StopRunningAsync(SessionManagerInstance target, SmExecutionRecord record, string sessionId,
-        string executionId)
+    private static async Task StopRunningAsync(SmExecutionRecord record)
     {
         try { await record.Cts.CancelAsync(); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
-        if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
-            target.Cancel();
     }
 
     /// <summary>
