@@ -97,3 +97,4 @@ R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowDrained
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowGotLast.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+R9::tests/playwright/tests/windows-crash-recovery.spec.ts::tmpdir(), 'beagle-e2e-slow-start'  # debt: the slow-start file becomes a path the runner passes in fix/no-shared-temp-paths, which deletes this entry

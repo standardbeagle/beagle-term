@@ -51,6 +51,13 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
 
+- **R9** An E2E spec or fixture (`tests/playwright/{tests,fixtures}`) and the scripts that start the E2E backend
+  (`scripts/start-backend*.ps1`) never name a fixed file or directory straight in the OS temp directory
+  (`join(tmpdir(), 'x')`, `` `x-${INSTANCE}` ``, `Join-Path ([IO.Path]::GetTempPath()) "x"`). Each side would compute it
+  for itself, a second run would share it, and a killed run would leave it for the next: `wsl-hung-independence` drove
+  the real WSL while it believed it had hung it. Use the run's own directory, passed by name (`e2eTmpdir()` /
+  `BEAGLE_E2E_TEMP_ROOT`, `BEAGLE_E2E_FAKE_WSL_DIR`), or a `mkdtemp` directory the spec owns.
+
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
 ## Time limits: one hang bound, budgets that report, clocks the test controls

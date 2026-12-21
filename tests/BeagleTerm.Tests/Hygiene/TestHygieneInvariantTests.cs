@@ -386,6 +386,63 @@ public class TestHygieneInvariantTests
             "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
     }
 
+    /// <summary>
+    /// R9: an E2E spec or fixture, and the scripts that start the E2E backend, never name a fixed file or directory
+    /// straight in the OS temp directory. Such a path is outside state: each side computes it for itself (a backend
+    /// whose TEMP differs from playwright's reads another file), a second run on the box shares it, and a killed run
+    /// leaves it for the next. wsl-hung-independence drove the real WSL while it believed it had hung it. A run's
+    /// files go in its own directory, made private by the runner and passed to each side by name
+    /// (BEAGLE_E2E_TEMP_ROOT, BEAGLE_E2E_FAKE_WSL_DIR), or in a mkdtemp directory a spec owns alone.
+    /// </summary>
+    [Fact]
+    public void R9_E2eFiles_AreNeverAFixedNameInSharedTemp()
+    {
+        var violations = new List<Violation>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var fixedTs = new Regex(@"(?:os\.)?tmpdir\(\)\s*,\s*(?<q>['""`])(?<name>(?:(?!\k<q>)[^\n])*)\k<q>");
+        // An interpolation is a fixed name too (`x-${INSTANCE}`) unless it draws something unique per call.
+        var unique = new Regex(@"\$\{[^}]*(?:Date\.now|random|uuid|token|mkdtemp)[^}]*\}", RegexOptions.IgnoreCase);
+        var fixedPs = new Regex(@"GetTempPath\(\)\)\s*(?<q>['""])(?<name>(?:(?!NewGuid|Get-Random)[^'""])*)\k<q>");
+        foreach (var (rel, text) in E2eSources())
+        {
+            var file = new SourceFile { RelPath = rel, Code = text, Skeleton = text };
+            var pattern = rel.EndsWith(".ps1", StringComparison.Ordinal) ? fixedPs : fixedTs;
+            foreach (Match m in pattern.Matches(text))
+            {
+                var lineStart = text.LastIndexOf('\n', m.Index) + 1;
+                var line = text[lineStart..m.Index];
+                if (line.TrimStart().StartsWith("//", StringComparison.Ordinal) || line.TrimStart().StartsWith('#')
+                    || line.TrimStart().StartsWith('*')) continue;
+                if (line.Contains("mkdtemp", StringComparison.Ordinal)) continue;
+                if (unique.IsMatch(m.Groups["name"].Value)) continue;
+                AddOnce(seen, violations, "R9", file, m.Index, m.Value.Trim(),
+                    $"'{m.Groups["name"].Value}' is a fixed name in the shared temp directory");
+            }
+        }
+
+        AssertClean("R9", violations,
+            "Put the file in a directory the runner made for this run and passed by name (e2eTmpdir() / " +
+            "BEAGLE_E2E_TEMP_ROOT, or a directory the backend is given as an argument), or in a mkdtemp directory " +
+            "the spec owns. Never a name both sides compute from the OS temp directory.");
+    }
+
+    private static IEnumerable<(string RelPath, string Text)> E2eSources()
+    {
+        var root = Corpus.RepoRoot;
+        foreach (var dir in new[] { "tests/playwright/tests", "tests/playwright/fixtures" })
+        {
+            var full = Path.Combine(root, dir.Replace('/', Path.DirectorySeparatorChar));
+            if (!Directory.Exists(full)) continue;
+            foreach (var path in Directory.EnumerateFiles(full, "*.*", SearchOption.AllDirectories)
+                         .Where(p => p.EndsWith(".ts", StringComparison.Ordinal) || p.EndsWith(".mjs", StringComparison.Ordinal))
+                         .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.Ordinal)))
+                yield return (Path.GetRelativePath(root, path).Replace('\\', '/'), File.ReadAllText(path));
+        }
+        var scripts = Path.Combine(root, "scripts");
+        foreach (var path in Directory.EnumerateFiles(scripts, "start-backend*.ps1"))
+            yield return (Path.GetRelativePath(root, path).Replace('\\', '/'), File.ReadAllText(path));
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)
