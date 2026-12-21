@@ -59,7 +59,8 @@ public static class DaemonStartScriptShellTests
             // the kernel's 108) waited out the whole budget watching a socket nobody was binding.
             _socketPath = CanRun ? ResolveSocketPath() : Path.Combine(_runtime, "beagle-term-" + _instance, RemoteHostLayout.SocketName + ".sock");
             Directory.CreateDirectory(Path.GetDirectoryName(_socketPath)!);
-            _startLog = $"/tmp/beagle-term-daemon-{Uid()}-{_instance}.log";
+            // In the instance's own install directory under this test's $HOME: never a predictable name in shared /tmp.
+            _startLog = Path.Combine(_installDir, "daemon-start.log");
         }
 
         protected static bool CanRun => OperatingSystem.IsLinux() && File.Exists("/bin/sh") && Directory.Exists("/proc/self");
@@ -168,22 +169,6 @@ public static class DaemonStartScriptShellTests
                 Thread.Sleep(25);
             }
             return condition();
-        }
-
-        private static string Uid()
-        {
-            var psi = new ProcessStartInfo("id", "-u") { RedirectStandardOutput = true, UseShellExecute = false };
-            try
-            {
-                using var p = Process.Start(psi)!;
-                var uid = p.StandardOutput.ReadToEnd().Trim();
-                p.WaitForExit(5_000);
-                return uid;
-            }
-            catch
-            {
-                return "0";
-            }
         }
 
         public void Dispose()
