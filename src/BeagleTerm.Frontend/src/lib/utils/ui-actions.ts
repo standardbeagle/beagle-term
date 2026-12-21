@@ -154,18 +154,20 @@ export interface UiActionToast {
  */
 export function toastsForRun(run: UiActionRunState): UiActionToast[] {
   const out: UiActionToast[] = [];
+  // A menu title's "…" promises a question; in a report about what happened it is noise.
+  const name = run.title.replace(/(…|\.\.\.)$/, '').trim() || run.title;
   const toast = run.result?.toast?.trim();
   if (toast) {
     out.push({
       key: `${run.runId}:toast:${toast}`,
-      title: run.title,
+      title: name,
       message: toast,
       severity: TONE[run.result?.tone ?? 'info'] ?? 'info'
     });
   }
   if (run.state === 'failed') {
     const why = run.error?.trim() || (typeof run.exitCode === 'number' ? `It exited with code ${run.exitCode}.` : 'It failed.');
-    out.push({ key: `${run.runId}:failed`, title: `"${run.title}" failed`, message: why, severity: 'error' });
+    out.push({ key: `${run.runId}:failed`, title: `"${name}" failed`, message: why, severity: 'error' });
   }
   return out;
 }
