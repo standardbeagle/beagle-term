@@ -28,20 +28,46 @@ public sealed class TestTempSweepTests : IDisposable
 
     private static long StartTicksOf(Process p) => p.StartTime.ToUniversalTime().Ticks;
 
-    [Fact]
-    public void ARootWhoseOwnerHasExited_IsRemoved()
+    /// <summary>
+    /// A child that has run and exited, with the start time it had: what an exited owner's
+    /// <c>owner.json</c> records. <paramref name="onceTheChildMayExit"/> runs at the earliest moment the
+    /// child is allowed to exit, which is where a loaded machine can let it finish and be reaped.
+    /// </summary>
+    private static (int Pid, long StartTicks) ExitedChild(Action<Process>? onceTheChildMayExit = null)
     {
-        using var gone = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
+        using var child = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
             ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", "exit 0" },
             UseShellExecute = false,
         })!;
-        var startTicks = StartTicksOf(gone);
-        Assert.True(gone.WaitForExit(TestTimeouts.Hang), "the child never exited");
-        var root = Root("gone", new { pid = gone.Id, startTicks, machine = Environment.MachineName });
+        onceTheChildMayExit?.Invoke(child);
+        var startTicks = StartTicksOf(child);
+        Assert.True(child.WaitForExit(TestTimeouts.Hang), "the child never exited");
+        return (child.Id, startTicks);
+    }
+
+    [Fact]
+    public void ARootWhoseOwnerHasExited_IsRemoved()
+    {
+        var (pid, startTicks) = ExitedChild();
+        var root = Root("gone", new { pid, startTicks, machine = Environment.MachineName });
 
         Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
         Assert.False(Directory.Exists(root));
+    }
+
+    /// <summary>
+    /// The exited-owner case above once failed under load: its child ran <c>exit 0</c> and was reaped
+    /// before its start time was read, and <c>Process.StartTime</c> threw. This forces that ordering:
+    /// the child is waited for and reaped at the first moment it may exit.
+    /// </summary>
+    [Fact]
+    public void AnExitedChild_HasItsStartTime_EvenWhenItIsReapedAtTheFirstMomentItMayExit()
+    {
+        var (pid, startTicks) = ExitedChild(child => Assert.True(child.WaitForExit(TestTimeouts.Hang), "the child never exited"));
+
+        Assert.True(pid > 0);
+        Assert.True(startTicks > 0);
     }
 
     [Fact]
