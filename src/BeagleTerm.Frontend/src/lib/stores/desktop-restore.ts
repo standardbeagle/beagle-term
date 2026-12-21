@@ -2908,6 +2908,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     recordedDesktopCount,
     shutdownBindings,
     rebindProcess,
+    verifyDesktopPty,
     noteInlinePty,
     recordedPty,
     dropInlinePty,

@@ -35,7 +35,7 @@ internal sealed class ServiceContainer : IDisposable
     /// Never start the local daemon, only attach to a running one (<see cref="MessageRouterOptions.StartsLocalDaemon"/>).
     /// </param>
     public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null, bool controlSocket = true,
-        bool localDaemonAttachOnly = false)
+        bool localDaemonAttachOnly = false, BeagleTerm.Utilities.PathSettings? paths = null)
     {
         _sessionManager = sessionManager;
         _localBridgeManager = new LocalSessionBridgeManager { AttachOnly = localDaemonAttachOnly };
@@ -46,7 +46,8 @@ internal sealed class ServiceContainer : IDisposable
         PluginService = new PluginService();
         PluginService.ScanPlugins();
         TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
-        ControlSocket = controlSocket ? new ControlSocket() : null;
+        // The control socket and its discovery file follow `paths` (the process's settings when null; a test's own).
+        ControlSocket = controlSocket ? new ControlSocket(paths) : null;
         SessionStore = sessionStore ?? new SessionStore();
         // Only a store this container created is a store it may dispose.
         _ownsSessionStore = sessionStore is null;
