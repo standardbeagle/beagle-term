@@ -270,20 +270,22 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
-    public async Task Where_tman_runs_work_it_starts_as_a_service_booking_and_directly_when_asked()
+    public async Task It_asks_for_a_service_booking_at_its_floor_and_none_when_started_directly()
     {
-        _host.TmanPath = "/usr/bin/tman";
-        await WriteAsync(Usage(), new AddonEntry("direct", "watcher", ["-v"], Service: false));
+        await WriteAsync(Usage(), new AddonEntry("direct", "watcher", ["-v"], Service: false),
+            new AddonEntry("big", "watcher", [], Cores: 0.5, MemoryMb: 512));
         using var s = NewSupervisor();
         await s.ReconcileAsync();
 
+        // The program as resolved on this host, its own args: how it is booked is the daemon's one decision (LaunchBooking).
         var booked = _host.Spawns.Single(sp => sp.Name == "ai-usage");
-        Assert.Equal("/usr/bin/tman", booked.Command);
-        Assert.Equal(["run", "--service", "--cores", "0.05", "--mem", "128", "--name", "beagleterm-test-addon-ai-usage", "--replace",
-            "--label", "owner=beagleterm", "--label", "addon=ai-usage", "--", "/bin/ai-usage", "--status"], booked.Args);
+        Assert.Equal(("/bin/ai-usage", new AddonBooking(0.05, 128)), (booked.Command, booked.Booking));
+        Assert.Equal(["--status"], booked.Args);
+        Assert.Equal(new AddonBooking(0.5, 512), _host.Spawns.Single(sp => sp.Name == "big").Booking);
         var direct = _host.Spawns.Single(sp => sp.Name == "direct");
         Assert.Equal("/bin/watcher", direct.Command);
         Assert.Equal(["-v"], direct.Args);
+        Assert.Null(direct.Booking);
     }
 
     [Fact]
@@ -315,7 +317,7 @@ public sealed class AddonSupervisorTests : IDisposable
 
     private sealed class FakeHost(FakeTimeProvider time) : IAddonHost
     {
-        public readonly List<(string Name, string Command, string[] Args, string Tag, string ProcessId)> Spawns = [];
+        public readonly List<(string Name, string Command, string[] Args, string Tag, AddonBooking? Booking, string ProcessId)> Spawns = [];
         public readonly List<string> Stopped = [];
         public readonly List<(string Name, string? Title, string Body)> Notices = [];
         public readonly List<string> ForgottenCuts = [];
@@ -324,11 +326,9 @@ public sealed class AddonSupervisorTests : IDisposable
         private readonly Dictionary<string, TaskCompletionSource<AddonExit>> _exits = [];
         private int _next;
 
-        public string? TmanPath;
         public bool Defer;
         public bool Stopping { get; set; }
         public string MachineName => "this-box";
-        public string Instance => "test";
         public string Home => "/home/u";
 
         public string Live(string tag)
@@ -355,13 +355,11 @@ public sealed class AddonSupervisorTests : IDisposable
         }
 
         public string? Resolve(string command) => Installed.Contains(command) ? "/bin/" + command : null;
-        public string? Tman() => TmanPath;
-
-        public Task<string> SpawnAsync(string name, string command, string[] args, string tag, CancellationToken ct)
+        public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
         {
             if (Defer) throw new AddonStartDeferred("draining");
             var id = Live(tag);
-            Spawns.Add((name, command, args, tag, id));
+            Spawns.Add((name, program, args, tag, booking, id));
             return Task.FromResult(id);
         }
 

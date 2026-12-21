@@ -5,6 +5,9 @@ namespace BeagleTerm.SessionServer.Addons;
 /// <summary>A live process carrying an add-on's tag.</summary>
 internal sealed record AddonProcess(string ProcessId, DateTime StartedAt);
 
+/// <summary>The service booking an add-on asks for: its floor, which tman raises from what it measures.</summary>
+internal sealed record AddonBooking(double Cores, int MemoryMb);
+
 /// <summary>How an add-on's process ended: its exit code (null when not known) and the end of its output.</summary>
 internal sealed record AddonExit(int? ExitCode, string? Tail);
 
@@ -18,16 +21,17 @@ internal sealed class AddonStartDeferred(string message) : Exception(message);
 internal interface IAddonHost
 {
     string MachineName { get; }
-    string Instance { get; }
     string Home { get; }
     /// <summary>The live processes carrying <paramref name="tag"/>, oldest first.</summary>
     IReadOnlyList<AddonProcess> Tagged(string tag);
     /// <summary>The program a command names on this host, or null when it is not there.</summary>
     string? Resolve(string command);
-    /// <summary>tman, where this host books work with it; null to start add-ons directly.</summary>
-    string? Tman();
-    /// <summary>Starts it, tagged; its process id. Throws <see cref="AddonStartDeferred"/> when the server starts nothing now.</summary>
-    Task<string> SpawnAsync(string name, string command, string[] args, string tag, CancellationToken ct);
+    /// <summary>
+    /// Starts it, tagged; its process id. <paramref name="booking"/>: booked as a long-lived service where this host runs
+    /// launched work under tman (the daemon's one booking decision, LaunchBooking), at that floor; null starts it as
+    /// is. Throws <see cref="AddonStartDeferred"/> when the server starts nothing now.
+    /// </summary>
+    Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct);
     /// <summary>Completes when the process has ended.</summary>
     Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct);
     /// <summary>Ends the process and waits (bounded) until it has.</summary>
@@ -322,17 +326,18 @@ internal sealed class AddonSupervisor : IDisposable
             return;
         }
 
-        var (command, args) = AddonRules.Launch(entry, program, _host.Tman(), _host.Instance);
+        var args = entry.Args.ToArray();
+        var booking = entry.Service ? new AddonBooking(entry.Cores, entry.MemoryMb) : null;
         try
         {
-            var pid = await _host.SpawnAsync(entry.Name, command, args, tag, ct).ConfigureAwait(false);
+            var pid = await _host.SpawnAsync(entry.Name, program, args, tag, booking, ct).ConfigureAwait(false);
             rt.ProcessId = pid;
             rt.StartedAt = _time.GetUtcNow();
             rt.State = AddonStates.Running;
             rt.RetryAt = null;
             rt.Adopted = false;
             rt.Record.ProcessId = pid;
-            ServerLog.Log($"addons: {entry.Name}: started as {pid}: {command} {string.Join(' ', args)}");
+            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {program} {string.Join(' ', args)}");
             if (rt.Record.NotifiedState == AddonStates.Missing)
             {
                 rt.Record.NotifiedState = null;

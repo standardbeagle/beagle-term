@@ -93,34 +93,6 @@ internal static class AddonRules
         return null;
     }
 
-    /// <summary>
-    /// The tman run name of an add-on: one per instance and add-on, so <c>--replace</c> ends a copy an earlier server left
-    /// running (it crashed, and nothing took its terminals) and never another instance's.
-    /// </summary>
-    public static string TmanRunName(string instance, string name) => $"beagleterm-{instance}-addon-{name}";
-
-    /// <summary>
-    /// The argv that starts an add-on. Where tman runs work (<paramref name="tman"/> found) and the entry does not opt out,
-    /// it runs as a service booking — <c>--service</c> never queues behind builds, and its small cores/memory floor books
-    /// what it costs — under its own run name with <c>--replace</c>, so there is never a second copy. Otherwise it runs
-    /// directly.
-    /// </summary>
-    public static (string Command, string[] Args) Launch(AddonEntry entry, string program, string? tman, string instance)
-    {
-        if (!entry.Service || tman is null) return (program, entry.Args.ToArray());
-        var args = new List<string>
-        {
-            "run", "--service",
-            "--cores", entry.Cores.ToString("0.###", CultureInfo.InvariantCulture),
-            "--mem", entry.MemoryMb.ToString(CultureInfo.InvariantCulture),
-            "--name", TmanRunName(instance, entry.Name), "--replace",
-            "--label", "owner=beagleterm", "--label", "addon=" + entry.Name,
-            "--", program,
-        };
-        args.AddRange(entry.Args);
-        return (tman, args.ToArray());
-    }
-
     /// <summary>The process tag the daemon puts on an add-on's process: how the next server finds it still running.</summary>
     public static string Tag(string name) => "addon:" + name;
 }

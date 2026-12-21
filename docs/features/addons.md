@@ -29,7 +29,7 @@ addon "usage" {
     args "--status"
     // host "build-box"        the machine it runs on when one file is shared; default: this host
     // enabled #false          declared, not started
-    // service cores=0.1 mem=256   the booking where tman runs work (default 0.05 cores, 128 MB)
+    // service cores=0.1 mem=256   the service booking's floor where tman runs work (default 0.05 cores, 128 MB)
     // service #false          start it as is, never under tman
 }
 ```
@@ -45,9 +45,11 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   crash or a live upgrade — it first looks for a live process with that tag and takes it back; it starts one only when
   there is none, and ends any extra copy it finds. The supervisor starts after a live upgrade's terminals are taken, so a
   copy the old server handed over is found rather than doubled.
-- **As a service booking.** Where `tman` is on the host's PATH (or `BEAGLE_TMAN` names it) the add-on runs as
+- **As a service booking.** An add-on is spawned as a long-lived launch (`launch: "addon"`), and the daemon's one
+  booking decision for everything long-lived (`LaunchBooking`, the same one `bctl serve run` and `op start --service`
+  use) decides how it runs: where the host runs launched work under tman, as
   `tman run --service --cores 0.05 --mem 128 --name beagleterm-<instance>-addon-<name> --replace -- <command>`, so it
-  never waits in a queue behind other work, and `--replace` ends a copy an earlier server left under tman. Without tman,
+  never waits in a queue behind other work, and `--replace` ends a copy an earlier server left under tman. Elsewhere,
   or with `service #false`, the command runs as is.
 - **Restarted after a crash.** An add-on that exits on its own is started again after 5 s, then 10 s, 20 s … up to 5 min.
   Ten minutes of running resets the wait. One that ends while the server is stopping or being replaced did not crash.

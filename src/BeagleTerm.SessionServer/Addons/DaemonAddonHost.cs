@@ -24,7 +24,6 @@ internal sealed class DaemonAddonHost(
     private static readonly TimeSpan LostRecordPoll = TimeSpan.FromSeconds(15);
 
     public string MachineName => Posts.PostRpcHandler.HostName();
-    public string Instance => BeagleTerm.Utilities.BeagleTermPaths.InstanceName;
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     public bool Stopping => stopping();
 
@@ -39,14 +38,7 @@ internal sealed class DaemonAddonHost(
         AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(),
             Environment.GetEnvironmentVariable("PATHEXT"));
 
-    /// <summary>tman (<c>BEAGLE_TMAN</c> names another), when it is on this host.</summary>
-    public string? Tman()
-    {
-        var name = Environment.GetEnvironmentVariable("BEAGLE_TMAN") is { Length: > 0 } t ? t : "tman";
-        return Resolve(name);
-    }
-
-    public async Task<string> SpawnAsync(string name, string command, string[] args, string tag, CancellationToken ct)
+    public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
     {
         if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
@@ -55,10 +47,10 @@ internal sealed class DaemonAddonHost(
             var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
             var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
             if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
-            var spawned = await call("process.spawn", new Dictionary<string, object?>
+            var request = new Dictionary<string, object?>
             {
                 ["sessionManagerId"] = sessionManagerId,
-                ["command"] = command,
+                ["command"] = program,
                 ["args"] = args,
                 ["cwd"] = Home,
                 ["tags"] = new[] { tag },
@@ -66,7 +58,15 @@ internal sealed class DaemonAddonHost(
                 ["rows"] = 40,
                 // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
                 ["jobControl"] = false,
-            }).ConfigureAwait(false);
+            };
+            if (booking is not null)
+            {
+                // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
+                // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
+                request["launch"] = "addon";
+                request["service"] = new { name = "addon-" + name, cores = booking.Cores, mem = booking.MemoryMb };
+            }
+            var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
             if (string.IsNullOrEmpty(processId)) throw new InvalidOperationException("no process id");
             try { await call("process.rename", new { processId, name = "add-on " + name }).ConfigureAwait(false); }
