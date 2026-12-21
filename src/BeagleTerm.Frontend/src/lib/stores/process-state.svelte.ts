@@ -21,6 +21,7 @@ import type { AgentProcessKind, DesktopProcess, ProcessSource } from '$lib/types
 import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { servedPageLinks } from './served-page-links.svelte';
+import { closePanelView } from './panel-views.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import type { DesktopContext } from './desktop-shared';
 import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
@@ -525,6 +526,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       browserPanelStore.forget(processId);
       // A served HTML page's static server, when this panel started it, goes with it.
       servedPageLinks.panelClosed(processId);
+    } else if (proc.type === 'panel') {
+      // A peeled-out panel: closing it closes its panel (the surface is dismissed, the widget panel closed),
+      // or the panel would come straight back as a tab of the pane it came from. Its program keeps running.
+      closePanelView(proc.command ?? '', ctx.getDesktops().map((d) => d.id));
     } else if (proc.type === 'powershell') {
       // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
       // bridge registry keyed by sessionManagerId, not the process .sessionId.
@@ -755,6 +760,21 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }, opts);
   }
 
+  /**
+   * Adds the `panel` process a panel peeled out of its pane's tab group is shown in (pane-tab-peel.ts): a
+   * tile beside the pane it came from (`beside`), else beside what is in front; `show: false` docks it.
+   * `key` is the tab key of what it shows, `host` the pane it came from.
+   */
+  function addPanelProcess(
+    desktopId: string,
+    panel: { id?: string; key: string; name: string; host: string },
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
+    return addTileProcess(desktopId, {
+      id: panel.id ?? crypto.randomUUID(), type: 'panel', name: panel.name, command: panel.key, panelHostProcessId: panel.host
+    }, opts);
+  }
+
   /** Points a viewer process at another file or folder (a folder panel navigating, a pin to the resolved path). */
   function updateViewerProcess(processId: string, change: { path: string; name?: string }): void {
     const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'viewer'));
@@ -773,7 +793,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    */
   function addTileProcess(
     desktopId: string,
-    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>,
+    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost' | 'panelHostProcessId'>,
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
@@ -836,6 +856,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     addBrowserProcess,
     updateBrowserProcess,
     addViewerProcess,
+    addPanelProcess,
     updateViewerProcess,
     bindAgentChat,
     createPowerShellProcess,

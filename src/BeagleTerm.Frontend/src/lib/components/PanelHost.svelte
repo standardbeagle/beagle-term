@@ -1,0 +1,99 @@
+<script lang="ts">
+  /**
+   * A `panel` process's pane: a panel peeled out of its pane's tab group (model `pane-tabs`), drawn to the
+   * pane's every edge, with one way back — Put back, which makes it a tab of the pane it came from again, in
+   * front (pane-tab-peel.ts). Its × is the pane's ordinary Close, which closes the panel (process-state).
+   *
+   * A panel not listed (yet) says so instead of vanishing: after a reload its program's surfaces arrive a moment
+   * after the layout, and a program that has ended leaves its panel to its own ×.
+   */
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { resolvePanelView } from '$lib/stores/panel-views.svelte';
+  import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
+  import SurfaceCard from './surfaces/SurfaceCard.svelte';
+  import WidgetPanelView from './widgets/WidgetPanelView.svelte';
+
+  interface Props {
+    processId: string;
+  }
+
+  let { processId }: Props = $props();
+
+  const proc = $derived(desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === processId));
+  const view = $derived(proc?.command ? resolvePanelView(proc.command, desktopStore.desktops.map((d) => d.id)) : null);
+  const refusal = $derived(proc ? putBackRefusal(processId) : 'This is not a panel.');
+  const hostName = $derived.by(() => {
+    const host = proc?.panelHostProcessId;
+    const p = host ? desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === host) : undefined;
+    return p ? (p.cliRole === 'cli' ? 'the console' : p.name) : null;
+  });
+</script>
+
+<div class="panel-host" data-testid="panel-host" data-process-id={processId} data-tab-key={proc?.command ?? ''}>
+  <div class="bar">
+    <span class="from">{hostName ? `From ${hostName}` : 'A panel of its own'}</span>
+    <button type="button" data-testid="panel-put-back" disabled={!!refusal}
+      title={refusal ?? `Put it back as a tab of ${hostName}`} onclick={() => putBack(processId)}>⇲ Put back</button>
+  </div>
+  <div class="body">
+    {#if view?.kind === 'surface'}
+      <SurfaceCard surface={view.surface} fill />
+    {:else if view?.kind === 'widget'}
+      <WidgetPanelView desktopId={view.desktopId} panel={view.panel} fill />
+    {:else}
+      <div class="missing" role="status" data-testid="panel-host-missing">
+        {proc?.name ?? 'This panel'} is not listed by its program right now. It shows here again when it is; × closes it.
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .panel-host {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px;
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .from {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bar button {
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 1px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .bar button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .missing {
+    padding: 12px;
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+</style>

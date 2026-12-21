@@ -69,6 +69,7 @@ import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWi
 import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { dockStore } from './dock.svelte';
+import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
   rerunsOf,
@@ -617,6 +618,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   ? { viewerHost: { kind: p.sourceKind as SourceKind, uri: p.sourceUri as string } } : {})
               } satisfies DesktopProcess;
             }
+            // A peeled-out panel is the view of a panel its program posted (or a widget panel): nothing to
+            // connect or verify. It shows its panel once the panel is listed again, and says so until then.
+            if (p.type === 'panel') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'panel' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
+                startedAt: new Date().toISOString(),
+                ...(p.sessionKey ? { panelHostProcessId: p.sessionKey as string } : {})
+              } satisfies DesktopProcess;
+            }
             if (p.type === 'agent') {
               if (p.isForeground) agentFront = p.id;
               return {
@@ -821,6 +833,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       // The agent detail view's choices (carousel collapsed, terminals left un-stretched): a binding too.
       agentDetail.restore(d.id, attachments);
+
+      // Each pane's tab group (which tab is in front, which panels it has seen): a binding too.
+      paneTabs.restore(d.id, attachments);
 
       // Which panel each folder panel opens its files in: a binding over two viewer processes.
       viewerFolderLinks.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);

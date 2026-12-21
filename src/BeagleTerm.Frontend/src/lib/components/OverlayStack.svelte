@@ -15,9 +15,10 @@
   import AcpChat from '$lib/components/AcpChat.svelte';
   import IframeView from '$lib/components/IframeView.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
-  import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
+  import WidgetPanelView from '$lib/components/widgets/WidgetPanelView.svelte';
+  import { peeledKeys } from '$lib/stores/panel-views.svelte';
+  import { widgetTabKey } from '$lib/utils/pane-tabs';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
-  import { projectPath } from '$lib/stores/code-intel.svelte';
   import BrowserPanel from '$lib/components/BrowserPanel.svelte';
   import { browserPanelStore, type BrowserPanel as BrowserPanelState } from '$lib/stores/browser-panels.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -37,7 +38,7 @@
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostLabelOf, hostPhrases, hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionMark from './ConnectionMark.svelte';
@@ -45,15 +46,6 @@
   import { servedHtml } from '$lib/stores/served-html-live';
 
 
-  /** The host a widget panel's owner terminal is on (its row's), for the panel's `Waiting for <host>…`. */
-  function panelOwnerHostKey(ownerProcessId: string | null | undefined): string | null {
-    if (!ownerProcessId) return null;
-    for (const d of desktopStore.desktops) {
-      const p = d.processes.find((x) => x.id === ownerProcessId);
-      if (p) return processConnectionKey(p);
-    }
-    return null;
-  }
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
@@ -98,22 +90,16 @@
 
   const overlayManager = getOverlayManager();
 
-  /**
-   * A panel opening a file: through the panel's OWNER process, so the editor reads it on the host
-   * the panel is bound to, not on whichever tab is in front. A provider path relative to the
-   * project is resolved against the panel's root.
-   */
-  function openFromPanel(panelId: string, path: string, line?: number): void {
-    const panel = widgetPanels.find((p) => p.id === panelId);
-    if (!panel) return;
-    overlayManager.openEditor(overlay, projectPath(panel.target.repoPath, path), {
-      ownerProcessId: panel.ownerProcessId ?? undefined,
-      line
-    });
-  }
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
+  // A panel whose process is on this desktop is a tab of that process's pane (PaneTabs, model `pane-tabs`), or a
+  // panel of its own once peeled out (PanelHost). Only one no pane here owns is drawn in the desktop's strip.
+  const strayWidgetPanels = $derived.by(() => {
+    const here = new Set(desktopStore.desktops.find((d) => d.id === desktopId)?.processes.map((p) => p.id) ?? []);
+    const peeled = peeledKeys(desktopStore.desktops);
+    return widgetPanels.filter((p) => !(p.ownerProcessId && here.has(p.ownerProcessId)) && !peeled.has(widgetTabKey(p.id)));
+  });
   const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
   // Viewer panels: `viewer` desktop processes of this desktop, each mounted in the park below.
   const viewerProcesses = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -669,24 +655,10 @@
       execution that spawned them: a panel keeps reporting on its repository while further commands
       run. Keyed by id so Svelte never reuses one panel's DOM for another repository.
     -->
-    {#if desktopId && widgetPanels.length > 0}
+    {#if desktopId && strayWidgetPanels.length > 0}
       <div class="widget-panels">
-        {#each widgetPanels as panel (panel.id)}
-          <WidgetPanel
-            {panel}
-            ownerHostKey={panelOwnerHostKey(panel.ownerProcessId)}
-            ownerHostFailed={connectionStore.getConnectionState(panelOwnerHostKey(panel.ownerProcessId) ?? 'local')?.state === 'failed'}
-            onRetryHost={(key) => void hostReconnect().reconnectHost(key)}
-            onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
-            onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
-            onClose={(id) => { widgetPanelStore.close(desktopId!, id); centerFocus.request(desktopId); }}
-            onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
-            onOpen={(id, path, line) => openFromPanel(id, path, line)}
-            onSpawn={(id, kind, args) => {
-              const from = widgetPanels.find((p) => p.id === id);
-              if (from) widgetPanelStore.open(desktopId!, kind, from.target, args, from.ownerProcessId);
-            }}
-          />
+        {#each strayWidgetPanels as panel (panel.id)}
+          <WidgetPanelView {desktopId} {panel} />
         {/each}
       </div>
     {/if}

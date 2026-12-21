@@ -9,6 +9,7 @@
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -511,6 +512,14 @@
           centerFocus.request(desktopStore.activeDesktopId);
         }
         break;
+      case 'pane:next-tab': {
+        const d = desktopStore.activeDesktopId;
+        const front = desktopStore.activeForegroundProcess?.id;
+        if (!d || !front || !paneTabs.cycle(d, front)) {
+          notificationStore.showToast('No other tab', 'This pane shows only its command line: no panel is open in it.', 'info');
+        }
+        break;
+      }
       case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;

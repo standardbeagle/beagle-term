@@ -59,6 +59,7 @@ export type KeybindingAction =
   | 'console:move'
   | `console:machine-${number}`
   | 'pane:split'
+  | 'pane:next-tab'
   | 'desktop:kill-all'
   // Sidebar (prefix b; Ctrl+B is the prefix key now)
   | 'sidebar:toggle-collapse'
@@ -238,6 +239,7 @@ const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
   })),
   { keys: 'Ctrl+Alt+L', action: 'shelf:jump', description: "Focus the pane's corner: what needs you, the undo offer, the live list (the live shelf in other panes)", context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+S', action: 'pane:split', description: 'Split: show the next terminal beside this one (again to close)', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+O', action: 'pane:next-tab', description: "Other tab: switch this pane between its command line and the panels its program opened", context: 'global', tier: 3 },
   { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
 
   // Tier 4: no modifier

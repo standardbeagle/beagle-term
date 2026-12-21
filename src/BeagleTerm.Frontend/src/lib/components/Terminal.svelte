@@ -67,6 +67,9 @@
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
   import ViewerHost from './ViewerHost.svelte';
+  import PaneTabs from './PaneTabs.svelte';
+  import PanelHost from './PanelHost.svelte';
+  import { peelTab } from '$lib/stores/pane-tab-peel';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
@@ -1209,6 +1212,11 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'viewer').map((p) => p.id)));
   const isViewer = (processId: string | null) => !!processId && viewerIds.has(processId);
   const viewerInFront = $derived(!splitActive && isViewer(foregroundId));
+  // A peeled-out panel likewise: its pane is the panel (PanelHost), with Put back (model `pane-tabs`).
+  const panelIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'panel').map((p) => p.id)));
+  const isPanel = (processId: string | null) => !!processId && panelIds.has(processId);
+  const panelInFront = $derived(!splitActive && isPanel(foregroundId));
   /**
    * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
    * split from their own header's PaneControls, so the title does not repeat them.
@@ -1277,7 +1285,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
     // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
-    if (!p || p.type === 'browser' || p.type === 'viewer') return undefined;
+    if (!p || p.type === 'browser' || p.type === 'viewer' || p.type === 'panel') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1339,6 +1347,7 @@ import type { Execution } from '$lib/types';
     if (!p) return { fallback: '' };
     if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
     if (p.type === 'browser' || p.type === 'viewer') return { fallback: p.command };
+    if (p.type === 'panel') return { fallback: p.name };
     if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
     const live = newestLivePty(processId);
     if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
@@ -1999,6 +2008,11 @@ import type { Execution } from '$lib/types';
     && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
   function dropOnBar(target: BarTarget, processId: string): boolean {
     if (!desktopId) return false;
+    // A pane's tab carried out (PaneTabs): the panel becomes a panel process at the target.
+    if (processId.startsWith('tab:')) {
+      const [host, key] = processId.slice('tab:'.length).split('\u001f');
+      return !!(host && key && peelTab(desktopId, host, key, target));
+    }
     if (processId.startsWith(STAND_IN)) {
       const executionId = processId.slice(STAND_IN.length);
       if (target === 'dock') { dockBlock(executionId); return true; }
@@ -2631,15 +2645,21 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront}
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront && !panelInFront}
     {@render paneHeader(foregroundId, true, true)}
   {/if}
   {#if !splitActive}
     {#if agentBlocks.has('main')}
       <AgentCarousel owners={surfaceOwnersOf(foregroundId, 'main')} {desktopId} />
     {:else}
-      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} panels={false} />
     {/if}
+  {/if}
+  <!-- The pane as a tab group (model pane-tabs): its CLI, everything from here to the end of the output, and the
+       panels its program opened. Split, each pane is its own group (below) and this one only draws its CLI. -->
+  <PaneTabs {desktopId} hostId={splitActive || panelInFront ? null : foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')}
+    enabled={!splitActive && !panelInFront}>
+  {#if !splitActive}
     {#if !cliInFront}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
@@ -2678,7 +2698,7 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
-    class:agent={agentInFront || browserInFront || viewerInFront}
+    class:agent={agentInFront || browserInFront || viewerInFront || panelInFront}
     class:stretched={!splitActive && paneStretched('main')}
     style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
@@ -2874,9 +2894,12 @@ import type { Execution } from '$lib/types';
               {#if agentBlocks.has(processId)}
                 <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />
               {:else}
-                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />
+                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} panels={false} />
               {/if}
             {/if}
+            <!-- This pane's tab group (model pane-tabs): its CLI below, and the panels its program opened. -->
+            <PaneTabs {desktopId} hostId={processId} owners={surfaceOwnersOf(processId, processId)}
+              enabled={mode === 'live' && !isPanel(processId)}>
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
               active={shelfActive && mode === 'live'} onHeightChange={(h) => shelfChanged(processId, h)} focusFallback={focusInput} />
@@ -2895,9 +2918,11 @@ import type { Execution } from '$lib/types';
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#if isViewer(processId)}<ViewerHost {processId} />{/if}
+              {#if isPanel(processId)}<PanelHost {processId} />{/if}
               {@render clearedFold(processId)}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
+            </PaneTabs>
           </div>
         {/each}
         <!-- A focusable separator is the ARIA window-splitter pattern. -->
@@ -2919,6 +2944,7 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
+      {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
       {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if !listAtTop}{@render clearedFold(foregroundId)}{/if}
@@ -2926,11 +2952,12 @@ import type { Execution } from '$lib/types';
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 
   </div>
+  </PaneTabs>
 
   <!-- Floating key hints while the history cursor is active; it vanishes when focus leaves. -->
   {#if blockCursorActive}

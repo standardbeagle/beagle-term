@@ -470,7 +470,8 @@ function createDesktopStore() {
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
       // A viewer's row names the terminal whose host the file is on, in the same column.
-      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId : p.sessionKey,
+      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId
+        : p.type === 'panel' ? p.panelHostProcessId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
       args: p.args,
       // Where the name came from; omitted (an older process) leaves what the row holds.
@@ -2608,6 +2609,13 @@ function createDesktopStore() {
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */
     addViewerProcess: proc.addViewerProcess,
+    /** A panel peeled out of its pane's tabs, as a tile of its own (pane-tab-peel.ts). */
+    addPanelProcess: proc.addPanelProcess,
+    /**
+     * Takes a process off its desktop WITHOUT ending anything: what it showed stays where it is. Put back
+     * uses it for a peeled-out panel, whose panel returns to its pane's tabs (pane-tab-peel.ts).
+     */
+    removeProcess,
     updateViewerProcess: proc.updateViewerProcess,
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,
