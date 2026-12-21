@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Collections.Concurrent;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
@@ -297,7 +298,7 @@ public sealed class OutputTypeRegistry
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[OutputTypeRegistry] Dynamic resolution failed for '{cmdletName}': {ex.Message}");
+            CoreLog.Note("OutputTypeRegistry", $"Dynamic resolution failed for '{cmdletName}': {ex.Message}");
             return null;
         }
     }

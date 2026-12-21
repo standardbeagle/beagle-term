@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Diagnostics;
 
 namespace BeagleTerm.Agents;
@@ -490,7 +491,7 @@ public sealed class AgentTurnState
             {
                 // A sink is a notification write; one that throws must not stop the ones queued
                 // behind it, and must not leave the drainer claimed forever.
-                Trace.WriteLine($"[AgentTurnState] announcement sink threw: {ex.GetType().Name}: {ex.Message}");
+                CoreLog.Note("AgentTurnState", $"announcement sink threw: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }

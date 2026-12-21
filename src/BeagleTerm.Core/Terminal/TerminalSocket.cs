@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -107,7 +108,7 @@ public sealed class TerminalSocket : IAsyncDisposable
                 {
                     if (t.IsFaulted)
                     {
-                        System.Diagnostics.Debug.WriteLine(
+                        CoreLog.Note("TerminalSocket", 
                             $"Terminal socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
                     }
                 }, TaskScheduler.Default);

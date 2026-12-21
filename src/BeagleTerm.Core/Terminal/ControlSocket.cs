@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -121,7 +122,7 @@ public sealed class ControlSocket : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine(
+                CoreLog.Note("ControlSocket", 
                     $"Control socket discovery file not written: {ex.GetType().Name}: {ex.Message}");
             }
 
@@ -138,7 +139,7 @@ public sealed class ControlSocket : IAsyncDisposable
             _listener = null;
             Volatile.Write(ref _listening, 0);
 
-            System.Diagnostics.Debug.WriteLine(
+            CoreLog.Note("ControlSocket", 
                 $"Control socket failed to start at step '{step}': {ex.GetType().Name}: {ex.Message}");
             Console.Error.WriteLine(
                 $"[beagle] control socket unavailable (step '{step}'): {ex.Message} — " +
@@ -158,7 +159,7 @@ public sealed class ControlSocket : IAsyncDisposable
                 {
                     if (t.IsFaulted)
                     {
-                        System.Diagnostics.Debug.WriteLine(
+                        CoreLog.Note("ControlSocket", 
                             $"Control socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
                     }
                 }, TaskScheduler.Default);

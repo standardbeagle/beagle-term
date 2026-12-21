@@ -69,7 +69,7 @@ public sealed class PluginService
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine(
+                BeagleTerm.App.DiagnosticLog.Log(
                     $"Failed to load plugin from {dir}: {ex.Message}");
             }
         }
@@ -172,7 +172,7 @@ public sealed class PluginService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(
+            BeagleTerm.App.DiagnosticLog.Log(
                 $"Failed to read plugin config: {ex.Message}");
         }
 
@@ -199,7 +199,7 @@ public sealed class PluginService
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(
+            BeagleTerm.App.DiagnosticLog.Log(
                 $"Failed to write plugin config: {ex.Message}");
         }
     }

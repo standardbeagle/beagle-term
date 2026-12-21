@@ -354,7 +354,7 @@ public sealed class PtySession : IDisposable
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Log unexpected errors but don't crash - the process may have exited
-            System.Diagnostics.Debug.WriteLine($"PTY read error for session {Id}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"PTY read error for session {Id}: {ex.Message}");
         }
 
         // Flush any remaining buffered content
@@ -819,7 +819,7 @@ public sealed class PtySession : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"PTY transport dispose failed for session {Id}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"PTY transport dispose failed for session {Id}: {ex.Message}");
         }
 
         Volatile.Write(ref _isRunning, 0);

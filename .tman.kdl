@@ -53,6 +53,11 @@ defaults {
 
 // ---- one-shot build / test ----
 
+// Every pwsh below runs with -SettingsFile scripts/pwsh-tman.config.json: on Linux and macOS the system pwsh otherwise
+// logs its startup and every suspicious script block to syslog (a test run's wrapper alone wrote 3 lines; see
+// PowerShellLogging for the app's own rule). The file replaces the system config for that process, so it also carries
+// the execution policy pwsh ships with (RemoteSigned; Group Policy still outranks it on Windows).
+
 // Floors (`cores`, `mem`) on the dotnet aliases. With dotnet's defaults, which is how Windows runs
 // them (the fleet's MSBUILDDISABLENODEREUSE/UseSharedCompilation=false env is Linux-only), the
 // compile runs in reused MSBuild nodes and VBCSCompiler outside the run's tree, so the queue's
@@ -65,7 +70,7 @@ defaults {
 // cores for the run (FLEET_RUN_CORES); exactly the bare build otherwise.
 alias "build" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/fleet-cores.ps1" "build" "BeagleTerm.sln"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/fleet-cores.ps1" "build" "BeagleTerm.sln"
     max-time "12m"
     cores 4
     mem "2530m"
@@ -77,7 +82,7 @@ alias "build" {
 // (dev-setup bt-e2e) builds this, then starts the build as it is (BEAGLE_E2E_PREBUILT=1).
 alias "build-e2e" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/build-e2e.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/build-e2e.ps1"
     max-time "12m"
     cores 4         // floor: the backend's share of the measured solution build; see "build"
     mem "2530m"
@@ -99,7 +104,7 @@ alias "build-e2e" {
 //   dotnet test tests/BeagleTerm.Tests/ --filter "Category=Perf" -l "console;verbosity=detailed"
 alias "gate" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
         "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     // Above scripts/run-tests.ps1's own 17m watchdog ON PURPOSE: the wrapper must be the one that
     // stops a hung run, because only it can record which test hung (blame sequence) and kill the
@@ -116,7 +121,7 @@ alias "gate" {
 // in a 260s run (Linux build host). Run them deliberately: `tman perf`.
 alias "test" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&Category!=Perf&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&Category!=Perf&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "20m"  // above the run-tests watchdog; see "gate"
     cores 3.4       // floor: gate's measured total, which this broader tier contains; see "build"
     mem "4940m"
@@ -127,7 +132,7 @@ alias "test" {
 //   tman testf "Category=Perf" -l "console;verbosity=detailed"
 alias "perf" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "perf" "test" "tests/BeagleTerm.Tests/" "--filter" "Category=Perf"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "perf" "test" "tests/BeagleTerm.Tests/" "--filter" "Category=Perf"
     max-time "20m"  // above the run-tests watchdog; see "gate"
     cores 4
     mem "2530m"
@@ -137,7 +142,7 @@ alias "perf" {
 //   tman testf "FullyQualifiedName~FileTree&Category!=Live"
 alias "testf" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
     max-time "20m"  // above the run-tests watchdog; see "gate"
     cores 4         // floor: a filter narrows the tests, not the build every run starts with; see "build"
     mem "2530m"
@@ -149,7 +154,7 @@ alias "testf" {
 //   tman affected -Since main         tman affected src/BeagleTerm.Core/Foo.cs
 alias "affected" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/test-affected.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/test-affected.ps1"
     max-time "20m"  // above the run-tests watchdog; see "gate"
     cores 4         // floor: it builds before it narrows, as testf does; see "build"
     mem "2530m"
@@ -159,7 +164,7 @@ alias "affected" {
 // run's slowest specs (scripts/test-timings.ps1; recorded by run-tests.ps1 and run-e2e.ps1).
 alias "timings" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/test-timings.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/test-timings.ps1"
     max-time "2m"
 }
 
@@ -168,7 +173,7 @@ alias "timings" {
 // confirmed spot-checks) rank as optimization signals. `tman timings` ends with the same section.
 alias "budgets" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/perf-budgets.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/perf-budgets.ps1"
     max-time "2m"
 }
 
@@ -178,7 +183,7 @@ alias "budgets" {
 // (scripts/budget-check.ps1). By hand only: a recheck holds a whole queue.
 alias "budget-check" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/budget-check.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/budget-check.ps1"
     no-queue true
     max-time "60m"
 }
@@ -188,7 +193,7 @@ alias "budget-check" {
 // runs on 2+ days. Read-only; see .claude/rules/test-hygiene.md.
 alias "flakes" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/flake-report.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/flake-report.ps1"
     max-time "2m"
 }
 
@@ -197,7 +202,7 @@ alias "flakes" {
 //   tman state-docs                   tman state-docs -Check
 alias "state-docs" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/state-docs.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/state-docs.ps1"
     max-time "5m"
 }
 
@@ -219,13 +224,13 @@ alias "models" {
 
 alias "vitest" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-tests.ps1" "vitest" "vitest" "--dir" "src/BeagleTerm.Frontend" "exec" "vitest" "run"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "vitest" "vitest" "--dir" "src/BeagleTerm.Frontend" "exec" "vitest" "run"
     max-time "10m"
 }
 
 alias "check" {
     command "pwsh"
-    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend check"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-Command" "pnpm --dir src/BeagleTerm.Frontend check"
     max-time "10m"
 }
 
@@ -240,7 +245,7 @@ alias "check" {
 // The docker-target fixture was not measured (its compose mem_limit is 512m).
 alias "fixtures" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/with-fixtures.ps1" "all"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/with-fixtures.ps1" "all"
     service true
     max-time "4h"
     stall "4h"
@@ -255,8 +260,8 @@ alias "fixtures" {
 //   tman run -- pwsh -NoProfile -File scripts/with-fixtures.ps1 ssh dotnet test tests/BeagleTerm.Tests --filter "FullyQualifiedName~SshPtyTransport"
 alias "integration" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/with-fixtures.ps1" "ssh" \
-        "pwsh" "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "integration" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" "Category=SshIntegration"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/with-fixtures.ps1" "ssh" \
+        "pwsh" "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "integration" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" "Category=SshIntegration"
     max-time "30m"
     // Floor: the build's measured total (see "build") plus the eight SSH fixture containers, which
     // run under dockerd outside this tree: 388 MB measured (docker stats, Linux build host, 2026-11-23).
@@ -282,7 +287,7 @@ alias "integration" {
 // left no record. The script's own stops (exit 2) are the ones that can say why.
 alias "e2e" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-e2e.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-e2e.ps1"
     stall "10m"
     max-time "4h"
 }
@@ -293,7 +298,7 @@ alias "e2e" {
 //   pwsh scripts/setup-e2e-wsl-distro.ps1 -Remove
 alias "e2e-distro" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/setup-e2e-wsl-distro.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/setup-e2e-wsl-distro.ps1"
     stall "10m"
     max-time "30m"
 }
@@ -303,7 +308,7 @@ alias "e2e-distro" {
 //   tman e2e1 --grep "keeps its cwd"
 alias "e2e1" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/run-e2e.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-e2e.ps1"
     stall "10m"
     max-time "30m"
 }
@@ -317,7 +322,7 @@ alias "e2e1" {
 // Like e2e it never starts servers — it stops and names the command if one is down.
 alias "demo" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/demo.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/demo.ps1"
     stall "10m"
     max-time "60m"
 }
@@ -347,7 +352,7 @@ alias "demo" {
 
 alias "backend" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-backend.ps1" "-Port" "5280"
     service true
     max-time "24h"
     stall "24h"
@@ -363,7 +368,7 @@ alias "backend" {
 // backend calls the same script).
 alias "backend-e2e" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-backend-e2e.ps1"
     service true
     max-time "24h"
     stall "24h"
@@ -374,7 +379,7 @@ alias "backend-e2e" {
 // another checkout's dev server (scripts/run-e2e.ps1).
 alias "frontend" {
     command "pwsh"
-    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port $(if ($env:BEAGLE_FRONTEND_PORT) { $env:BEAGLE_FRONTEND_PORT } else { 5273 })"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port $(if ($env:BEAGLE_FRONTEND_PORT) { $env:BEAGLE_FRONTEND_PORT } else { 5273 })"
     service true
     max-time "24h"
     stall "24h"
@@ -390,7 +395,7 @@ alias "frontend" {
 
 alias "backend-e2e-w1" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5281" "-Instance" "e2e-w1" "-FrontendPort" "5274"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5281" "-Instance" "e2e-w1" "-FrontendPort" "5274"
     service true
     max-time "24h"
     stall "24h"
@@ -398,7 +403,7 @@ alias "backend-e2e-w1" {
 
 alias "frontend-w1" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5274" "-BackendPort" "5281"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-frontend.ps1" "-Port" "5274" "-BackendPort" "5281"
     service true
     max-time "24h"
     stall "24h"
@@ -406,7 +411,7 @@ alias "frontend-w1" {
 
 alias "backend-e2e-w2" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5282" "-Instance" "e2e-w2" "-FrontendPort" "5275"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5282" "-Instance" "e2e-w2" "-FrontendPort" "5275"
     service true
     max-time "24h"
     stall "24h"
@@ -414,7 +419,7 @@ alias "backend-e2e-w2" {
 
 alias "frontend-w2" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5275" "-BackendPort" "5282"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-frontend.ps1" "-Port" "5275" "-BackendPort" "5282"
     service true
     max-time "24h"
     stall "24h"
@@ -422,7 +427,7 @@ alias "frontend-w2" {
 
 alias "backend-e2e-w3" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5283" "-Instance" "e2e-w3" "-FrontendPort" "5276"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-backend-e2e.ps1" "-Port" "5283" "-Instance" "e2e-w3" "-FrontendPort" "5276"
     service true
     max-time "24h"
     stall "24h"
@@ -430,7 +435,7 @@ alias "backend-e2e-w3" {
 
 alias "frontend-w3" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-frontend.ps1" "-Port" "5276" "-BackendPort" "5283"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/start-frontend.ps1" "-Port" "5276" "-BackendPort" "5283"
     service true
     max-time "24h"
     stall "24h"
@@ -453,7 +458,7 @@ alias "frontend-w3" {
 // stale server binaries happened to be sitting in publish/.
 alias "publish-win" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/publish-windows.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/publish-windows.ps1"
     max-time "30m"
     stall "10m"
 }
@@ -462,7 +467,7 @@ alias "publish-win" {
 // and Start Menu entry. Run `tman publish-win` first.
 alias "install-win" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/install-windows.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/install-windows.ps1"
     max-time "10m"
 }
 
@@ -482,7 +487,7 @@ alias "push-win" {
 //   tman verify-package -- -Path $env:USERPROFILE\.local\opt\beagle-term
 alias "verify-package" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/verify-package.ps1" "-Path" "publish/win-x64"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/verify-package.ps1" "-Path" "publish/win-x64"
     max-time "5m"
 }
 
@@ -492,7 +497,7 @@ alias "verify-package" {
 // `tman clean` reaps tman-managed orphans; this clears processes started outside tman.
 alias "unlock" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/free-beagle-build-locks.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/free-beagle-build-locks.ps1"
     max-time "3m"
 }
 
@@ -521,12 +526,12 @@ alias "upgrade-daemon" {
 
 alias "lint" {
     command "pwsh"
-    args "-NoProfile" "-File" "tools/lint/check-event-subscriptions.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "tools/lint/check-event-subscriptions.ps1"
     max-time "5m"
 }
 
 alias "security" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/verify-current-source-security.ps1"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/verify-current-source-security.ps1"
     max-time "20m"
 }

@@ -202,6 +202,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category);
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
@@ -422,6 +423,7 @@ static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     SessionServer.LaunchArgs = args;

@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Net.Sockets;
 
 namespace BeagleTerm.Terminal;
@@ -60,7 +61,7 @@ internal static class SocketAcceptLoop
             try { await accepted(socket); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                System.Diagnostics.Debug.WriteLine($"{label} client setup failed: {ex.Message}");
+                CoreLog.Note("SocketAcceptLoop", $"{label} client setup failed: {ex.Message}");
                 socket.Dispose();
             }
         }

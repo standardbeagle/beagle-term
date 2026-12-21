@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Collections.Concurrent;
 
 namespace BeagleTerm.Terminal;
@@ -52,7 +53,7 @@ public sealed class TerminalEventHub
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(
+            CoreLog.Note("TerminalEventHub", 
                 $"Failed to deliver event '{topic}' to client {client.ConnectionId}: {ex.Message}");
         }
     }

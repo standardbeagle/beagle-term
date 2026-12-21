@@ -142,6 +142,9 @@ public static class Program
         // running the same PowerShell. The SDK next to this binary is the only correct answer.
         Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
 
+        // Core's failure notes (CoreLog) go to this process's log; they were Debug.WriteLine, gone in Release.
+        BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => DiagnosticLog.Log($"[{category}] {message}");
+
         // `--crash-test <kind>`: raises the failure the crash dialog explains, so the dialog can be
         // seen and checked without breaking an install. Not documented to users; harmless if found.
         if (GetStringArg(args, "--crash-test") is { } crashTest)
