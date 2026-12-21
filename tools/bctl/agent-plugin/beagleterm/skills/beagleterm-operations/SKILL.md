@@ -19,6 +19,7 @@ verdict with `notice_post` (beagleterm-notices).
     bctl op start --cwd <dir> --wait -- <cmd> [args]    # waits and mirrors the command's exit code
     bctl op start --report-to self -- <cmd> [args]      # mail THIS terminal when it needs input or ends
     bctl op start --end-with-parent -- <cmd> [args]     # ended when this terminal exits, is killed or swept
+    bctl op start --service -- <cmd> [args]             # never ends (watcher, feed, local server): a tman service
     bctl op list [--running]
     bctl op get <id>                                    # state, exit code, output tail
     bctl op wait <id> --timeout 300
@@ -41,6 +42,11 @@ the daemon ends the command when its parent ends, and that parent's own end-with
 end too. The parent is `--report-to` when you give one, else your terminal. The spawn is refused
 (`no-parent`, `unproven-parent`, `parent-gone`) when the daemon cannot prove the parent or the
 parent is already gone. `op get` then shows `endedWithParent: "%3"`.
+
+Where the host runs work under tman, an operation is a queued run booked at what tman measures for it. One that
+never ends - a watcher, a status feed, a local server - takes `--service` (MCP `long_lived: true`): it is booked
+as a service at a floor of nearly nothing instead of holding a core of the queue for as long as it lives. `bctl
+serve run` does this for you, and a static server is recognised without it. Never put it on a build or a test.
 
 ## Start a specialist from a template
 

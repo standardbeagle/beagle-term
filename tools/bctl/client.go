@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -118,7 +117,7 @@ func withCallerToken(params any, token string) any {
 
 // Connect establishes a connection to the Unix domain socket.
 func Connect(socketPath string) (*Client, error) {
-	conn, err := net.Dial("unix", socketPath)
+	conn, err := checkedDial(socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", socketPath, err)
 	}

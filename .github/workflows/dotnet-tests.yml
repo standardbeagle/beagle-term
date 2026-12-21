@@ -154,6 +154,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
       - uses: actions/setup-dotnet@v4
         env:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
@@ -212,7 +215,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -307,13 +314,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
       - uses: actions/setup-dotnet@v4
         env:
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -395,7 +409,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages

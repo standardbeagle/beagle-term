@@ -41,7 +41,10 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
 - **R7** No test constructs `SessionStore()`, `SessionRegistry()` or `SessionServer()` with no
   arguments: each opens the developer's real files, and the stores migrate them (the daemon ctor
   opens `desktops.db`). Use `TempStore.Create()`, a path overload, or
-  `SessionServer.CreateIsolatedForTests()`. Do not allowlist it.
+  `SessionServer.CreateIsolatedForTests()`. Do not allowlist it. The same rule holds the control socket's
+  discovery file (`control.json` in the state directory): a `ServiceContainer` that makes a control socket, a
+  `ControlSocket` and every `ControlSocketInfo` call pass `paths:` (`Helpers/PrivatePaths`), or the container
+  says `controlSocket: false`.
 
 - **R8** No short literal limit in a wait or an assertion. A literal `TimeSpan` under the hang bound
   (or a bare millisecond count passed to `Wait`/`WaitForExit`/`SpinUntil`), in a statement that waits
