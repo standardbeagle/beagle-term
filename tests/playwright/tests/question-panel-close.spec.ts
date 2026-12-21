@@ -2,8 +2,9 @@
  * One act puts the question panel away (model `question-panel-close`, NoticeColumn). It used to stay open on the
  * finished item and need a second click on ×.
  *
- * One real terminal posts, with bctl and under a project of its own (so nothing earlier runs left waits beside them):
- * a notice that is only to be read and a question. At a desktop size and at a phone size:
+ * One real terminal posts, with bctl and under a project of its own (a fresh folder, so nothing earlier runs left waits
+ * beside them; the panel's next item is from the same project): a notice that is only to be read and a question. At a
+ * desktop size and at a phone size (the terminal is started at a desktop size either way):
  *
  *   1. The question is answered while the notice waits: the panel moves to the notice instead of closing.
  *   2. The notice has one control: × (at the phone size, one tap) or Esc dismisses it AND closes the panel. Its card
@@ -15,7 +16,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
@@ -53,34 +54,39 @@ test.describe('the question panel goes with one act', () => {
       const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
       execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
       const go2 = join(dir, 'go2');
-      const project = `qclose-${token}`;
+      // A path, not a name: a name must already be registered on the host ("No such project on this host").
+      const project = join(dir, `qclose-${token}`);
+      mkdirSync(project);
       const shoot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${size.name}-${name}.png`) });
 
-      await page.setViewportSize({ width: size.width, height: size.height });
+      await page.setViewportSize({ width: 1600, height: 900 });
       await closeAllSessions();
       await page.goto('/?auto-session');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
       const ctl = `& ${psQuote(bc)}`;
-      const ask = (name: string) => `(${ctl} notice post --project ${project} --kind action --key ${token}-${name}`
+      const ask = (name: string) => `(${ctl} notice post --project ${psQuote(project)} --kind action --key ${token}-${name}`
         + ` --title ${psQuote(`Pick for ${name} ${token}?`)} --option ${psQuote('a=Alpha')} --option ${psQuote('b=Bravo')} --recommend a | Select-Object -First 1)`;
       const script = [
-        `$u1 = (${ctl} notice post --project ${project} --kind update --key ${token}-read --title ${psQuote(`Read me ${token}`)} --body ${psQuote('Nothing to answer here.')} | Select-Object -First 1)`,
+        `$u1 = (${ctl} notice post --project ${psQuote(project)} --kind update --key ${token}-read --title ${psQuote(`Read me ${token}`)} --body ${psQuote('Nothing to answer here.')} | Select-Object -First 1)`,
         `$q1 = ${ask('one')}`,
-        `Write-Host 'asked-${token}'`,
+        // Said only when both went out: a refused post prints its error instead of an id.
+        `if ($u1 -and $q1) { Write-Host 'asked-${token}' } else { Write-Host 'post-failed-${token}' }`,
         `Write-Host ('answer1-${token}=' + ((${ctl} notice wait $q1 --timeout 4m) -join '|'))`,
         // The second question waits for the test: posted any earlier, the panel would rightly move on to it.
         `while (-not (Test-Path ${psQuote(go2)})) { Start-Sleep -Milliseconds 200 }`,
         `$q2 = ${ask('two')}`,
-        `Write-Host 'asked2-${token}'`,
+        `if ($q2) { Write-Host 'asked2-${token}' } else { Write-Host 'post-failed-${token}' }`,
         `Write-Host ('answer2-${token}=' + ((${ctl} notice wait $q2 --timeout 4m) -join '|'))`,
-        `Write-Host ('left-${token}=[' + ((${ctl} notice list --project ${project}) -join ';') + ']')`
+        `Write-Host ('left-${token}=[' + ((${ctl} notice list --project ${psQuote(project)}) -join ';') + ']')`
       ].join('; ');
       const before = await processRows(page).count();
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
       await textarea(page).press('Enter');
       await expect.poll(() => processRows(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
-      await expect.poll(() => terminalText(page), { timeout: 60_000, message: 'the posts never went out' }).toContain(`asked-${token}`);
+      await expect.poll(() => terminalText(page), { timeout: 60_000, message: 'the posts never went out' }).toMatch(new RegExp(`(asked|post-failed)-${token}`));
+      expect(await terminalText(page), 'bctl refused a post').toContain(`asked-${token}`);
+      if (size.width !== 1600) await page.setViewportSize({ width: size.width, height: size.height });
 
       const panel = panelOf(page);
       const card = panel.getByTestId('post-card');
@@ -110,6 +116,7 @@ test.describe('the question panel goes with one act', () => {
         // ---- 3. the last question answered: All caught up, then it goes by itself -------------------------------------
         writeFileSync(go2, '');
         await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`asked2-${token}`);
+        expect(await terminalText(page), 'bctl refused the second question').not.toContain(`post-failed-${token}`);
         await page.locator(active).getByTestId('post-marker').first().click();
         await expect(card).toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
         await panel.getByTestId('post-send').click();
