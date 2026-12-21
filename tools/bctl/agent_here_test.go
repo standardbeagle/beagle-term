@@ -434,9 +434,17 @@ func TestAgentHereRemoveAsksBeforeLosingWorkAndNamesIt(t *testing.T) {
 		t.Fatalf("the question does not name the loss:\n%s", text)
 	}
 	q, _ := json.Marshal(posts[0].Params["question"])
-	if !strings.Contains(string(q), `"options":[{"id":"keep","label":"Keep it"`) || !strings.Contains(string(q), `"recommended":["keep"]`) ||
-		!strings.Contains(string(q), "Remove anyway") {
-		t.Fatalf("question %s", q)
+	var question struct {
+		Options []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"options"`
+		Recommended []string `json:"recommended"`
+	}
+	_ = json.Unmarshal(q, &question)
+	if len(question.Options) != 2 || question.Options[0].ID != "keep" || question.Options[0].Label != "Keep it" ||
+		question.Options[1].Label != "Remove anyway" || strings.Join(question.Recommended, ",") != "keep" {
+		t.Fatalf("question %s: Keep it first and recommended, then Remove anyway", q)
 	}
 	if _, err := os.Stat(filepath.Join(wt, "scratch.txt")); err != nil || !branchExists(t, clone, "agent/busy") {
 		t.Fatal("Keep it removed something")

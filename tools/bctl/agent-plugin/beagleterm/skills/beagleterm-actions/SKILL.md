@@ -80,4 +80,6 @@ An example script, registered with `bctl action register count-go --title "Count
 path, wait_seconds}`, `action_remove`. BeagleTerm ships `new-agent-here` (another agent in a fresh
 worktree, after one form) and `remove-worktree` (asks before losing any work):
 `bctl action run new-agent-here --path ~/src/app` starts it as if the user had chosen it there.
+Their commands are `bctl agent-here new` and `bctl agent-here remove`, which read `BEAGLE_ACTION_PATH`
+(or `--path`); run through an action, they ask the user in the window.
 `list`, `run` and `remove` take `--host wsl://[Distro]` or `--host ssh://[user@]host` for another host.
