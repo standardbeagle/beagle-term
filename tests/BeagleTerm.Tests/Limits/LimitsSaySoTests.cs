@@ -17,6 +17,7 @@ public class LimitsSaySoTests
     [InlineData("{\"id\" : 7, \"jsonrpc\":\"2.0\",\"error\":{", 7L)]
     [InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"id\":3,\"params\":{", null)]
     [InlineData("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{", null)]
+    [InlineData("{\"jsonrpc\":\"2.0\",\"result\":{\"id\":5,\"x\":\"", null)]
     public void TheReplyIdOfAnOversizedLine_IsReadFromItsHead(string head, long? id)
     {
         Assert.Equal(id, AcpConnection.ReplyIdOf(head));

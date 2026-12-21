@@ -450,7 +450,7 @@ func claudeHookSequence(stdin io.Reader, token string, ppid int, procs processRe
 		SessionID string `json:"session_id"`
 		Cwd       string `json:"cwd"`
 	}
-	data, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	data, err := readHookInput(stdin, 1<<20)
 	if err != nil {
 		return "", err
 	}

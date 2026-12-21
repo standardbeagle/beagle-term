@@ -88,6 +88,12 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
     private sealed record WebHost(string Id, string ClientId, string Origin, DateTimeOffset RegisteredAt);
     private sealed record Call(string HostClientId, TaskCompletionSource<JsonElement?> Done);
 
+    /// <summary>A host's answer over <see cref="MaxReplyChars"/>: the call ends as too-large.</summary>
+    private sealed class AnswerTooLargeException(int chars) : Exception($"an answer of {chars} chars")
+    {
+        public int Chars { get; } = chars;
+    }
+
     /// <summary>Registered web hosts, by the client id of the connection that registered.</summary>
     private readonly ConcurrentDictionary<string, WebHost> _webHosts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Call> _calls = new(StringComparer.Ordinal);
@@ -326,6 +332,13 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
             await hostClient.WriteLineAsync(JsonRpcProtocol.SerializeNotification(HostRequest, args), ct).ConfigureAwait(false);
             try { result = await call.Done.Task.WaitAsync(CallTimeout, _time, ct).ConfigureAwait(false); }
             catch (TimeoutException) { result = null; }
+            catch (AnswerTooLargeException tooLarge)
+            {
+                ServerLog.Log($"webhost: {host.Id} {op} -> answer over {MaxReplyChars} chars ({tooLarge.Chars})");
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    $"The web host's answer is over {MaxReplyChars} characters", new { reason = "too-large", limit = MaxReplyChars }, ct);
+                return;
+            }
         }
         finally
         {
@@ -347,9 +360,22 @@ internal sealed class WebDeviceRpcHandler : RpcHandlerBase
         var requestId = request.GetStringParam("requestId");
         var result = request.GetParam("result");
         // Only the web host the call was handed to answers it, with an object of bounded size.
-        var accepted = requestId is not null && _calls.TryGetValue(requestId, out var call) && call.HostClientId == client.Id
-            && result is { ValueKind: JsonValueKind.Object } r && r.GetRawText().Length <= MaxReplyChars
-            && call.Done.TrySetResult(r.Clone());
+        if (requestId is null || !_calls.TryGetValue(requestId, out var call) || call.HostClientId != client.Id
+            || result is not { ValueKind: JsonValueKind.Object } r)
+        {
+            if (!request.IsNotification) await client.ReplyAsync(request, new { accepted = false }, ct);
+            return;
+        }
+        // Too large ends the call at once, said on both sides: the window used to wait out the call for "no answer".
+        var chars = r.GetRawText().Length;
+        if (chars > MaxReplyChars)
+        {
+            call.Done.TrySetException(new AnswerTooLargeException(chars));
+            if (!request.IsNotification)
+                await client.ReplyAsync(request, new { accepted = false, reason = "too-large", limit = MaxReplyChars }, ct);
+            return;
+        }
+        var accepted = call.Done.TrySetResult(r.Clone());
         if (!request.IsNotification) await client.ReplyAsync(request, new { accepted }, ct);
     }
 
