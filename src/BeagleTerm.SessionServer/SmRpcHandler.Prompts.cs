@@ -44,7 +44,7 @@ internal sealed partial class SmRpcHandler
             StopExecution: reason =>
             {
                 record.CancelReason = reason;
-                _ = StopRunningAsync(sm, record, sessionId, executionId);
+                _ = StopRunningAsync(record);
             }));
 
     /// <summary>

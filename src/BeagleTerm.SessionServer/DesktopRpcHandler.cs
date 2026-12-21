@@ -42,6 +42,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     internal const int MaxArgs = 256;
     internal const int MaxPayloadBytes = 4 * 1024 * 1024;
 
+    /// <summary>
+    /// The most attachment payload one desktop may hold in all. Each payload is capped at
+    /// <see cref="MaxPayloadBytes"/>, but restore sends every desktop's attachments in one reply, so the total is
+    /// bounded where it is recorded and refused there with a reason, rather than found at restore as a reply too
+    /// large to read.
+    /// </summary>
+    internal const long DefaultMaxDesktopPayloadBytes = 16L * 1024 * 1024;
+
+    /// <inheritdoc cref="DefaultMaxDesktopPayloadBytes"/>
+    internal long MaxDesktopPayloadBytes { get; init; } = DefaultMaxDesktopPayloadBytes;
+
     private readonly LayoutService _layout;
 
     /// <summary>This daemon's layout, for the wiring that mirrors tags onto its rows (SessionServer.WireEvents).</summary>
@@ -916,6 +927,12 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (desktop?.Attachments is { } existing && existing.Count >= MaxAttachmentsPerDesktop
             && existing.All(a => a.Id != id))
             throw new Invalid("Attachment limit reached");
+
+        // A re-record replaces its own payload, so it is not counted twice.
+        var others = desktop?.Attachments?.Where(a => a.Id != id).Sum(a => (long)(a.Payload?.Length ?? 0)) ?? 0;
+        if (payload is not null && others + payload.Length > MaxDesktopPayloadBytes)
+            throw new Invalid($"'payload' would take this desktop's attachments over {MaxDesktopPayloadBytes} bytes " +
+                $"({others} held, {payload.Length} more)");
 
         _layout.RecordAttachment(desktopId, id, kind,
             command: Text(r, "command", MaxFieldChars),

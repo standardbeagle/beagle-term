@@ -384,22 +384,66 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
-    public async Task Cancel_SendsPsCancelRpc()
+    public async Task Cancel_NamesTheRunningCommand()
     {
-        // Ensure the bridge is bound first.
-        await _context.GetSessionBridgeAsync();
+        var errors = new List<string>();
+        var execute = _context.ExecuteAsync("Start-Sleep 60", _ => { }, _ => { }, errors.Add);
+        await SentAsync("ps.execute");
 
         _context.Cancel();
+        await SentAsync("ps.cancel");
 
-        // Cancel fires via Task.Run — wait up to 5s for the background task to
-        // dispatch the RPC without blocking the thread.
-        await EventWaiters.WaitForConditionAsync(
-            () => _manager.Bridge.SentRequests.Any(r => r.Method == "ps.cancel"),
-            timeout: TestTimeouts.Hang,
-            description: "ps.cancel RPC dispatched after Cancel()");
+        Assert.NotNull(ExecutionIdOf("ps.execute"));
+        Assert.Equal(ExecutionIdOf("ps.execute"), ExecutionIdOf("ps.cancel"));
 
-        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.cancel");
+        _manager.Bridge.SimulateNotification("ps.complete", new { sessionId = "test-session", exitCode = -1, cancelled = true });
+        Assert.Equal(-1, await execute.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(BridgeSessionContext.CancelledMessage, Assert.Single(errors));
     }
+
+    [Fact]
+    public async Task Cancel_BeforeTheDaemonHasAnswered_WaitsForTheAnswer()
+    {
+        // Bound first: until then there is no bridge to cancel over.
+        await _context.GetSessionBridgeAsync();
+        var gate = _manager.Bridge.RequestGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var execute = _context.ExecuteAsync("Start-Sleep 60", _ => { }, _ => { }, _ => { });
+        await SentAsync("ps.execute");
+
+        _context.Cancel();
+        Assert.DoesNotContain(Sent(), r => r.Method == "ps.cancel");
+
+        gate.SetResult();
+        await SentAsync("ps.cancel");
+        Assert.Equal(ExecutionIdOf("ps.execute"), ExecutionIdOf("ps.cancel"));
+
+        _manager.Bridge.SimulateNotification("ps.complete", new { sessionId = "test-session", exitCode = -1 });
+        await execute.WaitAsync(TestTimeouts.Hang);
+    }
+
+    [Fact]
+    public async Task Cancel_OfANamedTerminalExecution_IsSmCancel()
+    {
+        await _context.GetSessionBridgeAsync();
+
+        _context.Cancel("exec-7");
+
+        await SentAsync("sm.cancel");
+        Assert.Equal("exec-7", ExecutionIdOf("sm.cancel"));
+        Assert.DoesNotContain(Sent(), r => r.Method == "ps.cancel");
+    }
+
+    private List<(string Method, object? Params)> Sent()
+    {
+        try { return [.. _manager.Bridge.SentRequests]; }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { return []; } // being appended to
+    }
+
+    private Task SentAsync(string method) => EventWaiters.WaitForConditionAsync(
+        () => Sent().Any(r => r.Method == method), timeout: TestTimeouts.Hang, description: $"{method} sent");
+
+    private string? ExecutionIdOf(string method) =>
+        JsonSerializer.SerializeToElement(Sent().First(r => r.Method == method).Params).GetProperty("executionId").GetString();
 
     [Fact]
     public void Cancel_DoesNotThrowWhenBridgeNotInitialized()
