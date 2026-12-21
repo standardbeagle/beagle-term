@@ -222,8 +222,9 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await clickNewDesktop(page);
     await tabs(page).nth(1).click();
 
-    // Desktop 2 should show the empty desktop / connection picker
-    await expect(page.locator('.desktop-content:not(.hidden) .autocomplete-input')).toBeVisible({ timeout: 5_000 });
+    // Desktop 2 is made with its own console (one console per desktop, docs/features/cli.md); it used to open on the
+    // connection picker, and this waited for one that no longer comes.
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     // PTY layer should NOT be visible on Desktop 2
     await expect(activePty(page)).toBeHidden({ timeout: 3_000 });
 

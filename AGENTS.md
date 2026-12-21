@@ -1619,7 +1619,10 @@ cases are different on purpose: a client-supplied `cwd` is applied INSIDE the co
 for the running command (30s) rather than reporting busy, because the caller is about to queue the
 next command anyway and "busy" would leave it unroutable. The PS version is read once at
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
-asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+asked for it against a busy runspace on every reload that landed mid-command). The working directory is read after
+every command however it ended, without a pipeline on a local runspace; a read that fails is logged and
+read again before the next answer (`_cwdUnread`), never taken for "it did not move". `ps.cancel` names
+its execution: an unnamed one that arrived late ended the NEXT command with a bare -1. Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
 **A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
@@ -1839,8 +1842,9 @@ needs a fleet hook, build the generic extension point instead.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
-  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
-  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` (and the daemon's
+  `BEAGLE_SERVER_LOG`) into a directory of each host's own under its run temp root (`TestTemp`) from a
+  module initializer, so hosts running side by side never prune or share each other's logs. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
   Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
