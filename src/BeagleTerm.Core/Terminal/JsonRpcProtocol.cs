@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -13,7 +14,12 @@ public static class JsonRpcProtocol
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false
+        WriteIndented = false,
+        // The default encoder writes every non-ASCII character, and < > & ' + `, as a six-character \uXXXX escape:
+        // a 50 MB file of non-Latin text became a 300M-character frame, past every reader's limit. These frames are
+        // read by JSON parsers only (the GUI, bctl, the runspace host), never embedded in HTML, and a parsed string is
+        // the same either way; quotes, backslashes and control characters are still escaped, as JSON requires.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>The options every frame is written with, for a caller that writes a frame by hand (ObjectRowFrames).</summary>
@@ -25,6 +31,14 @@ public static class JsonRpcProtocol
     public const int MethodNotFound = -32601;
     public const int InvalidParams = -32602;
     public const int InternalError = -32603;
+
+    /// <summary>
+    /// The most characters one newline-delimited frame may have, in either direction, between a session server and any
+    /// of its clients (the GUI bridge, the <c>--attach</c> relay, bctl). Readers stop at it (<c>BoundedLineReader</c>,
+    /// <c>ServerClient.ReadLineAsync</c>); writers check against it first and answer <see cref="FrameTooLarge"/> instead
+    /// of sending a frame the other side would drop together with every other request on the connection.
+    /// </summary>
+    public const int MaxFrameChars = 128 * 1024 * 1024;
 
     // Custom error codes
     public const int AuthRequired = -32000;
@@ -43,6 +57,21 @@ public static class JsonRpcProtocol
     /// <c>credential</c>; the message says which host and why.
     /// </summary>
     public const int CredentialRequired = -32040;
+
+    /// <summary>
+    /// The reply (or the request) would be a frame longer than <see cref="MaxFrameChars"/>, so it was not sent. The
+    /// message says how long and what the limit is; <c>data</c> carries <c>{reason: "too-large", chars, maxChars}</c>.
+    /// </summary>
+    public const int FrameTooLarge = -32050;
+
+    /// <summary>The message of a <see cref="FrameTooLarge"/> error: fixed words and two integers.</summary>
+    public static string FrameTooLargeMessage(string what, long chars, int maxChars) =>
+        $"The {what} is too large to send ({chars:N0} characters; the limit is {maxChars:N0}). Ask for less: a file, for one, can be read in parts (file.read maxBytes).";
+
+    /// <summary>A <see cref="FrameTooLarge"/> error response for <paramref name="id"/>.</summary>
+    public static string SerializeFrameTooLarge(object? id, string what, long chars, int maxChars) =>
+        SerializeErrorResponse(id, FrameTooLarge, FrameTooLargeMessage(what, chars, maxChars),
+            new { reason = "too-large", chars, maxChars });
 
     /// <summary>
     /// Attempts to parse a JSON-RPC request from a line of text.

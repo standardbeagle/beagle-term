@@ -4,6 +4,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Hygiene;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App.Web;
 
@@ -20,29 +21,29 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public class WebHostControlSocketTests
 {
-    private static (bool Exists, DateTime Mtime, long Length) InfoState()
-    {
-        var info = new FileInfo(ControlSocketInfo.GetInfoPath());
-        return info.Exists ? (true, info.LastWriteTimeUtc, info.Length) : (false, default, 0);
-    }
-
+    /// <summary>
+    /// A container without a control socket makes none and writes no discovery file. Read under the test's own
+    /// paths: it used to compare the developer's real control.json before and after, which any other test
+    /// starting a control socket in parallel changed.
+    /// </summary>
     [Fact]
-    public void AContainerWithoutAControlSocket_CreatesNone_AndLeavesTheWindowsDiscoveryFileAlone()
+    public void AContainerWithoutAControlSocket_CreatesNone_AndWritesNoDiscoveryFile()
     {
-        var before = InfoState();   // read only: stat, never open
+        using var paths = PrivatePaths.Create();
         using (var sm = new SessionManager())
-        using (var container = new ServiceContainer(sm, TempStore.Create(), controlSocket: false))
+        using (var container = new ServiceContainer(sm, TempStore.Create(), controlSocket: false, paths: paths))
         {
             Assert.Null(container.ControlSocket);
         }
-        Assert.Equal(before, InfoState());
+        Assert.False(File.Exists(ControlSocketInfo.GetInfoPath(paths: paths)));
+        Assert.Empty(Directory.GetFileSystemEntries(paths.Root));
     }
 
     [Fact]
     public void TheDesktopWindowsContainer_StillHasOne()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         Assert.NotNull(container.ControlSocket);
     }
 

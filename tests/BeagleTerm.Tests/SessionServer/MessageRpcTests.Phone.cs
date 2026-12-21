@@ -112,7 +112,7 @@ public partial class MessageRpcTests
         await Eventually(() => near.Store.IsPhoneService(CourierProof.For(Key, near.Id)) && far.Store.IsPhoneService(CourierProof.For(Key, far.Id))
             && near.Store.PeerOf(far.Id) is not null, "both hosts were told");
 
-        using var phone = new PhoneCourier(Near, () => Key);
+        await using var phone = new PhoneCourier(Near, () => Key);
         var (phoneNear, phoneFar) = Phone(phone, near, far);
         await Eventually(() => phoneNear.Calls.Contains("delivery.pending") && phoneFar.Calls.Contains("delivery.pending"), "the phone service is there");
         Assert.True(First(await SendFarAsync(near, "by the window")).GetProperty("delivered").GetBoolean());
@@ -138,13 +138,13 @@ public partial class MessageRpcTests
         using Host near = new(), far = new();
         Expects(near);
         Expects(far);
-        using var window = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        await using var window = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
         using var nearLink = Join(window, null, new Link(near));
         var feed = new DesktopChangeFeed();
         feed.Subscribe("the-window", window: true, _ => Task.CompletedTask);
         near.Rig.Handler.Feed = feed;
         Assert.True(feed.HasWindow);
-        using var phone = new PhoneCourier(Near, () => Key, near.Time);
+        await using var phone = new PhoneCourier(Near, () => Key, near.Time);
         var (phoneNear, phoneFar) = Phone(phone, near, far);
         await Eventually(() => phoneNear.Calls.Contains("delivery.pending"), "the phone service is there");
         Assert.True(First(await SendFarAsync(near, "past the window")).GetProperty("delivered").GetBoolean());
@@ -175,7 +175,7 @@ public partial class MessageRpcTests
         var window = new Link(near);
         Assert.False((await window.SendRequestAsync("delivery.courier",
             new { window = true, hosts = new[] { new { hostId = far.Id, label = FarLabel, exact = new[] { FarLabel }, takes = true, problem = "same-id" } } })).IsError);
-        using var phone = new PhoneCourier(Near, () => Key, near.Time);
+        await using var phone = new PhoneCourier(Near, () => Key, near.Time);
         var (phoneNear, _) = Phone(phone, near, far);
         await Eventually(() => phoneNear.Calls.Contains("delivery.pending"), "the phone service asked");
         var sent = await SendFarAsync(near, "for one of them");
@@ -196,8 +196,8 @@ public partial class MessageRpcTests
         Expects(near);
         Expects(far);
         var id = IdOf(await SendFarAsync(near, "once"));
-        using var window = new DeliveryCourier(WindowDeclaration.Local, Near);
-        using var phone = new PhoneCourier(Near, () => Key);
+        await using var window = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var phone = new PhoneCourier(Near, () => Key);
         Link a = new(near), b = new(far);
         var opened = 0;
         b.Before = m =>
@@ -219,7 +219,7 @@ public partial class MessageRpcTests
     {
         using Host near = new(), far = new();
         Heard(near, far);
-        using var phone = new PhoneCourier(Near, () => Key);
+        await using var phone = new PhoneCourier(Near, () => Key);
         var (a, b) = Phone(phone, near, far);
         await Eventually(() => a.Calls.Count(c => c == "delivery.courier") >= 2 && b.Calls.Count(c => c == "delivery.courier") >= 2, "it asked");
         Assert.Equal("host-away", First(await SendFarAsync(near, "x")).GetProperty("reason").GetString());
