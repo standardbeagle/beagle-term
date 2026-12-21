@@ -64,20 +64,6 @@ describe('StateOrb: a stopped spinner is a solid ring', () => {
     expect(host.querySelector('svg.orb')!.classList.contains('flow')).toBe(false);
   });
 
-  // Chromium composites no animation of an SVG element, the outer <svg> included: an HTML box around it is what turns.
-  it('turns an HTML box around the svg, never an element of the svg', async () => {
-    const { readFileSync } = await import('node:fs');
-    const css = readFileSync('src/lib/components/rail/StateOrb.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
-    const spinning = [...css.matchAll(/([^{}]+)\{[^{}]*animation:\s*orb-spin/g)].map((m) => m[1].trim());
-    expect(spinning).toEqual(['.turn.live', '.turn.slow']);
-    const live = await orb({ state: 'working', flow: true });
-    expect(live.parentElement!.tagName).toBe('SPAN');
-    expect(live.parentElement!.classList.contains('live')).toBe(true);
-    const slow = await orb({ state: 'background' });
-    expect(slow.parentElement!.classList.contains('slow')).toBe(true);
-    expect((await orb({ state: 'working' })).parentElement!.classList.contains('live')).toBe(false);
-  });
-
   it('never marks another state as flowing', async () => {
     expect((await orb({ state: 'running', flow: true })).classList.contains('flow')).toBe(false);
   });

@@ -105,11 +105,9 @@ test('a working mark turns while output flows and keeps turning while it is sile
     // The block's header orb: the daemon says it is working, and its output is flowing.
     const block = page.locator(`${ACTIVE} .execution-block`).last();
     const orb = block.locator('.orb[data-s="working"]').first();
-    // The box around the svg is what turns (Chromium composites no animation of an SVG element).
-    const turning = orb.locator('xpath=..');
     await expect.poll(() => blockText(page, `flow-${token} `), { timeout: 20_000 }).toContain(`flow-${token}`);
     await expect(block.locator('.orb.flow[data-s="working"]')).toHaveCount(1, { timeout: 10_000 });
-    await expect.poll(() => playStates(turning)).toContain('running');
+    await expect.poll(() => playStates(orb)).toContain('running');
 
     // Minimized: nothing on the page animates (the host's window:state pauses everything).
     await setMinimized(page, true);
@@ -125,7 +123,7 @@ test('a working mark turns while output flows and keeps turning while it is sile
     await expect.poll(() => blockText(page, `flow-end-${token}`), { timeout: 20_000 }).toContain(`flow-end-${token}`);
     await page.waitForTimeout(9_000);
     await expect(block.locator('.orb.flow[data-s="working"]')).toHaveCount(1);
-    expect(await playStates(turning)).toContain('running');
+    expect(await playStates(orb)).toContain('running');
   } finally {
     await setMotionPreference(page, 'auto').catch(() => {});
     await ctx.close();

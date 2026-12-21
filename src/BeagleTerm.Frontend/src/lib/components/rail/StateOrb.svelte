@@ -41,9 +41,9 @@
   Inline, never a <use> of a sprite: the marks drawn ON a fill ("!" and "×") take
   --on-attention, which an external symbol's inner shapes could not be given (v2's failed orb
   rendered as a blank square). The working arc's start angle stays an attribute of the inner
-  circle and the whole mark turns (the .turn box around the svg), so the arc stays concentric with its track (§7.5).
+  circle and the OUTER group turns, so the arc stays concentric with its track (§7.5).
 -->
-<span class="turn" class:live={flow && state === 'working'} class:slow={state === 'background'}><svg
+<svg
   class="orb"
   class:flow={flow && state === 'working'}
   class:halo
@@ -110,7 +110,7 @@
   {:else}
     <circle cx="6" cy="6" r="3.4" fill="currentColor" />
   {/if}
-</svg></span>
+</svg>
 
 <style>
   .orb {
@@ -139,27 +139,21 @@
   .on-fill { fill: var(--on-attention); }
   .on-stroke { stroke: var(--on-attention); }
 
-  /* An HTML box around the svg turns, never anything of the svg's own: Chromium runs no animation of an SVG element
-     on the compositor, the outer <svg> included, so each frame was a style recalc on the main thread — measured in the
-     E2E perf spec, a turning orb cost ~30 layouts and style recalcs a second when its arc group turned, and ~30 style
-     recalcs a second when the svg did. The track is a full circle and the arc is concentric with it, so turning the
-     whole mark looks the same. The box adds nothing to layout: it is exactly the svg's size, and never shrinks. */
-  .turn {
-    display: inline-flex;
-    flex: none;
-  }
-
-  .turn.live,
-  .turn.slow {
+  /* The whole <svg> turns, not the arc's group inside it: the svg is a box the compositor can turn on its own, while a
+     transform on an element INSIDE an svg is repainted on the main thread — measured in the E2E perf spec, one turning
+     orb was ~30 style recalcs and layouts a second (~45 ms of main-thread work a second) for as long as it turned. The
+     track is a full circle and the arc is concentric with it, so turning the box looks the same. */
+  .orb.flow,
+  .orb[data-s='background'] {
     transform-origin: center;
   }
 
-  .turn.live {
+  .orb.flow {
     animation: orb-spin 1.1s var(--orb-turn-timing, linear) infinite;
   }
 
   /* Background work turns at a third of the speed: alive, and plainly not the live turn beside it. */
-  .turn.slow {
+  .orb[data-s='background'] {
     animation: orb-spin 3.3s linear infinite;
   }
 
@@ -198,7 +192,7 @@
 
   /* One rule set stops the loops (§7.6): reduced motion and a page nobody can see. */
   @media (prefers-reduced-motion: reduce) {
-    .turn.live, .turn.slow, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
+    .orb.flow, .orb[data-s='background'], .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
     /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
     .orb.flow .still-dot, .orb[data-s='background'] .still-dot { display: inline; }
@@ -206,17 +200,17 @@
 
   /* Motion tiers (motion.svelte.ts): calm holds the working arc where it is; static stops everything, as reduced motion
      does — the arc still, with its centre dot, so working and idle differ by shape. */
-  :global(:root[data-motion='calm']) .turn.live,
-  :global(:root[data-motion='calm']) .turn.slow { animation-play-state: paused; }
-  :global(:root[data-motion='static']) .turn.live,
-  :global(:root[data-motion='static']) .turn.slow,
+  :global(:root[data-motion='calm']) .orb.flow,
+  :global(:root[data-motion='calm']) .orb[data-s='background'] { animation-play-state: paused; }
+  :global(:root[data-motion='static']) .orb.flow,
+  :global(:root[data-motion='static']) .orb[data-s='background'],
   :global(:root[data-motion='static']) .orb.halo,
   :global(:root[data-motion='static']) .orb[data-s='running'] .breathe { animation: none; }
   :global(:root[data-motion='static']) .orb.flow .still-dot,
   :global(:root[data-motion='static']) .orb[data-s='background'] .still-dot { display: inline; }
 
-  :global(:root[data-dormant]) .turn.live,
-  :global(:root[data-dormant]) .turn.slow,
+  :global(:root[data-dormant]) .orb.flow,
+  :global(:root[data-dormant]) .orb[data-s='background'],
   :global(:root[data-dormant]) .orb.halo,
   :global(:root[data-dormant]) .orb[data-s='running'] .breathe {
     animation: none;
