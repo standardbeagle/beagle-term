@@ -5,7 +5,10 @@
 // Safety: a pid is answered from memory only while the last poll still lists its run. Once a poll no longer lists it, what was read
 // is forgotten in that same poll, so a pid the machine has since given to another process is read, never answered with the old
 // run's chain. If the poll did not forget (unprotected/fleet-proc-chains.kdl), the old chain would be the answer for whatever holds
-// the pid now.
+// the pid now. The run is the run (its tman id), not its pid: a poll that lists the pid under a different run (the old one ended
+// and a new one got its pid between two polls) has unlisted the old run, and the pid's chain is read again.
+//
+// The read runs after the poll is published: the over-use check, a waiter's notice and the panel never wait on it.
 //
 // Check and TLC only: driven by FleetHostReadTests (one read a poll, held or ssh, forgetting) and FleetProvenanceTests.
 model "fleet-proc-chains"

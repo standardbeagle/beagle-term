@@ -302,6 +302,41 @@ public sealed class FleetHostReadTests : IDisposable
     }
 
     [Fact]
+    public async Task APidAnotherRunGotBetweenTwoPolls_IsReadAgain_NotAnsweredWithTheEndedRunsChain()
+    {
+        _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        // r1 ended and r3 started with its pid, all between two polls; r2 is the same run.
+        _runs = RunsWithPids(("r3", 101, 150), ("r2", 201, 200));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal("sh -s -- 101 150", _shells[^1]);
+
+        _ssh = 0;
+        Assert.NotNull(await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None));
+        Assert.Equal(0, _ssh);   // the new run's chain is the one kept
+    }
+
+    [Fact]
+    public async Task APoll_IsPublishedBeforeItsRunsProcessesAreRead()
+    {
+        var probe = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _poller.RunShell = (_, _, _, _) => { started.TrySetResult(); return probe.Task; };
+        _runs = RunsWithPids(("r1", 101, 100));
+
+        var poll = _poller.PollOnceAsync(CancellationToken.None);
+        await started.Task.WaitAsync(Bound);
+        // The slow ssh is under way, and the poll's report is already what the over-use check, a waiter and the panel read.
+        Assert.Equal("ok", _poller.Last.State);
+        Assert.Equal("r1", Assert.Single(_poller.Last.Runs!).Id);
+        Assert.False(poll.IsCompleted);
+
+        probe.SetResult(Probe([100, 101]));
+        await poll.WaitAsync(Bound);
+    }
+
+    [Fact]
     public async Task ARunNoLongerListed_IsForgotten_SoItsPidIsReadAgainIfAskedFor()
     {
         _runs = RunsWithPids(("r1", 101, 100));
