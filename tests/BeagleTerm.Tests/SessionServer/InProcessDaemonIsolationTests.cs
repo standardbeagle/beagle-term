@@ -35,7 +35,7 @@ public class InProcessDaemonIsolationTests
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "beagleterm");
             Assert.False(registry.StartsWith(realConfig, StringComparison.OrdinalIgnoreCase),
                 $"a test daemon saves into the user's real config: {registry}");
-            Assert.StartsWith(Path.GetTempPath(), registry, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
 
             server.SaveState();
             Assert.True(File.Exists(registry));
@@ -63,7 +63,7 @@ public class InProcessDaemonIsolationTests
         var stateRoot = Path.GetDirectoryName(registry)!;
         try
         {
-            Assert.StartsWith(Path.GetTempPath(), registry, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(stateRoot, "desktops.db")),
                 "the test daemon's desktops.db is not in its private state directory");
             Assert.False(string.IsNullOrEmpty(server.AuthKey), "remote mode must still require auth");
