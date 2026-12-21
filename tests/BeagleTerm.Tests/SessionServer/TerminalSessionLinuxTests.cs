@@ -92,6 +92,17 @@ public sealed class TerminalSessionLinuxTests : IDisposable
     private List<int> Running() => [.. Directory.EnumerateDirectories("/proc").Select(d => int.TryParse(Path.GetFileName(d), out var p) ? p : 0)
         .Where(p => p > 0 && ProcSessionTable.Instance.Read(p) is { Gone: false } && ProcSessionTable.Instance.Marker(p) == _terminal)];
 
+    /// <summary>Closes the terminal; when the polite close runs out, what was still there is recorded for the failure message.</summary>
+    private (PtyTermination.Outcome Outcome, string Why) Close(IPtyConnection pty, TimeSpan softGrace)
+    {
+        _leaderPid = pty.Pid;
+        var started = Environment.TickCount64;
+        string? why = null;
+        var outcome = PtyTermination.Terminate(pty, softGrace, Grace,
+            softGraceExpired: () => why = Snapshot($"polite close ran out after {Environment.TickCount64 - started} ms; exit seen: {pty.WaitForExit(0)}"));
+        return (outcome, why ?? "");
+    }
+
     private int Job(string name) => int.Parse(File.ReadAllText(At(name)).Trim());
 
     [SkippableTheory]
@@ -111,9 +122,9 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         File.WriteAllText(At("arm"), "");
         await UntilAsync(() => File.Exists(At("held")), $"bash at {call}");
 
-        var outcome = PtyTermination.Terminate(pty, Grace, Grace);
+        var (outcome, why) = Close(pty, Grace);
 
-        Assert.Equal(PtyTermination.Outcome.Exited, outcome);
+        Assert.True(outcome == PtyTermination.Outcome.Exited, $"{outcome}\n{why}");
         await UntilAsync(() => Running().Count == 0, "everything the loop started to end");
     }
 
@@ -124,7 +135,8 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         using var pty = await BashAsync("while :; do touch started; sleep 600; done", asJob: true);
         await UntilAsync(() => File.Exists(At("started")) && Running().Count == 3, "the loop");
 
-        Assert.Equal(PtyTermination.Outcome.Exited, PtyTermination.Terminate(pty, Grace, Grace));
+        var (outcome, why) = Close(pty, Grace);
+        Assert.True(outcome == PtyTermination.Outcome.Exited, $"{outcome}\n{why}");
 
         await UntilAsync(() => Running().Count == 0, "bash and its program to end");
     }
@@ -142,7 +154,8 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         File.WriteAllText(At("arm"), "");
         await UntilAsync(() => File.Exists(At("held")), "bash about to start the loop's next program");
 
-        Assert.Equal(PtyTermination.Outcome.Exited, PtyTermination.Terminate(pty, Grace, Grace));
+        var (outcome, why) = Close(pty, Grace);
+        Assert.True(outcome == PtyTermination.Outcome.Exited, $"{outcome}\n{why}");
 
         int[] detached = [Job("setsid"), Job("nohup"), Job("disown")];
         await UntilAsync(() => Running().Count <= detached.Length, "the loop's program and the plain job to end");
@@ -158,11 +171,61 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         using var pty = await BashAsync("trap '' HUP; setsid sh -c 'echo $$ >setsid; exec sleep 601' & touch ready; while :; do sleep 600; done", asJob);
         await UntilAsync(() => File.Exists(At("ready")) && File.Exists(At("setsid")) && Running().Count == (asJob ? 4 : 3), "the loop");
 
-        var outcome = PtyTermination.Terminate(pty, TimeSpan.FromMilliseconds(400), Grace);
+        var (outcome, why) = Close(pty, TimeSpan.FromMilliseconds(400));
 
         Assert.Equal(PtyTermination.Outcome.Forced, outcome);
+        // The forced path records what was still there, the leader first.
+        Assert.Contains("polite close ran out", why);
+        Assert.Contains("LEADER " + pty.Pid + " (", why);
         await UntilAsync(() => Running().Count <= 1, "bash and its program to end");
         Assert.Equal([Job("setsid")], Running());
+    }
+
+
+    /// <summary>
+    /// What the terminal held when its polite close ran out (PtyTermination's softGraceExpired seam): the leader as it is,
+    /// whether the exit had been seen, the exit watcher thread, and every process of the terminal with its signal masks.
+    /// Taken only on that path, so a close that is forced under some load nobody can reproduce says why when it happens.
+    /// </summary>
+    private int _leaderPid;
+    private string Snapshot(string when)
+    {
+        var sb = new System.Text.StringBuilder($"--- {when} t={Environment.TickCount64}\n");
+        try
+        {
+            var ls = File.ReadAllText($"/proc/{_leaderPid}/stat");
+            sb.Append($"LEADER {ls[..Math.Min(ls.Length, 90)]} wchan={File.ReadAllText($"/proc/{_leaderPid}/wchan")}\n");
+        }
+        catch (Exception ex) { sb.Append($"LEADER {_leaderPid} gone ({ex.GetType().Name})\n"); }
+        // Every PTY of this process has one (named "Watcher thread for child process <pid>", cut to 15 characters).
+        var watchers = new List<string>();
+        foreach (var t in Directory.EnumerateDirectories($"/proc/{Environment.ProcessId}/task"))
+        {
+            try
+            {
+                var ts = File.ReadAllText(Path.Combine(t, "stat"));
+                if (!ts.Contains("(Watcher thread")) continue;
+                var f = ts[(ts.LastIndexOf(')') + 2)..].Split(' ');
+                watchers.Add($"{f[0]}/nice {f[16]}/{File.ReadAllText(Path.Combine(t, "wchan"))}");
+            }
+            catch (Exception) { }
+        }
+        sb.Append($"WATCHERS {watchers.Count}: {string.Join(", ", watchers.GroupBy(w => w).Select(g => $"{g.Count()}x {g.Key}"))}\n");
+        foreach (var d in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(d), out var p)) continue;
+            try
+            {
+                if (ProcSessionTable.Instance.Marker(p) != _terminal) continue;
+                var stat = File.ReadAllText($"/proc/{p}/stat");
+                var status = File.ReadAllLines($"/proc/{p}/status").Where(l => l.StartsWith("Sig") || l.StartsWith("ShdPnd") || l.StartsWith("State")).Select(l => l.Replace("\t", " "));
+                var wchan = File.Exists($"/proc/{p}/wchan") ? File.ReadAllText($"/proc/{p}/wchan") : "?";
+                var cmd = File.ReadAllText($"/proc/{p}/cmdline").Replace('\0', ' ');
+                sb.Append($"{stat[..Math.Min(stat.Length, 90)]} | wchan={wchan} | {cmd} | {string.Join("; ", status)}\n");
+            }
+            catch (Exception) { }
+        }
+        return sb.ToString();
     }
 
     public void Dispose()
