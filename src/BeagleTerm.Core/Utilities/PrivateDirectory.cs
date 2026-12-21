@@ -56,7 +56,8 @@ public static class PrivateDirectory
     {
         if (OperatingSystem.IsWindows())
         {
-            Directory.CreateDirectory(path);
+            if (WindowsOwnerOnly.CheckUserChosen(path) is { } why)
+                throw new UnauthorizedAccessException($"{why}; the daemon's socket would be open to others. Fix it, or set another runtime directory.");
             return;
         }
 
@@ -86,15 +87,12 @@ public static class PrivateDirectory
     /// Creates <paramref name="path"/> or adopts the one there, leaving it a real directory with
     /// mode 0700 owned by this user. False — and nothing is changed — for a symbolic link, or for a
     /// directory this user cannot narrow (<c>chmod</c> succeeds only for the owner, so that is the
-    /// ownership check). On Windows the directory is simply created: per-user temp is per user.
+    /// ownership check). On Windows the same holds through the ACL (<see cref="WindowsOwnerOnly"/>): one grant, this
+    /// user's, nothing inherited, and a link or junction refused.
     /// </summary>
     public static bool TryEnsure(string path)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(path);
-            return true;
-        }
+        if (OperatingSystem.IsWindows()) return WindowsOwnerOnly.TryEnsure(path);
 
         try
         {

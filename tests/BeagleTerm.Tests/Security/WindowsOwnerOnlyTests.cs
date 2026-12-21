@@ -84,7 +84,10 @@ public class WindowsOwnerOnlyTests : IDisposable
     {
         var me = WindowsIdentity.GetCurrent().User!;
         var acl = new DirectoryInfo(dir).GetAccessControl();
-        Assert.Equal(me, acl.GetOwner(typeof(SecurityIdentifier)));
+        // This user, or Administrators when the test runs elevated (its default owner).
+        var owner = acl.GetOwner(typeof(SecurityIdentifier));
+        Assert.True(me.Equals(owner) || new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null).Equals(owner),
+            $"owner {owner}");
         Assert.True(acl.AreAccessRulesProtected, "inherited grants are cut");
         var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
         Assert.NotEmpty(rules);

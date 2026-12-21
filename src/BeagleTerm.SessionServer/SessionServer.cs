@@ -1896,6 +1896,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             try
             {
                 var clientSocket = await _listener!.AcceptAsync(listening);
+                // The socket's directory keeps other users out; this checks the connection itself (Windows: the
+                // peer's process token). A peer that cannot be shown to be this user is closed, with the reason.
+                if (_listener.AddressFamily == AddressFamily.Unix && !PeerIdentity.IsThisUser(clientSocket, out var notUs))
+                {
+                    ServerLog.Log($"Refusing a client: {notUs}");
+                    try { clientSocket.Dispose(); } catch (ObjectDisposedException) { }
+                    continue;
+                }
                 var currentCount = _clients.Count;
                 if (currentCount >= MaxClients)
                 {
