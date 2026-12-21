@@ -198,8 +198,8 @@ public class HubStepGuardTests
     public void The_shims_exec_bctl_guard_run_for_each_tool_and_are_rewritten_only_when_changed()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = Directory.CreateTempSubdirectory("hub-guard-").FullName;
-        try
+        using var rootDir = TestTempDir.Create("hub-guard");
+        var root = rootDir.Path;
         {
             var dir = HubStepGuard.EnsureShims(root, "/opt/bt/bctl");
             Assert.Equal(Path.Combine(root, HubStepGuard.ShimDirName), dir);
@@ -216,15 +216,14 @@ public class HubStepGuardTests
             Assert.Equal(stamp.AddHours(-1), File.GetLastWriteTimeUtc(Path.Combine(dir!, "go")));
             Assert.Empty(Directory.GetFiles(dir!, "*.tmp*"));
         }
-        finally { Directory.Delete(root, true); }
     }
 
     [Fact]
     public void A_terminal_on_a_hub_gets_the_shim_directory_first_on_path_and_named()
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = Directory.CreateTempSubdirectory("hub-guard-").FullName;
-        try
+        using var rootDir = TestTempDir.Create("hub-guard");
+        var root = rootDir.Path;
         {
             var env = new Dictionary<string, string> { ["PATH"] = "/usr/local/bin:/usr/bin" };
             HubStepGuard.ApplyEnvironment(env, overlay: null, bctl: "/opt/bt/bctl", shimRoot: root, config: Hub, daemonSays: null);
@@ -232,7 +231,6 @@ public class HubStepGuardTests
             Assert.Equal($"{dir}:/usr/local/bin:/usr/bin", env["PATH"]);
             Assert.Equal(dir, env[HubStepGuard.DirVar]);
         }
-        finally { Directory.Delete(root, true); }
     }
 
     [Theory]
@@ -242,8 +240,8 @@ public class HubStepGuardTests
     public void A_terminal_elsewhere_or_opted_out_is_left_alone(bool hub, string? daemonSays, string? sessionSays)
     {
         if (OperatingSystem.IsWindows()) return;
-        var root = Directory.CreateTempSubdirectory("hub-guard-").FullName;
-        try
+        using var rootDir = TestTempDir.Create("hub-guard");
+        var root = rootDir.Path;
         {
             var env = new Dictionary<string, string> { ["PATH"] = "/usr/bin" };
             var overlay = sessionSays is null ? null : new Dictionary<string, string?> { [HubStepGuard.OptOutVar] = sessionSays };
@@ -251,7 +249,6 @@ public class HubStepGuardTests
             Assert.Equal("/usr/bin", env["PATH"]);
             Assert.False(env.ContainsKey(HubStepGuard.DirVar));
         }
-        finally { Directory.Delete(root, true); }
     }
 
     // ---- the RPC: who started the step is read, never claimed --------------------------------------------------
