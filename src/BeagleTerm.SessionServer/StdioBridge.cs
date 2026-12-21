@@ -42,11 +42,24 @@ internal static class StdioBridge
             return 1;
         }
 
+        // The relay hands the daemon's key, and then every byte of the session, to whatever listens here: a directory
+        // others could have made, or a listener the kernel says is another user's, is refused, and the reason given.
+        if (BeagleTerm.Utilities.LocalDaemonProof.WhyNotSafeToConnect(socketPath) is { } unsafeWhy)
+        {
+            await Console.Error.WriteLineAsync($"Refusing to attach to {socketPath}: {unsafeWhy}");
+            return 1;
+        }
+
         // Read the auth key from the key file next to the socket
         var authKeyPath = socketPath + ".key";
         if (!File.Exists(authKeyPath))
         {
             await stderr.WriteLineAsync($"Auth key file not found: {authKeyPath}");
+            return 1;
+        }
+        if (!OperatingSystem.IsWindows() && BeagleTerm.Utilities.LocalDaemonProof.WhyNotOwnedEntry(authKeyPath, expectSocket: false) is { } keyWhy)
+        {
+            await Console.Error.WriteLineAsync($"Refusing to read {authKeyPath}: {keyWhy}");
             return 1;
         }
 
@@ -72,6 +85,11 @@ internal static class StdioBridge
         try
         {
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cancellationToken);
+            if (BeagleTerm.Utilities.LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } peerWhy)
+            {
+                await Console.Error.WriteLineAsync($"Refusing to attach to {socketPath}: {peerWhy}");
+                return 1;
+            }
             ServerLog.Log("Attach bridge connected to daemon");
         }
         catch (SocketException ex)

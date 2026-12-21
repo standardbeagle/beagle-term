@@ -22,9 +22,13 @@ fails when a page and its model are out of step.
 
 - [attach-replaced-race](attach-replaced-race.md): A window attaching to a host whose session server is being replaced by a new version (StdioBridge.AuthenticateAsync, RemoteConnectionBase.VerifyBridgeWithRetryAsync, AwaitSuccessorAsync).
 
+- [cancel-names-its-command](cancel-names-its-command.md): A cancel and the command it was meant for (the window's Stop and Ctrl+C, BridgeSessionContext.Cancel, SmRpcHandler.HandleSmCancel, PsRpcHandler.HandlePsCancel).
+
 - [claude-handover](claude-handover.md): A /claude chat's handover to a terminal and back (process.handover, ProcessRpcHandler.ClaudeTerminal; design D8), with the race between the chat's end and the answer "it is in a terminal".
 
 - [command-host](command-host.md): A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync, RefuseUnknownForCommand).
+
+- [courier-stop](courier-stop.md): The end of a courier (DeliveryCourier.DisposeAsync): the window or the phone service closes while a pass carries messages between two hosts.
 
 - [desktops](desktops.md): A host's desktops as its daemon keeps them (AGENTS.md, "Closing a desktop detaches it; shutting one down ends its work" and "The window always has a tab is the WINDOW's promise, never a host's").
 
@@ -103,6 +107,8 @@ fails when a page and its model are out of step.
 - [question-panel-close](question-panel-close.md): When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.
 
 - [question-panel-placement](question-panel-placement.md): Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags its resize handle (NoticeFrame, notice-placement.ts).
+
+- [spawn-admission](spawn-admission.md): Spawn admission (ProcessRpcHandler.AdmitThroughFleetAsync, SpawnAdmission, FleetAllocations.AdmitAgentAsync): an agent CLI asks for a slot in its host's tman `agents` queue before it starts.
 
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 

@@ -38,7 +38,11 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `attach-replaced-race`: `RemoteConnectionGuardTests`, `StdioBridgeAttachTests`
 
+- `cancel-names-its-command`: `PsCancelNamesItsCommandTests`, `BridgeSessionContextTests`
+
 - `command-host`: `SmExecRoutingTests`
+
+- `courier-stop`: `MessageRpcTests.Delivery`, `MessageRelayTests`, `RemoteRouterCourierTests`
 
 - `file-stage-race`
 
@@ -51,6 +55,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 - `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
 
 - `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
+
+- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
 
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 

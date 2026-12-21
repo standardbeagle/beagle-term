@@ -34,7 +34,8 @@ public class LocalServerDiscoverySocketFallbackTests : IDisposable
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
         Environment.SetEnvironmentVariable("UID", $"test-{Guid.NewGuid():N}"[..16]);
         var dir = Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
-        Directory.CreateDirectory(dir);
+        // Private, as the daemon makes it: discovery reads nothing from a directory others could have planted.
+        Assert.True(PrivateDirectory.TryEnsure(dir));
         _createdDirs.Add(dir);
     }
 
