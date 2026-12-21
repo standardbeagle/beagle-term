@@ -35,6 +35,7 @@ sealed class DaemonOverFiles : IDisposable
             DescribeProcess = pid => Processes.TryGetLiveProcess(pid, out var p) ? (p.Model.Name, p.DetectedAgent, p.LaunchCwd) : null,
         };
         Posts.UseDelivery(Surfaces.UsePosts(posts));
+        Messages.WireAnswers(Posts.Delivery, IsLive);
         Posts.Given = Messages.Deliveries;
         Messages.GiveAnswer = Posts.AnswerAsync;
         var notices = new HostNotices(posts);
