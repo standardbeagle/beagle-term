@@ -201,7 +201,7 @@ describe('StateRing light: unmasked behind an opaque body, turning for as long a
     expect(light.dataset.flow).toBe('on');
   });
 
-  it('turns where its host cannot say: no flow attribute, and never exempt (the budget runs only off the full tier)', async () => {
+  it('turns where its host cannot say: no flow attribute, and no data-animate (the budget knows the ring by its keyframes)', async () => {
     await ring({ state: 'working', body: true });
     const light = host!.querySelector<HTMLElement>('.ring-light')!;
     expect(light.hasAttribute('data-flow')).toBe(false);

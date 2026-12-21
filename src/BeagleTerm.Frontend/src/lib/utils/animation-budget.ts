@@ -13,29 +13,41 @@
  *
  * `data-animate` on an element (or an ancestor) exempts it: for something whose motion IS the information.
  *
- * The budget is a CPU guard, and the motion tier is the CPU guard that knows the machine (MotionTierDecider: battery,
- * power saver, a busy or hot machine, a remote desktop). So it applies only where the tier is not `full`: in the full
- * tier the host has said there is power and CPU to spare, and a working ring cut off after 20 s made live work look
- * dead. Before the host answers (and from a host too old to), the budget applies as it always did.
+ * The working indicators — a working ring's light (`ring-spin`) and a working orb's arc (`orb-spin`) — are exempt in
+ * the full motion tier, and only there. Their motion IS the information (live work), they exist only while something
+ * works, and the motion tier is the guard that knows the machine (MotionTierDecider: battery, power saver, a busy or
+ * hot machine, a remote desktop): in the full tier the host has said there is power and CPU to spare, and a working
+ * ring cut off after 20 s made live work look dead. Every other loop (a streaming cursor's blink, a spinner) keeps its
+ * budget in every tier: nothing about the machine makes a cursor blinking for an hour worth its frames. Before the host
+ * answers (and from a host too old to) nothing is exempt, as it always was.
  */
 import { whileVisible } from '$lib/stores/page-visibility.svelte';
 
 export const ANIMATION_BUDGET_MS = 20_000;
 export const ANIMATION_SWEEP_MS = 5_000;
 
+/** The working indicators' keyframes (Svelte prefixes a scoped name with a hash, so the match is on the end). */
+export const WORKING_INDICATOR = /(^|-)(ring-spin|orb-spin)$/;
+
 interface SweptAnimation {
   playState: string;
+  /** A CSS animation's keyframes name (CSSAnimation.animationName). */
+  animationName?: string;
   currentTime: number | null | { valueOf(): number };
   effect: { getTiming(): { iterations?: number }; target?: Element | null } | null;
   pause(): void;
 }
 
-/** Stops each looping animation that has used its budget. Returns how many it stopped. */
-export function sweepAnimations(animations: readonly SweptAnimation[], budgetMs = ANIMATION_BUDGET_MS): number {
+/**
+ * Stops each looping animation that has used its budget. Returns how many it stopped. `keepWorking` exempts the working
+ * indicators (the full tier's rule: `keepsWorkingIndicators`).
+ */
+export function sweepAnimations(animations: readonly SweptAnimation[], budgetMs = ANIMATION_BUDGET_MS, keepWorking = false): number {
   let stopped = 0;
   for (const a of animations) {
     if (a.playState !== 'running' || !a.effect) continue;
     if (a.effect.getTiming().iterations !== Infinity) continue;
+    if (keepWorking && WORKING_INDICATOR.test(a.animationName ?? '')) continue;
     const t = a.currentTime === null ? 0 : Number(a.currentTime);
     if (!(t >= budgetMs)) continue;
     const target = a.effect.target;
@@ -47,16 +59,15 @@ export function sweepAnimations(animations: readonly SweptAnimation[], budgetMs 
   return stopped;
 }
 
-/** Whether the budget applies under this motion tier: everywhere but the full tier (null: the host has not said). */
-export function budgetApplies(tier: 'full' | 'calm' | 'static' | null): boolean {
-  return tier !== 'full';
+/** Whether the working indicators are exempt under this motion tier: only in the full tier (null: the host has not said). */
+export function keepsWorkingIndicators(tier: 'full' | 'calm' | 'static' | null): boolean {
+  return tier === 'full';
 }
 
 /** Starts the sweep for this document. Returns a stop. */
 export function startAnimationBudget(tier: () => 'full' | 'calm' | 'static' | null, doc: Document = document): () => void {
   if (typeof doc.getAnimations !== 'function') return () => {};
   return whileVisible(() => {
-    if (!budgetApplies(tier())) return;
-    sweepAnimations(doc.getAnimations() as unknown as SweptAnimation[]);
+    sweepAnimations(doc.getAnimations() as unknown as SweptAnimation[], ANIMATION_BUDGET_MS, keepsWorkingIndicators(tier()));
   }, ANIMATION_SWEEP_MS);
 }

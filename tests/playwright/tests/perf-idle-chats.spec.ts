@@ -14,9 +14,10 @@ import { addDesktop, closeAllSessions, textarea, waitForSession } from "../fixtu
  * A quiet page has no running loop and does next to no work.
  *
  * A MEASUREMENT, opt-in: BEAGLE_E2E_PERF=1. Writes perf-idle-chats-report.{txt,json} here. The assertions are the
- * ones that do not depend on the machine: an idle panel loops nothing; a live turn loops only the working ring and
- * orb (in the full motion tier a working ring turns for as long as its turn is open) and runs no requestAnimationFrame
- * loop; and in the calm and static tiers nothing loops at all. That is the guard against the old cost (an idle
+ * ones that do not depend on the machine: an idle panel loops nothing; a live turn, past the animation budget, loops
+ * only the working ring and orb (in the full motion tier they turn for as long as the turn is open, and every other
+ * loop — a streaming cursor's blink — is still stopped at its budget); no requestAnimationFrame loop runs; and in the
+ * calm and static tiers nothing loops at all. That is the guard against the old cost (an idle
  * WebView2 at ~85% of the app's CPU), with the ring's motion as the one thing allowed to move.
  */
 
@@ -91,8 +92,8 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
   await context.addInitScript(countRaf);
   const page = await context.newPage();
   await waitForSession(page, "/?auto-session");
-  // The full tier, whatever the machine running the test says ("Always animate"): the animation budget does not run
-  // there, so every loop that remains is one the page itself keeps going.
+  // The full tier, whatever the machine running the test says ("Always animate"): the tier in which the working ring
+  // and orb are exempt from the animation budget (animation-budget.ts), so that exemption is what is under test.
   const setMotionPreference = (v: "auto" | "always") => page.evaluate(async (p) => {
     const mod = (await import("/src/lib/stores/settings.svelte.ts" as string)) as { settingsStore: { setMotionPreference(x: string): void } };
     mod.settingsStore.setMotionPreference(p);
@@ -147,11 +148,12 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
     if (r.phase === "idle" || r.phase.includes("tier")) {
       // Idle, or a tier that says the machine cannot spare it: nothing loops.
       expect(r.animations, `${where}: a CSS loop is still running`).toEqual([]);
-    } else if (r.phase.startsWith("a turn in flight") || r.phase === "same, 25 s on") {
-      // A live turn in the full tier: the working ring and orb turn for as long as it is open, and nothing else loops.
+    } else if (r.phase === "same, 25 s on") {
+      // A live turn in the full tier, past the budget: the working ring and orb turn for as long as it is open, and
+      // nothing else loops (3 s in, a streaming cursor still blinks inside its budget; that row is judged on rAF only).
       const other = r.animations.filter((a) => !TURN_LOOPS.test(a.split(" on ")[0]));
       expect(other, `${where}: a loop other than the working ring and orb`).toEqual([]);
-    } else {
+    } else if (!r.phase.startsWith("a turn in flight")) {
       continue; // just after a streamed turn: what settling costs is reported, not judged
     }
     // No requestAnimationFrame loop: one asks for every frame (~60/s); a stray frame or two is not a loop.
