@@ -13,6 +13,7 @@
  */
 import type { Component } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
+import { loadWithRetry } from '$lib/utils/load-retry';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
 import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
@@ -216,8 +217,10 @@ function createPanelKindRegistry() {
     if (cached) return cached;
     const def = defs.get(kind);
     if (!def) return null;
-    const promise = def.load().then((m) => m.default);
+    const promise = loadWithRetry(() => def.load()).then((m) => m.default);
     components.set(kind, promise);
+    // Forgotten, so the next panel of this kind asks again.
+    promise.catch(() => components.delete(kind));
     return promise;
   }
 

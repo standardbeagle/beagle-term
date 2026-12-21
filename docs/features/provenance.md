@@ -73,7 +73,9 @@ machine inventory), marked `relayed` so it is never forwarded again.
 - `bctl provenance <host> <pid|run-id> [--json]` (`.` is this host); MCP `provenance_of {host, pid | run_id}`.
 - Fleet snapshot: `origin {method, host, processId, pane, agent, project, name, hostKey}` on every run and hold
   (`Fleet/FleetOrigins.cs`: each tman run traced once in the background, ≤ 3 at a time; an unknown is retried after
-  10 minutes, 3 tries; a BeagleTerm hold is its holder).
+  10 minutes, 3 tries, and at once when a terminal on another host asks to control it; a BeagleTerm hold is its
+  holder). The window also gives the aggregating daemon the id of the host's own daemon, for deciding whose run it is;
+  the snapshot does not carry it.
 
 ## Optional: carrying the origin over ssh
 
