@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.11" />
-    <PackageReference Include="PsBash.Core" Version="0.15.9" />
+    <PackageReference Include="PsBash.Core" Version="0.15.10" />
     <!-- Object styling: Strata's CSS cascade over result objects (PowerShell/Styling). Managed only. -->
     <PackageReference Include="StandardBeagle.Strata.Css" Version="0.1.0-alpha.6" />
     <PackageReference Include="StandardBeagle.Strata.Properties.Styling" Version="0.1.0-alpha.6" />

@@ -46,6 +46,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
 
+- `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`
@@ -88,6 +90,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
+- `handed-agent-turns` (`Activity/HandoverTurnTimesDriver`): a claude terminal and the daemons that hold it in turn, each a
+  process handler with its own activity tick on one test clock. A hand-over is the donor's manifest entry through its JSON
+  into the next one; an older donor is the same entry without its turn.
 - `claude-chat` (`Activity/ClaudeHandoverDriver`): a `/claude` chat on a real session manager whose spawns return
   `FeedPty`s. A CLI the daemon kills keeps its last words and the end of its output until the model's `report`
   (`FeedPty.HoldsItsEnd`), so the time between "gone" and "its exit is reported" lasts as long as the scenario wants; the
@@ -168,6 +173,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
+| `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 
 ## Not covered

@@ -141,6 +141,13 @@ internal sealed record HandedProcess
     public HandedProgramState? Program { get; init; }
     /// <summary>What the daemon holds about the agent's activity (<see cref="HandedActivity"/>); absent when nothing, and from an older donor.</summary>
     public HandedActivity? Activity { get; init; }
+    /// <summary>
+    /// What the activity tick kept about the terminal's turns (<see cref="HandedTurn"/>). Always written, so its absence
+    /// means an older donor: the adopter then says the times are unknown instead of taking the upgrade's.
+    /// </summary>
+    public HandedTurn? Turn { get; init; }
+    /// <summary>Whether its parent was told it needs input (the note is sent once per wait); absent when it never waited.</summary>
+    public HandedAttention? Attention { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
 }
@@ -181,12 +188,54 @@ internal sealed record HandedActivity
     /// own turn after the upgrade.
     /// </summary>
     public List<string>? Announced { get; init; }
+    /// <summary>
+    /// What the screen was last read as. A prompt or an idle footer holds through its own repaints only against the reading
+    /// before it: without that an idle agent that had just drawn read "working" after the upgrade, which began a turn and
+    /// took the finished one out of the Inbox.
+    /// </summary>
+    public HandedReading? Screen { get; init; }
+    /// <summary>The agent's task list as progress.</summary>
+    public HandedSteps? Steps { get; init; }
+    /// <summary>The background tasks its last report said still run: their status records are not aged out. Empty is a report of none.</summary>
+    public List<string>? RunningTasks { get; init; }
+    /// <summary>The user's unsent line in the terminal, which a typed message waits for: how long it is and their last key, never its text.</summary>
+    public HandedDraft? Draft { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
-        && LastHookAt is null && SessionEndedAt is null && Announced is null;
+        && LastHookAt is null && SessionEndedAt is null && Announced is null && Screen is null && Steps is null
+        && RunningTasks is null && Draft is null;
 }
+
+internal sealed record HandedReading(string State, string? Evidence);
+
+internal sealed record HandedSteps(int Done, int Total);
+
+internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
+
+/// <summary>
+/// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any
+/// output says again: since when it is working or waiting, and the ended turn nobody has read. A null time is one this
+/// daemon does not know (<see cref="WorkingSinceUnknown"/>: an older donor did not say), never "now".
+/// </summary>
+internal sealed record HandedTurn
+{
+    /// <summary>The state last seen, and since when. Null state: the tick had not seen the terminal yet.</summary>
+    public string? State { get; init; }
+    public DateTime? StateSince { get; init; }
+    public DateTime? LastNeedsInputAt { get; init; }
+    /// <summary>When the current turn began, or was first seen when <see cref="WorkingSinceUnknown"/>; null when no turn runs.</summary>
+    public DateTime? WorkingSince { get; init; }
+    public bool WorkingSinceUnknown { get; init; }
+    /// <summary>The ended turn the user has not read: the Inbox's "To review" row.</summary>
+    public HandedOutcome? Outcome { get; init; }
+}
+
+internal sealed record HandedOutcome(DateTime At, string? Said);
+
+/// <summary>A linked child's needs-input note: whether it waits, whether this wait was told, and when the last note went.</summary>
+internal sealed record HandedAttention(bool Waiting, bool Noted, DateTime? LastNoteAt);
 
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
 internal sealed record HandedWork(string Id, string What, DateTime Since);
