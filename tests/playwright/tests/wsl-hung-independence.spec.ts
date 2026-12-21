@@ -8,7 +8,6 @@ import {
   runCommand,
   assertTextOutput,
   textarea,
-  clickNewDesktop,
   tabs,
   checkSshFixture,
 } from '../fixtures';
@@ -157,15 +156,19 @@ test.describe('a hung WSL costs only WSL', () => {
   });
 });
 
-/** Opens a new desktop and types `uri` into its connection picker, as a user does. */
+/**
+ * Opens a new desktop on `uri` and shows it. The rail's "+" makes a desktop on this computer and no longer offers a
+ * connection picker (a machine typed there joins the current console instead), so a desktop on another host is made
+ * the way "New desktop on …" makes it, as fixtures/index.ts addDesktop does. This used to wait for the old picker's
+ * `.autocomplete-input`, which never came.
+ */
 async function openTypedConnection(page: Page, uri: string): Promise<void> {
   const desktopTabs = tabs(page);
   const before = await desktopTabs.count();
-  await clickNewDesktop(page);
+  await page.evaluate(async (u) => {
+    const m = (await import('/src/lib/stores/host-desktops.svelte.ts' as string)) as { hostDesktopsStore: { createOn(uri: string): string } };
+    m.hostDesktopsStore.createOn(u);
+  }, uri);
   await expect(desktopTabs).toHaveCount(before + 1, { timeout: 10_000 });
   await desktopTabs.nth(before).click();
-  const picker = page.locator('.autocomplete-input');
-  await expect(picker).toBeVisible({ timeout: 10_000 });
-  await picker.fill(uri);
-  await picker.press('Enter');
 }
