@@ -24,16 +24,20 @@ public sealed class TerminalSessionLinuxTests : IDisposable
         #include <time.h>
         #include <unistd.h>
         #include <sys/types.h>
+        #include <sched.h>
         static int done;
+        static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
         static void at(const char *call) {
             const char *want = getenv("HOLD_AT"), *arm = getenv("HOLD_ARM"), *held = getenv("HOLD_HELD");
             if (done || !want || !arm || !held || strcmp(want, call) || getpid() != getpgrp() || getpid() == getsid(0) == !!getenv("HOLD_JOB") || access(arm, F_OK)) return;
             done = 1;
+            int yield = !!getenv("HOLD_YIELD");        /* wait in user space, as a process preempted between two sleeps is */
             close(open(held, O_CREAT | O_WRONLY, 0600));
-            for (int i = 0; i < 4000; i++) {           /* the hangup is here once it waits, or its handler ran */
+            for (double until = now() + 20; now() < until;) {   /* the hangup is here once it waits, or its handler ran */
                 sigset_t p; struct timespec t = { 0, 5000000 };
                 if (!sigpending(&p) && sigismember(&p, SIGHUP)) return;
-                if (nanosleep(&t, 0) && errno == EINTR) return;
+                if (yield) sched_yield();
+                else if (nanosleep(&t, 0) && errno == EINTR) return;
             }
         }
         #define NEXT(ret, name, ...) static ret (*next)(__VA_ARGS__); if (!next) next = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
@@ -48,7 +52,7 @@ public sealed class TerminalSessionLinuxTests : IDisposable
 
     private string At(string name) => Path.Combine(_dir, name);
 
-    private async Task<IPtyConnection> BashAsync(string line, bool asJob, string? holdAt = null)
+    private async Task<IPtyConnection> BashAsync(string line, bool asJob, string? holdAt = null, bool holdInUserSpace = false)
     {
         var env = new Dictionary<string, string> { [SessionManagerInstance.ProcessIdEnvVar] = _terminal };
         if (holdAt is not null)
@@ -56,6 +60,7 @@ public sealed class TerminalSessionLinuxTests : IDisposable
             (env["LD_PRELOAD"], env["HOLD_AT"], env["HOLD_ARM"], env["HOLD_HELD"]) = (BuildHold(), holdAt, At("arm"), At("held"));
         }
         if (asJob) env["HOLD_JOB"] = "1";
+        if (holdInUserSpace) env["HOLD_YIELD"] = "1";
         string[] bash = ["--norc", "--noprofile", "-i"];
         var (app, args) = asJob ? JobControlParent.Wrap("/bin/bash", "/bin/bash", bash, env) : ("/bin/bash", bash);
         var pty = await PtyProvider.SpawnAsync(new PtyOptions
@@ -114,10 +119,14 @@ public sealed class TerminalSessionLinuxTests : IDisposable
     [InlineData("fork", true)]
     [InlineData("forked", true)]
     [InlineData("setpgid", true)]
-    public async Task ClosingATerminal_WhereverBashIsInItsLoop_EndsBashAndWhatTheLoopStarted(string call, bool asJob)
+    // Stopped by the close between two of the hold's sleeps (the gate's two failures, 2026-12-21): the hangup is handled
+    // outside a sleep, so it neither interrupts one nor stays pending. The hold must still let bash go at once.
+    [InlineData("forked", false, true)]
+    [InlineData("fork", true, true)]
+    public async Task ClosingATerminal_WhereverBashIsInItsLoop_EndsBashAndWhatTheLoopStarted(string call, bool asJob, bool heldInUserSpace = false)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/usr/bin/gcc"), "needs Linux and gcc");
-        using var pty = await BashAsync("while :; do sleep 1; sleep 600; done", asJob, call);
+        using var pty = await BashAsync("while :; do sleep 1; sleep 600; done", asJob, call, heldInUserSpace);
         await UntilAsync(() => Running().Count >= (asJob ? 3 : 2), "the loop");
         File.WriteAllText(At("arm"), "");
         await UntilAsync(() => File.Exists(At("held")), $"bash at {call}");
