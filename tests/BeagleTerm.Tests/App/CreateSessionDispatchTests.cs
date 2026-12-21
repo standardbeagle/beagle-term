@@ -6,6 +6,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -34,7 +35,7 @@ public sealed class CreateSessionDispatchTests : IDisposable
 
     public CreateSessionDispatchTests()
     {
-        _container = new ServiceContainer(_sm, TempStore.Create());
+        _container = new ServiceContainer(_sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         _container.LocalBridgeManager.BridgeFactory = _ => Task.FromResult<ISessionBridge?>(_bridge);
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new TerminalExecutionHandler(sender, _sm, _container.SessionContextManager,

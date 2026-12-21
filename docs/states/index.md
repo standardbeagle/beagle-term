@@ -64,6 +64,10 @@ fails when a page and its model are out of step.
 
 - [lease-waiter-race](lease-waiter-race.md): A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and fleet.renew, owner side).
 
+- [left-manager](left-manager.md): A session manager of a crashed server, as a window sees it after it has connected to the server that replaced it (SmConnectHandler.RetireSuperseded, SessionManagerRetirement.AskAsync).
+
+- [left-read-order](left-read-order.md): A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery, ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile).
+
 - [leftover-reaper](leftover-reaper.md): Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules).
 
 - [machine-poll-race](machine-poll-race.md): Two overlapping polls of one machine's tman, and a hold that tman admits between them (FleetMachinePoller.PollOnceAsync, FleetAllocations' poller Changed -> FleetHolds.ApplyReport).
@@ -99,6 +103,8 @@ fails when a page and its model are out of step.
 - [overuse](overuse.md): An over-use incident (docs/features/fleet-allocation.md, "Over-use"): a tman run on runner-a booked 2 cores and keeps far more busy.
 
 - [overuse-escalation-race](overuse-escalation-race.md): An over-use incident's escalation against the agent's answer and the user's (FleetOveruse.AdvanceAsync, Ask, Reply, TryAnswer).
+
+- [page-load](page-load.md): A page whose start-up files did not all arrive (public/load-guard.js in the frontend).
 
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
