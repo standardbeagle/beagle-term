@@ -16,7 +16,15 @@ public sealed class FleetToolGateTests
     /// </summary>
     [Fact]
     public void EveryChildProcess_InheritsAClosedGate() =>
-        Assert.Equal("off", Environment.GetEnvironmentVariable("BEAGLE_FLEET_TOOLS"));
+        Assert.Equal("off", Environment.GetEnvironmentVariable(FleetToolGate.OffVariable));
+
+    [Theory]
+    [InlineData("off", true)]
+    [InlineData(" OFF ", true)]
+    [InlineData("on", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TheSwitch_ClosesOnlyOnOff(string? value, bool closes) => Assert.Equal(closes, FleetToolGate.SaysOff(value));
 
     [Theory]
     [InlineData("local")]
