@@ -151,19 +151,36 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
     internal const int StderrTailLines = 5;
     internal const int StderrLineChars = 300;
 
-    /// <summary>Reads <paramref name="stderr"/> to its end and keeps its last lines, each cut short.</summary>
+    /// <summary>
+    /// Reads <paramref name="stderr"/> to its end in fixed chunks and keeps its last lines, each cut short. Never a whole
+    /// line at a time: a server that writes without newlines would grow one string until the daemon ran out of memory.
+    /// </summary>
     internal static async Task<IReadOnlyList<string>> StderrTailAsync(TextReader stderr)
     {
         var tail = new Queue<string>();
+        var line = new StringBuilder(StderrLineChars);
+        void EndLine()
+        {
+            if (tail.Count == StderrTailLines) tail.Dequeue();
+            tail.Enqueue(line.ToString());
+            line.Clear();
+        }
+        var buffer = new char[4096];
         try
         {
-            while (await stderr.ReadLineAsync().ConfigureAwait(false) is { } line)
+            int n;
+            while ((n = await stderr.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
             {
-                if (tail.Count == StderrTailLines) tail.Dequeue();
-                tail.Enqueue(line.Length > StderrLineChars ? line[..StderrLineChars] : line);
+                for (var i = 0; i < n; i++)
+                {
+                    var c = buffer[i];
+                    if (c == '\n') EndLine();
+                    else if (c != '\r' && line.Length < StderrLineChars) line.Append(c);
+                }
             }
         }
         catch (Exception) { /* the process is gone */ }
+        if (line.Length > 0) EndLine();
         return [.. tail];
     }
 
