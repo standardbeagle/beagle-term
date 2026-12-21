@@ -306,7 +306,7 @@ public sealed class FleetHostReadTests : IDisposable
     {
         _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200), ("r3", 301, 300));
         await _poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal(4, _ssh);   // the queue, `help hold`, the runs, and ONE read of every run's processes
+        Assert.Equal(5, _ssh);   // the queue, `help hold`, `help run`, the runs, and ONE read of every run's processes
         Assert.Equal(["sh -s -- 100 101 200 201 300 301"], _shells);
 
         // Every run's origin (core's provenance) and the over-use check's ancestry ask the same source: no ssh of their own.
@@ -315,7 +315,7 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(["p201", "p200"], chains!.Select(c => c[0].Get("BEAGLE_PROCESS_ID")));
         foreach (var (pid, runner) in new[] { (101, 100), (301, 300) })
             Assert.NotNull(await source.ReadChainAsync("buildhost3", [pid, runner], CancellationToken.None));
-        Assert.Equal(4, _ssh);
+        Assert.Equal(5, _ssh);
 
         // The same runs again: nothing to read. One new run: only its processes are read.
         _ssh = 0;
@@ -414,10 +414,10 @@ public sealed class FleetHostReadTests : IDisposable
         };
         _runs = RunsWithPids(("r1", 101, 100));
         await _poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal(4, _ssh);
+        Assert.Equal(5, _ssh);
         Assert.Equal(["sh -s -- 100 101"], _shells);
         Assert.Equal("p100", (await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [100], CancellationToken.None))![0][0].Get("BEAGLE_PROCESS_ID"));
-        Assert.Equal(4, _ssh);
+        Assert.Equal(5, _ssh);
     }
 
     [Fact]
