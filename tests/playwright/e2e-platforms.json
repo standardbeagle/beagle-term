@@ -106,6 +106,7 @@
     "mobile-card-identity.spec.ts": "windows: branches on win32",
     "mobile-drag-scroll.spec.ts": "windows: local shell or ConPTY terminal",
     "mobile-file-transfer.spec.ts": "windows: local shell or ConPTY terminal",
+    "mobile-file-viewer.spec.ts": "linux",
     "mobile-held-consent.spec.ts": "windows: local shell or ConPTY terminal",
     "mobile-inbox.spec.ts": "linux",
     "mobile-keybar.spec.ts": "windows: local shell or ConPTY terminal",
