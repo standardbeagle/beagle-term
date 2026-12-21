@@ -156,6 +156,11 @@ func slugFor(name string) string {
 // agentArgv is the command line that starts agent with an optional first prompt. Empty: the host's shell.
 func agentArgv(agent, prompt string) []string {
 	argv := []string{}
+	// A prompt is text, never an option: one that starts with '-' would be read as a flag
+	// (--dangerously-skip-permissions). A leading space keeps it an argument to every agent's parser.
+	if strings.HasPrefix(prompt, "-") {
+		prompt = " " + prompt
+	}
 	switch agent {
 	case "shell":
 		return argv
@@ -542,9 +547,16 @@ func (h *agentHere) newWithoutRepo(path string) int {
 
 // worktreeWork is what removing a worktree would lose.
 type worktreeWork struct {
-	changed, untracked, unpushed int
-	inProgress                   []string
+	changed, untracked, unpushed, ignored int
+	ignoredExample                        string
+	inProgress                            []string
 }
+
+// regenerable are ignored directories a build or an install makes again; anything else ignored (.env, local
+// settings, notes) is the user's and is named before it goes, because git worktree remove deletes ignored files.
+var regenerable = map[string]bool{"node_modules": true, "bin": true, "obj": true, "dist": true, "build": true,
+	"target": true, "out": true, ".venv": true, "venv": true, "__pycache__": true, ".cache": true, ".next": true,
+	".svelte-kit": true, ".tman": true, "coverage": true, ".pytest_cache": true, ".mypy_cache": true, ".gradle": true}
 
 func plural(n int, one, many string) string {
 	if n == 1 {
@@ -565,6 +577,9 @@ func (w worktreeWork) loss() string {
 	if w.unpushed > 0 {
 		parts = append(parts, plural(w.unpushed, "commit not on any remote", "commits not on any remote"))
 	}
+	if w.ignored > 0 {
+		parts = append(parts, plural(w.ignored, "ignored file", "ignored files")+" ("+w.ignoredExample+")")
+	}
 	for _, p := range w.inProgress {
 		parts = append(parts, "a "+p+" in progress")
 	}
@@ -584,6 +599,24 @@ func inspectWorktree(top, gitDir string) (worktreeWork, error) {
 		case strings.HasPrefix(l, "? "):
 			w.untracked++
 		}
+	}
+	ig, err := git(top, "status", "--porcelain=v2", "--ignored=traditional", "--untracked-files=normal")
+	if err != nil {
+		return w, err
+	}
+	for _, l := range strings.Split(ig, "\n") {
+		name, ok := strings.CutPrefix(l, "! ")
+		if !ok {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimSuffix(name, "/"), "/")
+		if regenerable[first] || regenerable[filepath.Base(strings.TrimSuffix(name, "/"))] {
+			continue
+		}
+		if w.ignored == 0 {
+			w.ignoredExample = name
+		}
+		w.ignored++
 	}
 	n, err := git(top, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if err != nil {
