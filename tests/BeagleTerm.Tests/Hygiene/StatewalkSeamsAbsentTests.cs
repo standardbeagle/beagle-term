@@ -29,7 +29,7 @@ public class StatewalkSeamsAbsentTests
     {
         // Metadata names are UTF-8, string literals (the pause points' names) UTF-16: neither may be in the file.
         var bytes = File.ReadAllBytes(Daemon.Location);
-        foreach (var needle in new[] { "StatewalkSeams", "fleet.own.beforeRestore", "fleet.route.owned", "fleet.lease.proven", "post.answer.addressed" })
+        foreach (var needle in new[] { "StatewalkSeams", "fleet.own.beforeRestore", "fleet.route.owned", "fleet.lease.proven", "post.answer.addressed", "surface.action.checked" })
         {
             Assert.Equal(-1, bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(needle)));
             Assert.Equal(-1, bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(needle)));

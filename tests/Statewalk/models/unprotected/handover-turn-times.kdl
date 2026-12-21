@@ -1,0 +1,73 @@
+// UNPROTECTED VARIANT of ../handover-turn-times.kdl, for evidence only: the donor says nothing of turns and the new daemon
+// makes both up at its start. `statewalk check` on it must report the violation; testwalk does not run it.
+// When an agent's turn began, and the ended turn nobody has read, across live upgrades (ActivityPublisher.Describe and
+// Restore, HandoverManifest's HandedTurn). Both are the daemon's own: no output says them again, so the daemon a terminal is
+// handed to knows them only if it is told. Before, it made them up at its start: the first tick that saw a working agent
+// began its turn then, so every agent on the host had "worked" since the upgrade, and a turn that had ended was no
+// turn at all, so its "To review" row left every Inbox unread.
+//
+// One agent terminal, fixture: idle, no turn. Turn `t`: it begins, it ends (kept as an outcome until it is read), the user reads it.
+// Upgrade `u`: the terminal is handed on at most twice. The first donor may be an older build, which says nothing of turns
+// (handsOverOlder): the time is then unknown and is reported as unknown, also by the daemon after that one, until the
+// turn ends; an outcome the older build held is gone with it, which nothing here can prevent (Unsaid).
+// Observed through process.listActivity on the daemon that holds the terminal: state, turnStartedAt, outcome.
+//
+// Safety: a time is the turn's own or unknown, never the upgrade's (`no-time-is-made-up`); an unread outcome the donor
+// told of is kept (`unread-is-kept`).
+// The unprotected variant (unprotected/handover-turn-times.kdl) starts the new daemon with nothing, as it was:
+// statewalk check finds begins, handsOver.
+model "unprotected-handover-turn-times"
+fixture "handed-agent-turns"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "None" initial=#true observe-as="None" observe="idle, outcome is null, turnStartedAt is null"
+    state "Running" observe="working, turnStartedAt is when the turn began"
+    state "RunningUnknown" observe="working, turnStartedAt is null: nobody here knows"
+    state "MadeUp" terminal=#true observe="working, turnStartedAt is a time the turn did not begin at"
+    state "Ended" observe="idle, outcome is the turn's, unread"
+    state "Read" terminal=#true observe-as="None" observe="idle, outcome is null: it was read"
+    state "Unsaid" terminal=#true observe-as="None" observe="idle, outcome is null: the older donor held one and did not say"
+    state "Lost" terminal=#true observe-as="None" observe="idle, outcome is null although nobody read it"
+    instance "t"
+
+    action "begins" environment=#true description="UserPromptSubmit: the agent starts a turn" {
+        move from="None" to="Running"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="Stop, after more than MinTurn" {
+        move from="Running" to="Ended"
+        move from="RunningUnknown" to="Ended"
+        roles "daemon"
+    }
+    action "read" environment=#true description="process.settleOutcome: the user read it" {
+        move from="Ended" to="Read"
+        roles "daemon"
+    }
+}
+
+machine "Upgrade" {
+    state "First" initial=#true terminal=#true observe="(the daemon the terminal was started on holds it)"
+    state "Second" terminal=#true observe="(one live upgrade since)"
+    state "Third" terminal=#true observe="(two live upgrades since)"
+    instance "u"
+
+    action "handsOver" environment=#true description="a live upgrade from a build that says what it knows of the turn" {
+        move from="First" to="Second"
+        move from="Second" to="Third"
+        roles "daemon"
+        effect instance="t" from="Running" to="MadeUp"
+        effect instance="t" from="RunningUnknown" to="MadeUp"
+        effect instance="t" from="Ended" to="Lost"
+    }
+    action "handsOverOlder" environment=#true description="a live upgrade from an older build, whose manifest has no turn" {
+        move from="First" to="Second"
+        roles "daemon"
+        effect instance="t" from="Running" to="RunningUnknown"
+        effect instance="t" from="Ended" to="Unsaid"
+    }
+}
+
+invariant "no-time-is-made-up" "not (t is MadeUp)"
+invariant "unread-is-kept" "not (t is Lost)"

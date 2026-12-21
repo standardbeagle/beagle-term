@@ -1,0 +1,56 @@
+// A command typed into a tab runs on the host the tab's badge names (SmHandler.HandleSmExecAsync,
+// RefuseUnknownForCommand). The command names the tab's session manager; the badge names that manager's host. The GUI
+// backend can retire the id while the tab still shows it: SessionManagerRetirement retires a manager its daemon proves
+// it no longer holds (a live upgrade that did not carry a PowerShell runspace, a manager swept or closed), and a daemon
+// replacement retires every manager it held. The route of an id it does not know is this computer's daemon
+// (SessionManagerBridgeResolver.RouteFor), so a command that reached it ran locally: an SSH tab printed C:\tmp for
+// `cd /tmp; Get-Location`.
+//
+// One tab on a remote host and one command. The retirement may land before the command is sent or after it ran.
+//
+// Safety: the command never runs on another machine (`runs-where-the-badge-says`). Progress: a refused command is sent
+// again after the tab reconnects on its own host, so it runs (`statewalk check` reports a deadlock otherwise).
+// The unprotected variant (unprotected/command-host.kdl) sends an unknown id down the local route, as before.
+// Checked only: SmExecRoutingTests (the refusal) and the page's own session-manager-gone retry drive it.
+model "command-host"
+fixture "one-remote-tab"
+
+actor "window" role="window"
+actor "backend" role="backend"
+
+machine "Manager" {
+    state "Registered" initial=#true terminal=#true observe="the tab's session-manager id is registered against its host" description="The backend knows the tab's manager and which host it lives on."
+    state "Retired" terminal=#true observe="the id is not registered (retired, or retired with its daemon)" description="The backend no longer knows the id the tab still names."
+    instance "m"
+
+    action "retire" environment=#true description="the host's daemon proves it does not hold the manager, and the id is retired" {
+        move from="Registered" to="Retired"
+        roles "backend"
+    }
+}
+
+machine "Command" {
+    state "Typed" initial=#true observe="sm:exec names the tab's manager id" description="The user pressed Enter."
+    state "Refused" observe="sm:exec:error with code session-manager-gone; nothing ran" description="The backend refused the command for an id it does not know."
+    state "RanOnHost" terminal=#true observe="the command ran on the host the badge names" description="The command ran where the badge says."
+    state "RanElsewhere" terminal=#true observe="the command ran on another machine" description="The command ran somewhere the badge does not name."
+    instance "c"
+
+    action "exec" description="the id is registered: the command goes to its host" {
+        move from="Typed" to="RanOnHost"
+        roles "backend"
+        requires "m is Registered" bound=#true
+    }
+    action "refuse" description="the id is not registered: refused before any bridge is asked" {
+        move from="Typed" to="Refused"
+        roles "backend"
+        requires "m is Retired" bound=#true
+    }
+    action "reconnectAndResend" description="the tab reconnects under its own session key on its own host and sends the command again" {
+        move from="Refused" to="RanOnHost"
+        roles "window"
+        effect instance="m" from="Retired" to="Registered"
+    }
+}
+
+invariant "runs-where-the-badge-says" "not (c is RanElsewhere)"
