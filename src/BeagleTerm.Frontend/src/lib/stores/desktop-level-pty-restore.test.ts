@@ -61,6 +61,7 @@ vi.mock('$lib/stores/process.svelte', () => ({
     adoptProcess: (...args: unknown[]) => mockAdoptProcess(...args),
     spawnProcess: (...args: unknown[]) => mockSpawnProcess(...args),
     foregroundProcess: vi.fn(),
+    reviveProcess: vi.fn(),
     onOutput: vi.fn(() => () => {}),
     getProcessesForSessionManager: vi.fn(() => []),
     // A tile that knows its daemon process is killed by that id (process-state killProcess).
@@ -248,6 +249,29 @@ describe('desktop-level PTY restore', () => {
     // Where it ran, from the tile's record: the tombstone's header shows it as the live block's did.
     expect(executions[0].renderState?.cwd).toBe('/work/proj');
     expect(executions[0].sessionManagerId).toBe('sm-tile');
+  });
+
+  it('a tile drawn as lost that the new daemon then takes over is live again in its tile', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
+    expect(interruptions.reasonFor('p-htop')).toBe('daemon-restarted');
+
+    emit('process:recovered', { processIds: ['p-htop'] });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [{ id: 'p-htop', state: 'running' }]
+    });
+
+    expect(interruptions.entryFor('p-htop')).toBeUndefined();
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId)).toBe(false);
+    expect(ptyBlocks().map((e) => e.outputs[0])).toEqual([expect.objectContaining({ attachSessionId: 'p-htop' })]);
+    expect(tile()).toMatchObject({ state: 'running', daemonProcessId: 'p-htop' });
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
   });
 
   it('dismissing the casualty retires the tile, but not after a restart put a new PTY in it', async () => {
