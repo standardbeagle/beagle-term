@@ -24,7 +24,7 @@ const actionUsage = `Usage:
         Add (or replace in place) a command to the window's menus: each --target names a place it appears.
         --when repo|worktree offers it only on a folder in a git repository / on a linked worktree's root.
         Without --install it is this terminal's and goes when the terminal ends; --install keeps it across
-        restarts until it is removed. The command is an argv, never a shell line (spell out sh -c '...').
+        restarts until it is removed, and asks the user first (as does replacing or removing an installed one). The command is an argv, never a shell line (spell out sh -c '...').
   bctl action list [--target T] [--path P] [--json]
         The host's actions; --target only those offered there, --path says whether each applies to that folder.
   bctl action run <id> [--path P] [--wait] [--json]
@@ -52,7 +52,7 @@ const (
 )
 
 var (
-	actionIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]*$`)
+	actionIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	actionTargets   = []string{"palette", "folder", "project", "worktree", "host"}
 	actionWhens     = []string{"any", "repo", "worktree"}
 	actionTones     = []string{"ok", "info", "warn", "bad"}

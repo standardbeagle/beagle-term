@@ -22,8 +22,10 @@ clicks instead of typing, from wherever they are looking.
   worktree's root. The session server decides, not the window.
 - The command is an argv after `--`, never one shell line; spell a shell out (`sh -c '...'`).
 - Without `--install` the action is your terminal's and goes when your terminal ends. `--install`
-  keeps it across restarts until someone removes it. Registering your own id again replaces it.
-- Ids are 1-64 of `a-z 0-9 . _ : -`. An id another terminal holds is refused (`taken`).
+  keeps it across restarts, so it asks the user first (an Allow/Deny card on your terminal naming the
+  command); so do replacing or removing an installed action. Declined: `user-declined` — don't retry,
+  keep it as your terminal's. Registering your own id again replaces it.
+- Ids are 1-64 of `a-z 0-9 . _ -`. An id another terminal holds is refused (`taken`).
 
 As MCP: `action_register {id, title, targets: ["folder"], when: "repo", command: ["gh","pr","view","--web"]}`.
 Outside a BeagleTerm terminal there is no identity to own it, and registering is refused.
@@ -54,7 +56,7 @@ that started it: the user just chose the action and expects it.
     bctl action result --toast "Ready" --open-terminal --cwd "$BEAGLE_ACTION_PATH" --title "tests" -- npm test -- --watch
 
 - `--toast` is one line (200 characters), `--tone ok|info|warn|bad`.
-- `--open-terminal --cwd DIR` opens one terminal on that host, focused, beside the user
+- `--open-terminal --cwd DIR` opens one terminal on that host (focused when the user chose the action), beside the user
   (`--placement tile`, the default) or on a new desktop (`--placement desktop`). With no command
   after `--` it is the host's shell. A run opens at most one terminal.
 - To tell the agent that ran the action, mail it: `bctl msg send "$BEAGLE_ACTION_CALLER" "..."`.
