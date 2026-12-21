@@ -5,7 +5,7 @@ using BeagleTerm.Pty.Transport;
 
 namespace BeagleTerm.App;
 
-public sealed class AppHost : IDisposable
+public sealed class AppHost : IDisposable, IAsyncDisposable
 {
     private readonly PhotinoWindow _window;
     private readonly PhotinoTransport _transport;
@@ -329,5 +329,11 @@ public sealed class AppHost : IDisposable
         _sessionManager.Dispose();
         WorkspaceConnectionManager.Default.Dispose();
         WslConnectionManager.Default.Dispose();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return _router.DisposeAsync();
     }
 }

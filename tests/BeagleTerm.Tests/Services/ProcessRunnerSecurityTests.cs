@@ -145,19 +145,33 @@ public sealed class ProcessRunnerSecurityTests
         public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
         {
             var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
+            var started = Path.Combine(root, "started.txt");
             var marker = Path.Combine(root, "escaped.txt");
             var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
-            var script = "Start-Sleep -Milliseconds 1500; [IO.File]::WriteAllText($args[0], 'escaped')";
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+            static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+            // The child says it runs, then writes late. It is a script file: words after -Command are joined to the
+            // command's text, so a path given there made the script a syntax error that ended at once.
+            var child = Path.Combine(root, "child.ps1");
+            File.WriteAllText(child, $"""
+                [IO.File]::WriteAllText({Quote(started)}, 'started')
+                Start-Sleep -Milliseconds 1500
+                [IO.File]::WriteAllText({Quote(marker)}, 'escaped')
+                """);
+            using var cts = new CancellationTokenSource();
 
             try
             {
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                    ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command", script, marker],
-                        cts.Token));
+                var run = ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+                    $"& {shell} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(child)}; exit 0"], cts.Token);
+                var running = WaitForFileAsync(started, TestTimeouts.Hang);
+                if (await Task.WhenAny(run, running) == run)
+                    Assert.Fail($"The process ended before it was cancelled: {await run}");
+                await running;
+                cts.Cancel();
 
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
                 await Task.Delay(TimeSpan.FromSeconds(2));
-                Assert.False(File.Exists(marker), "The cancelled process survived and performed a delayed write");
+                Assert.False(File.Exists(marker), "The cancelled process's child survived and performed its delayed write");
             }
             finally
             {

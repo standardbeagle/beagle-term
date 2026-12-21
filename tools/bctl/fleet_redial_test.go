@@ -12,7 +12,7 @@ import (
 // A fleet command's socket to its daemon can break mid-lease (the daemon restarted, the relay dropped).
 // The renew or release that hits it dials again and is answered, instead of failing for the rest of the run.
 func TestRedialConn_ABrokenSocketIsDialledAgain(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "d.sock")
+	sock := filepath.Join(privateTempDir(t), "d.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestRedialConn_ABrokenSocketIsDialledAgain(t *testing.T) {
 
 // fleet.lease is not repeated on a broken socket: its first request may already have queued.
 func TestRedialConn_ALeaseRequestIsNotRepeated(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "d.sock")
+	sock := filepath.Join(privateTempDir(t), "d.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
