@@ -12,6 +12,11 @@
  * sweep itself runs only while the page can be seen (whileVisible), every few seconds.
  *
  * `data-animate` on an element (or an ancestor) exempts it: for something whose motion IS the information.
+ *
+ * The budget is a CPU guard, and the motion tier is the CPU guard that knows the machine (MotionTierDecider: battery,
+ * power saver, a busy or hot machine, a remote desktop). So it applies only where the tier is not `full`: in the full
+ * tier the host has said there is power and CPU to spare, and a working ring cut off after 20 s made live work look
+ * dead. Before the host answers (and from a host too old to), the budget applies as it always did.
  */
 import { whileVisible } from '$lib/stores/page-visibility.svelte';
 
@@ -42,8 +47,16 @@ export function sweepAnimations(animations: readonly SweptAnimation[], budgetMs 
   return stopped;
 }
 
+/** Whether the budget applies under this motion tier: everywhere but the full tier (null: the host has not said). */
+export function budgetApplies(tier: 'full' | 'calm' | 'static' | null): boolean {
+  return tier !== 'full';
+}
+
 /** Starts the sweep for this document. Returns a stop. */
-export function startAnimationBudget(doc: Document = document): () => void {
+export function startAnimationBudget(tier: () => 'full' | 'calm' | 'static' | null, doc: Document = document): () => void {
   if (typeof doc.getAnimations !== 'function') return () => {};
-  return whileVisible(() => { sweepAnimations(doc.getAnimations() as unknown as SweptAnimation[]); }, ANIMATION_SWEEP_MS);
+  return whileVisible(() => {
+    if (!budgetApplies(tier())) return;
+    sweepAnimations(doc.getAnimations() as unknown as SweptAnimation[]);
+  }, ANIMATION_SWEEP_MS);
 }

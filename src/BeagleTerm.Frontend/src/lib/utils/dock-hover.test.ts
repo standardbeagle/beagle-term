@@ -110,3 +110,17 @@ describe('helpers', () => {
     expect(lastNonBlank(undefined)).toBeUndefined();
   });
 });
+
+describe('dockHoverRows motion', () => {
+  it('says why its ring is still, after the state row', () => {
+    const rows = dockHoverRows(input({ motion: 'Still: on battery' }));
+    const keys = rows.map((r) => r.key);
+    expect(keys.indexOf('motion')).toBe(keys.indexOf('state') + 1);
+    expect(byKey(rows).motion.value).toBe('Still: on battery');
+  });
+
+  it('has no motion row when there is nothing to explain, or it has exited', () => {
+    expect(byKey(dockHoverRows(input())).motion).toBeUndefined();
+    expect(byKey(dockHoverRows(input({ motion: 'Still: on battery', exited: true, exitCode: 0 }))).motion).toBeUndefined();
+  });
+});

@@ -98,7 +98,7 @@
 
   const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
   /** Its state in the shapes every other surface draws (Decision 8), as a badge at the face's lower right. */
-  /** Working only for its agent's background work (the daemon's `phase`): a still ring and the calm orb, never a live turn's. */
+  /** Working only for its agent's background work (the daemon's `phase`): the slow, dimmed ring and orb, never a live turn's. */
   const inBackground = $derived(ringState === 'working' && processInBackground(process));
   const orb = $derived(dockOrb({ state: ringState, exited: process.state === 'exited', exitCode: process.exitCode, agent: identity.agent !== null, background: inBackground }));
 
@@ -174,7 +174,7 @@
   onpointerdown={() => hover.cancel()}
 >
   <div class="icon-face">
-    <StateRing state={ringState} alert={ringAlert} still={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
+    <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>

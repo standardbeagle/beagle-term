@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sweepAnimations, ANIMATION_BUDGET_MS } from './animation-budget';
+import { budgetApplies, sweepAnimations, ANIMATION_BUDGET_MS } from './animation-budget';
 
 function anim(opts: { iterations?: number; time?: number | null; state?: string; exempt?: boolean }) {
   const a = {
@@ -30,5 +30,17 @@ describe('sweepAnimations', () => {
     const exempt = anim({ exempt: true });
     expect(sweepAnimations([young, finite, paused, exempt])).toBe(0);
     expect([young, finite, paused, exempt].some((a) => a.paused)).toBe(false);
+  });
+});
+
+describe('budgetApplies', () => {
+  it('leaves every loop running in the full tier: there is power and CPU to spare, and the tier is the guard', () => {
+    expect(budgetApplies('full')).toBe(false);
+  });
+
+  it('stops loops where the tier is calm or static, and before the host has said (an older host)', () => {
+    expect(budgetApplies('calm')).toBe(true);
+    expect(budgetApplies('static')).toBe(true);
+    expect(budgetApplies(null)).toBe(true);
   });
 });

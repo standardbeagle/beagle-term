@@ -94,6 +94,8 @@ fails when a page and its model are out of step.
 
 - [question-panel-placement](question-panel-placement.md): Where the question panel sits in the window, beside the tiles or above them, while the room changes and the user drags its resize handle (NoticeFrame, notice-placement.ts).
 
+- [ring-motion](ring-motion.md): How a working agent's ring moves in the full motion tier (StateRing, StateOrb, processRingFlow, animation-budget.ts) — the window's own state.
+
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).

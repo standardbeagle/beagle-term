@@ -586,8 +586,8 @@ describe('ended turns in To review', () => {
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
     expect(row.phrases).toEqual(['working', 'waiting on 2 subagents, 1 shell']);
-    // The calm orb: not the live turn's spinning one, and nothing for the pulse.
-    expect(row.orb).toBe('running');
+    // The background orb (slow, dimmed): not the live turn's, and nothing for the pulse.
+    expect(row.orb).toBe('background');
     expect(row.subagents).toEqual(subagents);
     expect(eligibleOf(lists)).toEqual([]);
   });

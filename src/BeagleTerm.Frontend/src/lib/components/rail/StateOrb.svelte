@@ -3,18 +3,20 @@
    * The rail's state shapes (spec v11 §7.5). Told apart by SHAPE first, colour second, so the
    * greyscale strip in the mockup reads the same as the colour one.
    *
-   *   needs    filled disc with "!"        working  270° arc turning over a faint track while output
-   *                                            flows; a solid ring of the same colour once it stops
+   *   needs    filled disc with "!"        working  270° arc turning over a faint track for as long as the
+   *                                            turn is open (silence past its threshold is `stalled`)
    *   stalled  dashed ring + dot           off      ring + slash
    *   unv      ring + "?"                  fail     filled rounded square with "×"
    *   exit     hollow rounded square       done     check
+   *   background  the working arc, dimmed, turning slowly (an agent whose turn is over, waiting on the work it
+   *            started: still work, never drawn as idle or as a live turn)
    *   running  ring + breathing dot (alive, but the daemon cannot say it is busy: a dev server, htop)
    *   unseen   solid accent dot (a tile badge only: the same mark as a To-review row's dot)
    *   idle     a small closed faint ring (an agent at its prompt: nothing owed either way)
    *   shell    the `›_` prompt glyph (a shell at its prompt)
    *   pending  a 4 px dot (nothing reported yet)
    */
-  export type OrbState = 'needs' | 'working' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen'
+  export type OrbState = 'needs' | 'working' | 'background' | 'running' | 'stalled' | 'off' | 'unv' | 'fail' | 'exit' | 'done' | 'unseen'
     | 'idle' | 'shell' | 'pending';
 </script>
 
@@ -22,10 +24,9 @@
   interface Props {
     state: OrbState;
     /**
-     * Output is flowing: the working arc turns. When it stops the mark becomes a solid ring in the
-     * working colour — never a still partial arc, which read as a spinner frozen mid-turn (and the
-     * removed animation used to snap the arc back to its start angle). No arc, no animation: a
-     * working orb that is not flowing costs nothing between frames.
+     * The working arc turns. Off, a working mark is a solid ring in the working colour — never a still
+     * partial arc, which read as a spinner frozen mid-turn. Every caller with a live working turn passes
+     * it: a turn that is open moves until its silence makes it `stalled`, which has its own mark.
      */
     flow?: boolean;
     /** The needs halo. A tree leaf only (§7.5): static on tiles and Inbox cards. */
@@ -67,6 +68,16 @@
     </g>
     <!-- Reduced motion: the arc stops turning and gains a centre dot, so working and idle still differ by shape. -->
     <circle class="still-dot" cx="6" cy="6" r="1.5" fill="currentColor" />
+  {:else if state === 'background'}
+    <!-- Its own agents still work for it: the same arc, dimmed and slow, so it reads as work and never as a live turn. -->
+    <circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".2" />
+    <g class="spin slow">
+      <circle
+        cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".6"
+        stroke-linecap="round" stroke-dasharray="20.2 8.7" transform="rotate(-60 6 6)"
+      />
+    </g>
+    <circle class="still-dot" cx="6" cy="6" r="1.2" fill="currentColor" opacity=".6" />
   {:else if state === 'working'}
     <circle class="solid" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.9" />
   {:else if state === 'running'}
@@ -109,6 +120,7 @@
 
   .orb[data-s='needs'] { color: var(--st-needs); }
   .orb[data-s='working'],
+  .orb[data-s='background'],
   .orb[data-s='running'] { color: var(--st-working); }
   .orb[data-s='stalled'] { color: var(--st-stalled); }
   /* Disconnected is its own muted red-grey; an ended terminal with no verdict, and "can't verify", are muted. */
@@ -135,6 +147,11 @@
 
   .orb.flow .spin {
     animation: orb-spin 1.1s var(--orb-turn-timing, linear) infinite;
+  }
+
+  /* Background work turns at a third of the speed: alive, and plainly not the live turn beside it. */
+  .orb[data-s='background'] .spin.slow {
+    animation: orb-spin 3.3s linear infinite;
   }
 
   .breathe {
@@ -172,21 +189,25 @@
 
   /* One rule set stops the loops (§7.6): reduced motion and a page nobody can see. */
   @media (prefers-reduced-motion: reduce) {
-    .orb.flow .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
+    .orb.flow .spin, .orb[data-s='background'] .spin, .orb.halo, .orb[data-s='running'] .breathe { animation: none; }
     .orb.halo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-needs) 30%, transparent); }
     /* The arc stays (a still arc, not a closed ring) and the centre dot says "working, not moving" (Decision 4). */
-    .orb.flow .still-dot { display: inline; }
+    .orb.flow .still-dot, .orb[data-s='background'] .still-dot { display: inline; }
   }
 
   /* Motion tiers (motion.svelte.ts): calm holds the working arc where it is; static stops everything, as reduced motion
      does — the arc still, with its centre dot, so working and idle differ by shape. */
-  :global(:root[data-motion='calm']) .orb.flow .spin { animation-play-state: paused; }
+  :global(:root[data-motion='calm']) .orb.flow .spin,
+  :global(:root[data-motion='calm']) .orb[data-s='background'] .spin { animation-play-state: paused; }
   :global(:root[data-motion='static']) .orb.flow .spin,
+  :global(:root[data-motion='static']) .orb[data-s='background'] .spin,
   :global(:root[data-motion='static']) .orb.halo,
   :global(:root[data-motion='static']) .orb[data-s='running'] .breathe { animation: none; }
-  :global(:root[data-motion='static']) .orb.flow .still-dot { display: inline; }
+  :global(:root[data-motion='static']) .orb.flow .still-dot,
+  :global(:root[data-motion='static']) .orb[data-s='background'] .still-dot { display: inline; }
 
   :global(:root[data-dormant]) .orb.flow .spin,
+  :global(:root[data-dormant]) .orb[data-s='background'] .spin,
   :global(:root[data-dormant]) .orb.halo,
   :global(:root[data-dormant]) .orb[data-s='running'] .breathe {
     animation: none;

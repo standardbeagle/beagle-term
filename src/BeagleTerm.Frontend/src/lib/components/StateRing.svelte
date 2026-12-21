@@ -22,10 +22,11 @@
    * draw that border at full strength; a pane-sized host (`still`) keeps them quiet, since the border
    * there runs round a whole terminal.
    *
-   * Within working, the light turns only while the terminal's activity flows (`flow`, the daemon's word —
-   * activity-flow.svelte.ts): it holds still, lit, where it stopped 4 s after the last output or tool call
-   * (a paused animation draws no frames) and turns on from there when output comes again. A host that
-   * cannot say (`flow` undefined) keeps the light turning under the animation budget.
+   * Within working, the light turns for as long as the turn is open: an agent thinking between outputs is
+   * working, and silence past its threshold is the `stalled` state, which has its own look. An agent whose turn
+   * is over and that waits on work it started (`background`) is still working: its light turns slowly and
+   * dimmed, never still and never the live turn's. How much may move at all is the motion tier's
+   * (motion.svelte.ts: calm holds the light where it is, static draws still icons), never this component's.
    *
    * How the light is drawn is the cost: a host with an opaque body
    * (`body`) gets the arc BEHIND its content, covered by a copy of its own background inset 2 px, so only
@@ -79,11 +80,15 @@
      */
     alert?: 'hold' | 'brief';
     /**
-     * Whether the terminal's activity flows (activity-flow.svelte.ts): the working light turns while true and holds
-     * still, lit where it stopped, while false — exempt from the animation budget, since this rule bounds it. Undefined
-     * where nothing can say: the light turns, and the budget stops it.
+     * The working light turns while true and holds still, lit where it stopped, while false. Callers pass true for a
+     * working terminal (processRingFlow); undefined turns it too.
      */
     flow?: boolean;
+    /**
+     * Working only for the work its agent's finished turn left running (the daemon's `phase: 'background'`): the light
+     * turns at a third of the speed, dimmed — work, but plainly not the live turn beside it.
+     */
+    background?: boolean;
     /**
      * The host has an opaque body: its background colour is `--ring-body` (kept in step with its hover and state
      * colours) and it is its own stacking context (`isolation: isolate`). The working light is then drawn behind the
@@ -98,19 +103,20 @@
     glyph?: boolean;
   }
 
-  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert, flow, body = false, glyph = true }: Props = $props();
+  let { state, announce = true, label, tooltip = true, seen = false, still = false, alert, flow, background = false, body = false, glyph = true }: Props = $props();
   const showGlyph = $derived(glyph && !still && motion.isStatic);
 
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
   /** The turning light, in the unmasked build: working, on a card or icon with an opaque body. */
   const light = $derived(body && state === 'working' && !still && !alert);
   const flowAttr = $derived(flow === undefined ? undefined : flow ? 'on' : 'off');
+  const phase = $derived(background && state === 'working' ? 'background' : undefined);
 </script>
 
 {#if light}
-  <div class="ring-light" data-flow={flowAttr} data-animate={flow === undefined ? undefined : ''} aria-hidden="true"></div>
+  <div class="ring-light" data-flow={flowAttr} data-phase={phase} aria-hidden="true"></div>
 {/if}
-<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-animate={!light && flow !== undefined && state === 'working' ? '' : undefined} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
+<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-phase={light ? undefined : phase} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
 {#if showGlyph}
   <span class="ring-glyph" data-state={state} aria-hidden="true"><StateOrb state={GLYPH[state]} flow={state === 'working'} size={12} /></span>
 {/if}
@@ -187,6 +193,16 @@
     padding: 2px;
     background-color: var(--ring-body, var(--bg-primary));
     background-clip: content-box;
+  }
+
+  /* Background work: the same light at a third of the speed, dimmed, over a fainter tint. */
+  .ring-light[data-phase='background'] {
+    background: color-mix(in srgb, var(--accent-blue) 18%, transparent);
+  }
+  .ring-light[data-phase='background']::before,
+  .state-ring[data-phase='background']::before {
+    animation-duration: 4.8s;
+    opacity: 0.55;
   }
 
   /* Lit by the light: the ring's own working tint would be drawn twice. */

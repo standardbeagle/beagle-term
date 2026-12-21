@@ -46,6 +46,9 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
 
+- `ring-motion`, which is the window's own state: `process-identity.test.ts`, `animation-budget.test.ts`, `tile-header.test.ts`,
+  `dock-tile.test.ts`, `StateRing.mounted.svelte.test.ts`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`

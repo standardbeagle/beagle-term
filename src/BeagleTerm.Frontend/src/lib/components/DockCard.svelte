@@ -354,7 +354,7 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} still={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
+  <StateRing state={ringState} background={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
   {#if collapsed}
     <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
       onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>

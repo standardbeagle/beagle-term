@@ -66,7 +66,7 @@ export type InboxAct =
   /** Put a return record away (the pane marker's Dismiss). */
   | { act: 'dismiss'; interruptionId: string };
 
-export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
+export type InboxOrb = 'needs' | 'working' | 'background' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
 export interface InboxEntry {
   key: string;
@@ -468,15 +468,15 @@ export function buildInbox(src: InboxSources): InboxLists {
         if (n.kind === 'process' && !n.tile) continue;
         if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
         const activityId = activityIdOf(n);
-        // Its turn is over and it waits on work it started: said as such, with the calm orb, and never
-        // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
+        // Its turn is over and it waits on work it started: said as such, with the background orb (the arc,
+        // dimmed and slow), never the live turn's — the user can tell "waiting on its own work" from "busy".
         const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
         if (waiting) {
           const what = backgroundPhrase(src.backgroundOf?.(activityId));
           working.push({
             ...base,
             section: 'working',
-            orb: 'running',
+            orb: 'background',
             phrases: [IN_BACKGROUND_WORD, ...(what ? [`waiting on ${what}`] : []), ...detailOf(n)],
             since: n.startedAt,
             act: null,

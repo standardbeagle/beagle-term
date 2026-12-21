@@ -107,7 +107,9 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
   writeFileSync(resolve(__dirname, "..", "perf-idle-chats-report.txt"), report + "\n");
   writeFileSync(resolve(__dirname, "..", "perf-idle-chats-report.json"), JSON.stringify(rows, null, 2));
 
-  for (const r of rows.filter((x) => x.phase === "idle" || x.phase === "same, 25 s on")) {
+  // Only the idle rows: a turn still in flight is live work, and in the full motion tier its ring keeps turning for as
+  // long as the turn is open (animation-budget.ts applies only where the tier is calm or static). Its cost is reported.
+  for (const r of rows.filter((x) => x.phase === "idle")) {
     expect(r.animations, `${r.panels} idle panel(s): a CSS loop is still running`).toEqual([]);
   }
   await context.close();

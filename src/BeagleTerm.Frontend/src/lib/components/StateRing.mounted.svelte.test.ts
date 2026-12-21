@@ -136,7 +136,7 @@ describe('StateRing: when the light stops, a solid border in the state colour', 
   });
 });
 
-describe('StateRing light: unmasked behind an opaque body, turning only while activity flows', () => {
+describe('StateRing light: unmasked behind an opaque body, turning for as long as the turn is open', () => {
   async function css(): Promise<string> {
     const { readFileSync } = await import('node:fs');
     return readFileSync('src/lib/components/StateRing.svelte', 'utf8').split('<style>')[1].replace(/\/\*[\s\S]*?\*\//g, '');
@@ -167,11 +167,25 @@ describe('StateRing light: unmasked behind an opaque body, turning only while ac
     }
   });
 
-  it('holds the light still while not flowing, exempt from the animation budget', async () => {
+  it('holds the light still where its host says flow is off', async () => {
     await ring({ state: 'working', body: true, flow: false });
     const light = host!.querySelector<HTMLElement>('.ring-light')!;
     expect(light.dataset.flow).toBe('off');
-    expect(light.hasAttribute('data-animate')).toBe(true);
+  });
+
+  it('turns background work slowly and dimmed: a light, never a still ring', async () => {
+    const el = await ring({ state: 'working', body: true, background: true });
+    const light = host!.querySelector<HTMLElement>('.ring-light')!;
+    expect(light).not.toBeNull();
+    expect(light.dataset.phase).toBe('background');
+    expect(el.hasAttribute('data-still')).toBe(false);
+    const c = await css();
+    expect(c).toMatch(/\.ring-light\[data-phase='background'\]::before,\s*\.state-ring\[data-phase='background'\]::before\s*\{[^}]*animation-duration:\s*4\.8s;[^}]*opacity:\s*0\.55;/);
+  });
+
+  it('has no background phase outside working', async () => {
+    const el = await ring({ state: 'ready', background: true });
+    expect(el.hasAttribute('data-phase')).toBe(false);
   });
 
   it('turns from where it stopped when flow comes back, on the same element', async () => {
@@ -187,7 +201,7 @@ describe('StateRing light: unmasked behind an opaque body, turning only while ac
     expect(light.dataset.flow).toBe('on');
   });
 
-  it('leaves a host that cannot say to the budget: no flow, no exemption', async () => {
+  it('turns where its host cannot say: no flow attribute, and never exempt (the budget runs only off the full tier)', async () => {
     await ring({ state: 'working', body: true });
     const light = host!.querySelector<HTMLElement>('.ring-light')!;
     expect(light.hasAttribute('data-flow')).toBe(false);
@@ -197,7 +211,6 @@ describe('StateRing light: unmasked behind an opaque body, turning only while ac
   it('gives the masked ring the same flow rule', async () => {
     const el = await ring({ state: 'working', flow: false });
     expect(el.dataset.flow).toBe('off');
-    expect(el.hasAttribute('data-animate')).toBe(true);
   });
 
   it('pauses rather than removes the turn, has no mask, and covers all but a 2 px rim with the host colour', async () => {

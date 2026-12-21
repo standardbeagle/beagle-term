@@ -36,11 +36,13 @@ export interface DockHoverInput {
   desktopName?: string;
   /** Review panels from this terminal still waiting on the user. */
   reviews?: ReadonlyArray<{ title: string; since: string }>;
+  /** Why its ring is still or slow, in words (ring-motion.ts), when there is something to explain. */
+  motion?: string;
 }
 
 export type HoverRowKey =
   | 'agent' | 'program' | 'project' | 'cwd' | 'host' | 'state' | 'waiting' | 'status' | 'last'
-  | 'desktop' | 'reviews' | 'vars' | 'asks' | 'messages' | 'cpu' | 'memory';
+  | 'desktop' | 'reviews' | 'vars' | 'asks' | 'messages' | 'cpu' | 'memory' | 'motion';
 
 export interface HoverRow {
   key: HoverRowKey;
@@ -119,6 +121,7 @@ export function dockHoverRows(input: DockHoverInput): HoverRow[] {
     key: 'state', label: 'State', value: state,
     attention: !input.exited && (input.state === 'needs-input' || !!input.interruption)
   });
+  if (input.motion && !input.exited) rows.push({ key: 'motion', label: 'Motion', value: input.motion });
 
   if (input.waitingOn && input.state === 'needs-input') {
     rows.push({ key: 'waiting', label: 'Asking', value: input.waitingOn, attention: true });

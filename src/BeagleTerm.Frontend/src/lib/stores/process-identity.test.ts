@@ -12,7 +12,9 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { processListName, processProjectName, processRowName } from './process-identity';
+import { processHoverRows, processIdentity, processListName, processProjectName, processRingFlow, processRowName } from './process-identity';
+import { activityFlow } from './activity-flow.svelte';
+import { motion } from './motion.svelte';
 import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -85,5 +87,38 @@ describe('an alias-launched agent (`cdsp -c`, which runs claude) is named by its
     // A push says nothing about the project and does not take it away.
     processActivity.apply({ processId: 'p-old', state: 'idle', agent: 'claude' });
     expect(processRowName(old)).toBe('acme-2020');
+  });
+});
+
+describe('processRingFlow: a working ring turns for as long as the turn is open', () => {
+  // The user's report: on AC with a quiet CPU (motion tier full, no reasons) the rings did not move. A thinking agent
+  // prints nothing for seconds at a time, and the ring used to stand still 4 s after its last output (the daemon's flow).
+  it('turns for a working agent with no output for a while (the daemon says its flow stopped)', () => {
+    const p = tile({ id: 'tile-think', daemonProcessId: 'dp-think' });
+    processActivity.apply({ processId: 'dp-think', state: 'working', agent: 'claude' });
+    activityFlow.apply({ flowing: ['dp-think'] });
+    activityFlow.apply({ stopped: ['dp-think'] });
+    expect(activityFlow.has('dp-think')).toBe(false);
+    expect(processRingFlow(p, 'working')).toBe(true);
+  });
+
+  it('says nothing for a state that is not working, or one the daemon does not hold working', () => {
+    const p = tile({ id: 'tile-rest', daemonProcessId: 'dp-rest' });
+    processActivity.apply({ processId: 'dp-rest', state: 'idle', agent: 'claude' });
+    expect(processRingFlow(p, 'ready')).toBeUndefined();
+    expect(processRingFlow(p, 'working')).toBeUndefined();
+  });
+});
+
+describe('processHoverRows: a ring that is still says why', () => {
+  it('names the host reasons when the motion tier holds the ring', () => {
+    const p = tile({ id: 'tile-calm', daemonProcessId: 'dp-calm' });
+    processActivity.apply({ processId: 'dp-calm', state: 'working', agent: 'claude' });
+    motion.apply({ tier: 'calm', reasons: ['on battery'] });
+    const rows = processHoverRows(p, { identity: processIdentity(p), state: 'working' });
+    expect(rows.find((r) => r.key === 'motion')?.value).toBe('Lit, not moving: on battery (Settings › Appearance › Motion)');
+    motion.apply({ tier: 'full', reasons: [] });
+    expect(processHoverRows(p, { identity: processIdentity(p), state: 'working' }).find((r) => r.key === 'motion')).toBeUndefined();
+    motion.reset();
   });
 });
