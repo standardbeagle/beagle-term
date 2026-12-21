@@ -57,6 +57,10 @@ type pqClient struct {
 	nextID int
 }
 
+// pqFallbackLog reports why a named endpoint was not used (stderr: an MCP server's stdout is its protocol); a
+// test replaces it.
+var pqFallbackLog = func(s string) { fmt.Fprintln(os.Stderr, s) }
+
 // pqDialer opens the endpoint; a test replaces it.
 var pqDialer = func(endpoint string) (io.ReadWriteCloser, error) {
 	// A Windows named pipe opens as a file; anything else is a Unix domain socket path.
@@ -75,7 +79,7 @@ func pqConnect(getenv func(string) string) (*pqClient, error) {
 	}
 	conn, err := pqDialer(endpoint)
 	if err != nil {
-		return nil, errPQUnavailable
+		return nil, fmt.Errorf("%w: %v", errPQUnavailable, err)
 	}
 	return &pqClient{conn: conn, r: bufio.NewReaderSize(conn, 64<<10), token: token}, nil
 }
@@ -117,7 +121,9 @@ func (c *pqClient) call(method string, params map[string]any) (json.RawMessage, 
 			} `json:"error"`
 		}
 		if json.Unmarshal(raw, &resp) != nil {
-			continue
+			// The terminal sends only responses, each one JSON: a line that is not is a broken reply, never one
+			// to skip, or the caller waits for a reply that is not coming.
+			return nil, fmt.Errorf("read %s reply: malformed reply (%d bytes)", method, len(raw))
 		}
 		if string(resp.ID) != fmt.Sprint(id) {
 			continue // another request's reply (we send one at a time, so this is only defensive)
