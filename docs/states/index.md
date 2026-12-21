@@ -64,6 +64,10 @@ fails when a page and its model are out of step.
 
 - [lease-waiter-race](lease-waiter-race.md): A waiter's place in line against the cleanup of the connection it left (FleetRpcHandler ForgetWaiter and fleet.renew, owner side).
 
+- [left-manager](left-manager.md): A session manager of a crashed server, as a window sees it after it has connected to the server that replaced it (SmConnectHandler.RetireSuperseded, SessionManagerRetirement.AskAsync).
+
+- [left-read-order](left-read-order.md): A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery, ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile).
+
 - [leftover-reaper](leftover-reaper.md): Leftover processes of a terminal's agent (Leftovers/LeftoverWatch, LeftoverRules).
 
 - [machine-poll-race](machine-poll-race.md): Two overlapping polls of one machine's tman, and a hold that tman admits between them (FleetMachinePoller.PollOnceAsync, FleetAllocations' poller Changed -> FleetHolds.ApplyReport).

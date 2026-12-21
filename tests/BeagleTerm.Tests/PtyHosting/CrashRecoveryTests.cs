@@ -32,23 +32,49 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         PtyHostRouting.Configure(_options);
     }
 
+    /// <summary>
+    /// Closes what the host still holds, and checks that closing ended it: every terminal here is a shell running a loop
+    /// under the job-control parent, and a close that ended only the parent left the shell looping on a deleted
+    /// /dev/pts for good (one per terminal, six a run).
+    /// </summary>
     public async Task DisposeAsync()
     {
+        var programs = new List<int>();
         try
         {
             using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-            var c = await PtyHostClient.ConnectAsync(_options.PipeName, TimeSpan.FromMilliseconds(500), cts.Token);
+            var c = _options is null ? null : await PtyHostClient.ConnectAsync(_options.PipeName, TimeSpan.FromMilliseconds(500), cts.Token);
             if (c is not null)
                 await using (c)
                 {
                     foreach (var s in await c.ListAsync(cts.Token))
+                    {
+                        if (JobControlParent.ProgramOf(s.Pid) is { } program) programs.Add(program);
                         c.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
+                    }
                     await Task.Delay(200);
                 }
         }
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+
+        var sw = Stopwatch.StartNew();
+        while (programs.Any(Runs) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+        var left = programs.Where(Runs).ToList();
+        Assert.True(left.Count == 0, $"closing the host's terminals left their programs running: {string.Join(", ", left)}");
+    }
+
+    /// <summary>Whether <paramref name="pid"/> exists and is not a zombie.</summary>
+    private static bool Runs(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length > 0 && fields[0] is not ("Z" or "X");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static async Task<int?> AttemptsOfAsync(string processId)
@@ -245,6 +271,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
             var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
             Assert.Equal(processId, Assert.Single(reconcile.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
+            // A window that reconnects is told the same, or it takes the new server's answer for the end of the old one's terminals.
+            var connected = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "tab-1" }), "sm.connect");
+            Assert.Equal(processId, Assert.Single(connected.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
             var refused = (await client.RequestAsync("process.attach", new { processId })).GetRawText();
             Assert.Contains("Still running", refused);
             Assert.DoesNotContain("not found", refused);
@@ -253,7 +282,80 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Volatile.Write(ref silent, false);
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
+            // The attach is answered once the terminal is held. It leaves the list when its session is rebuilt as well.
+            await TakenOverAsync(next).WaitAsync(TestTimeouts.Hang);
             Assert.Empty(next.LeftRunning.StillRunning);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    private static async Task TakenOverAsync(Daemon server)
+    {
+        while (server.LeftRunning is { StillRunning.Count: > 0 } or { Unnamed: true })
+        {
+            await server.RetryLeftAsync(CancellationToken.None);
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>
+    /// The take-over completes while a request about the terminal is being answered, between its two reads (what is
+    /// left, what this server holds). Whichever way, the terminal is in the answer: in neither, it reads as gone.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("process.attach")]
+    [InlineData("sm.reconcile")]
+    [InlineData("sm.listProcesses")]
+    public async Task ATerminalTakenOverWhileARequestIsAnswered_IsInTheAnswer(string method)
+    {
+        const string SessionKey = "taken-over-in-between";
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            var (processId, _, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first, SessionKey);
+            await first.WriteCrashNotesAsync();
+            await CrashAsync(first);
+
+            var silent = true;
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            await StartAsync(next);
+            await using var client = await DaemonWireClient.ConnectAsync(next);
+            Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
+
+            if (method == "sm.listProcesses")
+            {
+                // A list is asked of a session the window has. Reconnected before the take-over, it has a new one under the
+                // same key, and the terminal joins that one.
+                var connect = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }), "sm.connect");
+                managerId = connect.GetProperty("sessionManagerId").GetString()!;
+                Assert.Equal(processId, Assert.Single(next.LeftRunning.StillRunning));
+            }
+
+            next.ReadingLeftForTests = () =>
+            {
+                next.ReadingLeftForTests = null;
+                Volatile.Write(ref silent, false);
+                TakenOverAsync(next).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
+            };
+            var answer = await client.RequestAsync(method, new { processId, sessionManagerId = managerId, sessionId = managerId });
+
+            Assert.Null(next.ReadingLeftForTests); // the take-over did happen inside the request
+            var result = LiveUpgradeTests.Result(answer, method);
+            if (method == "process.attach") return;
+            // Only these two say that it runs: the crashed server was in this process, so lostWithHost names it as well.
+            var alive = result.GetProperty(method == "sm.reconcile" ? "alive" : "processes").EnumerateArray().Select(p => p.GetProperty("id").GetString());
+            var left = result.TryGetProperty("stillRunning", out var still) && still.ValueKind == JsonValueKind.Object
+                ? still.GetProperty("ids").EnumerateArray().Select(i => i.GetString()) : [];
+            Assert.Contains(processId, alive.Concat(left));
         }
         finally
         {

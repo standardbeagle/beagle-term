@@ -200,6 +200,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * command input since the submit was meant for it.
    */
   let lastSubmit: SpawnIntent | null = null;
+  /** How many times the user has asked for the keyboard somewhere ({@link request}): what typed-ahead keys compare. */
+  let userAsked = 0;
   /** Terminals that existed at the last submit: none of them is the program it started. */
   let preexisting = new WeakSet<Element>();
   /**
@@ -287,6 +289,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   /** The user asked: take the keyboard there, from wherever it is. */
   function request(desktopId: string | null | undefined, opts: { restore?: boolean } = {}): CenterFocusRequest | null {
     if (!desktopId) return null;
+    userAsked++;
     return makeRequest(desktopId, opts.restore === true, false);
   }
 
@@ -573,6 +576,11 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
 
   return {
     get current() { return current; },
+    /**
+     * Counts the user's own asks for the keyboard (a session picked, a pane or desktop chosen, an overlay closed).
+     * Text typed after one is for where the user went, never for an earlier submit (utils/typing-ahead.ts).
+     */
+    get userAskedSeq() { return userAsked; },
     request,
     offer,
     settle,

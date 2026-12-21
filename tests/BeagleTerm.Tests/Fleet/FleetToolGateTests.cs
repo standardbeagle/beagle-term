@@ -9,6 +9,23 @@ public sealed class FleetToolGateTests
     [Fact]
     public void TheGate_IsClosed_ForTheWholeTestAssembly() => Assert.True(FleetToolGate.IsClosed);
 
+    /// <summary>
+    /// And for every daemon a test starts in its own process: a test that started a real one (LocalSessionBridge) left its
+    /// fleet poller free to ssh into the machines of the developer's inventory, and the ssh in flight when that daemon was
+    /// stopped outlived the run. A child inherits this from the test host.
+    /// </summary>
+    [Fact]
+    public void EveryChildProcess_InheritsAClosedGate() =>
+        Assert.Equal("off", Environment.GetEnvironmentVariable(FleetToolGate.OffVariable));
+
+    [Theory]
+    [InlineData("off", true)]
+    [InlineData(" OFF ", true)]
+    [InlineData("on", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TheSwitch_ClosesOnlyOnOff(string? value, bool closes) => Assert.Equal(closes, FleetToolGate.SaysOff(value));
+
     [Theory]
     [InlineData("local")]
     [InlineData("ssh")]
