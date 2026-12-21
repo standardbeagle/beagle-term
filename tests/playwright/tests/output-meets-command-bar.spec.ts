@@ -15,7 +15,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { hostname, tmpdir } from 'node:os';
+import { hostname, tmpdir, userInfo } from 'node:os';
 import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -23,22 +23,25 @@ const active = '.desktop-content:not(.hidden)';
 const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar');
 
 /**
- * The shots go into a pull request, so the machine's name and the run's temp paths are swapped for neutral words
- * while the shot is taken, and put back after.
+ * The shots go into a pull request, so the machine's name, the user's and the run's temp paths are swapped for
+ * neutral words while the shot is taken, and put back after.
  */
 async function shoot(page: Page, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
-  const words: [string, string][] = [[hostname().split('.')[0], 'devbox'], [e2eTmpdir(), '/tmp/e2e'], [tmpdir(), '/tmp']];
-  await page.evaluate((pairs) => {
+  const words: [string, string][] = [[e2eTmpdir(), '/tmp/e2e'], [tmpdir(), '/tmp']];
+  const names: [string, string][] = [[hostname().split('.')[0], 'devbox'], [userInfo().username, 'user']];
+  await page.evaluate(({ pairs, names }) => {
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const w = window as unknown as { __shotRestore?: [Text, string][] };
     w.__shotRestore = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
       let text = n.data;
       for (const [from, to] of pairs) if (from && from.length > 2) text = text.split(from).join(to);
+      for (const [from, to] of names) if (from) text = text.replace(new RegExp(`\\b${esc(from)}\\b`, 'g'), to);
       if (text !== n.data) { w.__shotRestore.push([n, n.data]); n.data = text; }
     }
-  }, words);
+  }, { pairs: words, names });
   try {
     await page.screenshot({ path: join(SHOTS, `${name}.png`) });
   } finally {
