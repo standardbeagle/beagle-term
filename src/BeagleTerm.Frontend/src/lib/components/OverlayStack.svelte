@@ -771,7 +771,7 @@
     {:catch error}
       <div class="lazy-state lazy-error" role="alert">
         <span>Could not load the editor: {describeLoadError(error)}</span>
-        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeEditor(overlay)}>Close</button>
+        <button data-panel-close type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeEditor(overlay)}>Close</button>
       </div>
     {/await}
   </div>

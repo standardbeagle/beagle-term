@@ -112,7 +112,7 @@
       {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}
       <button type="button" class="icon-btn" onclick={() => void loadDetail()} disabled={loading}
         title="Ask the hosts again" aria-label="Refresh">⟳</button>
-      <button type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
+      <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
         title="Close (Esc)" aria-label="Close project panel">✕</button>
     </header>
 

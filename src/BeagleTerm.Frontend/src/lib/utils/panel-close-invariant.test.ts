@@ -22,13 +22,40 @@ import { closePanel, lossQuestion } from './panel-close';
 const sources = import.meta.glob<string>('/src/**/*.svelte', { query: '?raw', import: 'default', eager: true });
 
 /** `<file>::<data-testid or label>` → why this close control is not held to the rule. */
-const ALLOWED: Record<string, string> = {};
+const ALLOWED: Record<string, string> = {
+  'lib/components/surfaces/SurfaceCard.svelte::Dismiss':
+    'deliberate: the card IS the surface, so closing it is dismissing it, in one press; nothing of the user\'s is lost',
+  'lib/components/AcpChat.svelte::acp-permission-dismiss':
+    'deliberate: a permission prompt whose request already failed; its Dismiss only takes the dead prompt away',
+  'lib/components/AiChat.svelte::chat-close':
+    'debt: the × ends the agent (acp:close / process:kill); fixed by "a chat\'s × detaches" (PR 2 of panel-close)',
+  'lib/components/PaneCloseButton.svelte::pane-close':
+    'debt: a tile\'s × ends a running agent or terminal behind a confirm; fixed by "a tile\'s × detaches" (PR 2)',
+  'lib/components/AgentHost.svelte::Close':
+    'debt: closing a chat still restoring kills its process; PR 2',
+  'lib/components/BrowserHost.svelte::Close':
+    'debt: closing a page still loading kills its process record; PR 2',
+  'lib/components/ConsoleTarget.svelte::Close':
+    'debt: the second press of an inline confirm that is asked even for an idle shell; PR 2',
+  "lib/components/ConsoleTarget.svelte::Close ${m.label}'s shell":
+    'debt: asks inline even for an idle shell; PR 2',
+  'lib/components/FileEditor.svelte::Close (Ctrl+Q — has unsaved changes)':
+    'debt: asks before dropping the draft instead of keeping it; fixed by "the editor keeps its draft" (PR 3)',
+  'lib/components/viewers/ViewerOverlay.svelte::Close':
+    'debt: Close walks back through the folders a file was opened from instead of closing; PR 3',
+  'lib/components/viewers/ViewerOverlay.svelte::Close (Esc)': 'debt: as above; PR 3',
+  'lib/components/viewers/MarkdownViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
+  'lib/components/viewers/MediaViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
+  'lib/components/viewers/TextViewer.svelte::Close (Esc)': 'debt: as above; PR 3',
+  'lib/components/viewers/TreeViewer.svelte::Close (Esc)': 'debt: as above; PR 3'
+};
 
 interface Button {
   file: string;
   line: number;
   attrs: Map<string, string>;
-  raw: string;
+  /** The button's own text, markup and blocks stripped. */
+  text: string;
 }
 
 /** Every `<button …>` opening tag, attributes parsed (values keep their quotes / braces stripped). */
@@ -52,7 +79,10 @@ function buttonsIn(file: string, src: string): Button[] {
       else if (c === '>' && depth === 0) break;
     }
     const raw = src.slice(m.index + m[0].length, i);
-    out.push({ file, line: src.slice(0, m.index).split('\n').length, attrs: parseAttrs(raw), raw });
+    const close = src.indexOf('</button>', i);
+    const text = (close < 0 ? '' : src.slice(i + 1, close))
+      .replace(/<[^>]*>/g, '').replace(/\{[#:/@][^}]*\}/g, '').replace(/\{'([^']*)'\}/g, '$1').trim();
+    out.push({ file, line: src.slice(0, m.index).split('\n').length, attrs: parseAttrs(raw), text });
     re.lastIndex = i;
   }
   return out;
@@ -124,17 +154,19 @@ function labelsOf(b: Button): string[] {
   });
 }
 
-/** A control that closes a panel: labelled "Close…", or named a close by its test id or class. */
+/** A control that closes a panel: labelled or reading "Close…", or named a close by its test id or class. */
 function isCloseControl(b: Button): boolean {
   if (b.attrs.has('data-panel-close')) return true;
   if (labelsOf(b).some((l) => /^\s*close\b/i.test(l))) return true;
+  if (/^close$/i.test(b.text)) return true;
   const testId = b.attrs.get('data-testid') ?? '';
   if (/(^|-)close$/.test(testId)) return true;
   const cls = b.attrs.get('class') ?? '';
-  return /(^|\s)(close|close-btn|pane-close)(\s|$)/.test(cls);
+  // `close-btn` is also a plain button style (a viewer's Source, Save), so it does not count.
+  return /(^|\s)(close|pane-close)(\s|$)/.test(cls);
 }
 
-const keyOf = (b: Button) => `${b.file}::${b.attrs.get('data-testid') ?? labelsOf(b)[0] ?? `line ${b.line}`}`;
+const keyOf = (b: Button) => `${b.file}::${b.attrs.get('data-testid') ?? labelsOf(b)[0] ?? (b.text || `line ${b.line}`)}`;
 
 /** Calls a close must not make on its way out. */
 const NOT_A_CLOSE = /\b(dismiss\w*|kill\w*|advance\w*|next\w*|stop\w*|end(Process|Session|Agent)\w*|terminate\w*)\s*\(/i;

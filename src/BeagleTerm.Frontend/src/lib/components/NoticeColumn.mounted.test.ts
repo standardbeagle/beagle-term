@@ -254,11 +254,14 @@ describe('NoticeColumn', () => {
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
 
+    // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
-    expect(button(column()!, 'Mark read')).toBeUndefined();
+    expect(column()).toBeNull();
 
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
     button(column()!, 'Dismiss')!.click();
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });

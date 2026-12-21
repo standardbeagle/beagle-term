@@ -269,7 +269,7 @@
         <div class="ctrl-head">
           <input class="filter" type="search" bind:value={commandFilter} placeholder="Filter commands" aria-label="Filter commands"
             autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-testid="terminal-commands-filter" />
-          <button type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
+          <button data-panel-close type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
         </div>
         {#if view.commandsError}
           <p class="muted" role="status" data-testid="terminal-commands-error">{view.commandsError}</p>
@@ -302,7 +302,7 @@
         onkeydown={onCtrlMenuKey}>
         <div class="ctrl-head">
           <span>Ctrl +</span>
-          <button type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
+          <button data-panel-close type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
         </div>
         <div class="ctrl-common" role="group" aria-label="Common">
           {#each menu.common as c (c.ch)}
