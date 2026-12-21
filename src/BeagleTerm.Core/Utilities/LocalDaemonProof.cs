@@ -67,6 +67,40 @@ public static class LocalDaemonProof
         return null;
     }
 
+    /// <summary>
+    /// Null when a client may connect to <paramref name="socketPath"/> and send it what clients send (keystrokes, file
+    /// contents, the daemon's auth key, a terminal's token): the socket's directory is private
+    /// (<see cref="WhyNotPrivateDirectory"/>) and, on Unix, the socket is not a link and is this user's. Otherwise why
+    /// not. Called before connecting; <see cref="WhyNotSamePeer"/> after.
+    /// </summary>
+    /// <remarks>
+    /// A daemon refuses to bind in a directory that is not private (<see cref="PrivateDirectory.EnsureSocketDirectory"/>),
+    /// but its clients took the path at its word: without <c>XDG_RUNTIME_DIR</c> the directory is a predictable name in
+    /// the shared temp directory, and another user who made it first had every client's traffic.
+    /// </remarks>
+    public static string? WhyNotSafeToConnect(string socketPath)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(socketPath));
+        if (string.IsNullOrEmpty(dir)) return $"the socket path {socketPath} has no directory";
+        if (WhyNotPrivateDirectory(dir) is { } dirWhy) return dirWhy;
+        if (!OperatingSystem.IsWindows() && WhyNotOwnedEntry(socketPath, expectSocket: true) is { } sockWhy) return sockWhy;
+        return null;
+    }
+
+    /// <summary>
+    /// Null when the process that accepted <paramref name="connected"/> runs as this user. On Linux and macOS the kernel
+    /// must say so; on Windows a peer the kernel cannot describe (an older build without <c>SIO_AF_UNIX_GETPEERPID</c>,
+    /// an elevated daemon whose token is closed to us) is let through on the owned directory alone, and one it can
+    /// describe as another user's is refused.
+    /// </summary>
+    public static string? WhyNotSamePeer(Socket connected, string socketPath)
+    {
+        var peer = PeerOf(connected);
+        if (peer is { SameUser: false }) return $"the process listening on {socketPath} runs as another user";
+        if (peer is null && !OperatingSystem.IsWindows()) return $"the kernel did not say who listens on {socketPath}";
+        return null;
+    }
+
     /// <summary>Whether the live process <paramref name="pid"/> has the recorded start time (a fresh read).</summary>
     internal static bool StartTimeMatches(int pid, long recordedStartTicks)
     {
@@ -340,4 +374,17 @@ internal static class UnixStat
 
     [DllImport("libc", EntryPoint = "stat$INODE64", SetLastError = true)]
     private static extern int mac_stat64(string path, byte[] buf);
+}
+
+/// <summary>
+/// A client refused to connect to a local session server's socket, or to keep a connection, because nothing proved it
+/// belongs to this user (<see cref="LocalDaemonProof.WhyNotSafeToConnect"/>, <see cref="LocalDaemonProof.WhyNotSamePeer"/>).
+/// The message is composed here for the user: what was refused and the check that failed.
+/// </summary>
+public sealed class UnsafeDaemonSocketException(string socketPath, string why)
+    : InvalidOperationException($"Refused to use the session server socket {socketPath}: {why}. " +
+        "Remove that directory (or fix its owner and mode to 0700) and start again.")
+{
+    public string SocketPath { get; } = socketPath;
+    public string Why { get; } = why;
 }

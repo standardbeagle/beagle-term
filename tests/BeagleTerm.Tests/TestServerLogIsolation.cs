@@ -20,15 +20,22 @@ internal static class TestServerLogIsolation
 {
     internal const string PathOverrideEnvVar = "BEAGLE_SERVER_LOG";
 
+    /// <summary>
+    /// The file, in a directory of this test host's own under <see cref="TestTemp.Root"/>, which
+    /// goes when the run ends (or, for a host started outside the wrapper, when it exits; a host
+    /// killed outright leaves it to the next run's sweep). It used to be <c>server-&lt;pid&gt;.log</c>
+    /// in one <c>%TEMP%\beagle-test-server-log</c> shared by every host on the machine, with an
+    /// age sweep of the others' files in it. The file is only evidence while the host is alive (a
+    /// failing run's evidence is the TRX under test-results/), and the daemons a test starts inherit
+    /// the variable, so they write here too.
+    /// </summary>
     [ModuleInitializer]
     internal static void Redirect()
     {
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PathOverrideEnvVar)))
             return;
 
-        // Inside the run's private root, which goes with the run (and a killed host's with the next
-        // host's sweep): it used to be a fixed directory in the shared temp directory, one file per host,
-        // with an age sweep of its own.
-        Environment.SetEnvironmentVariable(PathOverrideEnvVar, Path.Combine(TestTemp.Root, "server.log"));
+        var dir = TestTemp.CreateSubdirectory("server-log-").FullName;
+        Environment.SetEnvironmentVariable(PathOverrideEnvVar, Path.Combine(dir, "server.log"));
     }
 }

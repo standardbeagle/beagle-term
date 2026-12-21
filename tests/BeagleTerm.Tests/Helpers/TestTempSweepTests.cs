@@ -28,20 +28,50 @@ public sealed class TestTempSweepTests : IDisposable
 
     private static long StartTicksOf(Process p) => p.StartTime.ToUniversalTime().Ticks;
 
+    /// <summary>
+    /// A child that has run and exited, with the start time it had: what an exited owner's
+    /// <c>owner.json</c> records. <paramref name="onceTheChildMayExit"/> runs at the earliest moment the
+    /// child is allowed to exit, which is where a loaded machine can let it finish and be reaped.
+    /// </summary>
+    private static (int Pid, long StartTicks) ExitedChild(Action<Process>? onceTheChildMayExit = null)
+    {
+        // The child waits on its stdin, so it is still there while its start time is read; closing
+        // stdin is what lets it exit.
+        using var child = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
+        {
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "set /p x=" : "read x" },
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+        })!;
+        var startTicks = StartTicksOf(child);
+        child.StandardInput.Close();
+        onceTheChildMayExit?.Invoke(child);
+        Assert.True(child.WaitForExit(TestTimeouts.Hang), "the child never exited");
+        return (child.Id, startTicks);
+    }
+
     [Fact]
     public void ARootWhoseOwnerHasExited_IsRemoved()
     {
-        using var gone = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
-        {
-            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", "exit 0" },
-            UseShellExecute = false,
-        })!;
-        var startTicks = StartTicksOf(gone);
-        Assert.True(gone.WaitForExit(TestTimeouts.Hang), "the child never exited");
-        var root = Root("gone", new { pid = gone.Id, startTicks, machine = Environment.MachineName });
+        var (pid, startTicks) = ExitedChild();
+        var root = Root("gone", new { pid, startTicks, machine = Environment.MachineName });
 
         Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
         Assert.False(Directory.Exists(root));
+    }
+
+    /// <summary>
+    /// The exited-owner case above once failed under load: its child ran <c>exit 0</c> and was reaped
+    /// before its start time was read, and <c>Process.StartTime</c> threw. This forces that ordering:
+    /// the child is waited for and reaped at the first moment it may exit.
+    /// </summary>
+    [Fact]
+    public void AnExitedChild_HasItsStartTime_EvenWhenItIsReapedAtTheFirstMomentItMayExit()
+    {
+        var (pid, startTicks) = ExitedChild(child => Assert.True(child.WaitForExit(TestTimeouts.Hang), "the child never exited"));
+
+        Assert.True(pid > 0);
+        Assert.True(startTicks > 0);
     }
 
     [Fact]
@@ -49,7 +79,7 @@ public sealed class TestTempSweepTests : IDisposable
     {
         using var other = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
-            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "sleep 30" },
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "exec sleep 30" },
             UseShellExecute = false,
             RedirectStandardOutput = true,
         })!;
@@ -67,7 +97,7 @@ public sealed class TestTempSweepTests : IDisposable
         }
         finally
         {
-            try { other.Kill(); } catch (InvalidOperationException) { }
+            try { other.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             other.WaitForExit(TestTimeouts.Hang);
         }
     }

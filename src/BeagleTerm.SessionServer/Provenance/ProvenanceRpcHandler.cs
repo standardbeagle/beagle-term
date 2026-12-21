@@ -330,7 +330,7 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty("found", out var f) && f.ValueKind == JsonValueKind.True
             && S(e, "processId") is { } id && OriginStamp.IsProcessId(id)
             ? new TerminalInfo(S(e, "host") ?? "?", id, S(e, "paneAddress"), S(e, "name"), S(e, "agent"), S(e, "projectKey"), S(e, "projectName"),
-                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"))
+                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"), S(e, "hostId") is { } hid && DeliveryStore.IsHostId(hid) ? hid : null)
             : null;
 
     internal static SocketAnswer? ReadSocket(JsonElement e)
