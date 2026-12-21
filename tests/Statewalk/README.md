@@ -33,36 +33,15 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
-Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
-alphabetical order with a blank line between, so that branches that add one merge:
+Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
+processes. Such a model has no `run` node in `testwalk.kdl`, and its header says so in a line that begins `Checked only:`
+or `Check and TLC only:` and names what drives its cases, so its page says it too. `TestwalkFileTests` (fast gate) holds
+the two together. There is no list of them here: one list in one file was what every two branches that each added a
+model conflicted on.
 
-- `cancel-names-its-command`: `PsCancelNamesItsCommandTests`, `BridgeSessionContextTests`
-
-- `command-host`: `SmExecRoutingTests`
-
-- `courier-stop`: `MessageRpcTests.Delivery`, `MessageRelayTests`, `RemoteRouterCourierTests`
-
-- `file-stage-race`
-
-- `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
-
-- `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
-
-- `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
-
-- `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
-
-- `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
-
-- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
-
-- `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
-
-- `terminal-start-call`: `CallBeforeListedTests`
-
-- `typed-in-order`, which is the window's own state: `center-focus.contract.svelte.test.ts`, `typed-in-order.spec.ts`
-
-- `windows-terminal-stop`: `WindowsTerminalStopTests`
+`testwalk.kdl` is still one file that every new model adds nodes to (testwalk has no include or glob for models), so
+`.gitattributes` merges it with `merge=union`: two branches that each add a model's nodes at the same place merge with
+both. `TestwalkFileTests` checks that the merged file still parses and names each model once per node kind.
 
 A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
