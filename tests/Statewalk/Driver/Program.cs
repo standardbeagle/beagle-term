@@ -69,6 +69,7 @@ static class Program
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
+                                HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
                                 ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
