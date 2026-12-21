@@ -308,7 +308,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
             // during start" — and a reconnect loop against it asks a cached answer instead of starting another
             // wsl.exe per attempt.
             progress?.Report(new ConnectionProgress("wsl:check", "Checking WSL..."));
-            var health = await WslHealth.CheckDistroAsync(_config.Distro, ct: ct);
+            var health = await WslHealth.CheckDistroAsync(_config.Distro, ct: ct, fresh: true);
             if (ConnectionFailedException.ForWsl(health, "wsl:check", Host) is { } unusable)
                 throw unusable;
 
