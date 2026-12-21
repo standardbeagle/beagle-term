@@ -113,6 +113,8 @@ func init() {
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
+		// The hub step guard's shims call this (guard.go); the rule is the daemon's.
+		{name: "guard", hidden: true, run: cmdGuard},
 		{name: "paths", run: cmdPaths},
 		{name: "provenance", run: cmdProvenance},
 		{name: "web", run: cmdWeb},

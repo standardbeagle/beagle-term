@@ -13,7 +13,7 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App;
 
-public sealed class MessageRouter : IDisposable
+public sealed class MessageRouter : IDisposable, IAsyncDisposable
 {
     /// <summary>
     /// Set to <c>1</c> by a HEADLESS backend (the E2E harness) to replace a running session
@@ -733,6 +733,17 @@ public sealed class MessageRouter : IDisposable
         _desktopBackend?.Dispose();
         _services.ControlSocket?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Dispose();
+    }
+
+    /// <summary>
+    /// <see cref="Dispose"/>, and returns once no message is being carried between hosts. The wait comes last, so a bridge
+    /// that keeps it can never keep the rest from ending: the window gives its whole cleanup 3 seconds.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        if (_phoneCourier is { } phone) await phone.DisposeAsync().ConfigureAwait(false);
+        if (_desktopBackend is { } desktops) await desktops.DisposeAsync().ConfigureAwait(false);
     }
 
     // Domain handlers referenced for cross-cutting concerns and late initialization

@@ -38,10 +38,20 @@ const form: CommandFormSchema = {
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
 
-async function settle(ms = 0) {
-  if (ms) await new Promise(r => setTimeout(r, ms));
+async function settle() {
   for (let i = 0; i < 6; i++) { await tick(); await Promise.resolve(); }
 }
+
+/**
+ * Waits for what the test reads next, never for a fixed time. The form renders after the daemon's read answers and
+ * the line is built a debounce (120 ms) after that: a fixed 200 ms wait raced both, and lost whenever the read or the
+ * first render took over ~80 ms (a slow read, or a test worker starved of CPU on a loaded runner).
+ */
+async function until(check: () => unknown) {
+  await vi.waitFor(() => { if (check() === false) throw new Error('not yet'); }, { timeout: 5_000, interval: 10 });
+  await settle();
+}
+const lastBuild = (builds: Array<Record<string, unknown>>) => builds.at(-1) as { set?: string; values?: Record<string, unknown> } | undefined;
 
 afterEach(async () => {
   if (mounted) { await unmount(mounted); mounted = null; }
@@ -50,10 +60,13 @@ afterEach(async () => {
   tryRequest.mockReset();
 });
 
-function setup(values: Record<string, unknown> = {}) {
+function setup(values: Record<string, unknown> = {}, readDelayMs = 0) {
   const builds: Array<Record<string, unknown>> = [];
   tryRequest.mockImplementation(async (type: string, payload: Record<string, unknown>) => {
-    if (type === 'sm:form-read') return { ok: true, value: { form, values, fromSelection: false } };
+    if (type === 'sm:form-read') {
+      if (readDelayMs) await new Promise(r => setTimeout(r, readDelayMs));
+      return { ok: true, value: { form, values, fromSelection: false } };
+    }
     builds.push(payload);
     const v = payload.values as Record<string, unknown>;
     const ready = !!v.Name || !!v.InputObject;
@@ -69,9 +82,11 @@ function setup(values: Record<string, unknown> = {}) {
 }
 
 describe('command form', () => {
-  it('shows a tab per set and a field per parameter, and Run waits for the mandatory ones', async () => {
-    const { onRun } = setup();
-    await settle(200);
+  // The line is built a debounce (120 ms) after the form first renders, and the first render waits for the daemon's
+  // read: a slow read (or a starved test worker) moves the first build past any fixed wait.
+  it.each([0, 150])('shows a tab per set and a field per parameter, and Run waits for the mandatory ones (read answered after %i ms)', async (readDelayMs) => {
+    const { onRun } = setup({}, readDelayMs);
+    await until(() => expect(host!.querySelector('[data-testid="form-missing"]')?.textContent).toContain('-Name'));
 
     expect(host!.querySelectorAll('[role="tab"]')).toHaveLength(2);
     expect([...host!.querySelectorAll('[data-testid="form-field"]')].map(f => f.getAttribute('data-parameter'))).toEqual(['Name', 'Force']);
@@ -83,9 +98,8 @@ describe('command form', () => {
     name.value = 'spooler, w32time';
     name.dispatchEvent(new Event('input', { bubbles: true }));
     (host!.querySelector('#cf-Force') as HTMLInputElement).click();
-    await settle(200);
+    await until(() => expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe("Stop-Service -Name 'spooler', 'w32time' -Force"));
 
-    expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe("Stop-Service -Name 'spooler', 'w32time' -Force");
     expect(run.disabled).toBe(false);
     run.click();
     expect(onRun).toHaveBeenCalledWith("Stop-Service -Name 'spooler', 'w32time' -Force");
@@ -93,13 +107,12 @@ describe('command form', () => {
 
   it('binds a pipeline parameter to $sel and clicking an example inserts it', async () => {
     const { onInsert, builds } = setup();
-    await settle(200);
+    await until(() => expect(host!.querySelectorAll('[role="tab"]')).toHaveLength(2));
     (host!.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click();
-    await settle();
+    await until(() => expect(host!.querySelector('.cf-sel input')).not.toBeNull());
     (host!.querySelector('.cf-sel input') as HTMLInputElement).click();
-    await settle(200);
-    expect(builds.at(-1)).toMatchObject({ set: 'InputObject', values: { InputObject: { $sel: true } } });
-    expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe('$sel | Stop-Service');
+    await until(() => expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe('$sel | Stop-Service'));
+    expect(lastBuild(builds)).toMatchObject({ set: 'InputObject', values: { InputObject: { $sel: true } } });
 
     (host!.querySelector('[data-testid="form-example"]') as HTMLButtonElement).click();
     expect(onInsert).toHaveBeenCalledWith('Stop-Service -Name spooler');
@@ -107,8 +120,7 @@ describe('command form', () => {
 
   it('opens prefilled from a typed line', async () => {
     setup({ Name: ['bits'] });
-    await settle(200);
-    expect((host!.querySelector('#cf-Name') as HTMLInputElement).value).toBe('bits');
+    await until(() => expect((host!.querySelector('#cf-Name') as HTMLInputElement | null)?.value).toBe('bits'));
   });
 });
 
@@ -136,7 +148,7 @@ describe('command form for a command that takes free text', () => {
 
   it('a profile function that reads $args gets an Arguments field, prefilled from the line, and runs with it', async () => {
     const { onRun, builds } = setupFree(cdsp, { $args: 'work' });
-    await settle(200);
+    await until(() => expect(lastBuild(builds)?.values).toEqual({ $args: 'work' }));
 
     const input = host!.querySelector('[data-testid="form-arguments"] input') as HTMLInputElement;
     expect(input.value).toBe('work');
@@ -146,9 +158,8 @@ describe('command form for a command that takes free text', () => {
 
     input.value = 'work --deep';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    await settle(200);
-    expect(builds.at(-1)?.values).toEqual({ $args: 'work --deep' });
-    expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toContain('cdsp work --deep');
+    await until(() => expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toContain('cdsp work --deep'));
+    expect(lastBuild(builds)?.values).toEqual({ $args: 'work --deep' });
 
     const run = host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement;
     expect(run.disabled).toBe(false);
@@ -159,8 +170,8 @@ describe('command form for a command that takes free text', () => {
   it('a native program gets the same field, says what it is, and can be run', async () => {
     const git = { ...cdsp, name: 'git', commandType: 'Application', source: null, sourcePath: null, arguments: 'native',
       path: '/usr/bin/git', noParameters: true, parameterSets: [] } as CommandFormSchema;
-    const { onRun } = setupFree(git, { $args: 'work' });
-    await settle(200);
+    const { onRun, builds } = setupFree(git, { $args: 'work' });
+    await until(() => expect(builds.length).toBeGreaterThan(0));
 
     expect(host!.querySelector('[data-testid="form-arguments-note"]')?.textContent).toContain('/usr/bin/git');
     expect(host!.textContent).not.toContain('is not a PowerShell command');
@@ -170,8 +181,8 @@ describe('command form for a command that takes free text', () => {
 
   it('a function that takes nothing says so, and the form still runs it', async () => {
     const plain = { ...cdsp, arguments: 'none' } as CommandFormSchema;
-    const { onRun } = setupFree(plain);
-    await settle(200);
+    const { onRun, builds } = setupFree(plain);
+    await until(() => expect(builds.length).toBeGreaterThan(0));
 
     expect(host!.querySelector('[data-testid="form-arguments"]')).toBeNull();
     expect(host!.querySelector('[data-testid="form-no-parameters"]')?.textContent).toContain('cdsp takes no parameters');

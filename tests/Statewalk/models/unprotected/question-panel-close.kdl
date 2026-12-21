@@ -1,0 +1,95 @@
+// UNPROTECTED VARIANT of ../question-panel-close.kdl, for evidence only: answering the last question leaves the panel on it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.
+//
+// The panel shows one item: a question to answer, or a notice that is only to be read (nothing to answer, no action of
+// its own). Answering or dismissing an item moves the panel to the next one when others wait; when none waits it goes:
+// a question answered or dismissed (here, or from anywhere else) says "All caught up" and closes itself; a read-only
+// notice is dismissed and closed by one control, its ×, or by Esc. It used to stay open on the finished item, with a
+// second click on × to put it away (`Stale` below, which the protected panel never reaches).
+//
+// `w` is whether any other item waits for the user in the panel's project: new items arrive and others are settled
+// elsewhere at any time.
+//
+// Safety: the panel is never left open on a finished item with nothing to act on (`never-left-on-a-finished-item`).
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven against
+// the mounted panel by NoticeColumn.mounted.test.ts and in a real window by question-panel-close.spec.ts.
+model "unprotected-question-panel-close"
+
+actor "user" role="user"
+
+machine "Panel" {
+    state "Closed" initial=#true terminal=#true observe="no panel"
+    state "Asking" terminal=#true observe="a question to answer"
+    state "Showing" terminal=#true observe="a notice only to read: its × dismisses and closes"
+    state "CaughtUp" observe="All caught up, for a moment, before it closes itself"
+    state "Stale" terminal=#true observe="open on a finished item with nothing to act on, waiting for a click on ×"
+    instance "p"
+
+    action "opensAQuestion" description="a question is opened beside the tiles" {
+        move from="Closed" to="Asking"
+        roles "user"
+    }
+    action "opensANotice" description="a notice is opened beside the tiles" {
+        move from="Closed" to="Showing"
+        roles "user"
+    }
+    action "answersMovingOnToANotice" description="a question is answered or dismissed while a notice waits: the notice opens" {
+        move from="Asking" to="Showing"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "dismissesMovingOnToAQuestion" description="a notice is dismissed while a question waits: the question opens" {
+        move from="Showing" to="Asking"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "answersTheLast" description="the last question is answered or dismissed here" {
+        move from="Asking" to="Stale"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "settledElsewhere" environment=#true description="the question on screen is answered from another window or the phone, or withdrawn" {
+        move from="Asking" to="CaughtUp"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "dismissesTheLastNotice" description="× (or Esc, or Dismiss) on the last read-only notice" {
+        move from="Showing" to="Closed"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "closesItself" environment=#true description="All caught up has been said" {
+        move from="CaughtUp" to="Closed"
+        roles "user"
+    }
+    action "newQuestionTakesOver" environment=#true description="a question arrives while All caught up is said" {
+        move from="CaughtUp" to="Asking"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "closes" description="× on a question (not now: nothing is sent), or on a finished item" {
+        move from="Asking" to="Closed"
+        move from="CaughtUp" to="Closed"
+        move from="Stale" to="Closed"
+        roles "user"
+    }
+}
+
+machine "OthersWaiting" {
+    state "None" initial=#true terminal=#true observe="nothing else waits in the project"
+    state "Some" terminal=#true observe="another question or notice waits"
+    instance "w"
+
+    action "arrives" environment=#true description="an agent posts another item" {
+        move from="None" to="Some"
+        roles "user"
+    }
+    action "settled" environment=#true description="the other items are settled elsewhere" {
+        move from="Some" to="None"
+        roles "user"
+    }
+}
+
+invariant "never-left-on-a-finished-item" "not (p is Stale)"

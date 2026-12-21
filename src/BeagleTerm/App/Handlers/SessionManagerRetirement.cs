@@ -24,7 +24,8 @@ namespace BeagleTerm.App.Handlers;
 /// and a remote manager is shared by every tile on its host. The proof is the daemon's own answer —
 /// <c>sm.reconcile</c> says <c>known: false</c> for a manager it does not hold. Anything else (an
 /// error, a timeout, an unreachable bridge, a shape we do not recognise) proves nothing, and the id
-/// stays registered.
+/// stays registered. So does a daemon that still has terminals of a crashed one to take over (<c>stillRunning</c>):
+/// one of them may be this manager's, and the window types into it and attaches it under this id once it is held.
 /// </para>
 /// </summary>
 internal static class SessionManagerRetirement
@@ -39,8 +40,23 @@ internal static class SessionManagerRetirement
     /// </summary>
     public static async Task<bool> RetireIfGoneAsync(SessionTransportRegistry registry, ISessionBridge bridge,
         string sessionManagerId, CancellationToken ct = default)
+        => await AskAsync(registry, bridge, sessionManagerId, registry.Unregister, ct).ConfigureAwait(false) == Answer.Gone;
+
+    internal enum Answer
     {
-        if (!registry.TryGet(sessionManagerId, out _)) return false;
+        /// <summary>Proven gone, and retired.</summary>
+        Gone,
+        /// <summary>Held, or nothing was proven: registered as before.</summary>
+        Kept,
+        /// <summary>Registered as before, and the daemon can say more once it has taken over what still runs.</summary>
+        AskAgain,
+    }
+
+    /// <summary>As <see cref="RetireIfGoneAsync"/>, with the caller's own way to retire the id.</summary>
+    internal static async Task<Answer> AskAsync(SessionTransportRegistry registry, ISessionBridge bridge,
+        string sessionManagerId, Action<string> retire, CancellationToken ct = default)
+    {
+        if (!registry.TryGet(sessionManagerId, out _)) return Answer.Kept;
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -51,7 +67,13 @@ internal static class SessionManagerRetirement
             {
                 // Held: by the daemon that answers now, which after a live upgrade is not the one it was connected under.
                 if (HeldBy(response) is { } daemon) registry.Restamp(sessionManagerId, daemon);
-                return false;
+                return Answer.Kept;
+            }
+            // Not re-stamped: it is not known to be this daemon's, and the next answer decides it.
+            if (response.Result is { } absent && LeftRunning.Read(absent).Any)
+            {
+                DiagnosticLog.Log($"[SessionManagerRetirement] keeping {Short(sessionManagerId)}: the daemon still has terminals to take over");
+                return Answer.AskAgain;
             }
             // "Not held" is not "gone" while terminals still run under the id. A live upgrade whose donor
             // carried no manager for them (an older donor, or a second hop before the first one's rebuild)
@@ -62,17 +84,17 @@ internal static class SessionManagerRetirement
                 DiagnosticLog.Log($"[SessionManagerRetirement] keeping {Short(sessionManagerId)}: the daemon does not hold it, "
                     + (live is { } n ? $"but {n} terminal(s) still run under it" : "and could not say whether terminals still run under it"));
                 if (DaemonOf(response) is { } answering) registry.Restamp(sessionManagerId, answering);
-                return false;
+                return Answer.Kept;
             }
             DiagnosticLog.Log($"[SessionManagerRetirement] retiring {Short(sessionManagerId)}: the daemon does not hold it");
-            registry.Unregister(sessionManagerId);
-            return true;
+            retire(sessionManagerId);
+            return Answer.Gone;
         }
         catch (Exception ex)
         {
             // Unknown is not gone. Keep the id; a later shutdown, reconnect or disconnect retires it.
             DiagnosticLog.Log($"[SessionManagerRetirement] could not verify {Short(sessionManagerId)}: {ex.GetType().Name}");
-            return false;
+            return Answer.Kept;
         }
     }
 

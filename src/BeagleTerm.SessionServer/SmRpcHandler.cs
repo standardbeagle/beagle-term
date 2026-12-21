@@ -292,6 +292,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
+                stillRunning = StillRunningWire(), // before the lineage: one taken over in between is in that
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
@@ -525,6 +526,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             },
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
+            stillRunning = StillRunningWire(), // before the lineage: one taken over in between is in that
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
             runspaceHost,
@@ -580,6 +582,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
             // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
@@ -595,7 +598,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>(),
-                stillRunning = StillRunningWire(),
+                stillRunning,
                 // Gone with the PTY host on THIS daemon, which a manager it no longer holds may have had: the same loss.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: of the casualties the client asks about, the ones whose program left a
@@ -628,7 +631,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 exitCode = p.ExitCode
             }).ToArray(),
             lost = Array.Empty<object>(),
-            stillRunning = StillRunningWire(),
+            stillRunning,
             lostWithHost = PtyHost.LostWithHost.Wire(),
         }, cancellationToken);
     }
@@ -1533,22 +1536,20 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         // Running. Stop exactly this execution's pipeline (StopRunning).
-        await StopRunningAsync(target, record, sessionId, executionId);
+        await StopRunningAsync(record);
         _ = AbandonIfStillRunningAsync(target, record, executionId);
         await Reply(new { cancelled = true, executionId, state = "running" });
     }
 
     /// <summary>
-    /// Stops a running execution's pipeline: its token is what ExecuteAsync polls, and the host cancel is checked against
-    /// the running id so that a cancel never stops the DIFFERENT execution actually on the runspace.
+    /// Stops a running execution's pipeline through its own token, which the engine (or the runspace host, by
+    /// execution id) stops it on. Never <see cref="SessionManagerInstance.Cancel"/>, which stops whatever runs: this
+    /// used to call it too, after checking the running id, and the next command could start in between.
     /// </summary>
-    private async Task StopRunningAsync(SessionManagerInstance target, SmExecutionRecord record, string sessionId,
-        string executionId)
+    private static async Task StopRunningAsync(SmExecutionRecord record)
     {
         try { await record.Cts.CancelAsync(); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
-        if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
-            target.Cancel();
     }
 
     /// <summary>
@@ -1865,6 +1866,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -1907,7 +1909,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning = StillRunningWire(), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).

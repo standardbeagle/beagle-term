@@ -27,6 +27,12 @@ func Discover() (socketPath, authKey string, err error) {
 
 	// 2. Read discovery info file
 	infoPath := getInfoPath()
+	// It holds the control socket's key: one anybody else could have written (or read) names a socket of theirs.
+	if _, serr := os.Lstat(infoPath); serr == nil {
+		if why := whyNotSecretFile(infoPath); why != "" {
+			return "", "", fmt.Errorf("refused the control info at %s: %s", infoPath, why)
+		}
+	}
 	data, err := os.ReadFile(infoPath)
 	if err != nil {
 		return "", "", fmt.Errorf("no running BeagleTerm found (checked env vars and %s): %w", infoPath, err)

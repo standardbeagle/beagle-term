@@ -312,6 +312,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
         // Declared long-lived (a watcher, a local server): the daemon books it as a service (LaunchBooking).
         if (payload.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True) rpcParams["longLived"] = true;
+        // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
+        // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
+        if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
         // "Start again" after an agent-slot wait ended: the daemon runs the request IT kept under this id
         // (docs/features/fleet-allocation.md); command, args and cwd above are the block's labels only.
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
