@@ -116,6 +116,18 @@ $seamed = @('BeagleTerm.SessionServer.dll', 'session-server/linux-x64/BeagleTerm
     }
 foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk pause points (Configuration=Statewalk): rebuild it as Release" }
 
+# The quiet PowerShell logging config beside every SDK the package carries (PowerShellLogging.props): without it the hosted
+# SDK logs each script block it judges suspicious to syslog, the user's commands included, wherever the daemon cannot write
+# its own (a read-only install, a signed macOS bundle, which a runtime write would break).
+foreach ($dir in @('', 'session-server/linux-x64', 'session-server/linux-x64-fd')) {
+    $sdk = Join-Path $Path (Join-Path $dir 'System.Management.Automation.dll')
+    if (-not (Test-Path $sdk)) { continue }
+    $config = Join-Path $Path (Join-Path $dir 'powershell.config.json')
+    $where = if ($dir) { $dir } else { 'the app directory' }
+    if (-not (Test-Path $config)) { $problems += "missing powershell.config.json beside the PowerShell SDK in $where (the SDK would log script blocks to syslog)" }
+    elseif (((Get-Content $config -Raw | ConvertFrom-Json).LogLevel) -ne 'Error') { $problems += "powershell.config.json in $where does not set LogLevel Error" }
+}
+
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {

@@ -125,6 +125,56 @@ public sealed class PowerShellLoggingTests : IDisposable
         Assert.Equal("Error", (string?)config["LogLevel"]);
     }
 
+    /// <summary>The file every package ships (PowerShellLogging.props), found from the test host's place in the tree.</summary>
+    static string ShippedConfig()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln")))
+                return Path.Combine(dir.FullName, "src", "BeagleTerm.Core", "PowerShell", PowerShellLogging.ConfigFileName);
+        throw new DirectoryNotFoundException("the repository root was not found above " + AppContext.BaseDirectory);
+    }
+
+    [Fact]
+    public void The_shipped_file_is_what_the_rule_decides_so_a_normal_start_writes_nothing()
+    {
+        var shipped = File.ReadAllText(ShippedConfig());
+        File.WriteAllText(Written, shipped);
+        var stamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(Written, stamp);
+
+        var why = PowerShellLogging.Apply(App, isWindows: false, []);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(Written));
+        Assert.Equal(shipped, File.ReadAllText(Written));
+        Assert.Contains("quiet", why);
+
+        // checked out with CRLF line endings, it is still the same decision
+        File.WriteAllText(Written, shipped.Replace("\n", "\r\n"));
+        File.SetLastWriteTimeUtc(Written, stamp);
+        PowerShellLogging.Apply(App, isWindows: false, []);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(Written));
+    }
+
+    [Fact]
+    public void Inside_a_signed_app_bundle_nothing_is_written_and_the_shipped_file_stands()
+    {
+        var shipped = File.ReadAllText(ShippedConfig());
+        File.WriteAllText(Written, shipped);
+        var admin = AdminConfig("""{ "LogLevel": "Verbose" }""");
+
+        var why = PowerShellLogging.Apply(App, isWindows: false, [admin], sealedBundle: true);
+        Assert.Equal(shipped, File.ReadAllText(Written));
+        Assert.Contains("signed app bundle", why);
+        Assert.Empty(Directory.GetFiles(App, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData("/Applications/BeagleTerm.app/Contents/MacOS", true)]
+    [InlineData("/Applications/BeagleTerm.app/Contents/Resources/session-server", true)]
+    [InlineData("/opt/beagleterm", false)]
+    [InlineData("/home/u/.beagle-term/my.app", false)]
+    public void An_app_bundle_is_known_by_its_path(string dir, bool inside) =>
+        Assert.Equal(inside, PowerShellLogging.InsideAppBundle(dir));
+
     [Fact]
     public void An_app_directory_it_cannot_write_is_reported_not_thrown()
     {

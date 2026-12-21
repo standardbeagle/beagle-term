@@ -25,6 +25,13 @@ namespace BeagleTerm.Core.PowerShell;
 /// <item>Linux and macOS, no such setting: <c>LogLevel</c> Error, which stops the suspicious-block entries.</item>
 /// </list>
 /// A file in the app directory that sets logging and was not written here is an admin's own: it is left alone.
+/// <para>
+/// The quiet file is SHIPPED: every package carries it beside the SDK (<c>PowerShellLogging.props</c>, checked by
+/// scripts/verify-package.ps1), with exactly what the rule decides when no admin configured logging, so a normal start
+/// writes nothing. The startup write remains only for a machine whose admin did, and only where the directory may be
+/// written: never inside a signed macOS app bundle (writing there breaks its seal, scripts/sign-macos.sh), and a
+/// read-only install is reported, its shipped file standing.
+/// </para>
 /// Script-block logging is a security-audit channel, so this never overrides a choice someone made; it only replaces
 /// PowerShell's default.
 /// </summary>
@@ -43,8 +50,23 @@ public static class PowerShellLogging
     static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
     /// <summary>Applies the rule to the SDK's directory, before any PowerShell SDK call. Returns what it did, for the log.</summary>
-    public static string ApplyForThisProcess() =>
-        Apply(SdkDirectory(), OperatingSystem.IsWindows(), OperatingSystem.IsWindows() ? [] : AdminConfigCandidates());
+    public static string ApplyForThisProcess()
+    {
+        var dir = SdkDirectory();
+        return Apply(dir, OperatingSystem.IsWindows(), OperatingSystem.IsWindows() ? [] : AdminConfigCandidates(),
+            sealedBundle: OperatingSystem.IsMacOS() && InsideAppBundle(dir));
+    }
+
+    /// <summary>Whether <paramref name="dir"/> is inside a macOS app bundle (<c>…/Name.app/Contents/…</c>): its files are
+    /// sealed by the code signature, and one written there at runtime makes the signature invalid.</summary>
+    public static bool InsideAppBundle(string dir)
+    {
+        var parts = Path.GetFullPath(dir).Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i + 1 < parts.Length; i++)
+            if (parts[i].EndsWith(".app", StringComparison.OrdinalIgnoreCase) && parts[i + 1] == "Contents")
+                return true;
+        return false;
+    }
 
     /// <summary>Where PowerShell looks for its system config: the directory System.Management.Automation.dll was loaded
     /// from, else the app directory (PowerShell's own Utils.GetApplicationBase). That is the app directory in a published,
@@ -55,8 +77,12 @@ public static class PowerShellLogging
             ? dir
             : AppContext.BaseDirectory;
 
-    /// <summary>The rule, applied to <paramref name="appBase"/>. Never throws: a directory it cannot write is reported.</summary>
-    public static string Apply(string appBase, bool isWindows, IEnumerable<string> adminConfigs)
+    /// <summary>
+    /// The rule, applied to <paramref name="appBase"/>. Never throws: a directory it cannot write is reported.
+    /// <paramref name="sealedBundle"/>: the directory is in a signed app bundle, so nothing is written there whatever the
+    /// rule decides; the shipped file stands and the difference is reported.
+    /// </summary>
+    public static string Apply(string appBase, bool isWindows, IEnumerable<string> adminConfigs, bool sealedBundle = false)
     {
         if (isWindows)
             return "Windows: PowerShell logging left to Group Policy";
@@ -67,17 +93,39 @@ public static class PowerShellLogging
             var admin = AdminSettings(adminConfigs.Where(p => !string.Equals(Path.GetFullPath(p), own, StringComparison.Ordinal)));
             string? existing = File.Exists(path) ? File.ReadAllText(path) : null;
             var (content, why) = Decide(existing, admin);
-            if (content is null || content == existing)
+            if (content is null || SameJson(content, existing))
                 return why;
+            if (sealedBundle)
+                return $"{why}; not written: {appBase} is in a signed app bundle, so its shipped {ConfigFileName} stands";
             var tmp = $"{path}.{Environment.ProcessId}.tmp";
-            File.WriteAllText(tmp, content);
-            File.Move(tmp, path, overwrite: true);
+            try
+            {
+                File.WriteAllText(tmp, content);
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch
+            {
+                try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
             return why;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return $"could not write {path} ({ex.GetType().Name}): PowerShell logs with its defaults";
         }
+    }
+
+    /// <summary>Whether two texts are the same JSON: a shipped file checked out with other line endings or indentation is
+    /// still the decided one, and is not rewritten.</summary>
+    static bool SameJson(string content, string? existing)
+    {
+        if (existing is null)
+            return false;
+        if (content == existing)
+            return true;
+        try { return JsonNode.DeepEquals(JsonNode.Parse(content, documentOptions: ReadOptions), JsonNode.Parse(existing, documentOptions: ReadOptions)); }
+        catch (JsonException) { return false; }
     }
 
     /// <summary>The logging an admin configured for the machine's pwsh: the first of <paramref name="configFiles"/> that sets
@@ -145,7 +193,8 @@ public static class PowerShellLogging
         else
         {
             file[LogLevel] = "Error";
-            why = "PowerShell logging quiet (LogLevel Error): no logging configured for this machine's pwsh";
+            // the text of the shipped file (PowerShell/powershell.config.json): change both together
+            why = "PowerShell logging quiet (LogLevel Error): no logging configured for the pwsh installed here";
         }
         file[ManagedKey] = why;
         return (file.ToJsonString(WriteOptions) + "\n", why);

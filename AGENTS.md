@@ -1670,7 +1670,12 @@ and Group Policy's ScriptBlockLogging outranks the file anyway, so an admin's po
 of an installed pwsh (the one on PATH, then `/opt/microsoft/powershell/*`, `/usr/local/microsoft/powershell/*`) when an
 admin set either, and otherwise writes `LogLevel: Error`. Script-block logging is a security-audit channel: the rule
 replaces PowerShell's default, never a choice someone made, so a file beside the app that sets logging without the
-`BeagleTerm.Logging` marker is left alone. The test project ships its own `powershell.config.json` (always Error).
+`BeagleTerm.Logging` marker is left alone. **The quiet file is shipped, not only written:** every package carries it
+beside the SDK (`BeagleTerm.Core/PowerShell/PowerShellLogging.props`, imported by the GUI and the session server, so every
+publish path and both remote payloads have it; `verify-package.ps1` fails one without it), with exactly the text the rule
+decides, so a normal start writes nothing. The startup write is left for a machine whose admin configured logging, never
+inside a signed macOS `.app` bundle (a file written there breaks the seal), and a read-only install keeps the shipped
+file. The test project ships its own `powershell.config.json` (always Error).
 Diagnose with `journalctl -t powershell`, and the `PowerShellLogging` line in the daemon or GUI log.
 
 **A bash-mode command line is transpiled whenever it parses as bash, and the transpiler flattens

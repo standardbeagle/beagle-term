@@ -54,7 +54,7 @@
     <!-- LogLevel Error for the PowerShell SDK this host loads: every suspicious script block a test runs was a syslog line
          (2.4 GB a day on a CI runner). The shipped app decides its own at startup (PowerShellLogging). -->
     <!-- PowerShell reads it from the directory SMA was loaded from, which in this portable build is runtimes/<os>/lib/<tfm>/
-         (measured on build3: /proc/<testhost>/maps), not the output root; both are covered. -->
+         (measured from /proc/<testhost>/maps on a Linux runner), not the output root; both are covered. -->
     <Content Include="powershell.config.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="powershell.config.json" Link="runtimes/unix/lib/$(TargetFramework)/powershell.config.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="powershell.config.json" Link="runtimes/win/lib/$(TargetFramework)/powershell.config.json" CopyToOutputDirectory="PreserveNewest" />
