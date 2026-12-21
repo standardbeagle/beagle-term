@@ -143,7 +143,7 @@
         aria-describedby={open?.uid === item.uid ? cardId : undefined}
         data-testid="status-item-segmented"
       >
-        {#if d.host}<span class="status-host">{d.host}</span>{/if}
+        {#if d.prefix}<span class="status-host">{d.prefix}</span>{/if}
         {@render decor(item.rich?.icon, item.rich?.meter, d.label)}
         {#each segments as seg, i (i)}
           {@const sc = segmentCard(item, seg, d.card)}

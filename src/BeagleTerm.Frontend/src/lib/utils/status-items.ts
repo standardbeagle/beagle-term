@@ -183,8 +183,9 @@ export interface StatusItemDisplay {
   title: string;
   /** What a screen reader says: the whole text, the detail and what a click does, always. */
   label: string;
-  /** The host's name when items come from several hosts (the store named it by the host-name rule), else empty. */
-  host: string;
+  /** What goes before a segmented item's segments: "<host> · " when items come from several hosts (the same prefix
+   * `text` carries for a plain item, named by the store through the host-name rule), else empty. */
+  prefix: string;
   card?: StatusCard;
 }
 
@@ -224,9 +225,9 @@ export function itemDisplay(item: HostedStatusItem, withHost: boolean, roomPx?: 
   const label = lines.join('\n');
   const text = `${host}${body || item.key || ''}`;
   if (item.rich && item.rich.tooltip.length > 0) {
-    return { text, title: '', label, host: withHost ? item.hostLabel : '', card: { lead: lines[0], sections: item.rich.tooltip, running: item.running, click: what } };
+    return { text, title: '', label, prefix: host, card: { lead: lines[0], sections: item.rich.tooltip, running: item.running, click: what } };
   }
-  return { text, title: label, label, host: withHost ? item.hostLabel : '' };
+  return { text, title: label, label, prefix: host };
 }
 
 /** What a click on one segment does: its own command in a new terminal, or (without one) what the item does. */
