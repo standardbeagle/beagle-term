@@ -18,6 +18,13 @@ internal static class TestPathSettingsIsolation
     internal static readonly PathSetting[] Redirected =
         [PathSetting.Data, PathSetting.State, PathSetting.Logs, PathSetting.Crash, PathSetting.Plugins];
 
+    /// <summary>
+    /// The settings of a machine that configures nothing: what a test pinning the DEFAULT locations asks,
+    /// since this test host itself configures them (below).
+    /// </summary>
+    internal static PathSettings Unconfigured(string? home = null) => PathSettings.Resolve(_ => null, null, null,
+        home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
     [ModuleInitializer]
     internal static void Isolate()
     {

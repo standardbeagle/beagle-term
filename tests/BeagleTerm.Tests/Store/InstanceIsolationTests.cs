@@ -15,11 +15,13 @@ public sealed class InstanceIsolationTests
     [Fact]
     public void DefaultInstance_KeepsTheHistoricalLocation_SoAnUpgradeOrphansNobody()
     {
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(null));
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(""));
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("default"));
+        // A machine that configures nothing (this test host points BEAGLE_DATA_DIR at its own root).
+        var unconfigured = TestPathSettingsIsolation.Unconfigured();
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(null, unconfigured));
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("", unconfigured));
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("default", unconfigured));
         Assert.Equal(
-            Path.Combine(BeagleTermPaths.ConfigRoot, "sessions.db"),
+            Path.Combine(BeagleTermPaths.DataDirectoryFor(null), "sessions.db"),
             BeagleTermPaths.SessionDatabasePathFor(null));
     }
 
