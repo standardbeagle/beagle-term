@@ -1337,7 +1337,7 @@
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1746,7 +1746,11 @@
   .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
   /* A connect that failed (the setup card or Retry is the way on): the same warning tint, no row of its own. */
   /* The busy tab's queue controls, at the bar's end (Terminal passes them while commands run). */
+  /* Narrow (a phone): the controls wrap to a line of their own inside the bar, never past its edge. */
+  .command-input.busy { flex-wrap: wrap; }
+  .command-input.busy .input-wrapper { min-width: 12ch; }
   .bar-busy {
+    margin-left: auto;
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;

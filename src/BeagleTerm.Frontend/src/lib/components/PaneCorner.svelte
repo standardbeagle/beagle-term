@@ -233,7 +233,8 @@
     position: sticky;
     top: 0;
     height: 0;
-    z-index: 6;
+    /* Above a running terminal's sticky header (ExecutionBlock, 7), below dialogs and menus. */
+    z-index: 8;
   }
   .pane-corner {
     position: absolute;

@@ -113,6 +113,26 @@ async function expectMeets(page: Page, state: string): Promise<void> {
   await shoot(page, state);
   // Soft: every state is shot and judged, so one failing state does not hide the next one's.
   expect.soft(await between(page), `${state}: the output's last line must sit directly on the command bar`).toEqual([]);
+  // What moved into the bar stays inside it: a busy tab's controls are never cut off past its edge.
+  const outside = await page.evaluate((sel) => {
+    const bar = document.querySelector(`${sel} .command-input`)?.getBoundingClientRect();
+    if (!bar) return [];
+    return [...document.querySelectorAll<HTMLElement>(`${sel} .command-input [data-testid="bar-busy"] button`)]
+      .filter((b) => { const r = b.getBoundingClientRect(); return r.left < bar.left - 0.5 || r.right > bar.right + 0.5 || r.top < bar.top - 0.5 || r.bottom > bar.bottom + 0.5; })
+      .map((b) => b.textContent?.trim());
+  }, active);
+  expect.soft(outside, `${state}: the bar's own controls are cut off`).toEqual([]);
+}
+
+/** Whether the middle of `testId` (on the active desktop) is drawn on top, not under something else. */
+async function onTop(page: Page, testId: string): Promise<boolean> {
+  return page.evaluate(({ sel, testId }) => {
+    const el = document.querySelector<HTMLElement>(`${sel} [data-testid="${testId}"]`);
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(12, r.height / 2));
+    return !!top && el.contains(top);
+  }, { sel: active, testId });
 }
 
 async function setEntryAtTop(page: Page, top: boolean): Promise<void> {
@@ -182,6 +202,8 @@ test.describe('the output meets the command bar', () => {
     await page.locator(`${active} [data-testid="console-header-count"]`).click();
     await expect(page.locator(`${active} [data-testid="live-list"]`)).toBeVisible();
     await shoot(page, 'long-pty-live-list');
+    // Over the terminal's sticky header, not under it.
+    expect(await onTop(page, 'live-list'), 'the live list is drawn under the terminal it lists').toBe(true);
   });
 
   test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
