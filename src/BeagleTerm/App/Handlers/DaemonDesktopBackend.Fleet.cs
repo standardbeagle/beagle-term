@@ -194,19 +194,32 @@ internal sealed partial class DaemonDesktopBackend
     /// the URI resolves to; nothing is connected for it, and null (no connection, or a daemon there too old) sends the asker to ssh. Asked
     /// by another host's daemon it is refused: a host is not told what its neighbours run.
     /// </summary>
-    private async Task<JsonElement?> ReadFleetHostAsync(string? arrivedOn, string? method, JsonElement p)
+    /// <remarks>
+    /// A host daemon that does not answer in time is answered <c>timeout</c>, never <c>unreachable</c>: the asker pauses its reads
+    /// over a connection that timed out (FleetHostReader.QuietFor), and an <c>unreachable</c> would have it wait the same nine
+    /// seconds again on every poll.
+    /// </remarks>
+    private async Task<(JsonElement? Read, string? Reason)> ReadFleetHostAsync(string? arrivedOn, string? method, JsonElement p)
     {
         if (arrivedOn is not null && arrivedOn != LocalKey || method != "fleet.hostRead"
             || !p.TryGetProperty("params", out var ps) || ps.ValueKind != JsonValueKind.Object
-            || Str(ps, "uri") is not { } uri || Str(ps, "what") is not { } what) return null;
+            || Str(ps, "uri") is not { } uri || Str(ps, "what") is not { } what) return (null, "unreachable");
         var key = WindowHostKey(uri);
         ISessionBridge? bridge;
         lock (_liveGate) bridge = _live.Where(kv => kv.Key != LocalKey && WindowHostKey(kv.Key) == key).Select(kv => kv.Value.Bridge).FirstOrDefault();
-        if (bridge is null) return null;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(9));   // inside the asker's own ten
-        var r = await bridge.SendRequestAsync("fleet.hostRead", Window.Into(new Dictionary<string, object?> { ["what"] = what }), cts.Token).ConfigureAwait(false);
-        return r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } answer ? null : answer;
+        if (bridge is null) return (null, "unreachable");
+        using var cts = new CancellationTokenSource(FleetHostReadBudget);   // inside the asker's own ten
+        try
+        {
+            var r = await bridge.SendRequestAsync("fleet.hostRead", Window.Into(new Dictionary<string, object?> { ["what"] = what }), cts.Token)
+                .WaitAsync(cts.Token).ConfigureAwait(false);
+            return r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } answer ? (null, "unreachable") : (answer, null);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { return (null, "timeout"); }
     }
+
+    /// <summary>How long a host read over a held connection may take: inside the asking daemon's own ten seconds.</summary>
+    internal TimeSpan FleetHostReadBudget { get; set; } = TimeSpan.FromSeconds(9);
 
     private int _fleetRowsRunning;
     private int _fleetRowsAgain;
@@ -281,8 +294,8 @@ internal sealed partial class DaemonDesktopBackend
             if (string.IsNullOrEmpty(hostKey)) reason = "failed";
             else if (plane == "host")
             {
-                var read = await ReadFleetHostAsync(host, method, p).ConfigureAwait(false);
-                (ok, result, reason) = (read is not null, read, read is null ? "unreachable" : null);
+                var (read, why) = await ReadFleetHostAsync(host, method, p).ConfigureAwait(false);
+                (ok, result, reason) = (read is not null, read, read is null ? why ?? "unreachable" : null);
             }
             else if (method is null || !FleetForwardable.Contains(method)) reason = "bad-request";
             else if (plane is not (null or "lease" or "allocation")) reason = "bad-request";

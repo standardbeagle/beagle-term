@@ -130,6 +130,35 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(before, _ssh);
     }
 
+    [Theory]
+    [InlineData("unreachable")]   // a window that gave up inside the asker's ten seconds, and says only that
+    [InlineData("failed")]
+    public async Task AConnectionThatFailsSlowly_IsPausedLikeOneThatDoesNotAnswer(string reason)
+    {
+        _alloc.AskWindow = (uri, what, _) =>
+        {
+            lock (_asked) _asked.Add(uri + " " + what);
+            _time.Advance(TimeSpan.FromSeconds(9));
+            return Task.FromResult<WindowRequests.Answer?>(new WindowRequests.Answer(false, null, reason));
+        };
+        Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Single(_asked);
+
+        _time.Advance(FleetHostReader.QuietFor - TimeSpan.FromSeconds(10));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Single(_asked);   // nine seconds once, not nine seconds a poll
+    }
+
+    [Fact]
+    public async Task AConnectionThatRefusesAtOnce_IsAskedAgainNextPoll()
+    {
+        _window = _ => new WindowRequests.Answer(false, null, "unreachable");
+        await _poller.PollOnceAsync(CancellationToken.None);
+        var asked = _asked.Count;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.True(_asked.Count > asked);
+    }
+
     [Fact]
     public async Task OnlyAMachineNoWayReaches_IsUnreachable()
     {
