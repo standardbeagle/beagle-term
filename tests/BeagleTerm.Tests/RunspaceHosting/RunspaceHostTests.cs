@@ -235,8 +235,13 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     {
         var sm = await ManagerAsync();
         Assert.NotNull(sm.GetCompletions("Get-ChildIt", 11, CancellationToken.None));
-        var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(Path.GetTempPath()));
-        Assert.NotNull(children);
+        // A directory of its own: the machine's temp directory is everyone's, and a CI runner's held thousands of
+        // entries, a listing over the link's frame limit (see AListingTooLargeToSend_IsAnsweredAtOnce_AndSaysSo).
+        var dir = TestTemp.CreateSubdirectory("pshost-children-");
+        File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+        dir.CreateSubdirectory("two");
+        var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.FullName));
+        Assert.Equal(new[] { "one.txt", "two" }, children.Select(c => c.Properties["Name"]?.ToString()).Order(StringComparer.Ordinal));
         Assert.NotNull(sm.GetCommandHelp("Get-ChildItem -Path ", 20, CancellationToken.None));
         Assert.NotNull(sm.ExplainLine("Get-ChildItem | Select-Object -First 1", CancellationToken.None));
         var form = sm.ReadCommandForm("Get-ChildItem", null, CancellationToken.None);
@@ -249,6 +254,23 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(info.PsVersion));
         Assert.NotEqual(SessionManagerInstance.PsVersionFallback, info.PsVersion);
         Assert.False(string.IsNullOrEmpty(sm.HostName));
+    }
+
+    [Fact]
+    public async Task AListingTooLargeToSend_IsAnsweredAtOnce_AndSaysSo()
+    {
+        var sm = await ManagerAsync();
+        var dir = TestTemp.CreateSubdirectory("pshost-large-");
+        var name = new string('n', 100);
+        for (var i = 0; i < 8000; i++) File.WriteAllBytes(Path.Combine(dir.FullName, $"{name}{i:D5}"), []);
+
+        // Its answer is over the link's 8 MB frame limit. The host used to send nothing at all, and the daemon waited out
+        // its read deadline and called the host lost; now it says what is wrong, and the session goes on.
+        var refused = Assert.Throws<InvalidOperationException>(() => sm.GetChildren(dir.FullName));
+        Assert.Contains("too large to send", refused.Message);
+        Assert.Contains("8 MB", refused.Message);
+        Assert.Empty(Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.CreateSubdirectory("empty").FullName)));
+        dir.Delete(recursive: true);
     }
 
     [Fact]

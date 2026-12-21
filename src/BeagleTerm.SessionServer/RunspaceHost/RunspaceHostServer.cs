@@ -283,6 +283,31 @@ internal sealed class RunspaceHostServer
 
         public void Send(JsonObject message) => _control.Writer.TryWrite(RunspaceFrames.Control(message));
 
+        /// <summary>
+        /// Every call is answered. An answer over the frame limit (a listing of a few thousand entries) is answered with
+        /// <see cref="RunspaceHostProtocol.Errors.TooLarge"/>: it used to throw here, after the call, on a task nobody
+        /// observed, so the daemon heard nothing, waited out its read deadline and reported the host as not answering.
+        /// </summary>
+        private void SendReply(long id, string method, JsonObject reply)
+        {
+            byte[] frame;
+            try { frame = RunspaceFrames.Control(reply); }
+            catch (ArgumentException)
+            {
+                ServerLog.Log($"ps-host: the answer to {method} is over the {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB frame limit; answered too-large", "ps-host");
+                frame = RunspaceFrames.Control(new JsonObject
+                {
+                    ["op"] = RunspaceHostProtocol.Ops.Reply, ["id"] = id,
+                    ["error"] = new JsonObject
+                    {
+                        ["code"] = RunspaceHostProtocol.Errors.TooLarge,
+                        ["message"] = $"the answer is {RunspaceHostProtocol.MaxFrameBytes / (1024 * 1024)} MB or more",
+                    },
+                });
+            }
+            _control.Writer.TryWrite(frame);
+        }
+
         private async Task HandleAsync(JsonObject message, CancellationToken ct)
         {
             var op = message["op"]?.GetValue<string>();
@@ -320,7 +345,7 @@ internal sealed class RunspaceHostServer
                             host._calls.TryRemove(id, out _);
                             cts.Dispose();
                         }
-                        Send(reply);
+                        SendReply(id, method, reply);
                     }, CancellationToken.None);
                     break;
                 case RunspaceHostProtocol.Ops.Cancel:

@@ -82,6 +82,8 @@ internal static class RunspaceHostProtocol
         public const string BadRequest = "bad-request";
         public const string Internal = "internal";
         public const string Cancelled = "cancelled";
+        /// <summary>The answer is over <see cref="MaxFrameBytes"/>; an older host sends nothing at all for it.</summary>
+        public const string TooLarge = "too-large";
     }
 
     /// <summary>
