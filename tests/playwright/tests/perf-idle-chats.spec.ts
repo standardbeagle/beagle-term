@@ -91,6 +91,14 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
   await context.addInitScript(countRaf);
   const page = await context.newPage();
   await waitForSession(page, "/?auto-session");
+  // The full tier, whatever the machine running the test says ("Always animate"): the animation budget does not run
+  // there, so every loop that remains is one the page itself keeps going.
+  const setMotionPreference = (v: "auto" | "always") => page.evaluate(async (p) => {
+    const mod = (await import("/src/lib/stores/settings.svelte.ts" as string)) as { settingsStore: { setMotionPreference(x: string): void } };
+    mod.settingsStore.setMotionPreference(p);
+  }, v);
+  await setMotionPreference("always");
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe("full");
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable");
   // Past the animation budget of anything the start-up showed (a connecting pulse, a skeleton).
@@ -149,5 +157,6 @@ test("an idle Claude panel costs the page nothing between events", async ({ brow
     // No requestAnimationFrame loop: one asks for every frame (~60/s); a stray frame or two is not a loop.
     expect(r.rafPerSecond, `${where}: a requestAnimationFrame loop`).toBeLessThan(2);
   }
+  await setMotionPreference("auto");
   await context.close();
 });
