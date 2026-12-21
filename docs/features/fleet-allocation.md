@@ -381,6 +381,10 @@ run it without `--service`, and the user is asked if it goes unanswered, as for 
 core on average (`BuildShapedService`) did a build's work: its agent's mailbox is told once (there is nothing left
 to stop, so nobody is asked) and a `fleet.overuse` event `service-flagged` is emitted. A server started and stopped
 uses next to no cpu, a dev server's start-up stays under the mean, and a server that ran longer is not minutes.
+"On its own" is read from tman's record of the end (`tman status <id> --json`, `OveruseRule.EndedOnItsOwn`): an exit
+nobody caused. A service its owner stopped — `tman kill`, a Ctrl+C, a SIGTERM or SIGKILL (exit 130/137/143) — or that
+tman ended (a limit, a reap, a move) is not flagged however busy it was: a dev server killed after the E2E run it served
+did a service's job. A record that cannot be read concludes nothing, and nothing is flagged.
 Both kinds go on the snapshot's `serviceFlags` (`FleetServiceFlagWire`: `over-limit` | `build-shaped`, the last
 24 h, at most 64), which `bctl fleet top --json` carries for the fleet state review.
 

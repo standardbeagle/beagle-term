@@ -107,6 +107,11 @@ public sealed partial class FleetOveruseTests
             rig.Scanned.Add(machine + "/" + runId);
             return Task.FromResult(rig.Caps);
         }
+        public Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct)
+        {
+            rig.EndsRead.Add(machine + "/" + runId);
+            return Task.FromResult(rig.EndOf(runId));
+        }
     }
 
     private sealed class Rig
@@ -130,6 +135,9 @@ public sealed partial class FleetOveruseTests
         public readonly List<string> Scanned = [];
         public (string Root, IReadOnlyList<string> Findings)? Caps;
         public bool RemoteReachable = true;
+        /// <summary>How tman recorded a run's end (EndOfAsync): by default it exited 0 on its own.</summary>
+        public Func<string, TmanRunRecord?> EndOf = id => Ended(id, exitCode: 0);
+        public readonly List<string> EndsRead = [];
         public int Waiting;
         /// <summary>tman reports the machine is losing time (memory, cpu); null: a tman too old to say.</summary>
         public TmanPressure? Pressure;

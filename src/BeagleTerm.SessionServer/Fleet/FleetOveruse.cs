@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
@@ -69,6 +70,12 @@ internal interface IFleetOveruseHost
     /// Null when the machine's processes cannot be read (Windows, unreachable).
     /// </summary>
     Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct);
+
+    /// <summary>
+    /// How a run that is no longer listed ended: tman's record of it (<c>tman status &lt;id&gt; --json</c>). Null when it cannot be
+    /// read (unreachable, an older tman, no record), and then nothing is concluded from the end.
+    /// </summary>
+    Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<TmanRunRecord?>(null);
 }
 
 /// <summary>
@@ -177,6 +184,22 @@ internal static class OveruseRule
 
     /// <summary>The memory a service is over at: its floor when it booked more, else <see cref="ServiceMemLimitMb"/>.</summary>
     public static double ServiceMemThreshold(long? bookedMb) => Math.Max(bookedMb ?? 0, ServiceMemLimitMb);
+
+    /// <summary>
+    /// Whether a run ended ON ITS OWN, as tman recorded it: it exited, and nobody ended it — not its owner (<c>tman kill</c>, a
+    /// Ctrl+C, a SIGTERM or SIGKILL from the agent that started it), not tman (a limit, a reap), not a move. A dev server
+    /// booked with --service that its agent stops after a test run did a service's job; only one that finishes by itself was
+    /// work that ends. Unknown (no record) is not on its own.
+    /// </summary>
+    public static bool EndedOnItsOwn(TmanRunRecord? end) =>
+        end is not null
+        && end.Outcome.Outcome != RunOutcome.Cancelled
+        && end.EndReason is null or "exit"
+        && string.IsNullOrEmpty(end.KillReason)
+        && end.ExitCode is { } code && !StoppedBySignal(code);
+
+    /// <summary>An exit that says the process was stopped: SIGINT, SIGKILL, SIGTERM (128 + n, or tman's -n), or a Windows Ctrl+C.</summary>
+    private static bool StoppedBySignal(int code) => code is 130 or 137 or 143 or -2 or -9 or -15 or RunOutcome.WindowsControlCExit;
 
     /// <summary>A service that ended after <paramref name="life"/> having used <paramref name="cpuSeconds"/>: was it a build?</summary>
     public static bool BuildShapedService(TimeSpan life, double? cpuSeconds) =>
@@ -971,6 +994,17 @@ internal sealed class FleetOveruse : IDisposable
         var life = svc.LastAt - svc.FirstAt;
         var run = svc.Run;
         var name = run.Name ?? run.Program ?? run.Id;
+        // Only a service that finished by itself: one its owner stopped (a dev server killed after the tests it served) or
+        // tman ended did not "exit on its own", and is not told it ran a build.
+        TmanRunRecord? end;
+        try { end = await _host.EndOfAsync(svc.Machine, run.TmanId ?? run.Id, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { end = null; }
+        if (!OveruseRule.EndedOnItsOwn(end))
+        {
+            ServerLog.Log($"fleet.overuse: service {svc.Machine}/{run.Id} ({name}) ended after {(long)life.TotalSeconds}s, "
+                + (end is null ? "and how it ended could not be read: not flagged" : "stopped, not exited on its own: not flagged"));
+            return;
+        }
         var (owner, how) = ResolveOwner(run, snap.Agents, LocalMachineOf(snap), pid => _host.ActivityOf(pid) is not null);
         lock (_gate)
             AddServiceFlag(new FleetServiceFlagWire(OveruseRule.ServiceBuildShaped, svc.Machine, run.Id, name, now.ToUnixTimeMilliseconds(),

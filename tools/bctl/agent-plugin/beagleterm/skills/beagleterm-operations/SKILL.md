@@ -47,7 +47,7 @@ Where the host runs work under tman, an operation is a queued run booked at what
 never ends - a watcher, a status feed, a local server - takes `--service` (MCP `long_lived: true`): it is booked
 as a service at a floor of nearly nothing instead of holding a core of the queue for as long as it lives. `bctl
 serve run` does this for you, and a static server is recognised without it. Never put it on a build or a test:
-BeagleTerm holds a service to 0.5 core / 512 MB, and one over that for 2 minutes, or one that exits within minutes
+BeagleTerm holds a service to 0.5 core / 512 MB, and one over that for 2 minutes, or one that exits on its own within minutes
 having done a build's work, is reported to you and goes on the fleet's review list.
 
 ## Start a specialist from a template

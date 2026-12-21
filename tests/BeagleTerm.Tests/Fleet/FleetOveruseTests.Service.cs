@@ -86,6 +86,47 @@ public sealed partial class FleetOveruseTests
         Assert.Single(rig.Sent);
     }
 
+    /// <summary>A finished run as tman records it.</summary>
+    private static TmanRunRecord Ended(string id, int? exitCode, string? endReason = null, string? killReason = null, string? outcome = null,
+        string? cancelledBy = null) =>
+        new(id, new Dictionary<string, string>(), null, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddMinutes(4),
+            null, 240, 100, 0.05, exitCode, endReason, Hold: false, Service: true, Nested: false, KillReason: killReason,
+            RecordedOutcome: FleetRunOutcome.Recorded(outcome, null, cancelledBy));
+
+    public static TheoryData<string, TmanRunRecord?> StoppedServices => new()
+    {
+        { "tman kill by its agent", Ended("svc", 143, "killed", "killed via tman kill", "cancelled", "owner") },
+        { "an older tman's kill", Ended("svc", null, "killed", "killed via tman kill") },
+        { "Ctrl+C", Ended("svc", 130, "exit") },
+        { "SIGTERM from the agent", Ended("svc", 143) },
+        { "SIGKILL", Ended("svc", -9) },
+        { "a tman limit", Ended("svc", 137, "mem") },
+        { "no record", null },
+    };
+
+    [Theory]
+    [MemberData(nameof(StoppedServices))]
+    public async Task AServiceItsOwnerStoppedWithinMinutes_IsNotTakenForABuild(string how, TmanRunRecord? end)
+    {
+        var rig = WithIdleAgent();
+        rig.EndOf = _ => end;
+        rig.Runs.Add(Service(0.4));   // a dev server that served two minutes of E2E: as busy as the build-shaped one
+        await rig.PollForAsync(TimeSpan.FromMinutes(4));
+        rig.Runs.Clear();
+        await rig.PollAsync();
+        Assert.Equal([Box + "/svc"], rig.EndsRead);
+        Assert.True(rig.Sent.Count == 0, how);
+        Assert.Null(rig.Check.Annotate(rig.Snap()).ServiceFlags);
+        Assert.DoesNotContain("service-flagged", rig.Events);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]     // a failing build or test: its verdict, and still work that ends
+    [InlineData(139)]   // a crash is not somebody stopping it
+    public void EndedOnItsOwn_IsAnExitNobodyCaused(int code) =>
+        Assert.True(OveruseRule.EndedOnItsOwn(Ended("svc", code, "exit")));
+
     [Theory]
     [InlineData(0.01, 4)]    // a server started and stopped: next to no cpu
     [InlineData(0.4, 15)]    // a busy server that ran a quarter of an hour: not minutes
