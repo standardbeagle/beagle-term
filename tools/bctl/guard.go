@@ -38,13 +38,14 @@ func cmdGuard(args []string) {
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]
 	}
-	os.Exit(guardRun(tool, rest, os.Getenv, guardAsk, guardExec, os.Stderr))
+	os.Exit(guardRun(tool, rest, os.Getenv, guardAsk, guardExec, func(string, error) {}, os.Stderr))
 }
 
 // guardRun is the client's whole job, its effects passed in: find the real tool past the shims, ask, then exec the
 // answer, or print the refusal and return its status.
 func guardRun(tool string, args []string, getenv func(string) string,
-	ask func(params map[string]any) (*guardAnswer, error), execv func(argv []string, env []string) error, stderr io.Writer) int {
+	ask func(params map[string]any) (*guardAnswer, error), execv func(argv []string, env []string) error,
+	failOpen func(tool string, err error), stderr io.Writer) int {
 	real := guardFindReal(tool, getenv("PATH"), getenv(guardDirEnv))
 	if real == "" {
 		fmt.Fprintf(stderr, "%s: command not found (past BeagleTerm's hub step guard)\n", tool)
@@ -128,4 +129,11 @@ func guardAsk(params map[string]any) (*guardAnswer, error) {
 	case <-time.After(guardAskTimeout):
 		return nil, errors.New("the session server did not answer")
 	}
+}
+
+const guardFailOpenLog = "hub-guard-fail-open.jsonl"
+
+// guardLogFailOpen: RED stub.
+func guardLogFailOpen(dir, tool string, args []string, cause error, at time.Time, maxBytes int64) error {
+	return errors.New("not implemented")
 }

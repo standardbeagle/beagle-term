@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func guardTool(t *testing.T, dir, name string) string {
@@ -32,8 +34,9 @@ func TestGuardFindsTheRealToolPastTheShims(t *testing.T) {
 }
 
 type guardCall struct {
-	argv []string
-	ran  bool
+	argv     []string
+	ran      bool
+	failOpen error
 }
 
 func guardHarness(t *testing.T, answer *guardAnswer, askErr error) (int, *guardCall, map[string]any, string) {
@@ -48,7 +51,8 @@ func guardHarness(t *testing.T, answer *guardAnswer, askErr error) (int, *guardC
 	var stderr bytes.Buffer
 	code := guardRun("go", []string{"test", "./..."}, func(k string) string { return env[k] },
 		func(p map[string]any) (*guardAnswer, error) { asked = p; return answer, askErr },
-		func(argv []string, _ []string) error { call.argv, call.ran = argv, true; return nil }, &stderr)
+		func(argv []string, _ []string) error { call.argv, call.ran = argv, true; return nil },
+		func(_ string, err error) { call.failOpen = err }, &stderr)
 	if asked != nil && (asked["real"] != real || asked["tman"] != tman || asked["tool"] != "go") {
 		t.Fatalf("asked %v: want the real go %q and tman %q", asked, real, tman)
 	}
@@ -77,5 +81,47 @@ func TestGuardRunsTheToolWhenNoDaemonAnswers(t *testing.T) {
 	}
 	if asked == nil {
 		t.Fatal("the daemon was never asked")
+	}
+	if call.failOpen == nil || call.failOpen.Error() != "no daemon" {
+		t.Fatalf("a step run without the daemon's answer must be logged; logged %v", call.failOpen)
+	}
+}
+
+func TestGuardLogsNothingWhenTheDaemonAnswers(t *testing.T) {
+	_, call, _, _ := guardHarness(t, &guardAnswer{Action: "run", Exec: []string{"/b/go", "test"}}, nil)
+	if call.failOpen != nil {
+		t.Fatalf("answered, yet logged %v", call.failOpen)
+	}
+}
+
+func TestGuardFailOpenLogIsOneJSONLineAndBounded(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	if err := guardLogFailOpen(dir, "go", []string{"test", "./..."}, errors.New("the session server did not answer"), at, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, guardFailOpenLog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &line); err != nil || bytes.Count(raw, []byte("\n")) != 1 {
+		t.Fatalf("want one JSON line, got %q (%v)", raw, err)
+	}
+	if line["tool"] != "go" || line["step"] != "test" || line["error"] != "the session server did not answer" || line["at"] != "2026-12-21T06:00:00Z" {
+		t.Fatalf("line %v", line)
+	}
+	// past the bound the file is moved aside whole (one older generation), never truncated in place
+	for i := 0; i < 50; i++ {
+		if err := guardLogFailOpen(dir, "go", []string{"test"}, errors.New("x"), at, 512); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(filepath.Join(dir, guardFailOpenLog))
+	if err != nil || fi.Size() > 512+256 {
+		t.Fatalf("live log %v bytes (%v): want it bounded", fi.Size(), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, guardFailOpenLog+".1")); err != nil {
+		t.Fatalf("the older generation is kept: %v", err)
 	}
 }
