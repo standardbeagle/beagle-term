@@ -55,7 +55,7 @@
   import { createPtyInstance, visibleRows, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
   import { noteCellSize } from '$lib/terminal/cell-pixels';
   import { computeLiveFitHeight, nextMaxCursorY, hasDrawn, cardWindow } from '$lib/utils/pty-shrink';
-  import { GLANCE_ROWS, FOCUS_MIN_ROWS } from '$lib/utils/console-cards';
+  import { cardCeilingPx as cardCeiling } from '$lib/utils/console-cards';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
@@ -772,9 +772,9 @@
   let cardShown = $state<'focus' | 'glance' | null>(null);
 
   function cardCeilingPx(): number | null {
-    if (!cardSize || !cellHeight) return null;
-    if (cardSize.size === 'glance') return GLANCE_ROWS * cellHeight;
-    return Math.max(cardSize.focusPx, FOCUS_MIN_ROWS * cellHeight);
+    if (!cardSize || !cellHeight || !pty) return null;
+    const t = pty.terminal;
+    return cardCeiling(cardSize.size, cardSize.focusPx, cellHeight, { rows: t.rows, alternate: t.buffer.active.type === 'alternate' });
   }
 
   function applyCardWindow() {

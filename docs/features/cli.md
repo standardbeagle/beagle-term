@@ -231,7 +231,9 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   least 12 rows) and every other card a 3-line glance of its last drawn rows (`console-cards.ts`). A card that needs
   you is never a glance. A size is a WINDOW, never a resize: the terminal's container is pinned at its height, the
   card clips it and slides it up so the last drawn row and the cursor are at the bottom (`cardWindow`), so focusing
-  another card never sends a running program a resize. A click or focus on a glance brings it to the front. Dragging
+  another card never sends a running program a resize. A full-screen program (the alternate screen) is one frame drawn
+  from its top row, so its focused card is its whole screen, not 60 %: a window onto the frame's bottom cut off its
+  title with nothing to scroll back to (Claude Code's /usage). Its glance is still its last 3 rows. A click or focus on a glance brings it to the front. Dragging
   a card's bottom edge or `⋯ → Fill the console` takes it out of the sizing (it stays as the user sized it).
 - **Needs you in place.** An inline terminal that needs you gets the amber bar and outline and is never auto-collapsed
   while it does.
