@@ -368,6 +368,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             {
                 foreach (var p in d.Processes)
                     if (p.DaemonProcessId is { Length: > 0 } pid) map[pid] = (d.Id, d.Name);
+                // A tab whose shell is a session manager (a PowerShell tab) has no daemon process: its own id is what
+                // its manager is keyed by, and what a spawn typed in it names as its origin (ProcessRpcHandler.Fleet).
+                foreach (var p in d.Processes)
+                    if (p.Id is { Length: > 0 } tab) map.TryAdd(tab, (d.Id, d.Name));
                 foreach (var a in d.Attachments ?? [])
                     if (a.Kind is "pty" or "claude") map.TryAdd(a.Id, (d.Id, d.Name));
             }

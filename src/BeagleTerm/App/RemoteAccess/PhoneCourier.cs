@@ -11,7 +11,7 @@ namespace BeagleTerm.App.RemoteAccess;
 /// <see cref="RemoteHostWatch"/> is attached to. It opens none. Each daemon lets it carry only to and from a host no BeagleTerm window carries to, and
 /// tells it when a window that did no longer does. It is this process that carries: no message type of a paired device reaches it.
 /// </summary>
-internal sealed class PhoneCourier(string machineName, Func<string?> key, TimeProvider? time = null) : IDisposable
+internal sealed class PhoneCourier(string machineName, Func<string?> key, TimeProvider? time = null) : IDisposable, IAsyncDisposable
 {
     private readonly DeliveryCourier _courier = new(WindowDeclaration.Remote, machineName, time, key);
     private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
@@ -66,5 +66,12 @@ internal sealed class PhoneCourier(string machineName, Func<string?> key, TimePr
     {
         _tracker.Dispose();
         _courier.Dispose();
+    }
+
+    /// <summary><see cref="Dispose"/>, and returns once nothing is being carried (<see cref="DeliveryCourier.DisposeAsync"/>).</summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return _courier.DisposeAsync();
     }
 }
