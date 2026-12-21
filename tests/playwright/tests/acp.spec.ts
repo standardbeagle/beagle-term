@@ -253,30 +253,31 @@ test.describe('/acp command', () => {
     ).toContainText(/Echo: after-stop/, { timeout: 30_000 });
   });
 
-  // Close is always available and never waits on the host, including mid-turn; a confirmed
-  // close raises no failure toast.
-  test('Close during a blocked turn closes the chat without a failure', async ({ localPage: page }) => {
+  // The ✕ closes the VIEW, never the agent (panel-close.ts): mid-turn, with nothing asked, the chat goes to
+  // the dock and keeps running — its desktop record stays, and its dock card is how it is shut down.
+  test('× during a blocked turn closes the view and keeps the agent running, on the dock', async ({ localPage: page }) => {
     await openAcp(page);
     await acpChatInput(page).fill('/permission');
     await acpChatInput(page).press('Enter');
     await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toBeVisible({ timeout: 30_000 });
     const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
+    let asked = '';
+    page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
     await acpChat(page).getByTestId('chat-close').click();
     await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
     await expect(textarea(page)).toBeEnabled();
-    // The close is confirmed in the background, and only a CONFIRMED close forgets the chat's
-    // desktop record (agent-close.ts) — a failed one keeps it and raises the toast instead. So the
-    // record going is the confirmation itself, and no failure can follow it. (Was a 6s sleep.)
-    await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
+    await expect(page.getByTestId('dock-card').filter({ has: page.getByTestId('dock-shutdown') }).first()).toBeVisible({ timeout: 5_000 });
+    expect(asked, 'the × asked a question').toBe('');
+    expect(countAttachments(await waitForLayoutPersisted(page), 'acp'), 'closing the view forgot the agent').toBe(recorded);
     await expect(page.getByText('Could not close the agent')).toHaveCount(0);
   });
 
-  // Closing the chat must close the AGENT, and a closed chat must stay closed. The component's
+  // Shutting the agent down must end the AGENT, and an ended chat must stay ended. The component's
   // cleanup read the session id from a store that `close()` had already cleared, so acp:close was
   // never sent: the agent ran on, its layout record survived, and the next reload reopened the
   // chat the user had just dismissed.
-  test('a closed chat does not come back after a reload', async ({ localPage: page }) => {
+  test('a chat shut down from its dock card does not come back after a reload', async ({ localPage: page }) => {
     await openAcp(page);
     const marker = `closed-for-good-${Date.now()}`;
     await acpChatInput(page).fill(marker);
@@ -284,9 +285,14 @@ test.describe('/acp command', () => {
     await expect(acpChatMessages(page)).toContainText(marker, { timeout: 30_000 });
     const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
 
+    // The ✕ docks it; the dock card's Shut down is the one act that ends it, after one question.
     await acpChatCloseBtn(page).click();
     await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
-    // The close reached the agent: only a confirmed acp:close forgets the record (agent-close.ts).
+    let asked = '';
+    page.once('dialog', (d) => { asked = d.message(); void d.accept(); });
+    await page.getByTestId('dock-card').getByTestId('dock-shutdown').first().click();
+    await expect.poll(() => asked, { timeout: 5_000 }).toMatch(/This ends the agent\.$/);
+    // The shutdown reached the agent: only a confirmed acp:close forgets the record (agent-close.ts).
     await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
 
     // Restore path (no ?auto-session), the same one acp-reconnect.spec.ts proves DOES bring a

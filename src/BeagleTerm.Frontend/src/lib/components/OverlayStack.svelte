@@ -413,6 +413,15 @@
   }
 
   /** The controls a terminal process has, for a chat: split, dock, step aside. */
+  /**
+   * A chat's ✕: the view closes and the agent keeps running, docked (panel-close.ts — closing a view onto
+   * running work detaches it). A chat with no process of its own has no dock card to go to; it closes.
+   */
+  function closeChatView(kind: 'claude' | 'acp', slot: AgentChatSlot) {
+    if (desktopId && slot.processId) controlsFor(slot).dock();
+    else overlay.closeChat(kind, slot.id);
+  }
+
   function controlsFor(slot: AgentChatSlot): ChatPaneControls {
     return {
       get split() { return splitOther(slot) !== null; },
@@ -859,7 +868,8 @@
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
-            onClose={() => overlay.closeChat('claude', slot.id)}
+            onClose={() => closeChatView('claude', slot)}
+            onEnd={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
             onOpenTerminal={(terminalProcessId, info) => {
@@ -940,7 +950,8 @@
               sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
               ownerProcessId: slot.ownerProcessId
             })}
-            onClose={() => overlay.closeChat('acp', slot.id)}
+            onClose={() => closeChatView('acp', slot)}
+            onEnd={() => overlay.closeChat('acp', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />

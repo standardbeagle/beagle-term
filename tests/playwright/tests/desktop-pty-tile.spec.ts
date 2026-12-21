@@ -180,9 +180,10 @@ test.describe('desktop-level PTY tile', () => {
     }
   });
 
-  // The tile's own header closes it: the × and the ⋯ menu's Close are the rail's Close
-  // (process-close.ts), which asks before it ends a program that is still running.
-  test('the header × asks before ending a running tile: No keeps it, Yes ends it', async ({ browser }) => {
+  // The tile's own header closes it: the × and the ⋯ menu's Close (process-close.ts) close the VIEW of a program
+  // still running and leave it running on the dock, asking nothing (panel-close.ts). Its dock card's Shut down is
+  // what ends it, after one question.
+  test('the header × docks a running tile without asking; its dock card shuts it down', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
     const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-tile-close-'));
     const pidPath = join(dir, 'tile.pid');
@@ -210,22 +211,25 @@ test.describe('desktop-level PTY tile', () => {
       const header = page.locator(`${active} .execution-block`).filter({ has: page.locator('[data-testid="pane-close"]') }).first();
       await header.locator('[data-testid="pane-more"]').click();
       const menuClose = page.locator('[data-testid="pane-menu"] [data-testid="pane-menu-close"]');
-      await expect(menuClose).toHaveText('Close');
+      await expect(menuClose).toHaveText('Close (keeps running on the dock)');
       await page.keyboard.press('Escape');
       await expect(menuClose).toHaveCount(0);
 
-      // No: nothing is ended.
+      // ×: the view goes to the dock, nothing is asked, nothing is ended.
       const x = header.locator('[data-testid="pane-close"]');
       let asked = '';
       page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
       await x.click();
-      await expect.poll(() => asked, { timeout: 5_000 }).toMatch(/^Close ".+"\? This ends what it is running\.$/);
+      const card = page.getByTestId('dock-card').filter({ has: page.getByTestId('dock-shutdown') }).first();
+      await expect(card, 'the closed tile is not on the dock').toBeVisible({ timeout: 5_000 });
+      expect(asked, 'the × asked a question').toBe('');
       await expect(processTabs(page)).toHaveCount(2);
-      expect(isAlive(pid), 'a declined close ended the tile').toBe(true);
+      expect(isAlive(pid), 'closing the view ended the program').toBe(true);
 
-      // Yes: the tile goes, and so does its program.
-      page.once('dialog', (d) => void d.accept());
-      await x.click();
+      // Shut down, from the dock card, after one question: the tile goes, and so does its program.
+      page.once('dialog', (d) => { asked = d.message(); void d.accept(); });
+      await card.getByTestId('dock-shutdown').click();
+      await expect.poll(() => asked, { timeout: 5_000 }).toMatch(/^Close ".+"\? This ends what it is running\.$/);
       await expect.poll(() => processTabs(page).count(), { timeout: 15_000 }).toBeLessThan(2);
       const closedPid = pid;
       await expect.poll(() => isAlive(closedPid), { timeout: 20_000, message: 'Close left the tile running' }).toBe(false);

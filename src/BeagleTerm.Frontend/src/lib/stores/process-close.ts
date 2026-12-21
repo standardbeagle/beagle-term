@@ -5,10 +5,13 @@
  *
  * What it is called and which act it performs is `closeItem` (process-menu.ts), from the same
  * facts the rail's menu reads (`processMenuFacts`). A process already gone is cleared
- * (process-clear.ts — never a kill). Anything else is ended through `endProcess`, which asks first
- * when the process still holds running work (`desktopStore.processHoldsRunningWork`): an agent, a
- * live terminal, a shell with a command or terminal still going. A browser page, a connect still in
- * flight and an idle shell close without asking — closing them stops nothing that is running.
+ * (process-clear.ts — never a kill). A process that still holds running work
+ * (`desktopStore.processHoldsRunningWork`: an agent, a live terminal, a shell with a command or
+ * terminal still going) is NOT ended by Close: its view closes and the work keeps running on the dock,
+ * with nothing asked (panel-close.ts — closing a view detaches, ownership is not lifetime). A browser
+ * page, a connect still in flight and an idle shell close without asking — closing them stops
+ * nothing that is running. Ending running work is `endProcess`, the named act of the rail menu's
+ * "Close (ends the agent)" and the dock card's Shut down, which asks once and names what ends.
  */
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { dockStore } from '$lib/stores/dock.svelte';
@@ -87,6 +90,13 @@ export function closeActFor(desktopId: string, processId: string, confirm: Confi
   const facts = processMenuFacts(desktopId, processId);
   if (!facts) return null;
   const clear = clearActionFor(desktopId, processId);
+  if (!facts.clear?.removesProcess && !facts.connecting && desktopStore.processHoldsRunningWork(desktopId, processId)) {
+    return {
+      label: 'Close (keeps running on the dock)',
+      title: 'Close this view: what it runs keeps running, as a card on the dock. Shut it down from the card or the rail menu.',
+      run: () => desktopStore.dockProcess(desktopId, processId)
+    };
+  }
   const item = closeItem(facts, {
     clear: () => clear?.run(),
     close: () => { endProcess(desktopId, processId, confirm); }
