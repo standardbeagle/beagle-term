@@ -79,6 +79,7 @@ describe('pane tabs store', () => {
   it('a surface the daemon removed is forgotten on every desktop', () => {
     paneTabs.see('d1', 'a', [CLI_TAB, usage]);
     paneTabs.see('d2', 'b', [CLI_TAB, usage]);
+    expect(handlers.has('surface:removed'), 'subscribed at the first pane drawn').toBe(true);
     handlers.get('surface:removed')!({ id: 'usage', ownerProcessId: 'proc-1' });
     expect(paneTabs.active('d1', 'a', [CLI_TAB, usage])).toBe(CLI_TAB);
     expect(paneTabs.active('d2', 'b', [CLI_TAB, usage])).toBe(CLI_TAB);

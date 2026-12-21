@@ -17,13 +17,15 @@ vi.mock('svelte', async () => {
 const h = vi.hoisted(() => ({
   panels: [] as unknown[],
   processes: [] as Record<string, unknown>[],
-  closePanelView: vi.fn(),
+  closePanelView: vi.fn(async (): Promise<string | null> => null),
+  toast: vi.fn(),
   closeCliTab: vi.fn(),
   peelTab: vi.fn(() => 'panel-1'),
   peelCli: vi.fn()
 }));
 
 vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {} }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: h.toast } }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { get desktops() { return [{ id: 'd1', processes: h.processes }]; } }
 }));
@@ -76,6 +78,7 @@ beforeEach(() => {
   h.panels = [];
   h.processes = [{ id: 'tile-1', name: 'ai-usage', type: 'pty' }];
   vi.clearAllMocks();
+  h.closePanelView.mockImplementation(async () => null);
 });
 
 afterEach(async () => {
@@ -123,6 +126,18 @@ describe('PaneTabs', () => {
     tabs(el)[1].querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!.click();
     expect(h.closePanelView).toHaveBeenCalledWith(usageKey, ['d1']);
     expect(h.closeCliTab).not.toHaveBeenCalled();
+  });
+
+  it('a host that does not answer keeps the panel a tab, behind the user\'s choice, and says why', async () => {
+    h.panels = [usage];
+    h.closePanelView.mockImplementation(async () => 'The host did not answer.');
+    const el = render();
+    tabs(el)[1].querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!.click();
+    await Promise.resolve(); await Promise.resolve();
+    flushSync();
+    expect(h.toast).toHaveBeenCalledWith('The panel is still open', 'The host did not answer.', 'warning');
+    expect(tabs(el)).toHaveLength(2);
+    expect(tabs(el)[1].getAttribute('aria-selected')).toBe('true');
   });
 
   it("the CLI tab's × closes its view through closeCliTab (the command runs on), never the panel", () => {

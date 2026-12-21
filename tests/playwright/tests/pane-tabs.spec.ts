@@ -16,7 +16,7 @@
  *      makes it the pane's tab again, in front;
  *   4. at a phone size the bar is a plain segmented switch: no ⇱, no ×;
  *   5. the terminal tab's × closes its VIEW only: the panel stays as a panel of its own and the program keeps
- *      running on the dock; the panel's own Close then closes the panel in one press.
+ *      running on the dock; the panel's own × then closes the panel in one press.
  *
  * bctl is built from source (question-advance.spec.ts). Screenshots go to `test-results/pane-tabs-shots/`.
  */
@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { addDesktop, closeAllSessions, textarea, runCommand } from '../fixtures';
+import { addDesktop, closeAllSessions, textarea } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -83,7 +83,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
     await addDesktop(page);
 
     try {
-      await runCommand(page, `/tile ${fake}`);
+      // A tile takes the front (the command bar then says so), so the command is typed, not run-and-waited.
+      await textarea(page).fill(`/tile ${fake}`);
+      await textarea(page).press('Enter');
 
       // ---- 1. the panel takes the pane; the CLI is the tab beside it ---------------------------------------------
       await expect(tabBar(page), 'no tab bar: the panel did not become its pane\'s tab').toBeVisible({ timeout: 45_000 });
@@ -146,9 +148,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(page.locator('[data-testid="dock-card"]').filter({ hasText: 'usage-fake' }),
         'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
       await shoot('5-cli-detached');
-      const hostPane = panelHost(page).locator('xpath=ancestor::*[contains(@class,"pane-col")][1]');
-      await hostPane.getByTestId('pane-more').click();
-      await page.getByTestId('pane-menu-close').click();
+      await expect(panelHost(page).getByTestId('panel-host-close')).toHaveAttribute('data-panel-close', '');
+      await panelHost(page).getByTestId('panel-host-close').click();
       await expect(panelHost(page), 'the panel took more than one press to close').toHaveCount(0, { timeout: 10_000 });
       await expect(page.locator('[data-testid="dock-card"]').filter({ hasText: 'usage-fake' }),
         'closing the panel ended the program').toHaveCount(1);
