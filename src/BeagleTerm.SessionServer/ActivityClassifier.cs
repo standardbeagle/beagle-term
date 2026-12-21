@@ -94,6 +94,12 @@ internal static class ActivityClassifier
         string? Source = null, DateTime? ReportedAt = null)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
+
+        /// <summary>
+        /// The screen was not read to its end within the time a match may take (compared by reference; to everybody else it is unknown).
+        /// That time is the clock's, so it also runs out for a thread that was not scheduled: it says nothing about the screen.
+        /// </summary>
+        public static readonly Verdict UnreadVerdict = new(Unknown);
     }
 
     /// <summary>
@@ -519,18 +525,18 @@ internal static class ActivityClassifier
         }
         if (string.IsNullOrEmpty(screenTail)) return Verdict.UnknownVerdict;
 
-        var lines = screenTail.Split('\n');
-        // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
-        // below it (footer, background panel): a long panel must not push the footer out of view.
-        var bottomRule = LastIndex(lines, l => RuleLine.IsMatch(l));
-        var liveFrom = bottomRule >= 0
-            ? Math.Max(0, Math.Min(bottomRule - InspectedLines + 1, lines.Length - InspectedLines))
-            : Math.Max(0, lines.Length - InspectedLines);
-        var live = lines[liveFrom..];
-        var text = string.Join('\n', live);
-
         try
         {
+            var lines = screenTail.Split('\n');
+            // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
+            // below it (footer, background panel): a long panel must not push the footer out of view.
+            var bottomRule = LastIndex(lines, l => RuleLine.IsMatch(l));
+            var liveFrom = bottomRule >= 0
+                ? Math.Max(0, Math.Min(bottomRule - InspectedLines + 1, lines.Length - InspectedLines))
+                : Math.Max(0, lines.Length - InspectedLines);
+            var live = lines[liveFrom..];
+            var text = string.Join('\n', live);
+
             // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
             // marker drawn below it means the agent has moved on and is working.
             Match? lastQuestion = null;
@@ -583,8 +589,8 @@ internal static class ActivityClassifier
         }
         catch (RegexMatchTimeoutException)
         {
-            // A pathological screen must cost a bounded 250ms and fall back to "unknown".
-            return Verdict.UnknownVerdict;
+            // A pathological screen must cost a bounded 250ms. So does any screen on a machine too busy to run this thread.
+            return Verdict.UnreadVerdict;
         }
     }
 
@@ -721,7 +727,7 @@ internal static class ActivityClassifier
         }
         catch (RegexMatchTimeoutException)
         {
-            return Verdict.UnknownVerdict;
+            return Verdict.UnreadVerdict;
         }
     }
 

@@ -66,7 +66,7 @@ async function installConnectGate(context: BrowserContext): Promise<void> {
     if (mode === 'reverse') setTimeout(release, 150_000);
 
     const nativeSend = WebSocket.prototype.send;
-    WebSocket.prototype.send = function (this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+    WebSocket.prototype.send = function (this: WebSocket, data: Parameters<WebSocket['send']>[0]) {
       if (typeof data === 'string' && data.startsWith('{')) {
         try {
           const msg = JSON.parse(data) as { type?: string; payload?: { sessionKey?: string; correlationId?: string } };

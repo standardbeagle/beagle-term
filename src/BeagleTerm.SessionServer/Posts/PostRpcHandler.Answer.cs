@@ -145,6 +145,11 @@ internal sealed partial class PostRpcHandler
         return result;
     }
 
+    /// <summary>The refusal for an answer that came after the question had its own: the one a post that is closed gives.</summary>
+    internal static AnswerResult AlreadyAnswered(Post? post) => (post is null ? null : Closed(post)) is { } closed
+        ? new(null, null, closed.Message, closed.Data, closed.Reason)
+        : new(null, null, "Already answered", new { reason = InboxRule.Answered, on = (string?)null }, InboxRule.Answered);
+
     private static string GivenWords(string? reason) => MessageRpcHandler.GivenReasons.GetValueOrDefault(reason ?? "", "It was not given");
 
     /// <returns>The result, and whether the answer's id was saved with it.</returns>
@@ -161,8 +166,9 @@ internal sealed partial class PostRpcHandler
         StatewalkSeams.At("post.answer.addressed");
 #endif
 
-        AnswerResult Failed(AnswerDelivery.Result result) => result switch
+        AnswerResult Failed(AnswerDelivery.Result result, Post? standing) => result switch
         {
+            AnswerDelivery.Result.Answered => AlreadyAnswered(standing),
             AnswerDelivery.Result.OwnerGone => PosterGone(),
             AnswerDelivery.Result.NotSaved => No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage),
             _ => No("queue-full", "The terminal that asked is not taking answers right now"),
@@ -183,7 +189,7 @@ internal sealed partial class PostRpcHandler
             if (a.Origin != Live && surface.Kind == "frame") return (No(OnlyLive, "A page that a program draws takes an answer only while its computer is connected"), false);
             if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
             var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken);
-            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result), false);
+            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
         var (picked, clean, invalid) = PostAsks.Check(post, a.Choices, a.Text);
@@ -194,7 +200,7 @@ internal sealed partial class PostRpcHandler
         if (post.Ask is not null)
         {
             var (result, recorded) = Deliver(Answer("event"));
-            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), Store.Answers.IsDurable) : (Failed(result), false);
+            return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
         // A reply to a notice that asked with no question travels the options' path — queued as action

@@ -83,7 +83,7 @@
     padding: 4px var(--spacing-sm);
     background-color: var(--bg-secondary);
     border-bottom: 1px solid var(--border-color);
-    max-height: 50vh;
+    max-height: calc(50 * var(--room-vh, 1vh));
     overflow: auto;
     /* A wheel that reaches the end of the strip stays here; it never scrolls the transcript under it. */
     overscroll-behavior: contain;
