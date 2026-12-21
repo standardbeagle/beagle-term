@@ -62,6 +62,12 @@ internal sealed partial class DaemonDesktopBackend
         }
     }
 
+    /// <summary>The id of the session server on <paramref name="host"/> (null: this computer) as its courier learned it; null when unknown.</summary>
+    private string? HostIdOf(string? host)
+    {
+        lock (_liveGate) return _courier?.HostIdOf(host == LocalKey ? null : host);
+    }
+
     private async Task<(bool, JsonNode?, string?)> ProvenanceOfAsync(Dictionary<string, object?> args)
     {
         args["relayed"] = true;
@@ -96,8 +102,10 @@ internal sealed partial class DaemonDesktopBackend
                 || !found.TryGetProperty("found", out var f) || f.ValueKind != JsonValueKind.True) continue;
             if (JsonNode.Parse(found.GetRawText()) is not JsonObject node) continue;
             var key = MessageHosts.Label(h, MachineName);
-            node["hostKey"] = key;
-            if (node["terminal"] is JsonObject t) t["hostKey"] = key;
+            // Which host it is is this window's to say, over anything the answer says of itself.
+            var id = HostIdOf(h);
+            foreach (var named in new[] { node, node["terminal"] as JsonObject })
+                if (named is not null) (named["hostKey"], named["hostId"]) = (key, id);
             return (true, node, null);
         }
         return (true, new JsonObject { ["found"] = false }, null);

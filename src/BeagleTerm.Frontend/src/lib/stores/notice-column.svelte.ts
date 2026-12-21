@@ -1,6 +1,6 @@
 /**
- * The desktop's notice column: ONE notice, read beside the terminals in a full-height column instead
- * of the rail's narrow queue. Opening another notice switches the column; it never stacks a second.
+ * The desktop's notice column: ONE notice, read beside the terminals (or above them, in a narrow or
+ * portrait window: utils/notice-placement.ts) instead of in the rail's narrow queue. Opening another notice switches the column; it never stacks a second.
  *
  * What is held is the BINDING (which host, which notice id), never the notice: the column reads the
  * notice from the notices store every time, so a re-post with the same key (same id, replaced in
@@ -9,7 +9,9 @@
  * `notice`, one per desktop), so a reload brings the column back; a notice no longer on its host comes
  * back marked gone, never silently dropped.
  *
- * Its width is the user's, one for every desktop (`noticeColumn.width` UI pref).
+ * Its width (at the side) and its height (on top) are the user's, each one for every desktop and each
+ * remembered on its own (`noticeColumn.width`, `noticeColumn.height` UI prefs). No height chosen: the
+ * panel on top is as high as its content, up to a share of the room.
  */
 import { flushSync } from 'svelte';
 import { send } from './messages';
@@ -20,6 +22,11 @@ export const NOTICE_COLUMN_PREF_WIDTH = 'noticeColumn.width';
 export const NOTICE_COLUMN_DEFAULT_WIDTH = 460;
 export const NOTICE_COLUMN_MIN_WIDTH = 300;
 export const NOTICE_COLUMN_MAX_WIDTH = 960;
+export const NOTICE_COLUMN_PREF_HEIGHT = 'noticeColumn.height';
+export const NOTICE_COLUMN_MIN_HEIGHT = 140;
+export const NOTICE_COLUMN_MAX_HEIGHT = 1200;
+/** What is stored for "as high as its content" (a preference cannot be empty or unset once written). */
+const FIT = 'fit';
 
 export interface NoticeColumnRef {
   hostKey: string;
@@ -41,6 +48,17 @@ export function parseNoticeColumnWidth(value: string | null | undefined): number
   return Number.isFinite(w) ? clampNoticeColumnWidth(w) : null;
 }
 
+export function clampNoticeColumnHeight(h: number): number {
+  return Math.round(Math.min(NOTICE_COLUMN_MAX_HEIGHT, Math.max(NOTICE_COLUMN_MIN_HEIGHT, h)));
+}
+
+/** A stored height, or null: none chosen, so it fits its content. */
+export function parseNoticeColumnHeight(value: string | null | undefined): number | null {
+  if (value == null || value === FIT) return null;
+  const h = parseInt(value, 10);
+  return Number.isFinite(h) ? clampNoticeColumnHeight(h) : null;
+}
+
 function refOf(payload: unknown): NoticeColumnRef | null {
   if (!payload || typeof payload !== 'object') return null;
   const p = payload as Record<string, unknown>;
@@ -52,9 +70,11 @@ function refOf(payload: unknown): NoticeColumnRef | null {
 function createNoticeColumnStore() {
   let byDesktop = $state<Record<string, NoticeColumnRef>>({});
   let width = $state(NOTICE_COLUMN_DEFAULT_WIDTH);
-  /** The stored width is asked for once, by the first column shown; a drag before it lands wins. */
-  let widthAsked = false;
+  let height = $state<number | null>(null);
+  /** The stored sizes are asked for once, by the first column shown; a drag before they land wins. */
+  let sizesAsked = false;
   let widthDragged = false;
+  let heightDragged = false;
 
   function persist(desktopId: string, ref: NoticeColumnRef | null) {
     const id = noticeColumnAttachmentId(desktopId);
@@ -104,11 +124,19 @@ function createNoticeColumnStore() {
     get width(): number {
       return width;
     },
-    /** Reads the stored width, once per window. */
-    loadWidth() {
-      if (widthAsked) return;
-      widthAsked = true;
-      void loadUiPrefs([NOTICE_COLUMN_PREF_WIDTH], (_key, value) => {
+    /** The height the user chose for the panel on top, or null: as high as its content. */
+    get height(): number | null {
+      return height;
+    },
+    /** Reads the stored width and height, once per window. */
+    loadSizes() {
+      if (sizesAsked) return;
+      sizesAsked = true;
+      void loadUiPrefs([NOTICE_COLUMN_PREF_WIDTH, NOTICE_COLUMN_PREF_HEIGHT], (key, value) => {
+        if (key === NOTICE_COLUMN_PREF_HEIGHT) {
+          if (!heightDragged) height = parseNoticeColumnHeight(value);
+          return;
+        }
         const w = parseNoticeColumnWidth(value);
         if (w !== null && !widthDragged) width = w;
       }, { signal: new AbortController().signal, label: 'notice-column' });
@@ -119,12 +147,20 @@ function createNoticeColumnStore() {
       width = clampNoticeColumnWidth(w);
       if (save) send('ui:pref:set', { key: NOTICE_COLUMN_PREF_WIDTH, value: String(width) });
     },
+    /** Sets the height on top (clamped), or null to fit the content again; `save` writes the preference. */
+    setHeight(h: number | null, save = true) {
+      heightDragged = true;
+      height = h === null ? null : clampNoticeColumnHeight(h);
+      if (save) send('ui:pref:set', { key: NOTICE_COLUMN_PREF_HEIGHT, value: height === null ? FIT : String(height) });
+    },
     /** Test seam. */
     reset() {
       byDesktop = {};
       width = NOTICE_COLUMN_DEFAULT_WIDTH;
-      widthAsked = false;
+      height = null;
+      sizesAsked = false;
       widthDragged = false;
+      heightDragged = false;
     }
   };
 }

@@ -140,18 +140,27 @@ machine.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
 
-## The live strip and moves
+## Nothing between the output and the entry
 
-While the CLI is in front, a strip sits between the entry and the list (below the list with the entry at the bottom,
-under the entry at the top). It replaces the live shelf for the CLI; other panes keep theirs.
+The output's last line sits directly on the command bar (with the entry at the top, the bar sits directly on the
+list). No status row, strip or banner is drawn between them; `output-meets-command-bar.spec.ts` holds every pane state
+to that.
 
-- **Zones**, left to right: the needs-you cluster (amber, first, never overflowed — a cluster too wide shows one chip
-  and `+N need you`), live chips grouped by machine in number order (working, then quiet, then idle), `⊘ N`
-  disconnected, `+N more`, then `All │ Live` and the count `N live · M needs you`.
-- A chip shows its state, name (a repeated name gets `#2`), its running time past a minute, and its place when it
-  moved (`(dock)`, `(pane)`, `(Desktop 4)`). Activating it brings the item into view wherever it is.
-- `Live` hides finished rows, ended stubs and the fold, so the list becomes the running list. `f` toggles it from the
-  strip; `←` / `→` move between chips. `Ctrl+Alt+L` focuses the strip.
+- What would repeat another surface is not drawn there at all: a running block's own header has its spinner and Stop,
+  the console header counts what is live and what needs you, the dock and the tab carry the state.
+- A busy tab's queue controls, `Background` and `Stop all`, sit at the command bar's own end; the bar's text already
+  says `Running N commands…`. (Floating over the list they covered the newest running block's own Stop.)
+- What else has no other home floats in the **pane's corner** (`PaneCorner.svelte`, `pane-corner.ts`): the top
+  corner with the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It
+  is a zero-height sticky anchor in the scroller, always mounted (the scroller's stick-to-bottom reads a child coming
+  and going as new output), so it takes no room in the list, and it fades while the output under it scrolls (not
+  while the pointer or the keyboard is on it, nor while something in it needs you). It carries the console's needs-you
+  items (amber; at most three, then `+N need you`), each going to its item wherever it moved, the undo offer for the
+  last move, and the full live list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
+  to the entry.
+- An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
+  connect that failed. A host that needs setup shows its setup card at the top of the output area.
+- With the entry at the top, the pane's headers (title, console header, notices) stay above the entry.
 
 **Moving** an inline terminal out of the CLI — Dock, Move to a desktop, or dragging its grip to a pane (the existing
 `dockTerminal`, `moveTerminal`, `liftTerminal`) — records the move with the daemon (`recordConsoleMove`) and leaves a
@@ -159,8 +168,8 @@ trail:
 
 1. A stub in the list, `↗ claude · in dock`, with `Show` and `Bring back` (on hover or focus). Bring back is the
    existing merge (`mergeTile`): it works while the terminal is on this desktop and the CLI holds its session.
-2. Its chip stays in the strip with its new place.
-3. `Undo` in the strip for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
+2. Its row stays in the live list with its new place.
+3. `Undo` in the pane's corner for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
 
 ## One CLI per desktop in the window
 
@@ -202,6 +211,11 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   inline reverse search; both search the effective target's session history (`sm.historySearch`, ps-bash's
   `HistorySearch`), the same history `!!` expands against and `history` prints.
 - **`@` completion.** From two characters, `@bu` shows a ghost of the machine's label; `Tab` takes it.
+- **Path completion in bash mode.** `Tab` on a path completes it as bash does (ps-bash's `BashPathCompletion`, answered
+  by the daemon from the session's cwd, so it works while a command runs): any argument, a redirect target, `~` and
+  `~/x`; `my\ dir` escaped (or kept in the quote you opened); `/` after a directory, a space after a file. One match goes
+  straight in; several insert what they share and open the list. Command names, flags and variables still complete
+  through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
   CLI's order (`place: pane-right`).
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
@@ -216,7 +230,7 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, every moved item
   (`Moved: claude · dock`, with `Bring back`), `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
-- **The full live list** (the strip's or the header's count): one row per live item with its state, machine and where
+- **The full live list** (the header's count, or `Ctrl+Alt+L`; it opens in the pane's corner): one row per live item with its state, machine and where
   it is, `Go`, and `Stop` — which asks inline for an interactive terminal (`Stop claude? · Stop · Keep`).
 - **The running box.** While other live items exist, a running command's tail is capped at 12 lines (6 with the entry
   at the top) in a box of fixed height from its start, so streaming never reflows what is around it; `Show all lines`
