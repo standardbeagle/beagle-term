@@ -397,7 +397,7 @@ internal sealed class WebHost : IAsyncDisposable
             registration?.Dispose();
             push?.Dispose();
             auth?.Dispose();
-            router?.Dispose();
+            if (router is not null) await router.DisposeAsync().ConfigureAwait(false);
         }
     }
 }
