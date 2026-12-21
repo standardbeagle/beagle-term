@@ -19,7 +19,13 @@
    * goes to the agent that asked. A post that asked and was closed (answered, dismissed, withdrawn) stays
    * on screen as the record of how it ended — unless another question is waiting: answering or
    * dismissing a question here opens the next active one in its place (the window's question round,
-   * `questions.svelte.ts`), and Skip moves on without answering. None left: "All caught up".
+   * `questions.svelte.ts`), else the project's next notice, and Skip moves on without answering. None
+   * left: "All caught up", and the column closes itself (CAUGHT_UP_MS) — one act on the last item puts
+   * it away, never a second click on × (model `question-panel-close`).
+   *
+   * A notice that is only to be read (nothing to answer, no action of its own) has ONE control for
+   * "done with it": its × dismisses it and moves on, or closes the column when it was the last. Its
+   * card's own Dismiss is not drawn beside it. On a question × only closes (not now: nothing is sent).
    *
    * Keys while focus is in the column (`utils/panel-keys.ts`, one model for every panel): 1–9, Enter,
    * S to skip, J/K and ↑/↓ through the project's notices, Home/End, R to mark read, Esc to dismiss a
@@ -110,8 +116,14 @@
   const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
   /** The shown notice asks and can still be answered. */
   const asking = $derived(!!live && live.answerable);
+  /** The shown notice is only to be read: nothing to answer and no action of its own. Its × dismisses and closes. */
+  const readOnly = $derived(!!live && !live.answerable && !live.replyable && live.actions.length === 0);
   /** Nothing else waits after the last question here was answered or dismissed. */
   let caughtUp = $state(false);
+  /** The binding "All caught up" was said for: opening anything else takes it back. */
+  let caughtUpAt: string | null = null;
+  /** How long "All caught up" stays before the column closes itself (as the questions queue). */
+  const CAUGHT_UP_MS = 2500;
   let announcement = $state('');
   let helpOpen = $state(false);
   let columnEl = $state<HTMLElement | null>(null);
@@ -156,7 +168,15 @@
         const from = wasAsking;
         wasAsking = null;
         if (!advance(from)) {
+          // No question left: the project's next notice, else nothing is waiting and the column goes.
+          const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
+          if (rest.length) {
+            openPost(rest[0]);
+            announcement = 'Answered';
+            return;
+          }
           caughtUp = true;
+          caughtUpAt = at;
           announcement = 'All caught up';
         } else {
           announcement = `Answered, ${notices.questions.length} left`;
@@ -165,6 +185,18 @@
         wasAsking = null;
       }
     });
+  });
+
+  // Nothing left: say so, briefly, then go. Anything opened meanwhile keeps the column.
+  $effect(() => {
+    const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    if (!caughtUp) return;
+    if (at !== caughtUpAt) {
+      caughtUp = false;
+      return;
+    }
+    const t = setTimeout(close, CAUGHT_UP_MS);
+    return () => clearTimeout(t);
   });
 
   function skip() {
@@ -185,15 +217,17 @@
   }
 
   async function dismissShown() {
-    if (!live) return;
-    const at = panels.findIndex((n) => n.hostKey === live.hostKey && n.id === live.id);
-    const refused = await posts.dismiss([live]);
+    // Held across the await: once the dismissal lands, `live` (derived from the store) is gone.
+    const p = live;
+    if (!p) return;
+    const at = panels.findIndex((n) => n.hostKey === p.hostKey && n.id === p.id);
+    const refused = await posts.dismiss([p]);
     if (refused) {
       error = refused;
       return;
     }
     announcement = 'Dismissed';
-    const rest = panels.filter((n) => !(n.hostKey === live.hostKey && n.id === live.id));
+    const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (rest.length) openPost(rest[Math.min(Math.max(0, at), rest.length - 1)]);
     else close();
   }
@@ -449,7 +483,12 @@
       {/if}
       <button type="button" class="link" data-testid="notice-column-help" aria-expanded={helpOpen} aria-keyshortcuts="?"
         aria-label="Keyboard keys" title="Keyboard keys (?)" onclick={() => (helpOpen = !helpOpen)}>?</button>
-      <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
+      {#if readOnly}
+        <button type="button" class="close" aria-label="Dismiss and close" title="Dismiss and close (Esc)" aria-keyshortcuts="Escape"
+          data-testid="notice-column-close" data-dismisses="true" onclick={() => void dismissShown()}>{'×'}</button>
+      {:else}
+        <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
+      {/if}
     </header>
     {#if helpOpen}
       <dl class="keys" data-testid="notice-column-keys" aria-label="Keyboard keys">
@@ -469,7 +508,7 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
 
     {#if shown}
-      <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
+      <PostCard post={shown} live={status === 'live'} {overlays} onError={report} showDismiss={!readOnly}
         onDismissed={() => afterDismiss(shown)} />
     {/if}
   </aside>

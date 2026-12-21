@@ -141,6 +141,40 @@ public sealed class FleetAllocationRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task AUserStartedAgent_StartsAtOnce_WithItsSlotBookedAndNamingWhereItCameFrom()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var outcome = await alloc.AdmitAgentAsync("claude", null, null, null, null, CancellationToken.None,
+            waits: false, origin: "hub/0123456789abcdef").WaitAsync(Bound);
+
+        // Started without tman's admission: the hold is booked and still in line, and stays bound to the terminal.
+        Assert.True(outcome.Start);
+        Assert.Equal(FleetAllocations.UserStartsAtOnce, outcome.Note);
+        Assert.Equal("waiting", outcome.Hold!.State);
+        var args = launcher.Last().Args;
+        Assert.Equal(new[] { "hold", "--queue", "agents", "--slots", "1" }, args.Take(5));
+        Assert.Contains("origin=hub/0123456789abcdef", args);
+
+        // tman admits it when a slot frees; the gate is long gone and nothing waits on it.
+        launcher.Last().Say("tman: holding 1 slot in agents");
+        await Until(() => alloc.Holds.List().FirstOrDefault(h => h.State == "held"));
+    }
+
+    [Fact]
+    public async Task AnAgentLaunchedTerminal_StillWaitsForItsSlot()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var gate = alloc.AdmitAgentAsync("claude", null, "p-parent", null, null, CancellationToken.None, waits: true);
+        await Until(() => alloc.Holds.List().FirstOrDefault());
+        await Task.Delay(100);
+        Assert.False(gate.IsCompleted);
+        launcher.Last().Say("tman: holding 1 slot in agents");
+        Assert.True((await gate.WaitAsync(Bound)).Start);
+    }
+
+    [Fact]
     public async Task NoTman_TheAgentStartsAtOnce_AndSaysSo()
     {
         var launcher = new FakeLauncher();
