@@ -56,6 +56,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         {
             string working, finished;
             Dictionary<string, string> workingBefore, finishedBefore;
+            Stopwatch workingReported;
             await using (var client = await ConnectAsync(first))
             {
                 var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
@@ -64,6 +65,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
                 (finished, var finishedToken) = await StartAgentAsync(client, smId, "finished");
 
                 await HookAsync(client, working, workingToken, "UserPromptSubmit", ActivityClassifier.Working, null);
+                workingReported = Stopwatch.StartNew();
                 await HookAsync(client, finished, finishedToken, "UserPromptSubmit", ActivityClassifier.Working, null);
                 LiveUpgradeTests.Result(await client.RequestAsync("process.reportActivity",
                     new { processId = working, callerToken = workingToken, status = "Running the tests", progressState = "normal" }), "status");
@@ -94,11 +96,15 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
             {
                 var health = LiveUpgradeTests.Result(await client.RequestAsync("health", new { }), "health");
                 Assert.NotEmpty(health.GetProperty("predecessorInstanceIds").EnumerateArray());
+                // Compared once the working report is older than AgentLifecycle.StaleAfter, as it is on a machine slow
+                // enough that the upgrade ends after it: a turn that still holds then holds by its screen, not by its age.
+                var stale = AgentLifecycle.StaleAfter + TimeSpan.FromSeconds(1) - workingReported.Elapsed;
+                if (stale > TimeSpan.Zero) await Task.Delay(stale);
                 // Twice: what it was handed, and what its own ticks make of it.
                 for (var round = 0; round < 2; round++)
                 {
-                    Assert.Equal(workingBefore, await RowAsync(client, working));
-                    Assert.Equal(finishedBefore, await RowAsync(client, finished));
+                    Assert.Equal(Show(workingBefore), Show(await RowAsync(client, working)));
+                    Assert.Equal(Show(finishedBefore), Show(await RowAsync(client, finished)));
                     await Task.Delay(ActivityPublisher.PollInterval * 2);
                 }
                 foreach (var id in new[] { working, finished })
@@ -136,6 +142,9 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         }), hook);
         Assert.False(reply.TryGetProperty("ignored", out var ignored), $"{hook} was ignored: {ignored}");
     }
+
+    /// <summary>Every compared field, so a failure names the one that differs (a dictionary's message shows five).</summary>
+    private static string Show(Dictionary<string, string> row) => string.Join("\n", row.Select(f => $"{f.Key}={f.Value}"));
 
     private static async Task<Dictionary<string, string>> RowAsync(DaemonWireClient client, string processId)
     {
