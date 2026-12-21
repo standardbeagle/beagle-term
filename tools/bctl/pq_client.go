@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
 )
@@ -64,7 +63,7 @@ var pqDialer = func(endpoint string) (io.ReadWriteCloser, error) {
 	if strings.HasPrefix(endpoint, `\\.\pipe\`) {
 		return os.OpenFile(endpoint, os.O_RDWR, 0)
 	}
-	return net.Dial("unix", endpoint)
+	return checkedDial(endpoint)
 }
 
 // pqConnect connects to the endpoint the environment names. errPQUnavailable when there is none or it refuses

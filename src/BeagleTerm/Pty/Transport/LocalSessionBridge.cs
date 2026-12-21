@@ -106,13 +106,22 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     }
 
     /// <summary>Connects a client Unix domain socket to the daemon and wraps it in a stream.</summary>
+    /// <remarks>
+    /// Refuses (<see cref="UnsafeDaemonSocketException"/>) a socket whose directory is not private, and a connection whose
+    /// listener the kernel says is another user's: what goes over it is every keystroke and file of this window, so the
+    /// path is not taken at its word (<see cref="LocalDaemonProof"/>).
+    /// </remarks>
     private static async Task<(Socket Socket, NetworkStream Stream)> ConnectUdsAsync(
         string socketPath, CancellationToken ct)
     {
+        if (LocalDaemonProof.WhyNotSafeToConnect(socketPath) is { } unsafeWhy)
+            throw new UnsafeDaemonSocketException(socketPath, unsafeWhy);
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
         {
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), ct);
+            if (LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } peerWhy)
+                throw new UnsafeDaemonSocketException(socketPath, peerWhy);
             return (socket, new NetworkStream(socket, ownsSocket: true));
         }
         catch
@@ -524,6 +533,14 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             DiagnosticLog.Log(
                 $"[LocalSessionBridge] Reconnected to existing local daemon (pid {endpoint.Pid}, socket {endpoint.SocketPath})");
             return localBridge;
+        }
+        catch (UnsafeDaemonSocketException ex)
+        {
+            // Not a daemon's health either: a socket nothing proves is ours. Spawning beside it cannot help (the daemon
+            // refuses to bind there too), and clearing the entry would only hide it. Say so.
+            socket?.Dispose();
+            DiagnosticLog.Log($"[LocalSessionBridge] {ex.Message}");
+            throw;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
