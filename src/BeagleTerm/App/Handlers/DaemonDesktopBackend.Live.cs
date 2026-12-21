@@ -24,7 +24,7 @@ namespace BeagleTerm.App.Handlers;
 /// them and, with no window attached, name the owner instead of just failing.
 /// </para>
 /// </summary>
-internal sealed partial class DaemonDesktopBackend : IDisposable
+internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposable
 {
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
@@ -740,11 +740,19 @@ internal sealed partial class DaemonDesktopBackend : IDisposable
     {
         lock (_liveGate)
         {
+            if (_disposed) return;
             _disposed = true;
             _connections.Dispose();
             foreach (var (_, live) in _live) live.Tracker.Dispose();
             _live.Clear();
         }
         _courier?.Dispose();
+    }
+
+    /// <summary><see cref="Dispose"/>, and returns once nothing is being carried (<see cref="DeliveryCourier.DisposeAsync"/>).</summary>
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        if (_courier is { } courier) await courier.DisposeAsync().ConfigureAwait(false); // none is made once disposed
     }
 }

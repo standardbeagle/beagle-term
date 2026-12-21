@@ -163,16 +163,17 @@ test.describe('output above a terminal stays reachable', () => {
     expect(await seen(page, 'early-200'), 'the output above the agent cannot be scrolled to').toBe(true);
     await wheelOver(page, scroller(page), -20_000);
     await expect.poll(() => seen(page, 'early-1'), { message: 'the first line cannot be reached' }).toBe(true);
-    // The agent has a chip in the console's live strip (docs/features/cli.md, Decision 3; it replaced the shelf
-    // there). Longer than the terminal's own resize delay: scrolling must not have resized the program.
-    const stub = page.locator(`${active} [data-testid="live-strip"] [data-chip]`).first();
-    await expect(stub).toHaveCount(1);
+    // The agent has a row in the console's live list (docs/features/cli.md; the console header's count opens it).
+    // Longer than the terminal's own resize delay: scrolling must not have resized the program.
+    await page.locator(`${active} [data-testid="console-header-count"]`).click();
+    const go = page.locator(`${active} [data-testid="live-list"] [data-testid="live-go"]`).first();
+    await expect(go).toHaveCount(1);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page)), 'scrolling resized the terminal').toBe(before);
     await shoot(page, 'agent-scrolled-to-top');
 
-    await stub.click();
-    await expect.poll(() => offView(agentBlock(page)), { message: 'the strip did not bring the agent back' }).toBeLessThanOrEqual(2);
+    await go.click();
+    await expect.poll(() => offView(agentBlock(page)), { message: 'the live list did not bring the agent back' }).toBeLessThanOrEqual(2);
     await page.waitForTimeout(600);
     expect(await size(agentBlock(page))).toBe(before);
 
@@ -458,7 +459,16 @@ test.describe('output above a terminal stays reachable', () => {
       // A program started after the agents: nothing is full size, and its own header stays in view.
       await start(page, launcher(mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-')), 'viewer', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
       const viewer = blockOf(page, 'viewer');
-      await expect.poll(() => viewer.evaluate((el) => el.getBoundingClientRect().height), { timeout: 30_000 }).toBeGreaterThan(400);
+      // It is the focused card: 60 % of the list's view, at least 12 rows (console-cards.ts focusCeilingPx), never a
+      // 3-line glance and never the full view. A fixed pixel floor (it was "> 400", from the 500 px standard terminal
+      // the cards replaced) cannot hold: 60 % of a 480 px window's view is ~230 px.
+      const share = () => viewer.evaluate((el) => {
+        const view = el.closest('.pane, .output-container')!.getBoundingClientRect().height;
+        return { glance: !!el.querySelector('.inline-pty.card-glance'), share: el.getBoundingClientRect().height / view };
+      });
+      await expect.poll(async () => { const s = await share(); return !s.glance && s.share >= 0.5; }, { timeout: 30_000,
+        message: 'the newest terminal is not the focused card' }).toBe(true);
+      expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
       await expect(agentBlock(page)).toHaveCount(0);
       await expectBlocksReachable(page);
       await expect.poll(() => headerInView(viewer), { message: 'the header of the terminal in use is out of view' }).toBe(true);

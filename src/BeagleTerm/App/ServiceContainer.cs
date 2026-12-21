@@ -45,6 +45,7 @@ internal sealed class ServiceContainer : IDisposable
         NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
+        TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
         ControlSocket = controlSocket ? new ControlSocket() : null;
         SessionStore = sessionStore ?? new SessionStore();
         // Only a store this container created is a store it may dispose.
