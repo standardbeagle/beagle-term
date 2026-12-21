@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DesktopProcess } from '$lib/types/desktop';
 
-const { state, killProcess, dockProcess, clearRun, closeTerminalBlock } = vi.hoisted(() => ({
+const { state, killProcess, dockProcess, clearRun, closeTerminalBlock, dockTerminal } = vi.hoisted(() => ({
   state: {
     processes: [] as Partial<DesktopProcess>[],
     running: new Set<string>(),
@@ -11,7 +11,8 @@ const { state, killProcess, dockProcess, clearRun, closeTerminalBlock } = vi.hoi
   killProcess: vi.fn(),
   dockProcess: vi.fn(),
   clearRun: vi.fn(),
-  closeTerminalBlock: vi.fn()
+  closeTerminalBlock: vi.fn(),
+  dockTerminal: vi.fn((_e: string) => ({ ok: true }) as { ok: boolean; reason?: string })
 }));
 
 vi.mock('$lib/stores/desktop.svelte', () => ({
@@ -20,7 +21,8 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
     processHoldsRunningWork: (_d: string, p: string) => state.running.has(p),
     killProcess: (...a: unknown[]) => killProcess(...a),
     dockProcess: (...a: unknown[]) => dockProcess(...a),
-    closeTerminalBlock: (...a: unknown[]) => closeTerminalBlock(...a)
+    closeTerminalBlock: (...a: unknown[]) => closeTerminalBlock(...a),
+    dockTerminal: (e: string) => dockTerminal(e)
   }
 }));
 vi.mock('$lib/stores/dock.svelte', () => ({ dockStore: { isDocked: () => state.docked } }));
@@ -46,6 +48,9 @@ beforeEach(() => {
   killProcess.mockReset();
   dockProcess.mockReset();
   clearRun.mockReset();
+  closeTerminalBlock.mockReset();
+  dockTerminal.mockReset();
+  dockTerminal.mockReturnValue({ ok: true });
 });
 
 describe('closeActFor', () => {
@@ -134,15 +139,25 @@ describe('endProcess', () => {
 });
 
 describe('closeTerminalBlockAct (a running block\'s × in a shell\'s transcript)', () => {
-  it('asks first, then ends the terminal and removes its block; told no, it ends nothing', () => {
+  // panel-close.ts: the × closes the view, never the work. The block's terminal goes to the dock, still running.
+  it('docks the terminal, still running: no question, nothing ended', () => {
+    const ask = vi.fn(() => true);
+    const act = closeTerminalBlockAct('e1', 'claude -c', ask);
+    expect(act.label).toBe('Close (keeps running on the dock)');
+    act.run();
+    expect(dockTerminal).toHaveBeenCalledWith('e1');
+    expect(ask).not.toHaveBeenCalled();
+    expect(closeTerminalBlock).not.toHaveBeenCalled();
+  });
+
+  it('a terminal that cannot be docked: asks once, naming it, then ends it; told no, it ends nothing', () => {
+    dockTerminal.mockReturnValue({ ok: false, reason: 'gone' });
     const no = vi.fn(() => false);
     closeTerminalBlockAct('e1', 'claude -c', no).run();
     expect(no).toHaveBeenCalledWith('Close "claude -c"? This ends what it is running.');
     expect(closeTerminalBlock).not.toHaveBeenCalled();
 
-    const act = closeTerminalBlockAct('e1', 'claude -c', () => true);
-    expect(act.label).toBe('Close (ends the terminal)');
-    act.run();
+    closeTerminalBlockAct('e1', 'claude -c', () => true).run();
     expect(closeTerminalBlock).toHaveBeenCalledWith('e1');
   });
 });
