@@ -389,6 +389,9 @@ internal readonly record struct LeftRunning(IReadOnlySet<string>? Ids, bool Unna
         return new(ids, el.TryGetProperty("unnamed", out var u) && u.ValueKind == JsonValueKind.True);
     }
 
+    /// <summary>Some terminal runs that the daemon does not hold yet. Whose it was cannot be told, so no manager of the daemon before it is proven gone.</summary>
+    public bool Any => Unnamed || Ids is { Count: > 0 };
+
     public ReconcileVerdict? VerdictOf(string id) => Ids?.Contains(id) == true ? new ReconcileVerdict.Unverified(Reason)
         : Unnamed ? new ReconcileVerdict.Unverified(MayRunReason) : null;
 }

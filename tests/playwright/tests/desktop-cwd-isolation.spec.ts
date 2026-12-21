@@ -13,6 +13,7 @@
 
 import { test, expect } from '../fixtures/shared';
 import {
+  addDesktop,
   resetAppState,
   textarea,
   tabs,
@@ -90,21 +91,13 @@ async function addLocalDesktop(page: Page): Promise<void> {
   });
 }
 
+/**
+ * A desktop on the distro. The rail's "+" makes a desktop on THIS computer at once (one console per desktop,
+ * docs/features/cli.md) and opens no picker, so the distro's desktop is made the way "New desktop on …" makes it
+ * (the addDesktop fixture: hostDesktopsStore.createOn).
+ */
 async function addWslDesktop(page: Page, distro: string): Promise<void> {
-  const tabsBefore = await tabs(page).count();
-  await clickNewDesktop(page);
-  await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
-  await tabs(page).nth(tabsBefore).click();
-  await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);
-
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill(`wsl://${distro}`);
-  await autocomplete.press('Enter');
-
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 60_000,
-  });
+  await addDesktop(page, `wsl://${distro}`);
 }
 
 function switchTo(page: Page, index: number) {
