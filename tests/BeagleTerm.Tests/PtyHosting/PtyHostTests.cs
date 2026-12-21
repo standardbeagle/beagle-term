@@ -56,8 +56,12 @@ public sealed class PtyHostTests : IAsyncLifetime
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>The hosts' logs, kept after the test (they are what explains a failure here): small, one per host.</summary>
-    internal static readonly string LogDir = Path.Combine(Path.GetTempPath(), "bt-ptyhost-test-logs");
+    /// <summary>
+    /// The hosts' logs: small, one per host, kept for the rest of the run (they are what explains a failure
+    /// here) under the run's temp root, which goes when the run does. They used to go to a fixed directory
+    /// in the shared temp directory that nothing emptied: 3,600 files on one CI runner.
+    /// </summary>
+    internal static readonly string LogDir = Path.Combine(TestTemp.Root, "ptyhost-logs");
 
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {

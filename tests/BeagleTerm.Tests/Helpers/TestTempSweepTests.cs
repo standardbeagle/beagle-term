@@ -1,0 +1,108 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Xunit;
+
+namespace BeagleTerm.Tests.Helpers;
+
+/// <summary>
+/// A test host's temp root outlives the host when its exit handler never runs (killed by the runner, or
+/// by vstest when it is slow to exit); the next host removes it, and nothing whose owner may still be
+/// alive. The rule is <c>scripts/run-temp.ps1</c>'s: pid plus start time on this machine.
+/// </summary>
+public sealed class TestTempSweepTests : IDisposable
+{
+    private readonly DirectoryInfo _temp = TestTemp.CreateSubdirectory("sweep-");
+
+    public void Dispose()
+    {
+        try { _temp.Delete(recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    private string Root(string name, object? owner)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_temp.FullName, TestTemp.TestHostPrefix + name)).FullName;
+        File.WriteAllText(Path.Combine(dir, "beagle-test-x.db"), "x");
+        if (owner is not null) File.WriteAllText(Path.Combine(dir, "owner.json"), JsonSerializer.Serialize(owner));
+        return dir;
+    }
+
+    private static long StartTicksOf(Process p) => p.StartTime.ToUniversalTime().Ticks;
+
+    [Fact]
+    public void ARootWhoseOwnerHasExited_IsRemoved()
+    {
+        using var gone = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
+        {
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", "exit 0" },
+            UseShellExecute = false,
+        })!;
+        var startTicks = StartTicksOf(gone);
+        Assert.True(gone.WaitForExit(TestTimeouts.Hang), "the child never exited");
+        var root = Root("gone", new { pid = gone.Id, startTicks, machine = Environment.MachineName });
+
+        Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.False(Directory.Exists(root));
+    }
+
+    [Fact]
+    public void ARootWhosePidNowBelongsToAnotherProcess_IsRemoved()
+    {
+        using var other = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
+        {
+            ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "sleep 30" },
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+        })!;
+        try
+        {
+            var reused = Root("reused-other", new
+            {
+                pid = other.Id,
+                startTicks = StartTicksOf(other) - TimeSpan.TicksPerHour,
+                machine = Environment.MachineName,
+            });
+
+            Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+            Assert.False(Directory.Exists(reused));
+        }
+        finally
+        {
+            try { other.Kill(); } catch (InvalidOperationException) { }
+            other.WaitForExit(TestTimeouts.Hang);
+        }
+    }
+
+    [Fact]
+    public void ALiveOwnersRoot_AndOneWithNoCheckableOwner_AreKept()
+    {
+        using var self = Process.GetCurrentProcess();
+        var live = Root("live", new { pid = Environment.ProcessId, startTicks = StartTicksOf(self), machine = Environment.MachineName });
+        var elsewhere = Root("elsewhere", new { pid = 1, startTicks = 0L, machine = "another-machine" });
+        var noOwner = Root("no-owner", owner: null);
+
+        Assert.Equal(0, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.True(Directory.Exists(live));
+        Assert.True(Directory.Exists(elsewhere));
+        Assert.True(Directory.Exists(noOwner));
+    }
+
+    [Fact]
+    public void ARootWithNoCheckableOwner_IsRemovedOnceItIsADayOld()
+    {
+        var noOwner = Root("old", owner: null);
+        Directory.SetLastWriteTimeUtc(noOwner, DateTime.UtcNow - TimeSpan.FromHours(25));
+
+        Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.False(Directory.Exists(noOwner));
+    }
+
+    [Fact]
+    public void OnlyTestHostRootsAreLookedAt()
+    {
+        var other = Directory.CreateDirectory(Path.Combine(_temp.FullName, "beagle-run-20261220-abc")).FullName;
+        Directory.SetLastWriteTimeUtc(other, DateTime.UtcNow - TimeSpan.FromDays(3));
+
+        Assert.Equal(0, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.True(Directory.Exists(other));
+    }
+}
