@@ -170,6 +170,17 @@ static void ConfigurePowerShellSdk()
 }
 
 /// <summary>
+/// The emulator's notes on sequences it does not handle (<see cref="XTerm.XTermTrace"/>) go to the daemon log when
+/// <c>BEAGLE_XTERM_TRACE=1</c>, and nowhere otherwise. They were <c>Debug.WriteLine</c>, which a Debug build on Unix
+/// sends to syslog.
+/// </summary>
+static void ConfigureEmulatorTrace()
+{
+    if (Environment.GetEnvironmentVariable("BEAGLE_XTERM_TRACE") == "1")
+        XTerm.XTermTrace.Sink = m => ServerLog.Log(m, "XTerm");
+}
+
+/// <summary>
 /// <c>--ps-host</c>: one PowerShell session's runspace host (docs/design/live-upgrade.md §11), started by a
 /// daemon from a content-addressed copy of this build. PowerShell is configured first, as in every mode
 /// that hosts it; the rest is <see cref="BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain"/>.
@@ -203,6 +214,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
+    ConfigureEmulatorTrace();
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
 
@@ -424,6 +436,7 @@ static async Task<int> RunLocalAsync(string[] args)
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
+    ConfigureEmulatorTrace();
     SessionServer.LaunchArgs = args;
 
     var port = 0;

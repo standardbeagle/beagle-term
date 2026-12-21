@@ -79,6 +79,12 @@ written. **Port each one to the fork before the next re-sync** — the copy step
 them — then move it out of this list. Keep the list honest: a fix made here and not in the fork is
 a fix that disappears on the next sync and never reaches upstream.
 
+- **`XTermTrace` instead of `Debug.WriteLine`** (2026-12-21). `InputHandler`'s seventeen notes on sequences it does
+  not handle ("Unknown OSC sequence: 7501", mode switches) went to `Debug.WriteLine`, which a Debug build on Linux and
+  macOS sends to syslog when no debugger is attached: about 680 journal lines per test run of the host app. They now
+  go to `XTermTrace.Sink` (new, `XTermTrace.cs`), null by default, in which case nothing is formatted. The daemon wires
+  it to its log when `BEAGLE_XTERM_TRACE=1`. Covered by `tests/BeagleTerm.Tests/SessionServer/XTermTraceTests.cs`.
+
 - **Bulk ASCII print path** (2026-10-16, performance). The emulator runs in the session daemon's
   PTY read loop, under the lock that orders delivery, so its speed capped live terminal throughput
   (Release, 120x40: `cat` of a log 3.9 MB/s, coloured output 5.9, a full-screen redraw 11.5).
