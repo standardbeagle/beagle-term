@@ -15,8 +15,25 @@ internal sealed record FleetHolder(string Host, string ProcessId, string? Name)
 {
     public const string LocalHost = "local";
 
+    /// <summary>The id the holder's session server keeps for itself, as the window that relayed the request learned it; null when unknown.</summary>
+    public string? HostId { get; init; }
+
+    /// <summary>How the window names the holder's host in an address (an origin's <c>hostKey</c>); <see cref="Host"/> when it did not say.</summary>
+    public string Address { get; init; } = Host;
+
+    /// <summary>The same terminal: one host reached by two routes has two names and one id.</summary>
     public bool SameAs(FleetHolder other) =>
-        string.Equals(Host, other.Host, StringComparison.Ordinal) && string.Equals(ProcessId, other.ProcessId, StringComparison.Ordinal);
+        string.Equals(ProcessId, other.ProcessId, StringComparison.Ordinal)
+        && (string.Equals(Host, other.Host, StringComparison.Ordinal) || (HostId is not null && HostId == other.HostId));
+
+    /// <summary>
+    /// Whether this is the terminal on another host that <paramref name="origin"/> names: the same process on the same host, both as the
+    /// window knows them. The hosts' ids decide when both are known; else the window's name for each. An origin nobody found is nobody's.
+    /// </summary>
+    public bool Started(FleetOriginWire? origin) =>
+        Host != LocalHost && origin is { HostKey: { } hostKey, ProcessId: { } started }
+        && string.Equals(started, ProcessId, StringComparison.Ordinal)
+        && (HostId is not null && origin.HostId is not null ? HostId == origin.HostId : string.Equals(hostKey, Address, StringComparison.Ordinal));
 }
 
 internal enum FleetLeaseState { Queued, Held }
