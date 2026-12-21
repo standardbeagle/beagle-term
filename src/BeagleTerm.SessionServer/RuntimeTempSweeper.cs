@@ -326,11 +326,14 @@ internal static class RuntimeTempSweeper
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
+    /// <summary>The directory a sweep lists.</summary>
+    internal static string? SweepDirectory() => Path.GetTempPath();
+
     private static void RunOnce()
     {
         try
         {
-            var result = Sweep(Path.GetTempPath(), new LinuxRuntimeTempHost(), Environment.ProcessId);
+            var result = Sweep(SweepDirectory()!, new LinuxRuntimeTempHost(), Environment.ProcessId);
             ServerLog.Log(result.Summary, "tmp-sweep");
         }
         catch (Exception ex)

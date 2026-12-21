@@ -1340,6 +1340,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"{log}\" 2>/dev/null)\"; fi";
     }
 
+    /// <summary>Before the launch: the daemon's TMPDIR (none yet).</summary>
+    internal static string RuntimeTempLaunchScript => "";
+
+    /// <summary>After the launch: this shell's TMPDIR as it was (none yet).</summary>
+    internal static string RuntimeTempRestoreScript => "";
+
     /// <summary>
     /// Said in a <see cref="DaemonStartFailedMarker"/> report when the start stopped the daemon it
     /// launched because it never bound its socket.
