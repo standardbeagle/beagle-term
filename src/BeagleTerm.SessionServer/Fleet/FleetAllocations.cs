@@ -140,8 +140,16 @@ internal sealed partial class FleetAllocations : IDisposable
         ProvenanceHandler = provenance;
         if (!Aggregates) return;
         // relayed: the source reads every machine this daemon polls, so a run it cannot find is not the window's to find.
-        var origins = new FleetOrigins(async (machine, id, ct) =>
-            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time);
+        UseOrigins(new FleetOrigins(async (machine, id, ct) =>
+            (await provenance.OfAsync(machine, null, id, relayed: true, ct).ConfigureAwait(false)).Answer, MarkDirty, _time));
+    }
+
+    /// <summary>Where the runs came from, on the aggregating daemon once its provenance has started.</summary>
+    internal FleetOrigins? Origins { get; private set; }
+
+    internal void UseOrigins(FleetOrigins origins)
+    {
+        Origins = origins;
         AddAnnotation(origins.Annotate);
     }
 
