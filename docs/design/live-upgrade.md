@@ -826,17 +826,24 @@ The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only
 control object with an `op`) is used. Field names are camelCase.
 
 ```
-daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?, accepts?: ["reply-parts"]}
 host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
                          running?: {executionId, command}, info: {psVersion, cwd, hostName,
                          psBashLoaded, psBashError, psBashRcSource}}
 daemon → host  call     {id, method, args}                 any read or write (table below)
 host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+host → daemon  replyPart {id, data, last}                  a reply over one frame, base64 slices in order
 daemon → host  cancel   {id}                               cancel the call's token (completions)
 host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
 host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
 host → daemon  taken    {}                                 another client said hello; this one is closed
 ```
+
+**Every call is answered.** A reply larger than one frame (8 MB; a directory of a few thousand
+entries is one) goes as `replyPart` slices, up to the daemon's own client frame bound (128 MB), to a
+daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a daemon that takes no
+parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
+dropped, and the daemon waited out its deadline and reported the host as lost.
 
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor

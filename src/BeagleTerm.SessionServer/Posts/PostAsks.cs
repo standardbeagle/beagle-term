@@ -170,6 +170,8 @@ internal static partial class PostAsks
         at = a.At,
         // The surface action's label when it was one ("Request changes").
         label = a.Label,
+        // The terminal that asked ended before it heard it.
+        neverHeard = a.NeverHeard,
     };
 
     internal static object QuestionWire(PostAsk q) => new

@@ -1,0 +1,44 @@
+// UNPROTECTED VARIANT of ../command-host.kdl, for evidence only: an id the backend does not know takes the local route
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-command-host"
+fixture "one-remote-tab"
+
+actor "window" role="window"
+actor "backend" role="backend"
+
+machine "Manager" {
+    state "Registered" initial=#true terminal=#true observe="the tab's session-manager id is registered against its host" description="The backend knows the tab's manager and which host it lives on."
+    state "Retired" terminal=#true observe="the id is not registered (retired, or retired with its daemon)" description="The backend no longer knows the id the tab still names."
+    instance "m"
+
+    action "retire" environment=#true description="the host's daemon proves it does not hold the manager, and the id is retired" {
+        move from="Registered" to="Retired"
+        roles "backend"
+    }
+}
+
+machine "Command" {
+    state "Typed" initial=#true observe="sm:exec names the tab's manager id" description="The user pressed Enter."
+    state "Refused" observe="sm:exec:error with code session-manager-gone; nothing ran" description="The backend refused the command for an id it does not know."
+    state "RanOnHost" terminal=#true observe="the command ran on the host the badge names" description="The command ran where the badge says."
+    state "RanElsewhere" terminal=#true observe="the command ran on another machine" description="The command ran somewhere the badge does not name."
+    instance "c"
+
+    action "exec" description="the id is registered: the command goes to its host" {
+        move from="Typed" to="RanOnHost"
+        roles "backend"
+        requires "m is Registered" bound=#true
+    }
+    action "refuse" description="the id is not registered: the local route takes it, and this computer's daemon runs it" {
+        move from="Typed" to="RanElsewhere"
+        roles "backend"
+        requires "m is Retired" bound=#true
+    }
+    action "reconnectAndResend" description="the tab reconnects under its own session key on its own host and sends the command again" {
+        move from="Refused" to="RanOnHost"
+        roles "window"
+        effect instance="m" from="Retired" to="Registered"
+    }
+}
+
+invariant "runs-where-the-badge-says" "not (c is RanElsewhere)"

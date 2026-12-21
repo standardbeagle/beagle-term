@@ -1,6 +1,7 @@
 /**
- * The console's live strip (it replaced the live shelf there): a running block has a chip that brings it
- * back into view, and the chip leaves when the block has ended.
+ * The console's live list (the console header's count opens it; the live strip that carried it once is gone — nothing
+ * renders between the output and the command bar): a running block has a row whose Go brings it back into view, and
+ * the row leaves when the block has ended.
  *
  * The long-running command is an inline terminal (`/x pwsh … Start-Sleep`): it holds no PowerShell
  * runspace, so the commands that scroll it away run beside it instead of queueing behind it.
@@ -41,49 +42,55 @@ async function startLongTerminal(page: Page) {
   return { block, stop };
 }
 
-// The console's live strip (docs/features/cli.md, Decision 3) replaced its live shelf: every live item the console
-// started has a chip, in view or not, and activating it brings the item into view.
-const stripOf = (page: Page) => page.locator(`${ACTIVE} [data-testid="live-strip"]`);
-const chipsOf = (page: Page) => stripOf(page).locator('[data-testid="strip-chip"], [data-testid="strip-needs-you"]');
+// The console's live list (docs/features/cli.md): every live item the console started has a row, in view or not, and
+// its Go brings the item into view. The console header's count opens it, and says how many are live.
+const countOf = (page: Page) => page.locator(`${ACTIVE} [data-testid="console-header-count"]`);
+const listOf = (page: Page) => page.locator(`${ACTIVE} [data-testid="live-list"]`);
+async function openList(page: Page) {
+  if (!(await listOf(page).isVisible())) await countOf(page).click();
+  await expect(listOf(page)).toBeVisible();
+}
+const rowsOf = (page: Page) => listOf(page).getByRole('listitem');
 
-test('a running block has a chip in the strip that brings it back into view, and goes when it ends', async ({ localPage: page }) => {
+test('a running block has a row in the live list that brings it back into view, and goes when it ends', async ({ localPage: page }) => {
   test.setTimeout(120_000);
 
   const { block, stop } = await startLongTerminal(page);
-  const chip = chipsOf(page).filter({ hasText: '/x pwsh' });
-  await expect(chip).toHaveCount(1, { timeout: 10_000 });
-  await expect(stripOf(page).getByTestId('strip-count')).toContainText('1 live');
+  await expect(countOf(page)).toContainText('1 live', { timeout: 10_000 });
 
   // Later output, taller than the viewport; the history follows it and the terminal scrolls away.
   await runCommand(page, '1..300');
   await page.locator(HISTORY).evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await expect(block).not.toBeInViewport({ timeout: 10_000 });
-  await expect(chip).toHaveCount(1);
+  await openList(page);
+  const row = rowsOf(page).filter({ hasText: '/x pwsh' });
+  await expect(row).toHaveCount(1);
 
-  // The chip brings the block back.
-  await chip.click();
+  // Its Go brings the block back.
+  await row.getByTestId('live-go').click();
   await expect(block).toBeInViewport({ timeout: 5_000 });
 
-  // End it: nothing live is left, so the strip goes. Its Stop is a hover control of the card's header.
+  // End it: nothing live is left, so the count goes. Its Stop is a hover control of the card's header.
   await block.locator('[data-block-header]').hover();
   await stop.click();
   await expect(stop).toHaveCount(0, { timeout: 30_000 });
-  await expect(stripOf(page)).toHaveCount(0, { timeout: 10_000 });
+  await expect(countOf(page)).toHaveCount(0, { timeout: 10_000 });
 });
 
-test('another desktop\'s strip never shows this desktop\'s running block', async ({ localPage: page }) => {
+test('another desktop\'s live list never shows this desktop\'s running block', async ({ localPage: page }) => {
   test.setTimeout(150_000);
 
   await startLongTerminal(page);
-  await expect(chipsOf(page).filter({ hasText: '/x pwsh' })).toHaveCount(1, { timeout: 10_000 });
+  await expect(countOf(page)).toContainText('1 live', { timeout: 10_000 });
 
-  // A second desktop: nothing of desktop 1 in its strip.
+  // A second desktop: nothing of desktop 1 live in its console.
   await addDesktop(page, 'local');
   await runCommand(page, '1..300');
   await page.waitForTimeout(500);
-  await expect(chipsOf(page)).toHaveCount(0);
+  await expect(countOf(page)).toHaveCount(0);
 
-  // Back on desktop 1, its own chip is there.
+  // Back on desktop 1, its own row is there.
   await tabs(page).nth(0).click();
-  await expect(chipsOf(page).filter({ hasText: '/x pwsh' })).toHaveCount(1, { timeout: 10_000 });
+  await openList(page);
+  await expect(rowsOf(page).filter({ hasText: '/x pwsh' })).toHaveCount(1, { timeout: 10_000 });
 });

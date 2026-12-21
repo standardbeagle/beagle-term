@@ -532,6 +532,14 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+**A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
+`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
+it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
+under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
+account for it: a test that starts reading a frontend or spec file needs a `read` line, or a change to that file
+merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
+Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
 (live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
@@ -675,7 +683,11 @@ needed them, and each set of copies had drifted:
   for an unregistered id is load-bearing — the registry is in memory and the local daemon is not,
   so after a backend restart a page's local managers are unregistered here and alive there — but
   it cannot speak for a remote host, so an answer that would be read as proof (`process:attach`'s
-  `not-found`) is only given when the route `IsKnown`.
+  `not-found`) is only given when the route `IsKnown`. Nor may it RUN anything for one: `sm:exec`
+  naming an id it does not know is refused `session-manager-gone` before any bridge is asked (the
+  page reconnects the tab on its own host and sends the command again), as spawn, input and resize
+  already were — an SSH tab whose manager had been retired ran `cd /tmp; Get-Location` on this
+  computer and printed `C:\tmp` under the host's badge (`command-host` model).
 - *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
   `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by
   connection key; a manager that does not own a key does nothing. So `EventBridge` has one
@@ -1607,7 +1619,10 @@ cases are different on purpose: a client-supplied `cwd` is applied INSIDE the co
 for the running command (30s) rather than reporting busy, because the caller is about to queue the
 next command anyway and "busy" would leave it unroutable. The PS version is read once at
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
-asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+asked for it against a busy runspace on every reload that landed mid-command). The working directory is read after
+every command however it ended, without a pipeline on a local runspace; a read that fails is logged and
+read again before the next answer (`_cwdUnread`), never taken for "it did not move". `ps.cancel` names
+its execution: an unnamed one that arrived late ended the NEXT command with a bare -1. Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
 **A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
