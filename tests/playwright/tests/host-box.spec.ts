@@ -16,7 +16,7 @@ import {
   checkWorkspaceServer,
   waitForSession,
   tabs,
-  clickNewDesktop,
+  statusMenu,
   removeConsoleMachines,
 } from '../fixtures';
 
@@ -120,15 +120,16 @@ test.describe('Host box reads what is typed', () => {
     await expect(editor).toHaveCount(0);
   });
 
-  test('the empty desktop offers to connect to a typed address instead of running it', async ({ localPage: page }) => {
-    await clickNewDesktop(page);
+  // A new desktop opens on its own console now (docs/features/cli.md), so it has no empty-desktop box: this skipped on
+  // every run with a reason that was not true. The same box is "New session…"'s picker.
+  test('the New session picker offers to connect to a typed address instead of running it', async ({ localPage: page }) => {
+    await statusMenu(page, 'new');
     const input = page.locator('.autocomplete-input');
-    if (!(await input.isVisible({ timeout: 3_000 }).catch(() => false))) {
-      test.skip(true, 'the new desktop restored a session, so it has no empty-desktop box');
-      return;
-    }
+    await expect(input).toBeVisible({ timeout: 5_000 });
     await input.fill('beagle@203.0.113.9');
     await expect(page.locator('.autocomplete-item').first()).toContainText('Connect to beagle@203.0.113.9', { timeout: 5_000 });
+    await input.press('Escape');
+    await expect(input).toHaveCount(0, { timeout: 5_000 });
   });
 });
 

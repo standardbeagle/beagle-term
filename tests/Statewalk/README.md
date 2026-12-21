@@ -19,11 +19,12 @@ scenario as a JUnit test (`gen <model>`, `check <model>`, `run <model> > <scenar
 check is a skip. A failed scenario's finding carries statewalk's expected/observed table and the shortest path that
 reproduces it, and statewalk's coverage (`statewalk-coverage-<line>.json`) is copied with the tier's reports to
 the directory `WORKTRACK_TEST_REPORTS` names, when it is set. A selection must name the model (`mailbox`), not
-`run <model>`: that would leave out the `gen` node whose scenarios the run reads, and the tier clears them first. A
+`run <model>`: that would leave out the `gen` node whose scenarios the run reads. A
 driver fault ends only its own node or scenario: the rest run, what it kept from running is listed `NOT RUN`, and
 with no product failure the tier is `unreadable`, never a verdict on the product. The `models` tier's own `build`
 nodes build the driver (`-c Statewalk`, into its own `bin/Statewalk`) and its `statewalk gen` nodes generate the scenarios into
-`.statewalk/features/<model>` (gitignored) on every run, so they never drift from a model's edit; both run only when
+`{reports}/features/<model>`, the tier's own report directory, which testwalk makes fresh for every run: they never drift
+from a model's edit, and two runs in one checkout never share or clear each other's; both run only when
 the tier does, so `models-tlc` (and any tier added later) builds none of it. Needs dotnet, statewalk and testwalk;
 it is not part of `tman gate`; CI runs both tiers (`models.yml`).
 
@@ -36,7 +37,11 @@ compares the whole text, where statewalk is installed.
 Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
 alphabetical order with a blank line between, so that branches that add one merge:
 
+- `cancel-names-its-command`: `PsCancelNamesItsCommandTests`, `BridgeSessionContextTests`
+
 - `command-host`: `SmExecRoutingTests`
+
+- `courier-stop`: `MessageRpcTests.Delivery`, `MessageRelayTests`, `RemoteRouterCourierTests`
 
 - `file-stage-race`
 
@@ -46,13 +51,21 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
 
+- `left-manager`: `SmHandlerNoResultTests`, `GuiBackendGrowthTests`, `CrashRecoveryTests`
+
+- `left-read-order`: `CrashRecoveryTests`
+
 - `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
+
 - `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
 
 - `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
+
+- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
 
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 

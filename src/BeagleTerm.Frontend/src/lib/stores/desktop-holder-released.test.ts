@@ -78,6 +78,7 @@ describe('process:recovered', () => {
     expect(retry).toHaveBeenCalledTimes(1);
     expect(mockAttachProcess).not.toHaveBeenCalled();
     expect(interruptions.entryFor('p-held')?.reason).toBe('held-elsewhere');
+    // Nothing on screen shows it, so there is nothing to bring back (recovered-terminals.test.ts has the ones that are).
     expect(interruptions.entryFor('p-lost')?.reason).toBe('daemon-restarted');
   });
 });

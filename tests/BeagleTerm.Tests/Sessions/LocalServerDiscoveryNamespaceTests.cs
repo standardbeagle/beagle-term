@@ -45,7 +45,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     private string WriteEntry(string uid, int pid, long? startTicks = null)
     {
         var dir = Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}");
-        Directory.CreateDirectory(dir);
+        // Private, as a daemon makes it: discovery reads nothing from a directory others could write in.
+        Assert.True(PrivateDirectory.TryEnsure(dir));
         _createdDirs.Add(dir);
         var body = $"{Path.Combine(dir, "session-server.sock")}\n{pid}";
         if (startTicks is { } t) body += $"\n{t}";
@@ -149,28 +150,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
 
     private static string UniqueUid() => $"test-{Guid.NewGuid():N}"[..16];
 
-    [Fact]
-    public void FindAll_SeesADaemonInADifferentNamespace()
-    {
-        // The exact shape of the trap: current namespace is A, the live daemon is in B.
-        var uidA = UniqueUid();
-        var uidB = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uidA);
-
-        // This test process is a convenient "live pid" that is genuinely ours.
-        var dirB = WriteEntry(uidB, Environment.ProcessId);
-
-        // Crossing the instance boundary is asked for, not assumed: the default scope is this
-        // process's own namespace, so an E2E run cannot reap the developer's daemon.
-        Assert.DoesNotContain(LocalServerDiscovery.FindAll(),
-            d => string.Equals(d.Namespace, dirB, StringComparison.OrdinalIgnoreCase));
-
-        var found = LocalServerDiscovery.FindAll(allInstances: true);
-
-        Assert.Contains(found, d =>
-            string.Equals(d.Namespace, dirB, StringComparison.OrdinalIgnoreCase)
-            && d.Endpoint.Pid == Environment.ProcessId);
-    }
+    // Finding another instance's daemon is LocalServerStopProofTests.FindAll_AcrossInstances_FindsANamedInstanceThisUserHasRun:
+    // instances are the ones this user has run (their data directories), never sibling folders of a shared directory.
 
     [Fact]
     public void FindAll_ReadsADiscoveryFileWhoseNameTheSocketBuilderDerived()
@@ -183,7 +164,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
 
         var expected = Path.GetFileName(LocalServerDiscovery.FilePath);
         var dir = Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
-        Directory.CreateDirectory(dir);
+        Assert.True(PrivateDirectory.TryEnsure(dir));
         _createdDirs.Add(dir);
         File.WriteAllText(Path.Combine(dir, expected), $"{Path.Combine(dir, "x.sock")}\n{Environment.ProcessId}");
 
@@ -325,12 +306,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
             var dirB = WriteEntry(uidB, victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
 
             Assert.Empty(LocalServerDiscovery.StopAll());
-            Assert.False(victim.HasExited, "a daemon in another instance's namespace must survive");
-
-            // Left alone because it was out of scope, not because it could not be found.
-            Assert.Contains(LocalServerDiscovery.FindAll(allInstances: true),
-                d => string.Equals(d.Namespace, dirB, StringComparison.OrdinalIgnoreCase)
-                    && d.Endpoint.Pid == victim.Id);
+            Assert.False(victim.HasExited, "a daemon in another namespace must survive");
+            Assert.DoesNotContain(LocalServerDiscovery.FindAll(), d => string.Equals(d.Namespace, dirB, StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -364,36 +341,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// A daemon that does not answer <c>server.shutdown</c> is killed, and the result says so.
-    /// Reporting every stop as clean would hide the one case where it matters: a killed daemon's
-    /// state is whatever its last save left.
-    /// </summary>
-    [Fact]
-    public void StopAll_ReportsAKilledDaemonAsNotGraceful()
-    {
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
-        using var victim = StartLongLivedProcess();
-        try
-        {
-            // This test's OWN namespace, so the scoped stop reaches it and nothing else.
-            var dir = WriteEntry(uid, victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
-
-            var entry = Assert.Single(LocalServerDiscovery.StopAll());
-
-            Assert.Equal(dir, entry.Namespace, StringComparer.OrdinalIgnoreCase);
-            Assert.Equal(victim.Id, entry.Pid);
-            // It speaks no JSON-RPC, so the graceful attempt fails and the kill fallback runs.
-            Assert.False(entry.Graceful);
-            Assert.True(victim.WaitForExit(TestTimeouts.Hang));
-        }
-        finally
-        {
-            try { if (!victim.HasExited) victim.Kill(entireProcessTree: true); } catch { }
-        }
-    }
+    // A daemon that does not answer server.shutdown, once proven ours, is killed and reported as not graceful:
+    // LocalServerStopProofTests.Stop_KillsAProvenDaemonThatDoesNotAnswer_AndSaysItWasNotGraceful.
 
     /// <summary>
     /// The guard the kill path re-runs immediately before <c>Process.Kill</c>.
