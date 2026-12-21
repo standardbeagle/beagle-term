@@ -1,5 +1,4 @@
 <script lang="ts">
-  import HostSetupCard from './HostSetupCard.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -1331,15 +1330,8 @@
   const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
 </script>
 
-{#if connectFailure?.setup}
-  <HostSetupCard
-    setup={connectFailure.setup}
-    host={connectFailure.host ?? desktopStore.activeForegroundProcess?.name ?? 'The host'}
-    onRetry={() => restoreStatus.retryConnect(connectFailure.processId, true)}
-  />
-{/if}
-
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1728,6 +1720,11 @@
     border-color: var(--intent-warning);
   }
   .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
+  /* A connect that failed (the setup card or Retry is the way on): the same warning tint, no row of its own. */
+  .command-input.connect-failed {
+    background-color: var(--intent-warning-bg);
+    border-color: var(--intent-warning);
+  }
   .failed-line {
     flex-basis: 100%;
     display: flex;

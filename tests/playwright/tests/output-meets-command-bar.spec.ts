@@ -25,12 +25,13 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
-/** A program that prints a few lines and then stays running: an inline terminal that is live for the whole case. */
+/** A program that prints a few lines and then stays running, ticking: an inline terminal that is live for the whole case. */
 function longProgram(): string {
   const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-cmdbar-'));
   const js = join(dir, 'longrun.js');
+  // It keeps drawing (a tick a second), so a terminal attached late still gets output to show.
   writeFileSync(js, `for (let i = 1; i <= 5; i++) process.stdout.write('pty-row-' + i + '\\r\\n');
-setInterval(() => {}, 60000);\n`);
+let n = 0; setInterval(() => process.stdout.write('pty-tick-' + (++n) + '\\r\\n'), 1000);\n`);
   const path = join(dir, isWindows ? 'longrun.cmd' : 'longrun');
   writeFileSync(path, isWindows ? `@node "${js}"\r\n` : `#!/bin/sh\nexec node "${js}"\n`);
   if (!isWindows) chmodSync(path, 0o755);
@@ -47,9 +48,11 @@ setInterval(() => {}, 60000);\n`);
 async function between(page: Page): Promise<string[]> {
   return page.evaluate((sel) => {
     const problems: string[] = [];
-    const root = document.querySelector(sel);
-    const bar = root?.querySelector<HTMLElement>('.command-input');
-    const out = root?.querySelector<HTMLElement>('.output-container');
+    const desktop = document.querySelector(sel);
+    const bar = desktop?.querySelector<HTMLElement>('.command-input');
+    const out = desktop?.querySelector<HTMLElement>('.output-container');
+    // The pane that holds both: what is positioned above it (a desktop layer) says nothing about its rows.
+    const root = bar?.closest('.terminal');
     if (!root || !bar || !out) return ['no output or no command bar on the active desktop'];
     const name = (el: Element) => {
       const id = el.getAttribute('data-testid');
@@ -140,7 +143,7 @@ async function startBusy(page: Page): Promise<void> {
 async function startLongPty(page: Page): Promise<void> {
   await runCommand(page, `/x ${longProgram()}`);
   const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
-  await expect(block).toContainText('pty-row-5', { timeout: 30_000 });
+  await expect(block).toContainText(/pty-(row-5|tick)/, { timeout: 30_000 });
   // Back to the prompt, so the shot shows the bar, not the terminal holding the keyboard.
   await textarea(page).focus();
 }
