@@ -50,11 +50,37 @@ internal static class StdioBridge
             await Console.Error.WriteLineAsync($"Failed to connect to daemon: {ex.Message}");
             return 1;
         }
+        catch (OperationCanceledException)
+        {
+            return Stopped("while connecting");
+        }
 
         await using var networkStream = new NetworkStream(socket, ownsSocket: false);
 
-        // Authenticate before starting the bidirectional copy
-        if (!await AuthenticateAsync(networkStream, authKey, cancellationToken))
+        // Authenticate before starting the bidirectional copy. The daemon can go away in the
+        // middle of it — a restart, a live upgrade, a client it refuses and closes — and so can
+        // this relay (SIGTERM cancels the token). Every one of those is an ending, not a crash:
+        // an exception escaping here leaves Main unhandled, and the runtime abort()s, which a
+        // host reads as a crashed program (SIGABRT, "potentially unexpected fatal signal 6").
+        bool authenticated;
+        try
+        {
+            authenticated = await AuthenticateAsync(networkStream, authKey, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return Stopped("while authenticating");
+        }
+        catch (IOException ex)
+        {
+            // NetworkStream wraps the socket error: ECONNRESET when the daemon closed with our
+            // auth request still unread, EPIPE when it was gone before we wrote it.
+            ServerLog.Log($"Attach bridge: daemon connection lost during authentication: {ex.InnerException?.Message ?? ex.Message}");
+            await Console.Error.WriteLineAsync("Daemon closed the connection during authentication");
+            return 1;
+        }
+
+        if (!authenticated)
         {
             await Console.Error.WriteLineAsync("Authentication with daemon failed");
             return 1;
@@ -80,6 +106,13 @@ internal static class StdioBridge
             socketToStdout.ContinueWith(_ => { }, TaskScheduler.Default));
 
         return 0;
+    }
+
+    /// <summary>The relay was told to stop (SIGTERM / SIGINT) before the bridge was up.</summary>
+    private static int Stopped(string phase)
+    {
+        ServerLog.Log($"Attach bridge stopped {phase}");
+        return 1;
     }
 
     /// <summary>
