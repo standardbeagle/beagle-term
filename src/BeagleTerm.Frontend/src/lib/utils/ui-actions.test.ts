@@ -43,12 +43,15 @@ describe('actionsFor', () => {
 });
 
 describe('labels', () => {
-  it('names a terminal\'s action by its terminal, and not an installed or bundled one', () => {
-    const [t, i] = parseUiActions([raw('t', { source: 'terminal', ownerName: 'claude', description: 'Lint it' }), raw('i')]);
+  it('names a terminal\'s action by its terminal and an installed one by who installed it, never a bundled one', () => {
+    const [t, i, w, b] = parseUiActions([raw('t', { source: 'terminal', ownerName: 'claude', description: 'Lint it' }),
+      raw('i'), raw('w', { installedBy: 'codex' }), raw('b', { source: 'bundled' })]);
     expect(actionSourceHint(t)).toBe('from claude');
     expect(actionTooltip(t)).toBe('Lint it — from claude');
-    expect(actionSourceHint(i)).toBeNull();
-    expect(actionTooltip(i)).toBe('I');
+    expect(actionSourceHint(i)).toBe('installed');
+    expect(actionTooltip(w)).toBe('installed by codex');
+    expect(actionSourceHint(b)).toBeNull();
+    expect(actionTooltip(b)).toBe('B');
   });
 
   it('makes one item per action that runs it', () => {
@@ -134,7 +137,7 @@ describe('actionSearchHits', () => {
   it('lists the actions a query names, a title match first, and runs the one chosen', () => {
     const run = vi.fn();
     const list = parseUiActions([
-      raw('a', { title: 'New agent here', targets: ['palette'], description: 'In a new worktree' }),
+      raw('a', { title: 'New agent here', targets: ['palette'], description: 'In a new worktree', source: 'bundled' }),
       raw('b', { title: 'Remove this worktree', targets: ['palette'] }),
       raw('c', { title: 'Lint', targets: ['palette'] })
     ]);
@@ -142,7 +145,7 @@ describe('actionSearchHits', () => {
     expect(hits.map((h) => [h.title, h.score])).toEqual([['New agent here', 0.65], ['Remove this worktree', 0.65]]);
     expect(actionSearchHits('new', list, run)[0]).toMatchObject({ title: 'New agent here', score: 0.85, detail: 'In a new worktree', badge: 'action' });
     const hit = actionSearchHits('lint', list, run)[0];
-    expect(hit.detail).toBeUndefined();
+    expect(hit.detail).toBe('installed');
     (hit.activate as { run: () => void }).run();
     expect(run).toHaveBeenCalledWith(list[2]);
   });

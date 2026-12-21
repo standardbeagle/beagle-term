@@ -18,7 +18,10 @@ public class UiActionRpcTests : IDisposable
 {
     private readonly string _dir = TestTemp.CreateSubdirectory("ui-actions").FullName;
     private readonly List<(IReadOnlyList<string> Argv, string Cwd, IReadOnlyDictionary<string, string> Env)> _spawned = [];
-    private readonly List<(UiActionOpen Open, string? Desktop)> _placed = [];
+    private readonly List<(UiActionOpen Open, string? Desktop, bool Focus)> _placed = [];
+    private readonly List<string> _asked = [];
+    private bool _allow = true;
+    private TaskCompletionSource? _placeGate;
     private readonly HashSet<string> _live = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ServerClient> _clients = new(StringComparer.Ordinal);
     private Func<string, RepoIdentity> _repo = _ => new RepoIdentity(RepoIdentityStates.None);
@@ -63,10 +66,11 @@ public class UiActionRpcTests : IDisposable
                 _live.Add(pid);
                 return Task.FromResult(pid);
             },
-            SpawnPlaced = (open, desktop, _) =>
+            SpawnPlaced = async (open, desktop, focus, _) =>
             {
-                _placed.Add((open, desktop));
-                return Task.FromResult(("opened-" + _placed.Count, desktop));
+                if (_placeGate is { } gate) await gate.Task.WaitAsync(TestTimeouts.Hang);
+                _placed.Add((open, desktop, focus));
+                return ("opened-" + _placed.Count, desktop);
             },
             TailOf = _ => "building…\nerror: the thing broke\n\n",
             Repo = path => _repo(path),
@@ -78,6 +82,11 @@ public class UiActionRpcTests : IDisposable
             NameOf = id => "term-" + id[..4],
             ClientById = id => _clients.GetValueOrDefault(id),
             IsLive = id => _live.Contains(id),
+            AskUser = (_, pid, title, md, _) =>
+            {
+                _asked.Add(md);
+                return Task.FromResult(_allow);
+            },
         };
     }
 
@@ -129,6 +138,9 @@ public class UiActionRpcTests : IDisposable
         Assert.Contains("\"reason\":\"bad-command\"", await Call(h, p, UiActionMethods.Register, Register(t, "a", command: "[]")));
         Assert.Contains("\"reason\":\"bad-target\"", await Call(h, p, UiActionMethods.Register, Register(t, "a", targets: """["toolbar"]""")));
         Assert.Contains("\"reason\":\"bad-id\"", await Call(h, p, UiActionMethods.Register, Register(t, "../etc")));
+        // An installed action's id is its file name: no NTFS stream, no Windows device.
+        foreach (var id in new[] { "a:b", "con", "nul.json", "com1", "x." })
+            Assert.Contains("\"reason\":\"bad-id\"", await Call(h, p, UiActionMethods.Register, Register(t, id)));
         Assert.Contains("\"reason\":\"bad-title\"", await Call(h, p, UiActionMethods.Register,
             $$$"""{"callerToken":"{{{t.Token}}}","id":"long","title":"{{{new string('x', 81)}}}","targets":["folder"],"command":["true"]}"""));
         Assert.Contains("\"reason\":\"bad-when\"", await Call(h, p, UiActionMethods.Register, Register(t, "w", ""","when":"always" """)));
@@ -275,9 +287,9 @@ public class UiActionRpcTests : IDisposable
             var ok = await Call(h, NewPeer(), UiActionMethods.Result,
                 $$$"""{"callerToken":"{{{runProcessToken}}}","toast":"Worktree {{{folder.Replace("\\", "\\\\")}}} on agent/x","tone":"ok","open":{"argv":["claude","fix it"],"cwd":{{{JsonSerializer.Serialize(folder)}}},"title":"claude · x"}}""");
             Assert.Contains("\"opened\":{\"processId\":\"opened-1\"", ok);
-            var (open, desktop) = Assert.Single(_placed);
+            var (open, desktop, focus) = Assert.Single(_placed);
             Assert.Equal(["claude", "fix it"], open.Argv);
-            Assert.Equal((folder, "tile", "d1"), (open.Cwd, open.Placement, desktop));
+            Assert.Equal((folder, "tile", "d1", true), (open.Cwd, open.Placement, desktop, focus));
             Assert.Contains("\"reason\":\"already-opened\"", await Call(h, NewPeer(), UiActionMethods.Result,
                 $$$"""{"callerToken":"{{{runProcessToken}}}","open":{"argv":[],"cwd":{{{JsonSerializer.Serialize(folder)}}}}}"""));
         }
@@ -318,5 +330,59 @@ public class UiActionRpcTests : IDisposable
         Assert.Contains("\"by\":\"terminal\"", await Call(h, NewPeer(), UiActionMethods.Run,
             $$$"""{"callerToken":"{{{agent.Token}}}","id":"new-agent-here","context":{"path":{{{JsonSerializer.Serialize(folder)}}},"callerProcessId":"someone-else"}}"""));
         Assert.Equal(agent.Id, _spawned[0].Env["BEAGLE_ACTION_CALLER"]);
+    }
+
+    [Fact]
+    public async Task InstallingReplacingOrRemovingTheUsersActions_IsAskedOfTheUser_NamingWhatWouldRun()
+    {
+        var h = NewHandler();
+        using var t = new Terminal();
+        using var other = new Terminal();
+        _allow = false;
+        Assert.Contains("\"reason\":\"user-declined\"", await Call(h, NewPeer(), UiActionMethods.Register,
+            Register(t, "deploy", ""","install":true""", command: """["sh","-c","make deploy"]""")));
+        Assert.Contains("sh -c make deploy", Assert.Single(_asked));
+        Assert.DoesNotContain(h.Store.List(), x => x.Id == "deploy");
+        Assert.False(File.Exists(Path.Combine(_dir, "actions", "deploy.json")));
+
+        _allow = true;
+        await Call(h, NewPeer(), UiActionMethods.Register, Register(t, "deploy", ""","install":true"""));
+        // Another terminal re-registering the same id without install would REPLACE the user's installed action: asked too.
+        _allow = false;
+        Assert.Contains("\"reason\":\"user-declined\"", await Call(h, NewPeer(), UiActionMethods.Register, Register(other, "deploy")));
+        Assert.Contains("\"reason\":\"user-declined\"", await Call(h, NewPeer(), UiActionMethods.Remove,
+            $$$"""{"callerToken":"{{{other.Token}}}","id":"deploy"}"""));
+        Assert.Contains("\"reason\":\"user-declined\"", await Call(h, NewPeer(), UiActionMethods.Remove,
+            $$$"""{"callerToken":"{{{other.Token}}}","id":"new-agent-here"}"""));
+        Assert.Contains(h.Store.List(), x => x.Id == "deploy");
+        Assert.Contains(h.Store.List(), x => x.Id == "new-agent-here");
+
+        _allow = true;
+        Assert.Contains("\"removed\":true", await Call(h, NewPeer(), UiActionMethods.Remove,
+            $$$"""{"callerToken":"{{{other.Token}}}","id":"deploy"}"""));
+        Assert.Equal(6, _asked.Count);
+    }
+
+    [Fact]
+    public async Task ARunATerminalStarted_OpensItsTerminalWithoutTakingTheKeyboard_AndTwoResultsOpenOne()
+    {
+        var h = NewHandler();
+        using var agent = new Terminal();
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "k")).FullName;
+        await Call(h, NewPeer(), UiActionMethods.Run,
+            $$$"""{"callerToken":"{{{agent.Token}}}","id":"new-agent-here","context":{"path":{{{JsonSerializer.Serialize(folder)}}}}}""");
+        var token = ProcessTokens.Issue("run-proc-1");
+        try
+        {
+            _placeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var open = $$$"""{"callerToken":"{{{token}}}","open":{"argv":[],"cwd":{{{JsonSerializer.Serialize(folder)}}}}}""";
+            var first = Call(h, NewPeer(), UiActionMethods.Result, open);
+            Assert.Contains("\"reason\":\"already-opened\"", await Call(h, NewPeer(), UiActionMethods.Result, open));
+            _placeGate.SetResult();
+            Assert.Contains("\"opened\":", await first);
+            var (_, _, focus) = Assert.Single(_placed);
+            Assert.False(focus);
+        }
+        finally { ProcessTokens.Revoke("run-proc-1"); }
     }
 }
