@@ -110,6 +110,7 @@ internal sealed class SessionBridge : ISessionBridge
         if (_fastPath) _readUtf8 = lines.ReadLineUtf8Async;
         _writeLine = (line, ct) => writer.WriteLineAsync(line.AsMemory(), ct);
         _hostDisplay = hostDisplay;
+        _maxSendChars = maxFrameChars;
     }
 
     /// <summary>
@@ -120,7 +121,8 @@ internal sealed class SessionBridge : ISessionBridge
         Func<string, CancellationToken, Task> writeLine,
         string hostDisplay,
         TimeProvider? time = null,
-        bool? fastPath = null)
+        bool? fastPath = null,
+        int maxFrameChars = BoundedLineReader.MaxFrameChars)
     {
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
@@ -128,6 +130,22 @@ internal sealed class SessionBridge : ISessionBridge
         _fastPath = fastPath ?? BridgeFastPath.Enabled;
         _writeLine = writeLine;
         _hostDisplay = hostDisplay;
+        _maxSendChars = maxFrameChars;
+    }
+
+    /// <summary>
+    /// The longest frame this bridge SENDS: the daemon reads at most <see cref="BoundedLineReader.MaxFrameChars"/> and
+    /// drops the connection past it, with every request in flight. A longer request is answered here, at once, with
+    /// <see cref="JsonRpcProtocol.FrameTooLarge"/>, and never written.
+    /// </summary>
+    private readonly int _maxSendChars;
+
+    private JsonRpcResponse FrameTooLarge(long id, string method, int chars)
+    {
+        DiagnosticLog.Log($"[SessionBridge] {method} request is {chars} chars, over the {_maxSendChars}-char frame limit; not sent ({_hostDisplay})");
+        return new JsonRpcResponse(id, null, new JsonRpcError(JsonRpcProtocol.FrameTooLarge,
+            JsonRpcProtocol.FrameTooLargeMessage("request", chars, _maxSendChars),
+            JsonSerializer.SerializeToElement(new { reason = "too-large", chars, maxChars = _maxSendChars })));
     }
 
     // Fast path (BridgeFastPath): lines framed as UTF-8 when this bridge owns the reader, and
@@ -198,6 +216,11 @@ internal sealed class SessionBridge : ISessionBridge
             using var registration = effectiveCt.Register(() => tcs.TrySetCanceled(effectiveCt));
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
+            if (line.Length > _maxSendChars)
+            {
+                _pending.TryRemove(id, out _);
+                return FrameTooLarge(id, method, line.Length);
+            }
 
             // Split the round-trip into write and wait so a slow transport is distinguishable
             // from a slow peer: "rpc.write" is our own serialize + write-lock + socket cost,
@@ -262,6 +285,11 @@ internal sealed class SessionBridge : ISessionBridge
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         var effectiveCt = linkedCts.Token;
         var line = JsonRpcProtocol.SerializeNotification(method, @params);
+        if (line.Length > _maxSendChars)
+        {
+            DiagnosticLog.Log($"[SessionBridge] {method} notification is {line.Length} chars, over the {_maxSendChars}-char frame limit; not sent ({_hostDisplay})");
+            throw new InvalidOperationException(JsonRpcProtocol.FrameTooLargeMessage("notification", line.Length, _maxSendChars));
+        }
         await WriteLineSerializedAsync(line, effectiveCt);
     }
 
@@ -304,6 +332,13 @@ internal sealed class SessionBridge : ISessionBridge
         }
     }
 
+    /// <summary>
+    /// Why the read loop is ending, said once: an over-long frame (<see cref="BoundedLineReader"/>) and a broken socket both
+    /// end it, and the frame case used to leave only "read loop ended" behind, with every request on it failed.
+    /// </summary>
+    private void LogReadEnd(IOException ex) =>
+        DiagnosticLog.Log($"[SessionBridge] read ended ({_hostDisplay}): {ex.Message}");
+
     private async Task ReadLoopAsync(CancellationToken ct)
     {
         try
@@ -318,7 +353,7 @@ internal sealed class SessionBridge : ISessionBridge
                         next = await _readUtf8(ct);
                     }
                     catch (OperationCanceledException) { break; }
-                    catch (IOException) { break; }
+                    catch (IOException ex) { LogReadEnd(ex); break; }
 
                     if (next is not { } utf8)
                         break;
@@ -334,7 +369,7 @@ internal sealed class SessionBridge : ISessionBridge
                     line = await _readLine(ct);
                 }
                 catch (OperationCanceledException) { break; }
-                catch (IOException) { break; }
+                catch (IOException ex) { LogReadEnd(ex); break; }
 
                 if (line is null)
                     break;
@@ -585,6 +620,11 @@ internal sealed class SessionBridge : ISessionBridge
             if (_streamingSeen.Add(method))
                 DiagnosticLog.Log($"Bridge [{_hostDisplay}] first {method} notification received");
         }
+        else if (method == FrameTooLargeMethod)
+        {
+            // The daemon refused one frame as too large to send and said so; the frame itself never arrives.
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] the daemon refused a frame too large to send: {@params}");
+        }
         else
         {
             DiagnosticLog.Log($"Bridge [{_hostDisplay}] notification: {method}");
@@ -606,6 +646,9 @@ internal sealed class SessionBridge : ISessionBridge
 
     /// <summary>JSON-RPC method the daemon heartbeats in-flight requests with.</summary>
     private const string ProgressMethod = "$/progress";
+
+    /// <summary>The daemon's <c>ServerClient.FrameTooLargeMethod</c>: one frame refused as too large to send.</summary>
+    private const string FrameTooLargeMethod = "$/frameTooLarge";
 
     /// <summary>
     /// Restarts the silence deadline for the request a <c>$/progress</c> heartbeat names.

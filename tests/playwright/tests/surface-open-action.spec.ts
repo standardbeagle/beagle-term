@@ -67,7 +67,7 @@ test.describe('surface open actions', () => {
       const w = window as unknown as { __openedExternally: string[] };
       w.__openedExternally = [];
       const send = WebSocket.prototype.send;
-      WebSocket.prototype.send = function (this: WebSocket, payload: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      WebSocket.prototype.send = function (this: WebSocket, payload: Parameters<WebSocket['send']>[0]) {
         if (typeof payload === 'string' && payload.includes('"browser:openExternal"')) {
           try {
             const msg = JSON.parse(payload) as { type?: string; payload?: { url?: string; correlationId?: string } };
