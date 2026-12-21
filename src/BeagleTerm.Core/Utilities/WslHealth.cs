@@ -94,6 +94,9 @@ public static class WslHealth
     /// <summary>How long a broken WSL is believed. Short: a restarted service should be noticed by the next retry.</summary>
     public static TimeSpan BadFor { get; internal set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>How old a working answer may be when a user is shown it or acts on it (<see cref="GetFreshAsync"/>).</summary>
+    public static TimeSpan FreshFor { get; internal set; } = TimeSpan.FromSeconds(3);
+
     /// <summary>Runs <c>wsl.exe</c>; tests substitute a fake that hangs, fails or is missing.</summary>
     internal static Func<IReadOnlyList<string>, TimeSpan, CancellationToken, Task<WslCli.Captured>> Runner { get; set; }
         = (args, timeout, ct) => WslCli.RunCapturedAsync(args, timeout, ct);
@@ -127,7 +130,11 @@ public static class WslHealth
         ProbeTimeout = TimeSpan.FromSeconds(10);
         GoodFor = TimeSpan.FromSeconds(30);
         BadFor = TimeSpan.FromSeconds(10);
+        FreshFor = TimeSpan.FromSeconds(3);
     }
+
+    /// <summary>WSL's health for something a user sees or acts on (stub).</summary>
+    public static Task<WslHealthReport> GetFreshAsync(CancellationToken ct = default) => GetAsync(ct: ct);
 
     /// <summary>
     /// WSL's health: the cached answer while it is fresh, else one probe shared by every caller waiting for it.
@@ -150,7 +157,8 @@ public static class WslHealth
     /// WSL's health for one distribution (null: the default one). A working WSL without that distribution is
     /// <see cref="WslHealthState.DistroMissing"/>; one with none at all is <see cref="WslHealthState.NoDistros"/>.
     /// </summary>
-    public static async Task<WslHealthReport> CheckDistroAsync(string? distro, bool force = false, CancellationToken ct = default)
+    public static async Task<WslHealthReport> CheckDistroAsync(string? distro, bool force = false, CancellationToken ct = default,
+        bool fresh = false)
     {
         var report = await GetAsync(force, ct).ConfigureAwait(false);
         if (!report.IsUsable) return report with { Distro = distro };
