@@ -13,6 +13,7 @@
   import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
   import { closeActFor } from '$lib/stores/process-close';
   import { closePanel } from '$lib/utils/panel-close';
+  import { programOf } from '$lib/utils/tile-title';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
 
@@ -33,7 +34,7 @@
   const hostName = $derived.by(() => {
     const host = proc?.panelHostProcessId;
     const p = host ? desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === host) : undefined;
-    return p ? (p.cliRole === 'cli' ? 'the console' : p.name) : null;
+    return p ? (p.cliRole === 'cli' ? 'the console' : (p.type === 'pty' ? programOf(p.name) : null) || p.name) : null;
   });
 </script>
 

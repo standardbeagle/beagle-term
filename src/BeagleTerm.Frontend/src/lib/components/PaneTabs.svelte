@@ -26,6 +26,7 @@
   import { closePanel } from '$lib/utils/panel-close';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { CLI_TAB } from '$lib/utils/pane-tabs';
+  import { programOf } from '$lib/utils/tile-title';
   import { portal } from '$lib/actions/portal';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
@@ -52,7 +53,8 @@
   const active = $derived(paneTabs.active(desktopId, hostId, keys));
   const shown = $derived(panels.find((p) => p.key === active) ?? null);
   const cliLeaves = $derived(!!hostId && cliCanLeave(hostId));
-  const cliLabel = $derived(host?.cliRole === 'cli' ? 'Console' : host?.name || 'Terminal');
+  // The program, not its path: a tile is named by its command line (`/tmp/…/ai-usage --open` → `ai-usage`).
+  const cliLabel = $derived(host?.cliRole === 'cli' ? 'Console' : (host?.type === 'pty' ? programOf(host.name) : null) || host?.name || 'Terminal');
 
   // What the pane holds, reported to its record: a panel it has not seen before takes the front.
   $effect(() => {
