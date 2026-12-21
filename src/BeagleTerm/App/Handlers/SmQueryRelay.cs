@@ -393,6 +393,8 @@ internal sealed class SmQueryRelay : IMessageHandler
         var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
         rpcParams["path"] = path;
         if (requestId is not null) rpcParams["requestId"] = requestId;
+        // A file tree's expansion asks for trimmed rows (ListingRows); anything else is passed as absent.
+        if (payload.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.String) rpcParams["rows"] = rowsEl.GetString();
 
         var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getChildren", rpcParams, scope);
         if (reply.Answered) return;

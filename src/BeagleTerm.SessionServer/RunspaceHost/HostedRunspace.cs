@@ -277,8 +277,8 @@ internal sealed class HostedRunspace : IAsyncDisposable
     public TabCompletionResult? GetCompletions(string input, int cursor, CancellationToken ct) =>
         As<TabCompletionResult>(Call("completions", new JsonObject { ["input"] = input, ["cursor"] = cursor }, ct: ct));
 
-    public List<ObjectData> GetChildren(string path) =>
-        PlainJson.Normalize(As<List<ObjectData>>(Call("children", new JsonObject { ["path"] = path })) ?? []);
+    public List<ObjectData> GetChildren(string path, string? rows = null) =>
+        PlainJson.Normalize(As<List<ObjectData>>(Call("children", new JsonObject { ["path"] = path, ["rows"] = rows })) ?? []);
 
     public CommandHelpAtCursor GetCommandHelp(string input, int cursor, CancellationToken ct) =>
         As<CommandHelpAtCursor>(Call("help", new JsonObject { ["input"] = input, ["cursor"] = cursor }, ct: ct)) ?? new CommandHelpAtCursor();

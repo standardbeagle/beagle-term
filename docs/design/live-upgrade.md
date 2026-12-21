@@ -844,6 +844,21 @@ daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a 
 parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
 dropped, and the daemon waited out its deadline and reported the host as lost.
 
+**A file tree asks for trimmed rows.** A listing row is about 2 KB, and more than half of that is
+members that repeat another or that no listing view reads: every timestamp's UTC twin, the path four
+more times (ResolvedTarget, Parent, Directory, DirectoryName) and stat bookkeeping (UnixStat,
+UnixFileMode, VersionInfo). `children {path, rows: "listing"}`, which `sm.getChildren` passes on for
+the viewer's file tree, drops them from FileInfo / DirectoryInfo rows (`ListingRows`), keeping every
+member the listing views read and any member a row action names. The host trims, and
+`SessionManagerInstance.GetChildren` trims again (idempotent), so an older host's answer is the same.
+A `Get-ChildItem` block's rows and their expansions stay whole: their info panel shows every member.
+
+*Not done yet: the metadata a listing repeats.* About 700 bytes of each row are the same on every row
+of a kind: its `columns` (~240) and its `actions` (~450-500). Sending them once per answer, or once
+per kind on the stream, would cut a listing by another third. That is an `ObjectData` wire change the
+frontend reads, so it has to be compatible: rows keep their own copies until every reader takes the
+shared one.
+
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor
 whose handover failed takes back (§11.6). A client that goes away only detaches. A host with no

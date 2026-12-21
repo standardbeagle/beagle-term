@@ -1031,7 +1031,16 @@ internal sealed class SessionManagerInstance : IDisposable
     public object? GetCompletions(string input, int cursorPosition, CancellationToken cancellationToken)
         => _hosted is { } hosted ? hosted.GetCompletions(input, cursorPosition, cancellationToken) : WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
-    public object GetChildren(string path) => _hosted is { } hosted ? hosted.GetChildren(path) : WithRunspace(() => _host.GetChildren(path), ReadWait);
+    /// <summary>
+    /// A directory's entries as rows; <paramref name="rows"/> <see cref="ListingRows.Listing"/> trims file-system rows
+    /// to what a file tree reads (<see cref="ListingRows"/>). Trimmed here too, so a host older than <c>rows</c> is
+    /// answered the same.
+    /// </summary>
+    public object GetChildren(string path, string? rows = null)
+    {
+        var children = _hosted is { } hosted ? hosted.GetChildren(path, rows) : WithRunspace(() => _host.GetChildren(path), ReadWait);
+        return rows == ListingRows.Listing ? ListingRows.Trim(children) : children;
+    }
 
     // Created on first use and kept: it caches help per command definition, and every call runs
     // under the exec gate, so it is never used by two threads at once.

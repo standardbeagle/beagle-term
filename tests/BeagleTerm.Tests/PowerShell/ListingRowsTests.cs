@@ -1,0 +1,68 @@
+using System.Text.Json;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.PowerShell;
+
+/// <summary>
+/// The rows a file tree asks for (<see cref="ListingRows"/>): a real Get-ChildItem row loses the members that repeat
+/// another or that no listing view reads, keeps every one the listing and its row actions read, and is a fraction of
+/// the full row's bytes, which is what let a 5,000-entry folder fit the runspace link at all.
+/// </summary>
+public sealed class ListingRowsTests(ObjectConversionRunspace rs) : IClassFixture<ObjectConversionRunspace>
+{
+    private ObjectData Row(string name) => rs.OnRunspaceThread(() =>
+        PowerShellExecutionEngine.ConvertToObjectData(Assert.Single(rs.Invoke($"Get-Item -LiteralPath '{Path.Combine(rs.Dir, name)}'")), [])
+        ?? throw new InvalidOperationException("no row"));
+
+    private static int Bytes(ObjectData row) => JsonSerializer.SerializeToUtf8Bytes(row, JsonRpcProtocol.SerializerOptions).Length;
+
+    [Theory]
+    [InlineData("notes.txt")]
+    [InlineData("sub")]
+    public void AFileSystemRow_KeepsWhatTheListingReads_AndDropsTheRest(string name)
+    {
+        var full = Row(name);
+        var trimmed = ListingRows.Trim(full);
+
+        foreach (var kept in new[] { "Name", "FullName", "Mode", "LastWriteTime", "Attributes", "LinkType" })
+            if (full.Properties.ContainsKey(kept)) Assert.True(trimmed.Properties.ContainsKey(kept), kept);
+        if (full.Properties.ContainsKey("Length")) Assert.True(trimmed.Properties.ContainsKey("Length"));
+        Assert.True(full.Properties.ContainsKey("LastWriteTimeUtc"), "the full row carries the UTC duplicate");
+        Assert.Empty(trimmed.Properties.Keys.Intersect(ListingRows.DroppedMembers.Except(["FullName"])));
+
+        // Everything else about the row is the same; the full row is not changed under its holder.
+        Assert.Equal(full.Path, trimmed.Path);
+        Assert.Equal(full.Actions, trimmed.Actions);
+        Assert.Equal(full.ColumnValues, trimmed.ColumnValues);
+        Assert.True(full.Properties.ContainsKey("LastWriteTimeUtc"));
+
+        Assert.True(Bytes(trimmed) * 10 < Bytes(full) * 7, $"trimmed {Bytes(trimmed)} bytes of {Bytes(full)}");
+        Assert.Equal(Bytes(trimmed), Bytes(ListingRows.Trim(trimmed)));
+    }
+
+    [Fact]
+    public void AMemberARowActionNames_IsKept()
+    {
+        var full = Row("notes.txt") with { };
+        var named = full with
+        {
+            Actions = [.. full.Actions, new ObjectAction { Icon = "x", Label = "Dir", Title = "Dir", ActionType = "execute", Value = "Set-Location", Arguments = ["DirectoryName"] }],
+        };
+        Assert.True(ListingRows.Trim(named).Properties.ContainsKey("DirectoryName"));
+        Assert.False(ListingRows.Trim(full).Properties.ContainsKey("DirectoryName"));
+    }
+
+    [Fact]
+    public void ARowThatIsNotAFileSystemEntry_IsAsItWas()
+    {
+        var row = new ObjectData
+        {
+            Id = "1", TypeName = "T", DisplayName = "d", Kind = ObjectKind.Generic,
+            Properties = new() { ["Parent"] = "p", ["CreationTime"] = "t" },
+        };
+        Assert.Same(row, ListingRows.Trim(row));
+    }
+}

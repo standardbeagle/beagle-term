@@ -296,6 +296,41 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     /// <summary>
+    /// A file tree's rows (<c>rows: "listing"</c>) are trimmed in the host, so a folder crosses the link in a fraction
+    /// of the bytes, and a full listing of the same folder still carries every member.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AFileTreesListing_IsTrimmedInTheHost()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-trim-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+            dir.CreateSubdirectory("two");
+            var sm = await ManagerAsync();
+
+            var full = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName));
+            var trimmed = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName, ListingRows.Listing));
+
+            Assert.Equal(2, trimmed.Count);
+            Assert.All(full, r => Assert.True(r.Properties.ContainsKey("LastWriteTimeUtc")));
+            Assert.All(trimmed, r =>
+            {
+                Assert.False(r.Properties.ContainsKey("LastWriteTimeUtc"));
+                Assert.True(r.Properties.ContainsKey("LastWriteTime"));
+                Assert.True(r.Properties.ContainsKey("FullName"));
+            });
+            var fullBytes = JsonSerializer.SerializeToUtf8Bytes(full, RunspaceHostProtocol.Json).Length;
+            var trimmedBytes = JsonSerializer.SerializeToUtf8Bytes(trimmed, RunspaceHostProtocol.Json).Length;
+            Assert.True(trimmedBytes * 10 < fullBytes * 7, $"trimmed {trimmedBytes} bytes of {fullBytes}");
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
     /// A daemon that takes no reply parts (an older one) is told the answer is too large, at once: never
     /// left waiting for a reply the host could not frame.
     /// </summary>

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
@@ -2390,6 +2391,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         var sessionManagerId = request.GetStringParam("sessionManagerId") ?? client.Id;
         var path = request.GetStringParam("path");
+        // A file tree's expansion asks for trimmed rows (ListingRows); any other value is a full row.
+        var rows = request.GetStringParam("rows") == ListingRows.Listing ? ListingRows.Listing : null;
 
         if (string.IsNullOrEmpty(path))
         {
@@ -2408,7 +2411,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         object children;
         try
         {
-            children = await Task.Run(() => sm.GetChildren(path), cancellationToken);
+            children = await Task.Run(() => sm.GetChildren(path, rows), cancellationToken);
         }
         catch (RunspaceBusyException)
         {

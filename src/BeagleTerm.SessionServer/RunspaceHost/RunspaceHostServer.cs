@@ -537,7 +537,7 @@ internal sealed class RunspaceHostServer
             case "completions":
                 return N(sm.GetCompletions(S(a, "input"), I(a, "cursor"), ct) as TabCompletionResult);
             case "children":
-                return N(sm.GetChildren(S(a, "path")));
+                return N(sm.GetChildren(S(a, "path"), O(a, "rows")));
             case "help":
                 return N(sm.GetCommandHelp(S(a, "input"), I(a, "cursor"), ct));
             case "explain":
