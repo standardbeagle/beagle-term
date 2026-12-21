@@ -27,8 +27,9 @@ internal static class TestHistoryIsolation
             return;
         }
 
-        var path = Path.Combine(
-            Path.GetTempPath(), $"beagle-test-history-{Environment.ProcessId}.txt");
+        // Inside the run's temp root, which goes when the run does: in the bare temp directory one file
+        // per test host was left behind for good (about 120 a day in a CI runner's shared /tmp).
+        var path = TestTemp.NewPath("beagle-test-history-", ".txt");
         Environment.SetEnvironmentVariable(PowerShellHost.HistoryFileOverrideEnvVar, path);
     }
 }

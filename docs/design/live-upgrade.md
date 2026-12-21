@@ -119,7 +119,9 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | An exit the old daemon already collected | its code |
 | An agent terminal's fleet slot | the hold itself where tman has `tman hold transfer` and the adopter's `hello` says `slots: "transfer"`: the manifest's `agentSlot` names the booking (`tmanId`, `holdLabel`), the donor moves it to the successor's pid once it serves (`--from <donor> --to <successor>`), and the adopter claims it (`--to <self>`, a success if it is already there) once the donor has exited (or after 30 s) — the booking never leaves the queue, so no waiter takes the slot in between. Otherwise (an older tman or peer, a failed move) the donor releases it once the successor serves and the adopter books it again with `tman hold --running`; that rebook left a gap a waiter could take. Either way exactly one daemon books each terminal. A second upgrade before the claim hands the record on |
 | Session managers that own a terminal | id, index key, connection kind/URI, cwd — the new daemon rebuilds each (a fresh runspace) under the **same id and index key**, so a reconnecting GUI's `sm.connect` reattaches it and `sm.stop` still finds its terminals |
-| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below) |
+| The agent's activity | `HandedActivity`: the lifecycle report its hooks sent (`ReportLifecycle`) with the number of writes since it — the input mark is a per-process counter, so it moves as a distance and is re-based on the adopter's counter; an RPC report; the background work it reported and the hold that put the verdict under; when output last came; and the questions waiting on the user (below). Also what the screen was last read as (a prompt or an idle footer holds through its repaints only against the reading before it), the steps of its task list, which background tasks its last report said run, and how long the user's unsent line is with their last key (never its text), so a typed message still waits for it |
+| The agent's turns | `HandedTurn`, what the activity tick keeps (`ActivityPublisher.Describe` / `Restore`): the state and since when, when the current turn began (`turnStartedAt`), when it last needed input, and the ended turn nobody has read (the "To review" row). No output says any of it again. The new daemon used to make it up at its first tick, so every agent had "worked" since the upgrade, and an unread ended turn left every Inbox. It is restored before the terminal is indexed, with the tick held, and the events already raised are not raised again. A donor that does not say (an older build) leaves the time **unknown** (`turnStartedAt` and `stateSinceMs` null) until the turn ends, also on the daemon after that one; never the upgrade's time. The time totals by state are per daemon, and say so |
+| A linked child's needs-input note | `HandedAttention`: whether this wait was told to its parent, so it is told once |
 | Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
 | Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it. The acts are also on disk (`unheard_answers`), and `answersOnDisk` in the manifest tells the adopter to trust the disk for which are still unheard |
 
@@ -140,7 +142,7 @@ What does **not** move, and why — each of these takes the existing fallback pa
 - **Read-only (fed) terminals** have no child; their feeder reconnects and feeds again.
 - **Client connections.** Each client reconnects (§7). Protocol state per connection (pending
   requests, subscriptions) is cheaper to rebuild than to serialize.
-- **In-flight activity heuristics** (prompt classification caches, draft tracking). They are
+- **In-flight activity heuristics** (the prompt match of a screen, CPU samples). They are
   re-derived from the screen and from new output within a tick. What no output re-derives — the
   agent's own reports and the questions it waits on — moves (above). Badges and program status records
   used to be listed here; nothing re-derives them — a program says each once — so an agent's dock
@@ -715,7 +717,8 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
 - **A terminal whose host does not answer in time** runs on. The daemon serves without it, says
   `stillRunning` on every list and reconcile, tries again every five seconds and whenever a window asks
   (its Retry now), and the window says "Still running", never "lost". Once it holds them it says so
-  (`process.recovered`), and the window attaches them by itself.
+  (`process.recovered`), and the window attaches them by itself. `sm.connect` says `stillRunning` too: until it
+  is empty the window retires none of the old daemon's session managers, and asks again every ten seconds.
 - **A host that runs and does not answer at all** (it holds its lock file) is the same case for everything
   in it. Until it answers, a terminal the daemon does not know "may still be running", never "not found".
   No live upgrade starts while anything is left: a successor looks for nothing it was not handed.
@@ -823,17 +826,24 @@ The PTY host's framing (`PtyHostFrames`: `u32 length | u8 kind | payload`). Only
 control object with an `op`) is used. Field names are camelCase.
 
 ```
-daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?}
+daemon → host  hello    {minProtocol, maxProtocol, client, pid, from?, accepts?: ["reply-parts"]}
 host → daemon  welcome  {protocol, features[], pid, hostId, sessionId, state, nextSeq,
                          running?: {executionId, command}, info: {psVersion, cwd, hostName,
                          psBashLoaded, psBashError, psBashRcSource}}
 daemon → host  call     {id, method, args}                 any read or write (table below)
 host → daemon  reply    {id, result} | {id, error: {code, message, data?}}
+host → daemon  replyPart {id, data, last}                  a reply over one frame, base64 slices in order
 daemon → host  cancel   {id}                               cancel the call's token (completions)
 host → daemon  event    {seq, executionId?, kind, data}    the execution stream (below)
 host → daemon  gap      {from, to}                         events [from, to) aged out of the ring
 host → daemon  taken    {}                                 another client said hello; this one is closed
 ```
+
+**Every call is answered.** A reply larger than one frame (8 MB; a directory of a few thousand
+entries is one) goes as `replyPart` slices, up to the daemon's own client frame bound (128 MB), to a
+daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a daemon that takes no
+parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
+dropped, and the daemon waited out its deadline and reported the host as lost.
 
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor

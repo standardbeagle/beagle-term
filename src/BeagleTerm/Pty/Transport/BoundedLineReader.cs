@@ -27,7 +27,7 @@ internal sealed class BoundedLineReader
     /// The same ceiling as the daemon's <c>ServerClient.MaxFrameChars</c>: it clears the largest
     /// legitimate frame (a <c>file.read</c> at the 50 MB cap, JSON-escaped) with room to spare.
     /// </summary>
-    internal const int MaxFrameChars = 128 * 1024 * 1024;
+    internal const int MaxFrameChars = BeagleTerm.Terminal.JsonRpcProtocol.MaxFrameChars;
 
     private readonly TextReader _reader;
     private readonly int _maxFrameChars;

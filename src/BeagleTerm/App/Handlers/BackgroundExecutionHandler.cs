@@ -180,7 +180,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
         var context = _sessionContextManager.TryGetContext(process.SessionId);
         if (context != null)
         {
-            context.Cancel();
+            context.Cancel(process.ExecutionId);
         }
         else
         {

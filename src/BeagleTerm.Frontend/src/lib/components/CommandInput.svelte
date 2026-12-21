@@ -1,5 +1,4 @@
 <script lang="ts">
-  import HostSetupCard from './HostSetupCard.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -14,6 +13,7 @@
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
+  import { bashTabAction } from '$lib/utils/bash-tab';
   import { fetchCommandHelp } from '$lib/stores/command-help';
   import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
@@ -29,6 +29,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { typingAheadVerdict, type TypingAhead } from '$lib/utils/typing-ahead';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
   import ConsoleTarget from './ConsoleTarget.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
@@ -46,6 +47,7 @@
   import { launchConfirms, launchConfirmText } from '$lib/stores/launch-confirm.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import { stopControlLabel, type StopControl } from '$lib/utils/execution-stop';
 
   interface Props {
     /**
@@ -53,9 +55,14 @@
      * asks for — the PsBash status — are asked for and applied to THIS desktop's session only.
      */
     desktopId?: string;
+    /**
+     * The tab is running commands (after the busy debounce): the queue's controls, which have no other home, sit at
+     * the bar's end — never as a row between the output and the bar. The bar's own text already says what runs.
+     */
+    busy?: { control: StopControl | null; onBackground: () => void; onStopQueue: () => void } | null;
   }
 
-  let { desktopId }: Props = $props();
+  let { desktopId, busy = null }: Props = $props();
 
   // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
   // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
@@ -271,6 +278,9 @@
     // binds — unless the user has moved on by then (center-focus claimSpawn).
     // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
     const submitter = target?.processId ?? null;
+    typingAhead = submitter && target?.desktopId
+      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
+      : null;
     centerFocus.noteSubmit(target?.desktopId, submitter ? {
       read: () => desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
@@ -785,7 +795,7 @@
     inFlightCompletion = null;
   }
 
-  async function requestCompletions() {
+  async function requestCompletions(fromTab = false) {
     const input = desktopStore.inputBuffer;
     const cursorPos = inputElement?.selectionStart ?? input.length;
 
@@ -838,7 +848,9 @@
         // sm:* calls route through the bridge registry keyed by sessionManagerId.
         // activeSessionId is the process .sessionId (a different id space on remote
         // channels) and would miss the registry → fall back to the local bridge.
-        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
+        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId,
+        // In bash mode the daemon completes a path the bash way (escaped names, ~, a / on directories).
+        bashMode: completeAsBash,
       },
       { resultTypes: ['completions:result'], signal: request.signal }
     );
@@ -853,6 +865,30 @@
       return;
     }
     applyCompletions(outcome.value.result);
+    // A Tab that had to ask acts on the answer when it lands, as readline's does.
+    // The list it opened is this Tab's own, so a first Tab never takes a row from it.
+    if (fromTab && completeAsBash && completions.length > 0) flushSync(() => bashTab(false));
+  }
+
+  // Bash mode's Tab (bash-tab.ts): one match goes in, several insert what they share and list.
+  function bashTab(listShown = showDropdown) {
+    const action = bashTabAction(desktopStore.inputBuffer, completionResult, selectedIndex, listShown);
+    switch (action.kind) {
+      case 'apply':
+        applyCompletion(action.index);
+        return;
+      case 'insert': {
+        desktopStore.setInput(action.line);
+        if (completionResult) completionResult = { ...completionResult, replacementLength: action.replacementLength };
+        showDropdown = true;
+        updatePhantomText();
+        tick().then(() => inputElement?.setSelectionRange(action.caret, action.caret));
+        return;
+      }
+      case 'list':
+        showDropdown = true;
+        return;
+    }
   }
 
   function applyCompletion(index: number = selectedIndex >= 0 ? selectedIndex : 0) {
@@ -921,11 +957,12 @@
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
 
       if (completions.length > 0) {
+        if (completeAsBash) bashTab();
         // Apply selected completion (works for single or multiple)
-        applyCompletion();
+        else applyCompletion();
       } else if (desktopStore.inputBuffer.trim()) {
         // Only request completions if there's input
-        requestCompletions();
+        requestCompletions(true);
       }
       return;
     }
@@ -1155,9 +1192,32 @@
     });
   }
 
+  /**
+   * The submit whose program may be coming to the front. The field shows the FOREGROUND's text, and once the new
+   * program is the foreground a key typed into the field (still on screen until its tile takes the place) was written
+   * to the program's own empty buffer, which nothing reads: the hand-over takes the submitter's (center-focus
+   * takeSubmitted). One key of every tile start was lost there. Such a key goes to the submitter's text instead.
+   */
+  let typingAhead: TypingAhead | null = null;
+
+  /** Whether `value` is typing ahead into a program that just came to the front; if so it is kept for it. */
+  function keptForNewProgram(target: HTMLTextAreaElement, value: string): boolean {
+    const ahead = typingAhead;
+    const front = desktopStore.activeForegroundProcess?.id;
+    const verdict = typingAheadVerdict(ahead, {
+      front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
+    });
+    if (verdict === 'spent') typingAhead = null;
+    if (verdict !== 'submitter' || !ahead) return false;
+    desktopStore.setInputOf(ahead.processId, desktopStore.inputOf(ahead.processId) + value);
+    target.value = '';
+    return true;
+  }
+
   function handleInput(event: Event) {
     const target = event.target as HTMLTextAreaElement;
     const value = target.value;
+    if (keptForNewProgram(target, value)) return;
     desktopStore.setInput(value);
     historyKeys.noteInput(value);
     syncOverlayScroll();
@@ -1214,6 +1274,8 @@
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
   const bashWarning = $derived(bashMode && !psBashLoaded);
+  // The language the line is completed in: the console's shell on its CLI row (as runOnCliMachine runs it), else the toggle.
+  const completeAsBash = $derived(isCli && cli ? consoleStore.shellOf(cli, bashMode) === 'ps-bash' : bashMode);
   let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
   let announcement = $state('');
 
@@ -1301,15 +1363,8 @@
   const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
 </script>
 
-{#if connectFailure?.setup}
-  <HostSetupCard
-    setup={connectFailure.setup}
-    host={connectFailure.host ?? desktopStore.activeForegroundProcess?.name ?? 'The host'}
-    onRetry={() => restoreStatus.retryConnect(connectFailure.processId, true)}
-  />
-{/if}
-
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1464,7 +1519,25 @@
     </button>
   {/if}
 
-  {#if !inputFocused && hintCombo && desktopStore.isSessionReady}
+  {#if busy}
+    <span class="executing bar-busy" data-testid="bar-busy">
+      <button type="button" class="background-btn" onclick={busy.onBackground} title="Move to background">Background</button>
+      {#if busy.control}
+        <button
+          type="button"
+          class="queue-stop-btn"
+          class:dismiss={busy.control === 'dismiss'}
+          data-testid="queue-stop"
+          data-state={busy.control}
+          disabled={busy.control === 'stopping'}
+          onclick={busy.onStopQueue}
+          title={busy.control === 'dismiss'
+            ? 'The server did not confirm — dismiss what is still listed as running'
+            : 'Stop every running and queued command in this tab'}
+        >{stopControlLabel(busy.control, true)}</button>
+      {/if}
+    </span>
+  {:else if !inputFocused && hintCombo && desktopStore.isSessionReady}
     <button
       type="button"
       class="focus-hint"
@@ -1477,7 +1550,7 @@
     </button>
   {/if}
 
-  {#if inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
+  {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
     <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
     <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
       onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
@@ -1698,6 +1771,39 @@
     border-color: var(--intent-warning);
   }
   .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
+  /* A connect that failed (the setup card or Retry is the way on): the same warning tint, no row of its own. */
+  /* The busy tab's queue controls, at the bar's end (Terminal passes them while commands run). */
+  /* Narrow (a phone): the controls wrap to a line of their own inside the bar, never past its edge. */
+  .command-input.busy { flex-wrap: wrap; }
+  .command-input.busy .input-wrapper { min-width: 12ch; }
+  .bar-busy {
+    margin-left: auto;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
+    align-self: center;
+  }
+  .bar-busy button {
+    padding: 1px 10px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font: inherit;
+    font-size: 0.8em;
+    cursor: pointer;
+  }
+  .bar-busy button:hover:not(:disabled) { color: var(--fg-primary); border-color: var(--accent-blue); }
+  .bar-busy button:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
+  .bar-busy .queue-stop-btn:hover:not(:disabled) { border-color: var(--stderr); }
+  .bar-busy .queue-stop-btn:disabled { cursor: default; opacity: 0.6; }
+  .bar-busy .queue-stop-btn.dismiss { color: var(--accent-yellow); border-color: var(--accent-yellow); }
+  @media (pointer: coarse) { .bar-busy button { min-height: 36px; } }
+  .command-input.connect-failed {
+    background-color: var(--intent-warning-bg);
+    border-color: var(--intent-warning);
+  }
   .failed-line {
     flex-basis: 100%;
     display: flex;
@@ -1840,6 +1946,8 @@
   /* Hint shown when the command input is not focused: the key combo to focus it. */
   .focus-hint {
     position: absolute;
+    /* Above the textarea (z-index 1, full width): beneath it, a click on a hint was the textarea's. */
+    z-index: 2;
     top: 50%;
     right: var(--spacing-md);
     transform: translateY(-50%);

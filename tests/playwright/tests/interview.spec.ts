@@ -235,9 +235,8 @@ test.describe('interview', () => {
       // Nothing is asked any more.
       await expect(marker).toHaveCount(0, { timeout: 15_000 });
 
-      // ---- closed while the agent works ------------------------------------------------------------
-      await column.getByTestId('notice-column-close').click();
-      await expect(column).toHaveCount(0);
+      // ---- the answered round puts the column away by itself: no second click (question-panel-close) -----
+      await expect(column, 'the column stayed open on the answered round').toHaveCount(0, { timeout: 15_000 });
 
       // ---- the next round brings the marker back, never opens the column; the summary, confirmed ----
       await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
@@ -251,9 +250,8 @@ test.describe('interview', () => {
       await expect.poll(() => readJson(out2)?.status, { timeout: 60_000, message: 'the confirmation never came back' })
         .toBe('confirmed');
 
-      // ---- closed again; the agent finishes ------------------------------------------------------
-      await column.getByTestId('notice-column-close').click();
-      await expect(column).toHaveCount(0);
+      // ---- confirmed: the column goes by itself again; the agent finishes ---------------------------
+      await expect(column, 'the column stayed open on the confirmed summary').toHaveCount(0, { timeout: 15_000 });
       await typeIn(page, asker, `& $bc interview done --id iv-${token} 'done-${token}'`);
       await expect.poll(() => screens(page), { timeout: 30_000, message: 'interview done never came back' })
         .toContain('"status": "done"');

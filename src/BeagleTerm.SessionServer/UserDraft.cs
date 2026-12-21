@@ -103,6 +103,23 @@ internal sealed class UserDraft
     /// <summary>Bumped on every write anyone but the user's window makes (<see cref="ObserveOther"/>), Enter or not.</summary>
     internal long OtherInputSeq { get { lock (_lock) return _otherSeq; } }
 
+    /// <summary>The open line as a live upgrade carries it (never its text); null when there is none.</summary>
+    internal LiveUpgrade.HandedDraft? ForHandover()
+    {
+        lock (_lock) return _count > 0 && _lastKey is { } at ? new LiveUpgrade.HandedDraft(_count, at) : null;
+    }
+
+    /// <summary>The adopter's half, before anybody writes to the terminal.</summary>
+    internal void Restore(LiveUpgrade.HandedDraft? draft)
+    {
+        if (draft is not { Count: > 0 }) return;
+        lock (_lock)
+        {
+            _count = draft.Count;
+            _lastKey = draft.LastKey;
+        }
+    }
+
     /// <summary>Completes at the next change to the draft (a key of the user's, or an Enter / Ctrl-C / Ctrl-U from anyone).</summary>
     internal Task NextChange() { lock (_lock) return _changed.Task; }
 
