@@ -224,9 +224,16 @@ The daemon decides when a review ends and files it in its **archive** (`ReviewAr
 leaves it off the strip. The emitter's event is unchanged. If the emitter then posts or updates the
 surface again, for example an interview's "thinking…" or its next round, the submitted mark is
 cleared, so the surface shows again. The next wait makes it pending again, and each answered round
-is its own archive entry. A press marks the review submitted atomically, under the store lock, so
-two presses file it once. An interview's upload chunks are sent with `partial:true` and do not
+is its own archive entry. An interview's upload chunks are sent with `partial:true` and do not
 count as an answer.
+
+**First answer wins.** An answered review takes no second answer until its emitter posts it or waits on it
+again. The daemon decides it in `AnswerDelivery.Deliver`, the one path of a button (`surface.action`), the
+post (`post.answer`) and an answer that was kept while the host was away: whether it has its answer is asked,
+and recorded, under the lock that queues the answer. The later one is refused with `reason: "answered"` and
+where the first was given, and the program hears nothing of it. The window and the phone then show the answer
+that was given. Each order of two answers is in `tests/Statewalk/models/answer-twice-race.kdl`. A surface
+nobody waits on takes every press, as before.
 
 **Dismissing archives.** A user's dismiss of a pending review is filed as `dismissed`, so the
 archive shows that a question was put and turned down. Closing a surface that was never pending

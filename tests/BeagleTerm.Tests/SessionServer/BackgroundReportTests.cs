@@ -66,7 +66,7 @@ public class BackgroundReportTests
     private sealed record Rig(string Id, ProcessRpcHandler Handler, ManagedProcess Proc, FeedablePty Pty,
         ServerClient Client, MemoryStream Sink);
 
-    private static Rig Make()
+    private static Rig Make(Func<string?, string?, string?, ActivityClassifier.Verdict>? read = null)
     {
         // A process id of its own: tokens are process-wide, and a shared "p1" is revoked by other suites.
         var id = "bg-" + Guid.NewGuid().ToString("N");
@@ -82,7 +82,7 @@ public class BackgroundReportTests
             Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
-        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [] };
+        var proc = new ManagedProcess(model, pty, onExited: null) { ProcessTable = () => [], MatchPrompt = read ?? ActivityClassifier.MatchPrompt };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest(id, client.Id);
@@ -250,6 +250,40 @@ public class BackgroundReportTests
         await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id)));
 
         Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(10))!.State);
+    }
+
+    /// <summary>
+    /// A busy machine can use up the time a match may take before it has read anything. The screen is then read again at the next poll: a
+    /// program at its prompt writes nothing more, so a verdict kept for "this output" was kept for good.
+    /// </summary>
+    [Theory]
+    [InlineData(1, ActivityClassifier.Idle)]
+    [InlineData(int.MaxValue, ActivityClassifier.Unknown)]
+    public async Task AScreenThatCouldNotBeReadInTime_IsReadAgain_AFewTimes(int failures, string state)
+    {
+        var reads = 0;
+        var rig = Make((program, tail, cursor) => Interlocked.Increment(ref reads) <= failures
+            ? ActivityClassifier.Verdict.UnreadVerdict : ActivityClassifier.MatchPrompt(program, tail, cursor));
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        Assert.Equal(ActivityClassifier.Unknown, rig.Proc.CurrentActivity(Later(10))!.State);
+        for (var i = 0; i < ManagedProcess.MaxUnreadTries; i++) rig.Proc.CurrentActivity(Later(10));
+        Assert.Equal(state, rig.Proc.CurrentActivity(Later(10))!.State);
+        Assert.InRange(reads, 2, ManagedProcess.MaxUnreadTries);
+    }
+
+    /// <summary>Whoever can see a program's first screen can see when it was written: without that the screen is nobody's output, and unknown.</summary>
+    [Fact]
+    public async Task TheFirstScreen_IsSeenWithItsTime()
+    {
+        var pump = new PtyOutputPump("test", hasScreen: true, 80, 24, 4096, 16, new OutputNotificationFrame("process.output", "processId", "p"));
+        Task<(string?, DateTime?)>? seen = null;
+        // Called while the chunk is fed: the other thread gets the screen the moment the feed lets go of it.
+        pump.OscObserver = _ => seen ??= Task.Run(() => (pump.TryScreenTailAndCursor(5, 500).Tail, pump.LastOutputAt));
+        var chunk = Encoding.UTF8.GetBytes("\u001b]0;title\u0007hello");
+        pump.Append(chunk, chunk.Length);
+        var (tail, at) = await seen!.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains("hello", tail);
+        Assert.NotNull(at);
     }
 
     [Fact]

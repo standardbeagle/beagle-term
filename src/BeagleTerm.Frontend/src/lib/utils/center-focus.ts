@@ -105,13 +105,16 @@ export function canTakeFocus(el: Element | null | undefined): el is HTMLElement 
 }
 
 /**
- * Focus is in a place the user cannot type into any more: nowhere (the body), or an element a
- * desktop switch or a parked slot has hidden. The browser moves focus off a hidden element only
+ * Focus is in a place the user cannot type into any more: nowhere (the body), a field that was disabled, or an
+ * element a desktop switch or a parked slot has hidden. The browser moves focus off a hidden element only
  * at its next style pass, so for a moment `activeElement` still names it — a key pressed then
  * would land in a desktop that is no longer on screen.
  */
 export function focusIsLost(active: Element | null | undefined, doc: Document = document): boolean {
   if (focusIsIdle(active, doc)) return true;
+  // A field disabled under the keyboard keeps focus until the browser moves it, and takes nothing typed meanwhile:
+  // the command input is disabled while the program it just started has no session yet.
+  if ((active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) && active.disabled) return true;
   return active instanceof Element && (hiddenByAncestor(active) || !inFront(active));
 }
 

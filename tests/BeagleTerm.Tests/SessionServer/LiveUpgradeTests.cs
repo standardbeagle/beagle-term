@@ -430,10 +430,20 @@ public sealed class LiveUpgradeTests
             var token = ProcessTokens.TokenOf(resumed);
             async Task<string[]> MailAsync() => [.. Result(await after.RequestAsync("msg.recv", new { callerToken = token }), "msg.recv")
                 .GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("text").GetString()!)];
-            Assert.Single(await MailAsync(), t => t == "one");
+            var mail = await MailAsync();
+            Assert.Single(mail, t => t == "one");
+            // The answer given while nobody ran is mail of its own, kept for the agent that resumes (AnswerMail).
+            Assert.Single(mail, t => t.Contains("\"Ship it?\"", StringComparison.Ordinal) && t.Contains("\"Yes\" (yes)", StringComparison.Ordinal));
+            Assert.Equal(2, mail.Length);
             Assert.Empty(await MailAsync());
-            var heard = Result(await after.RequestAsync("surface.waitEvent", new { callerToken = token, waitMs = 0, ack = Array.Empty<string>() }), "surface.waitEvent");
-            Assert.Equal(1, heard.GetProperty("events").GetArrayLength());
+            // Reading it was hearing it: no wait is handed it again.
+            var deadline = DateTime.UtcNow + TestTimeouts.Hang;
+            while (Result(await after.RequestAsync("surface.waitEvent", new { callerToken = token, waitMs = 0, ack = Array.Empty<string>() }),
+                       "surface.waitEvent").GetProperty("events").GetArrayLength() != 0)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the answer that was read was never heard");
+                await Task.Delay(20);
+            }
 
             await after.RequestAsync("process.kill", new { processId = resumed });
             EndTree(senderPid);

@@ -41,7 +41,7 @@ The same session-server state drives five places:
 
   When nothing needs you and nothing ended unseen, it shows **Inbox zero**.
 
-<!-- SCREENSHOT: inbox-question-card.png | Left rail showing Inbox with Needs you cards and a PostCard open in the right-hand notice column, 1440x900, one agent question with recommended option and one working terminal -->
+<!-- SCREENSHOT: inbox-question-card.png | Left rail showing Inbox with Needs you cards and a PostCard open in the question panel on the right, 1440x900, one agent question with recommended option and one working terminal -->
 
 <!-- SCREENSHOT: dock-needs-input.png | Right dock rail expanded with one card in needs-input state and one working card showing a terminal miniature, 1440x900 -->
 
@@ -49,11 +49,13 @@ The same session-server state drives five places:
 
 An agent running with the [agent plugin](../agents/plugin/) can post directly to the window instead of printing questions into scrollback:
 
-- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the notice column beside your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
+- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the question panel next to your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
+- **The panel fits the window.** With enough width, the question panel sits to the right of your terminals. In a narrow or portrait window it sits above them at full width, so the terminals stay readable. Drag the edge it shares with the terminals to resize it, or use the arrow keys when that edge has focus; double-click the edge to go back to the default size. BeagleTerm remembers the width and the height separately. If you resize the window while answering, the panel moves and keeps what you typed.
 - **Read notices leave the list.** A project's notices list shows what is unread and anything still waiting for your answer. Notices you have read are under **Earlier** at the bottom of the list.
 - **Hiding is not dismissing.** Pressing `Esc`, the close button, or clicking outside the Questions dialog hides it. Nothing is sent, the questions stay open, and the agent keeps waiting.
 - **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
+- **One click puts the panel away.** When you answer or dismiss the last item in the question panel, it shows **All caught up** and closes by itself. If something else is waiting, the panel opens that item instead. A notice that you only need to read has a single close button: it dismisses the notice and closes the panel. `Esc` does the same. On a question, the close button and `Esc` only hide the panel and send nothing.
 
 See [Agents in BeagleTerm](../features/agents-in-beagleterm/) for the full list of cards, surfaces, and panels an agent can open. Without the plugin, a program can still post with `bctl notice post` or `bctl ask`, and BeagleTerm still tracks a recognised agent CLI's state from outside.
 

@@ -137,7 +137,9 @@ what the daemon does not know):
 - **host** — `hostLabelOf`;
 - **state** — the shared activity vocabulary, and how long it has been in it;
 - **time on task** — since the current turn began (`turnStartedAt`, the daemon's `WorkingSince`: the
-  moment the agent went from idle or waiting to working), never since the process started;
+  moment the agent went from idle or waiting to working), never since the process started. A live
+  upgrade carries it; null while working means nobody knows (an older daemon handed the terminal
+  over without saying), and no time is shown;
 - **work ongoing** — background work the agent holds (`6 shells, 1 monitor`, sub-agents);
 - **current activity** — the agent's own words first: its OSC status line, its program-status record,
   the daemon's evidence line (spinner text / `Running …`), else the state word;

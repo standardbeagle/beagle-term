@@ -526,6 +526,12 @@ public sealed class PostTests : IDisposable
         Assert.Equal(Post.Answered, answered.State);
         Assert.Equal("Approve", answered.Answer!.Label);
         Assert.True(SurfaceRpcHandler.IsArchived(answered));
+
+        // The same question answered once more, by a window that shows the surface and by an answer that was kept while the host was away.
+        Assert.Equal(AnswerDelivery.Result.Answered, rig.Handler.Delivery.Deliver(Agent, "plan", "approve", null, postId: post.Id).Result);
+        var kept = await rig.Handler.AnswerAsync(new(post.Id, "approve", null, [], null, post.UpdatedAt, Id: "d-" + new string('3', 32), Origin: "h-" + new string('a', 32), Seq: 1), CancellationToken.None);
+        Assert.Equal((null, "answered"), (kept.Via, kept.Reason));
+        Assert.Equal(0, rig.Surfaces.EventCount(Agent));
     }
 
     // ---- migration -------------------------------------------------------------------------------

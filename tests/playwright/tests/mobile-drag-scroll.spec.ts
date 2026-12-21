@@ -79,7 +79,9 @@ async function centre(locator: Locator): Promise<{ x: number; y: number }> {
 }
 
 /** The phone's own SCROLL line, as numbers. */
-async function counts(screen: Locator): Promise<Record<string, number> & { last: string; byte: string }> {
+type ScrollCounts = { wheelUp: number; wheelDown: number; arrowUp: number; arrowDown: number; other: number; last: string; byte: string };
+
+async function counts(screen: Locator): Promise<ScrollCounts> {
   const text = (await screen.innerText()).replace(/\s+/g, ' ');
   const m = /SCROLL wheelUp=(\d+) wheelDown=(\d+) arrowUp=(\d+) arrowDown=(\d+) other=(\d+) last=(\S+) byte=(\S+)/.exec(text);
   if (!m) return { wheelUp: -1, wheelDown: -1, arrowUp: -1, arrowDown: -1, other: -1, last: '', byte: '' };
