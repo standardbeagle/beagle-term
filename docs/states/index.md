@@ -56,6 +56,8 @@ fails when a page and its model are out of step.
 
 - [host-stop-race](host-stop-race.md): A quiet probe finding its host at the moment the user presses Disconnect, Stop trying or Reconnect now (RemoteConnectionManagerBase: ReconnectAsync, PublishEstablished, Disconnect, CancelReconnect, AskedFor).
 
+- [leader-menu](leader-menu.md): The leader key and its menu (leader.svelte.ts, leader-machine.ts; docs/features/leader-key.md).
+
 - [lease](lease.md): A lease on one shared machine (docs/features/fleet-leases.md): queued or held, then released by its holder, released by the user from the window, ended because its holder's process went, or expired because nobody renewed it within its TTL (default 2 min, swept every 15 s).
 
 - [lease-exit-race](lease-exit-race.md): A terminal asking for a lease while it exits (FleetRpcHandler fleet.lease, OnProcessGone).

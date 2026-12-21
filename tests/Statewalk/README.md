@@ -47,6 +47,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
 
+- `leader-menu`, which is the window's own state: `leader-machine.test.ts`, `leader-menu.spec.ts`
+
 - `left-manager`: `SmHandlerNoResultTests`, `GuiBackendGrowthTests`, `CrashRecoveryTests`
 
 - `left-read-order`: `CrashRecoveryTests`
