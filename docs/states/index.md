@@ -104,6 +104,8 @@ fails when a page and its model are out of step.
 
 - [reset-keeps-session-desktop](reset-keeps-session-desktop.md): An E2E reset keeps the desktop a remote auto-session page is about (tests/playwright/fixtures/index.ts, resetAppState).
 
+- [spawn-admission](spawn-admission.md): Spawn admission (ProcessRpcHandler.AdmitThroughFleetAsync, SpawnAdmission, FleetAllocations.AdmitAgentAsync): an agent CLI asks for a slot in its host's tman `agents` queue before it starts.
+
 - [terminal-close](terminal-close.md): Closing a terminal whose shell runs a loop (PtyTermination, TerminalSession; Linux).
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).

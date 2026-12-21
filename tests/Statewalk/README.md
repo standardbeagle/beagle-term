@@ -52,6 +52,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `reset-keeps-session-desktop`: the E2E specs that reset a remote auto-session page (`ssh-configs`, `ssh-pty`)
 
+- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
+
 - `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
 
 - `terminal-start-call`: `CallBeforeListedTests`
