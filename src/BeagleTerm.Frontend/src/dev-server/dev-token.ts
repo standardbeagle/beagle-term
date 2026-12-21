@@ -51,10 +51,104 @@ export function createDevTokenReader(file: string, fs: DevTokenFs = { statSync, 
   };
 }
 
-/** The proxy hook: sets the header on an outgoing request when there is a token. */
-export function withDevToken(read: () => string | null) {
-  return (proxyReq: { setHeader(name: string, value: string): void }) => {
+/** The port the dev page is served on (vite.config.ts `server.port`), and the backend's own default for it. */
+export const DEV_PAGE_PORT = 5273;
+
+/**
+ * The ports a dev page may be served from: Vite's, plus BEAGLE_FRONTEND_PORT (comma-separated) — the same list the
+ * backend accepts an Origin from (WebSocketTransport.AllowedOriginPorts), so the token goes exactly where the backend
+ * would let a browser page in anyway.
+ */
+export function devPagePorts(env: Record<string, string | undefined>, vitePort: number = DEV_PAGE_PORT): Set<number> {
+  const ports = new Set<number>([vitePort, DEV_PAGE_PORT]);
+  for (const part of (env.BEAGLE_FRONTEND_PORT ?? '').split(',')) {
+    const port = Number.parseInt(part.trim(), 10);
+    if (Number.isInteger(port) && port > 0) ports.add(port);
+  }
+  return ports;
+}
+
+type Headers = Record<string, string | string[] | undefined>;
+
+function header(headers: Headers, name: string): string | undefined {
+  const value = headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/** `http://<host>` is a loopback host on one of `ports` (an Origin, or a Host header with a scheme put in front). */
+function isLoopbackOn(url: string, ports: ReadonlySet<number>): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  const loopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+  return loopback && ports.has(port);
+}
+
+/**
+ * Whether a request reaching Vite's proxy is the dev page's own, and so may be signed with the backend's token.
+ * Vite fronts the backend for the page; without this, it signed whatever reached it, and since the backend lets a
+ * request with no Origin through its Origin check, any local process could open ws://127.0.0.1:5273/ws and be
+ * authenticated by the proxy.
+ *
+ * - The Host must be loopback on a dev-page port: a DNS-rebound page (evil.example:5273 resolving to 127.0.0.1)
+ *   sends its own name, and is refused even when everything else about it looks same-origin.
+ * - With an Origin (every WebSocket a browser opens, every fetch/XHR that is not a plain GET): it must be that same
+ *   loopback page origin. A foreign page's Origin is set by the browser and cannot be changed by the page.
+ * - With no Origin: only a browser's same-origin subresource load (an <img> of a session file, a plugin's script),
+ *   which Chromium marks `Sec-Fetch-Site: same-origin`, a header a page cannot set. A plain client (curl, a `ws`
+ *   script) sends neither and gets no token.
+ *
+ * What this cannot do: a local process that FORGES these headers. Vite serves the page itself to any local
+ * process, so the page cannot carry a secret that one would lack; the boundary for those is the token file
+ * (readable by this user only) for direct clients and the loopback bind, as it was before the token.
+ */
+export function isDevPageRequest(req: { headers: Headers }, ports: ReadonlySet<number>): boolean {
+  const host = header(req.headers, 'host');
+  if (!host || !isLoopbackOn(`http://${host}`, ports)) return false;
+  const origin = header(req.headers, 'origin');
+  if (origin !== undefined) return isLoopbackOn(origin, ports);
+  return header(req.headers, 'sec-fetch-site') === 'same-origin';
+}
+
+interface ProxyRequestLike {
+  setHeader(name: string, value: string): void;
+  removeHeader(name: string): void;
+}
+
+/**
+ * The proxy hook: on a request from the dev page, sets the header when there is a token. On any other request the
+ * header is removed, so a client cannot have the proxy pass on a header it was never given.
+ */
+export function withDevToken(read: () => string | null, ports: ReadonlySet<number>) {
+  return (proxyReq: ProxyRequestLike, req: { headers: Headers }) => {
+    if (!isDevPageRequest(req, ports)) {
+      proxyReq.removeHeader(DEV_TOKEN_HEADER);
+      return;
+    }
     const token = read();
     if (token) proxyReq.setHeader(DEV_TOKEN_HEADER, token);
+  };
+}
+
+type Sign = (proxyReq: ProxyRequestLike, req: { headers: Headers }) => void;
+
+/** The two events of Vite's http-proxy server this uses (its `on` is overloaded per event, so is this). */
+interface ProxyEmitter {
+  on(event: 'proxyReq', listener: Sign): unknown;
+  on(event: 'proxyReqWs', listener: Sign): unknown;
+}
+
+/** Vite's `server.proxy[...].configure`: signs what the dev page sends, HTTP and WebSocket upgrades alike. */
+export function devTokenProxy(read: () => string | null, ports: ReadonlySet<number>) {
+  const sign = withDevToken(read, ports);
+  return (proxy: ProxyEmitter) => {
+    proxy.on('proxyReq', sign);
+    proxy.on('proxyReqWs', sign);
   };
 }

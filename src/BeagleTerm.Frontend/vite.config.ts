@@ -1,20 +1,20 @@
 import { defineConfig } from 'vitest/config';
-import type { Plugin, ProxyOptions } from 'vite';
+import type { Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
 import { readChangelog } from './src/changelog-build/changelog-gen';
-import { createDevTokenReader, devTokenFile, withDevToken } from './src/dev-server/dev-token';
+import { createDevTokenReader, devPagePorts, devTokenFile, devTokenProxy, DEV_PAGE_PORT } from './src/dev-server/dev-token';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
 const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
-// The backend's per-launch token, added to what the proxy forwards (src/dev-server/dev-token.ts). Never logged.
-const addDevToken = withDevToken(createDevTokenReader(devTokenFile(backendPort, process.env, resolve(__dirname, '../..'))));
-const forwardWithToken: ProxyOptions['configure'] = (proxy) => {
-  proxy.on('proxyReq', addDevToken);
-  proxy.on('proxyReqWs', addDevToken);
-};
+// The backend's per-launch token, added to what the proxy forwards FROM THE DEV PAGE only (isDevPageRequest in
+// src/dev-server/dev-token.ts): a request with no Origin or a foreign one is forwarded without it. Never logged.
+const forwardWithToken = devTokenProxy(
+  createDevTokenReader(devTokenFile(backendPort, process.env, resolve(__dirname, '../..'))),
+  devPagePorts(process.env, DEV_PAGE_PORT)
+);
 
 /**
  * What the production bundle is minified for. The page only ever runs in WebView2 (evergreen
@@ -146,7 +146,7 @@ export default defineConfig({
     }
   },
   server: {
-    port: 5273,
+    port: DEV_PAGE_PORT,
     strictPort: true,
     proxy: {
       '/ws': {
