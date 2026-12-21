@@ -75,7 +75,7 @@ public class EventBridgeSupersedeTests : IDisposable
         var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var registry = new SessionTransportRegistry();
         var sm = new SessionManager();
-        var container = new ServiceContainer(sm, TempStore.Create());
+        var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var bridge = new EventBridge(sender, container, registry);
         _owned.Add(sm); _owned.Add(container); _owned.Add(bridge);
         return (bridge, new RecordingBridge(reply), transport, registry);

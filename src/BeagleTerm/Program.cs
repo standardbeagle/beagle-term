@@ -158,7 +158,6 @@ public static class Program
         if (HasFlag(args, "--dev-server"))
         {
             var port = GetIntArg(args, "--port") ?? 5280;
-            using var server = new DevServer(port);
             using var cts = new CancellationTokenSource();
 
             Console.CancelKeyPress += (_, e) =>
@@ -167,10 +166,7 @@ public static class Program
                 cts.Cancel();
             };
 
-            // A dev server has no window to wait for: from here it is serving, and a failure is
-            // "stopped", not "could not start".
-            CrashPhase.MarkRunning();
-            server.RunAsync(cts.Token).GetAwaiter().GetResult();
+            ServeAsync(port, cts.Token).GetAwaiter().GetResult();
         }
         else
         {
@@ -195,7 +191,7 @@ public static class Program
             var cleanupDone = new ManualResetEventSlim();
             var cleanupThread = new Thread(() =>
             {
-                try { host.Dispose(); } catch { /* best-effort */ }
+                try { host.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* best-effort */ }
                 cleanupDone.Set();
             }) { IsBackground = true };
             cleanupThread.Start();
@@ -214,6 +210,15 @@ public static class Program
                 AppControl.StopLocalDaemon("close all");
             Environment.Exit(0);
         }
+    }
+
+    private static async Task ServeAsync(int port, CancellationToken ct)
+    {
+        await using var server = new DevServer(port);
+        // A dev server has no window to wait for: from here it is serving, and a failure is
+        // "stopped", not "could not start".
+        CrashPhase.MarkRunning();
+        await server.RunAsync(ct);
     }
 
     private static Exception CrashTest(string kind)

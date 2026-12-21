@@ -11,7 +11,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
+import { closeAllSessions, isWindows, runCommand, statusMenu, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -78,7 +78,7 @@ async function startDocked(page: Page, name: string): Promise<string> {
 
 async function addShell(page: Page): Promise<string> {
   const before = Object.keys((await state(page)).processes);
-  await page.keyboard.press('Shift+Alt+N');
+  await statusMenu(page, 'new');
   const auto = page.locator('.autocomplete-input');
   await expect(auto).toBeVisible({ timeout: 5_000 });
   await auto.fill('local');
