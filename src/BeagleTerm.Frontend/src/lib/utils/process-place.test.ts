@@ -22,13 +22,13 @@ describe('a process place', () => {
   });
 
   it('says a folder in no repository is in none', () => {
-    expect(placeOf('/tmp', { state: 'none' })).toEqual({ cwd: '/tmp', repo: { state: 'none' } });
+    expect(placeOf('/work', { state: 'none' })).toEqual({ cwd: '/work', repo: { state: 'none' } });
   });
 
   it('keeps the repository for the same directory reported without one, and drops it for another', () => {
     const last = placeOf('/w/app', repo);
     expect(nextPlace(last, { cwd: '/w/app' })).toEqual(last);
-    expect(nextPlace(last, { cwd: '/tmp' })).toEqual({ cwd: '/tmp' });
+    expect(nextPlace(last, { cwd: '/work' })).toEqual({ cwd: '/work' });
     expect(nextPlace(last, undefined)).toBeUndefined();
   });
 

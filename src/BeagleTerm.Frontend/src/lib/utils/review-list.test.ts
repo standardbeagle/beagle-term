@@ -61,7 +61,7 @@ describe('pendingOf', () => {
 describe('groupReviews', () => {
   it('files pending and archived reviews under the project, pending groups first', () => {
     const pending = pendingOf([
-      surface('q', { review: { state: 'pending', since: '2026-12-01T09:00:00Z', cwd: '/tmp/scratch' } })
+      surface('q', { review: { state: 'pending', since: '2026-12-01T09:00:00Z', cwd: '/work/scratch' } })
     ]);
     const list: ArchivedReview[] = [
       archived({ archiveId: 'rv-old', closedAt: '2026-12-01T08:00:00Z' }),
@@ -69,8 +69,8 @@ describe('groupReviews', () => {
       archived({ archiveId: 'rv-none', cwd: null, repo: null })
     ];
     const groups = groupReviews(pending, list, () => 'local');
-    expect(groups.map((g) => g.key)).toEqual(['folder:local|/tmp/scratch', 'origin:github.com/acme/app', NO_PROJECT]);
-    expect(groups[0]).toMatchObject({ name: 'scratch', path: '/tmp/scratch' });
+    expect(groups.map((g) => g.key)).toEqual(['folder:local|/work/scratch', 'origin:github.com/acme/app', NO_PROJECT]);
+    expect(groups[0]).toMatchObject({ name: 'scratch', path: '/work/scratch' });
     expect(groups[1].archived.map((a) => a.archiveId)).toEqual(['rv-new', 'rv-old']);
     expect(groups[2].name).toBe('No project');
   });

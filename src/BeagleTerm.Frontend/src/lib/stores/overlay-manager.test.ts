@@ -229,7 +229,7 @@ describe('overlay lifetime across detach and shutdown', () => {
     try {
       const manager = createOverlayManager(() => {});
       const overlay = manager.getOrCreateOverlay('d2');
-      manager.openEditor(overlay, '/tmp/file.txt');
+      manager.openEditor(overlay, '/work/file.txt');
       manager.updateEditorBuffer(overlay, 'unsaved edits', true);
 
       const shutdown = desktopStore.shutdownDesktop('d2');
@@ -269,26 +269,26 @@ describe('overlay lifetime across detach and shutdown', () => {
   it('keeps the dirty buffer when the same file is reopened under another owner', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
-    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-1' });
+    manager.openEditor(overlay, '/work/file.txt', { ownerProcessId: 'proc-1' });
     manager.updateEditorBuffer(overlay, 'unsaved edits', true);
 
-    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-2' });
+    manager.openEditor(overlay, '/work/file.txt', { ownerProcessId: 'proc-2' });
 
     expect(overlay.editorContent).toBe('unsaved edits');
     expect(overlay.editorDirty).toBe(true);
     expect(overlay.editorOwnerProcessId).toBe('proc-2');
     // The recorded attachment carries the kept draft, or the next reload loses it.
     const record = mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment').at(-1)![1];
-    expect(record.payload).toEqual({ path: '/tmp/file.txt', draft: 'unsaved edits' });
+    expect(record.payload).toEqual({ path: '/work/file.txt', draft: 'unsaved edits' });
   });
 
   it('still resets the buffer when a different file is opened', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
-    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-1' });
+    manager.openEditor(overlay, '/work/file.txt', { ownerProcessId: 'proc-1' });
     manager.updateEditorBuffer(overlay, 'unsaved edits', true);
 
-    manager.openEditor(overlay, '/tmp/other.txt', { ownerProcessId: 'proc-2' });
+    manager.openEditor(overlay, '/work/other.txt', { ownerProcessId: 'proc-2' });
 
     expect(overlay.editorContent).toBeNull();
     expect(overlay.editorDirty).toBe(false);
@@ -405,10 +405,10 @@ describe('overlay lifetime across detach and shutdown', () => {
   it('a viewer opened with no host and an owner this page does not know records none (this machine)', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
-    manager.openViewer(overlay, '/tmp/x.md', { ownerProcessId: 'nobody' });
+    manager.openViewer(overlay, '/work/x.md', { ownerProcessId: 'nobody' });
     expect(overlay.viewerHost).toBeNull();
     // A local "host" is no host.
-    manager.openViewer(overlay, '/tmp/y.md', { ownerProcessId: 'nobody', host: { kind: 'local', uri: '' } });
+    manager.openViewer(overlay, '/work/y.md', { ownerProcessId: 'nobody', host: { kind: 'local', uri: '' } });
     expect(overlay.viewerHost).toBeNull();
   });
 

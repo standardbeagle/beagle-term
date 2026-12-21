@@ -106,7 +106,7 @@ describe('TransfersTray', () => {
     // never inside it.
     const name = 'a-very-long-project-folder-name-that-will-not-fit-the-card';
     deliver('transfer:started', { transferId: 'f1', fileName: name, operation: 'download', totalBytes: 11_366, folder: true });
-    deliver('transfer:complete', { transferId: 'f1', bytesTransferred: 11_366, duration: 1, filesTransferred: 1, localPath: '/tmp/dest/' + name, folder: true });
+    deliver('transfer:complete', { transferId: 'f1', bytesTransferred: 11_366, duration: 1, filesTransferred: 1, localPath: '/work/dest/' + name, folder: true });
     await settle();
 
     const item = host!.querySelector('[data-testid="transfers-tray-item"]') as HTMLElement;
@@ -122,7 +122,7 @@ describe('TransfersTray', () => {
     const actions = item.querySelector('[data-testid="transfer-actions"]') as HTMLElement;
     const open = actions.querySelector('[data-testid="transfer-open-folder"]') as HTMLButtonElement;
     expect(open).not.toBeNull();
-    expect(open.getAttribute('title')).toBe('/tmp/dest/' + name);
+    expect(open.getAttribute('title')).toBe('/work/dest/' + name);
     expect(actions.contains(nameEl) || actions.contains(detail)).toBe(false);
     // Order in the row: name, summary, actions.
     expect(nameEl.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -500,7 +500,7 @@ describe('Other terminals (§6.6)', () => {
 
   const raw = [
     { id: 't1', name: 'bash', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/home/u' },
-    { id: 't2', name: 'bash', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local', cwd: '/tmp' }
+    { id: 't2', name: 'bash', type: 'pty', state: 'running', isForeground: false, sourceKind: 'local', cwd: '/work' }
   ];
 
   async function answerNone() {

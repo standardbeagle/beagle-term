@@ -9,9 +9,9 @@ describe('parsePathArguments', () => {
   });
 
   it('reads several paths, quoted ones whole', () => {
-    expect(parsePathArguments('a.txt "C:\\My Files\\b.txt" /tmp/my\\ c.txt')).toEqual({
+    expect(parsePathArguments('a.txt "C:\\My Files\\b.txt" /work/my\\ c.txt')).toEqual({
       ok: true,
-      paths: ['a.txt', 'C:\\My Files\\b.txt', '/tmp/my c.txt'],
+      paths: ['a.txt', 'C:\\My Files\\b.txt', '/work/my c.txt'],
     });
   });
 
@@ -31,7 +31,7 @@ describe('parseSinglePathArgument', () => {
   });
 
   it('reads an escaped space', () => {
-    expect(parseSinglePathArgument('/tmp/my\\ notes.md', USAGE)).toEqual({ ok: true, path: '/tmp/my notes.md' });
+    expect(parseSinglePathArgument('/work/my\\ notes.md', USAGE)).toEqual({ ok: true, path: '/work/my notes.md' });
   });
 
   it('keeps a trailing backslash', () => {

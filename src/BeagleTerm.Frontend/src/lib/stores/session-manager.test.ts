@@ -328,14 +328,14 @@ describe('sessionManagerStore', () => {
       emit('sm:connected', {
         correlationId,
         sessionManagerId: 'sm-warn',
-        cwd: '/tmp',
+        cwd: '/work',
         env: {},
         shell: '/bin/sh',
-        warning: 'Requested cwd not found, using /tmp'
+        warning: 'Requested cwd not found, using /work'
       });
 
       const result = await promise;
-      expect(result.warning).toBe('Requested cwd not found, using /tmp');
+      expect(result.warning).toBe('Requested cwd not found, using /work');
     });
   });
 
@@ -483,7 +483,7 @@ describe('sessionManagerStore', () => {
         sessionId: 'unknown',
         executionId: 'exec-1',
         exitCode: 0,
-        cwd: '/tmp'
+        cwd: '/work'
       });
 
       expect(sessionManagerStore.getSessionManager('unknown')).toBeUndefined();

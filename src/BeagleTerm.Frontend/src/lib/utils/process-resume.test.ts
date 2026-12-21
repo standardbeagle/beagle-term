@@ -6,7 +6,7 @@ import {
 } from './process-resume';
 
 describe('OSC 7577: Resume vs Restart on a terminal lost to a daemon restart', () => {
-  const cmd = { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' };
+  const cmd = { argv: ['nvim', '-S', '/work/s.vim'], cwd: '/src' };
   const restart = () => ({ ok: true as const });
   const resume = () => ({ ok: true as const });
 

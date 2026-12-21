@@ -128,7 +128,7 @@ describe('formatTileTitle — unknown placeholders, the primary marker, the no-r
   });
 
   it('not in a repository, `{project}` is the folder (marked as such) and a `{dir}` beside it is not repeated', () => {
-    const t = formatTileTitle('{project} {dir} {host}', facts({ project: null, branch: null, place: place({ cwd: '/tmp/scratch', project: null }) }));
+    const t = formatTileTitle('{project} {dir} {host}', facts({ project: null, branch: null, place: place({ cwd: '/work/scratch', project: null }) }));
     expect(t.text).toBe('scratch devbox');
     expect(t.pieces[0]).toMatchObject({ key: 'project', text: 'scratch', fallback: true });
   });

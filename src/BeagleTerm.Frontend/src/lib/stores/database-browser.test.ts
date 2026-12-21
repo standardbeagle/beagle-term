@@ -82,13 +82,13 @@ describe('DatabaseBrowserModel', () => {
 
   it('connects to the named session, then loads the schema', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
 
     await model.open();
 
     expect(daemon.methods()).toEqual(['db:connect', 'db:schema']);
     expect(daemon.calls[0].payload).toEqual({
-      path: '/tmp/app.sqlite', driver: 'sqlite', accessMode: 'readOnly', sessionId: 'sm-1'
+      path: '/work/app.sqlite', driver: 'sqlite', accessMode: 'readOnly', sessionId: 'sm-1'
     });
     expect(daemon.calls[1].payload).toEqual({ connectionId: 'conn-1', sessionId: 'sm-1' });
     expect(model.connectionId).toBe('conn-1');
@@ -106,7 +106,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('runs a query on the open connection and reads the reply envelope itself', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
 
     await model.run('SELECT id FROM parity');
@@ -122,7 +122,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('browses a table by selecting its first rows, quoting the name', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
 
     await model.selectTable('odd"name');
@@ -134,7 +134,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('shows a rejected write without reconnecting', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
 
     await model.run('DELETE FROM parity');
@@ -146,7 +146,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('reconnects once, transparently, when the daemon lost the connection', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
     daemon.restart();
 
@@ -160,7 +160,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('reconnects only once: a second loss is shown, not retried forever', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
     daemon.loseNextQueries(2);
 
@@ -173,7 +173,7 @@ describe('DatabaseBrowserModel', () => {
   it('reads the session at every request, so a reconnect re-routes the browser', async () => {
     const daemon = fakeDaemon();
     let current = 'sm-1';
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => current);
+    const model = new DatabaseBrowserModel('/work/app.sqlite', () => current);
     await model.open();
 
     current = 'sm-2';   // the owner process's session reconnected under a new id
@@ -191,7 +191,7 @@ describe('DatabaseBrowserModel', () => {
   it('reconnects on invalidSession against the re-resolved session and retries once', async () => {
     const daemon = fakeDaemon();
     let current = 'sm-1';
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => current);
+    const model = new DatabaseBrowserModel('/work/app.sqlite', () => current);
     await model.open();
     // The GUI already dropped sm-1; the store re-points the owner while the query is in flight.
     daemon.staleSession('sm-1', () => { current = 'sm-2'; });
@@ -209,7 +209,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('shows a second consecutive invalidSession instead of retrying again', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', () => 'sm-1');
     await model.open();
     daemon.staleSession('sm-1');   // nothing re-points it: no owner to resolve through
 
@@ -227,7 +227,7 @@ describe('DatabaseBrowserModel', () => {
       columns: [{ name: 'a', nullable: true, primaryKey: false }, { name: 'b"c', nullable: true, primaryKey: false }],
       columnsTruncated: true
     }]);
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
 
     await model.selectTable('wi"de');
@@ -237,7 +237,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('hands back the connection to close on page unload, and forgets it', async () => {
     fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => 'sm-3');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', () => 'sm-3');
     await model.open();
 
     expect(model.abandonConnection()).toEqual({ connectionId: 'conn-1', sessionManagerId: 'sm-3' });
@@ -247,7 +247,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('closes the daemon connection on dispose, once', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
     await model.open();
 
     model.dispose();
@@ -262,7 +262,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('closes a connection that arrives after the browser was disposed', async () => {
     const daemon = fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/app.sqlite', 'sm-1');
 
     const opening = model.open();
     model.dispose();
@@ -276,7 +276,7 @@ describe('DatabaseBrowserModel', () => {
 
   it('surfaces a failed connect as the browser error, and retries on open()', async () => {
     fakeDaemon();
-    const model = new DatabaseBrowserModel('/tmp/missing.sqlite', 'sm-1');
+    const model = new DatabaseBrowserModel('/work/missing.sqlite', 'sm-1');
     tryRequest.mockResolvedValueOnce({
       ok: true,
       value: { result: null, error: { kind: 'requestFailed', message: 'An absolute path to an existing regular SQLite file and read-only mode are required.' } }

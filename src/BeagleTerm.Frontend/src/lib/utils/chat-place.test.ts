@@ -78,6 +78,6 @@ describe('the place as a repository identity (rail, dock, pane titles)', () => {
     expect(placeRepoIdentity(repo({ isLinkedWorktree: true }))).toEqual({
       state: 'repo', root: '/w/shop', branch: 'main', isLinkedWorktree: true, detached: false, projectKey: 'repo:/w/shop'
     });
-    expect(placeRepoIdentity({ cwd: '/tmp', isLinkedWorktree: false, detached: false, git: null })).toBeUndefined();
+    expect(placeRepoIdentity({ cwd: '/work', isLinkedWorktree: false, detached: false, git: null })).toBeUndefined();
   });
 });

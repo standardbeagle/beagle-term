@@ -30,10 +30,10 @@ function row(i: number): ObjectData {
     typeName: 'PsBash.LsEntry',
     displayName: name,
     kind: 'fileEntry',
-    path: `/tmp/bench/${name}`,
+    path: `/work/bench/${name}`,
     columns: [{ name: 'Name' }],
     properties: {
-      Name: name, FullPath: `/tmp/bench/${name}`, SizeBytes: i, Permissions: '-rw-r--r--',
+      Name: name, FullPath: `/work/bench/${name}`, SizeBytes: i, Permissions: '-rw-r--r--',
       Owner: 'beagle', Group: 'beagle', LastModified: '2026-11-30T10:00:00'
     }
   } as unknown as ObjectData;

@@ -61,7 +61,7 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   helper per language, which is the only file allowed to touch the shared directory:
   `TestTempDir.Create("x")` (C#, `Helpers/TestTemp.cs`; `using`, or a field disposed in `Dispose`),
   `useTestTempDir()` (vitest, `src/test-setup/temp-dir.ts`), the `tempDir` fixture or `testTempDir()`
-  (Playwright, `fixtures/temp.ts`), `t.TempDir()` (Go). Everything goes inside it, Unix sockets
+  (Playwright, `fixtures/temp.ts`), `t.TempDir()` (Go; `shortTempDir(t)` in `tools/bctl` for a socket). Everything goes inside it, Unix sockets
   included (`sun_path` is 108 bytes; product sockets go through `SocketPathBuilder`, whose fallbacks
   shorten what does not fit). A product location is reached the way the product reaches it, through
   `BeagleTermPaths`: the test host points every `BEAGLE_*_DIR` (runtime excepted) and

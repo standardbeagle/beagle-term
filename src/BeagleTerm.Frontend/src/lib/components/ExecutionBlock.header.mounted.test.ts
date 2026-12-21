@@ -427,7 +427,7 @@ describe('the tile title (Settings → Tile titles)', () => {
   });
 
   it('no repository: the project slot shows the folder', async () => {
-    terminalPlaces.note('p-1', { folder: 'scratch', cwd: '/tmp/scratch', cwdSource: 'foreground' });
+    terminalPlaces.note('p-1', { folder: 'scratch', cwd: '/work/scratch', cwdSource: 'foreground' });
     render({});
     await tick();
     expect(q('[data-testid="pane-project"]')?.textContent?.trim()).toBe('scratch');

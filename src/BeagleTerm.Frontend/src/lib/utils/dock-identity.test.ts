@@ -84,11 +84,11 @@ describe('the lead says what it is working on', () => {
   });
 
   it('falls back to the program\'s title, then the folder, then the name', () => {
-    expect(dockIdentity(pty({ title: 'Refactor parser', cwd: '/tmp/x' }))).toMatchObject({ lead: 'Refactor parser', leadKind: 'task' });
+    expect(dockIdentity(pty({ title: 'Refactor parser', cwd: '/work/x' }))).toMatchObject({ lead: 'Refactor parser', leadKind: 'task' });
     expect(dockIdentity(pty({ cwd: 'C:\\Users\\me\\scratch\\' }))).toMatchObject({ lead: 'scratch', leadKind: 'folder' });
     expect(dockIdentity(pty({ displayName: 'build box' }))).toMatchObject({ lead: 'build box', leadKind: 'name' });
     // A repository that is not one is not a project.
-    expect(dockIdentity(pty({ repo: { state: 'none' }, cwd: '/tmp/y' })).leadKind).toBe('folder');
+    expect(dockIdentity(pty({ repo: { state: 'none' }, cwd: '/work/y' })).leadKind).toBe('folder');
   });
 });
 

@@ -101,9 +101,9 @@ describe('environmentStore', () => {
     it('updating one session does not affect the other', () => {
       emit('environment:info', { ...baseEnv, cwd: '/home/desk1', sessionId: 'sess-1' });
       emit('environment:info', { ...baseEnv, cwd: '/home/desk2', sessionId: 'sess-2' });
-      emit('environment:info', { ...baseEnv, cwd: '/tmp/new-desk1', sessionId: 'sess-1' });
+      emit('environment:info', { ...baseEnv, cwd: '/work/new-desk1', sessionId: 'sess-1' });
 
-      expect(environmentStore.getInfo('sess-1')?.cwd).toBe('/tmp/new-desk1');
+      expect(environmentStore.getInfo('sess-1')?.cwd).toBe('/work/new-desk1');
       expect(environmentStore.getInfo('sess-2')?.cwd).toBe('/home/desk2');
     });
 
@@ -204,9 +204,9 @@ describe('environmentStore', () => {
 
     it('clears the identity when the next cwd arrives without one', () => {
       environmentStore.setCwd('r-2', '/w/app', { repo: app, repoSeq: 1 });
-      environmentStore.setCwd('r-2', '/tmp');
+      environmentStore.setCwd('r-2', '/work');
       const info = environmentStore.getSessionInfo('r-2');
-      expect(info?.cwd).toBe('/tmp');
+      expect(info?.cwd).toBe('/work');
       expect(info?.repo).toBeUndefined();
       expect(info?.gitBranch).toBeUndefined();
       expect(info?.gitRepo).toBeUndefined();
@@ -222,7 +222,7 @@ describe('environmentStore', () => {
     });
 
     it('a "none" identity is kept as known-not-a-repository, with no branch', () => {
-      environmentStore.setCwd('r-4', '/tmp', { repo: { state: 'none' }, repoSeq: 2 });
+      environmentStore.setCwd('r-4', '/work', { repo: { state: 'none' }, repoSeq: 2 });
       const info = environmentStore.getSessionInfo('r-4');
       expect(info?.repo).toEqual({ state: 'none' });
       expect(info?.gitBranch).toBeUndefined();

@@ -290,7 +290,7 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await listed([
       wire('n1', { body: '# Heading\n\nThe long report body, **in markdown**.' }),
       wire('n2', { key: 'k2', kind: 'action', body: 'Do the thing.', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] }),
-      wire('n3', { key: 'k3', body: null, hasHtml: true, htmlPath: '/tmp/p.html' })
+      wire('n3', { key: 'k3', body: null, hasHtml: true, htmlPath: '/work/p.html' })
     ]);
     render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
     await settle();

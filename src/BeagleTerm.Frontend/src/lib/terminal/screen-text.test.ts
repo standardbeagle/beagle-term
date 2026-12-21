@@ -173,10 +173,10 @@ describe('screenRuns', () => {
 
 describe('linkRuns: file paths', () => {
   it('makes a printed path its own run carrying the path, and leaves a URL a URL', () => {
-    const runs = linkRuns([{ text: 'see /tmp/out/promo/ and https://a.io/x/y.ts', style: '' }]);
+    const runs = linkRuns([{ text: 'see /work/out/promo/ and https://a.io/x/y.ts', style: '' }]);
     expect(runs).toEqual([
       { text: 'see ', style: '' },
-      { text: '/tmp/out/promo/', style: '', path: { start: 4, end: 19, path: '/tmp/out/promo/' } },
+      { text: '/work/out/promo/', style: '', path: { start: 4, end: 20, path: '/work/out/promo/' } },
       { text: ' and ', style: '' },
       { text: 'https://a.io/x/y.ts', style: '', href: 'https://a.io/x/y.ts' }
     ]);
