@@ -91,6 +91,13 @@ internal sealed record RuntimeTempSweepResult(
 /// private directory, so their leftovers land there.
 ///
 /// <para>
+/// <b>Known leftover, by choice.</b> Endpoints that daemons from before this change left in the shared
+/// <c>$TMPDIR</c> are not removed by any later build: their names carry a pid and a start key, so finding
+/// them means listing the shared directory, which is exactly what this stopped doing. They are bounded (no
+/// new ones arrive there) and the OS's own temp cleanup, or a reboot where <c>/tmp</c> is tmpfs, takes them.
+/// </para>
+///
+/// <para>
 /// A clean exit removes <c>dotnet-diagnostic-*</c>, <c>clr-debug-pipe-*</c> and PowerShell's
 /// <c>CoreFxPipe_PSHost.*</c>; a kill does not, and daemons here are killed as a matter of course.
 /// They accumulate without bound — 3035 on one test distro from ~855 processes, which made

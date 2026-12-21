@@ -176,11 +176,13 @@ static void ConfigurePowerShellSdk()
 /// </summary>
 static Task<int> RunPsHostAsync(string[] args)
 {
+    // PSHOME first, as in every mode that hosts PowerShell: RuntimeTempAdoption runs the SDK's
+    // pipe-server static constructor (TurnOffPowerShellHostPipe), which loads the SDK.
+    ConfigurePowerShellSdk();
     // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
-    // commands must not inherit them. The user's TMPDIR comes back first (RuntimeTempAdoption).
+    // commands must not inherit them. The user's TMPDIR comes back (RuntimeTempAdoption).
     RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
-    ConfigurePowerShellSdk();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 

@@ -153,6 +153,48 @@ public class RuntimeTempPrivateTests : IDisposable
         Assert.Equal("+/user/tmp", env[RuntimeTempDirectory.UserTempVariable]);
     }
 
+    /// <summary>
+    /// The PTY host is one of this app's processes too: started without the redirect, its endpoints went to the shared
+    /// <c>$TMPDIR</c>, which nothing sweeps any more.
+    /// </summary>
+    [SkippableFact]
+    public void ThePtyHostLaunch_IsPointedAtThePrivateDirectory()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var settings = RuntimeRootAt(Path.Combine(_bd, "run"));
+        var options = new BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Options(
+            Path.Combine(_bd, "bpty.sock"), _bd, Path.Combine(_bd, "install"), null, []);
+
+        var psi = BeagleTerm.SessionServer.PtyHost.PtyHostRouting.StartInfo(options, _bd, settings);
+
+        Assert.Equal(RuntimeTempDirectory.For(settings), psi.Environment["TMPDIR"]);
+        Assert.True(psi.Environment.ContainsKey(RuntimeTempDirectory.UserTempVariable));
+    }
+
+    /// <summary>
+    /// <c>--ps-host</c> sets PSHOME before <see cref="RuntimeTempAdoption.AtStartup"/>, which runs the PowerShell SDK's
+    /// pipe-server static constructor and so loads the SDK (AGENTS.md: PSHOME before any SDK call). The daemon's mode
+    /// already did. Read from the source: the modes are top-level statements no test can call in-process.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("RunPsHostAsync")]
+    [InlineData("RunDaemonAsync")]
+    public void PowerShellIsConfigured_BeforeTheRuntimeTempAdoption(string mode)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "BeagleTerm.sln"))) root = root.Parent;
+        Skip.If(root is null, "the source tree is not beside the tests");
+        var program = File.ReadAllText(Path.Combine(root!.FullName, "src", "BeagleTerm.SessionServer", "Program.cs"));
+        var start = program.IndexOf($" {mode}(string[] args)", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{mode} not found");
+        var body = program[start..program.IndexOf("\n}", start, StringComparison.Ordinal)];
+
+        var configure = body.IndexOf("ConfigurePowerShellSdk();", StringComparison.Ordinal);
+        var adoption = body.IndexOf("RuntimeTempAdoption.AtStartup(", StringComparison.Ordinal);
+        Assert.True(configure >= 0 && adoption >= 0, $"{mode} calls both");
+        Assert.True(configure < adoption, $"{mode} adopts the runtime temp directory before PSHOME is set");
+    }
+
     [Theory]
     [InlineData(null, false, null)]
     [InlineData("-", true, null)]
