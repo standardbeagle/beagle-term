@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,6 +193,9 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
+	if err := requestTooLarge(method, data); err != nil {
+		return nil, err
+	}
 
 	_, err = c.writer.Write(data)
 	if err != nil {
@@ -230,7 +234,12 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 			Error  *json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal(line, &resp); err != nil {
-			// Not JSON: a login banner or MOTD ahead of the relay's first frame. Skip it.
+			// Not JSON: a login banner or MOTD ahead of the relay's first frame. Skip it. A line that starts as a frame
+			// and does not parse is the daemon's answer gone wrong: waiting on would only end in "the daemon sent
+			// nothing", which is false, so it is said now (its length, never its content: it may carry a secret).
+			if t := bytes.TrimSpace(line); len(t) > 0 && t[0] == '{' {
+				return nil, fmt.Errorf("malformed reply to %s from the session server (%d bytes): %v", method, len(line), err)
+			}
 			continue
 		}
 		if resp.Method != "" || resp.ID == nil {
@@ -290,7 +299,7 @@ func (c *Client) NextNotification(timeout time.Duration) (Notification, error) {
 		defer t.Stop()
 	}
 	for {
-		line, err := c.reader.ReadBytes('\n')
+		line, err := readBoundedLine(c.reader)
 		if err != nil {
 			if expired.Load() {
 				return Notification{}, ErrWaitTimeout
@@ -315,17 +324,27 @@ var errSilent = errors.New("daemon silent")
 // every platform; a connection that went silent mid-request cannot be reused anyway.
 func (c *Client) readLine() ([]byte, error) {
 	if c.silence <= 0 {
-		return c.reader.ReadBytes('\n')
+		return c.tooLargeCloses(readBoundedLine(c.reader))
 	}
 	var expired atomic.Bool
 	t := time.AfterFunc(c.silence, func() {
 		expired.Store(true)
 		_ = c.closer.Close()
 	})
-	line, err := c.reader.ReadBytes('\n')
+	line, err := c.tooLargeCloses(readBoundedLine(c.reader))
 	t.Stop()
 	if err != nil && expired.Load() {
 		return nil, errSilent
+	}
+	return line, err
+}
+
+// tooLargeCloses closes the connection after an oversized line: the rest of that frame is still on the wire, and
+// nothing read after it would be a frame.
+func (c *Client) tooLargeCloses(line []byte, err error) ([]byte, error) {
+	if errors.Is(err, errFrameTooLarge) {
+		_ = c.closer.Close()
+		return nil, fmt.Errorf("reply from the session server is too large: %w", err)
 	}
 	return line, err
 }

@@ -88,7 +88,12 @@ func newMCPServer(dial dialFunc, out io.Writer) *mcpServer {
 func (s *mcpServer) serve(in io.Reader) {
 	r := bufio.NewReaderSize(in, 1<<20)
 	for {
-		line, err := r.ReadBytes('\n')
+		line, err := readBoundedLine(r)
+		if errors.Is(err, errFrameTooLarge) {
+			// The rest of that line is still to come and no frame can be found after it: say so, and stop.
+			s.writeError(nil, -32600, fmt.Sprintf("request too large: a line over %d bytes", maxReplyBytes))
+			break
+		}
 		if len(strings.TrimSpace(string(line))) > 0 {
 			s.handleLine(line)
 		}
@@ -233,28 +238,37 @@ func describeErr(err error) string {
 	return text
 }
 
-func (s *mcpServer) write(v any) {
+func (s *mcpServer) write(v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
-		return
+		return err
 	}
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	s.out.Write(append(data, '\n'))
+	_, err = s.out.Write(append(data, '\n'))
+	return err
 }
 
 func (s *mcpServer) writeResult(id json.RawMessage, result any) {
 	if len(id) == 0 {
 		return
 	}
-	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+	if err := s.write(map[string]any{"jsonrpc": "2.0", "id": id, "result": result}); err != nil {
+		var unenc *json.UnsupportedValueError
+		var unsup *json.UnsupportedTypeError
+		var marsh *json.MarshalerError
+		if errors.As(err, &unenc) || errors.As(err, &unsup) || errors.As(err, &marsh) {
+			// The agent is waiting on this id: an answer it cannot get must still be an answer.
+			s.writeError(id, -32603, "the result could not be encoded as JSON: "+err.Error())
+		}
+	}
 }
 
 func (s *mcpServer) writeError(id json.RawMessage, code int, msg string) {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+	_ = s.write(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
 }
 
 // pqEnv is the environment to reach this terminal's Program Question endpoint with, or nil when the call names
