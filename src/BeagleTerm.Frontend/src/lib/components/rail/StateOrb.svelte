@@ -41,7 +41,7 @@
   Inline, never a <use> of a sprite: the marks drawn ON a fill ("!" and "×") take
   --on-attention, which an external symbol's inner shapes could not be given (v2's failed orb
   rendered as a blank square). The working arc's start angle stays an attribute of the inner
-  circle and the OUTER group turns, so the arc stays concentric with its track (§7.5).
+  circle and the whole svg turns, so the arc stays concentric with its track (§7.5).
 -->
 <svg
   class="orb"
