@@ -39,6 +39,7 @@ alphabetical order with a blank line between, so that branches that add one merg
 - `file-stage-race`
 
 - `fleet-host-read`: `FleetHostReadTests`, `FleetAllocationRpcTests`, `DaemonDesktopLiveTests`
+- `fleet-proc-chains`: `FleetHostReadTests`, `FleetProvenanceTests`
 
 - `fleet-poll-cadence`: `FleetHostReadTests`
 

@@ -60,10 +60,8 @@ public sealed class FleetProvenanceTests
         var called = false;
         string? file = null, stdin = null;
         IReadOnlyList<string>? args = null;
-        var source = new FleetProvenanceSource(alloc)
-        {
-            Run = (f, a, s, _) => { called = true; (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
-        };
+        alloc.Poller(alloc.LocalMachine)!.RunShell = (f, a, s, _) => { called = true; (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); };
+        var source = new FleetProvenanceSource(alloc);
         Assert.False(source.Reads("nowhere"));
         if (OperatingSystem.IsWindows())
         {
@@ -94,10 +92,8 @@ public sealed class FleetProvenanceTests
                 startPolling: false, localName: "testbox", isMe: _ => false);
             string? file = null, stdin = null;
             IReadOnlyList<string>? args = null;
-            var source = new FleetProvenanceSource(alloc)
-            {
-                Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
-            };
+            alloc.Poller("buildhost3")!.RunShell = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); };
+            var source = new FleetProvenanceSource(alloc);
             Assert.True(source.Reads("buildhost3"));
             var chains = await source.ReadChainAsync("buildhost3", [4321, 4300], CancellationToken.None);
             Assert.Equal(TmanExec.SshClient, file);

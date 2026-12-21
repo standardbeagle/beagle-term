@@ -94,10 +94,17 @@ over the booking a minute later. 2 minutes is under every grace a check gives a 
 
 Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
 already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
-window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk}`, read-only, fixed
-commands). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
+window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk | proc}`, read-only, fixed
+commands; `proc` names at most 128 pids). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
 before, and a window that did not answer is not asked again for two minutes ([states](../states/fleet-host-read.md)).
 Capabilities (`hold --json`, `hold --wait`, `watch`, slot budgets) are re-probed every 5 minutes, with one `tman help hold`.
+
+The processes of a machine's runs are read with the poll that first lists them: every new run's process and runner in ONE
+probe (`sh -s -- <pids>`, or `proc` over a held connection), kept while the run is listed. "Started by" for each run and the
+over-use check's process trees take them from there, so a machine with many short runs costs one read a poll that saw new runs,
+not one per run. A pid that is no longer a run's is forgotten before it can be reused; asked for, it is read. A Windows surface's
+processes are never read. A proc answer counts only when it names the pids it was asked for: an older window drops them, and
+the read goes over ssh.
 
 ## The snapshot
 

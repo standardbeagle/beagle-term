@@ -189,7 +189,7 @@ internal sealed partial class DaemonDesktopBackend
     }
 
     /// <summary>
-    /// One read of a fleet machine (<c>fleet.hostRead</c>: its tman's queue, runs or help, its free disk) over the connection this window
+    /// One read of a fleet machine (<c>fleet.hostRead</c>: its tman's queue, runs or help, its free disk, its runs' process chains) over the connection this window
     /// already holds to it, asked by this computer's daemon so that its poll starts no ssh. The machine is the one whose connection key
     /// the URI resolves to; nothing is connected for it, and null (no connection, or a daemon there too old) sends the asker to ssh. Asked
     /// by another host's daemon it is refused: a host is not told what its neighbours run.
@@ -204,7 +204,10 @@ internal sealed partial class DaemonDesktopBackend
         lock (_liveGate) bridge = _live.Where(kv => kv.Key != LocalKey && WindowHostKey(kv.Key) == key).Select(kv => kv.Value.Bridge).FirstOrDefault();
         if (bridge is null) return null;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(9));   // inside the asker's own ten
-        var r = await bridge.SendRequestAsync("fleet.hostRead", Window.Into(new Dictionary<string, object?> { ["what"] = what }), cts.Token).ConfigureAwait(false);
+        var args = new Dictionary<string, object?> { ["what"] = what };
+        // A proc read names its pids; they go on as they came (the host's daemon checks and bounds them).
+        if (ps.TryGetProperty("pids", out var pids) && pids.ValueKind == JsonValueKind.Array) args["pids"] = pids;
+        var r = await bridge.SendRequestAsync("fleet.hostRead", Window.Into(args), cts.Token).ConfigureAwait(false);
         return r.IsError || r.Result is not { ValueKind: JsonValueKind.Object } answer ? null : answer;
     }
 

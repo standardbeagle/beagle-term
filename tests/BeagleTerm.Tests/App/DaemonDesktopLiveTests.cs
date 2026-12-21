@@ -634,6 +634,20 @@ public sealed class DaemonDesktopLiveTests
     }
 
     [Fact]
+    public async Task AProcRead_CarriesItsPidsToTheHost()
+    {
+        var (backend, local, remote, _) = Make();
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        local.Raise("fleet.forwardRequested", Forward("h1", "fleet.hostRead", "host", """{"uri":"workspace://me@basehub","what":"proc","pids":[4321,4300]}"""));
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        var read = Assert.Single(remote.Calls, c => c.Method == "fleet.hostRead").Args;
+        Assert.Equal("proc", read.GetProperty("what").GetString());
+        Assert.Equal([4321, 4300], read.GetProperty("pids").EnumerateArray().Select(e => e.GetInt32()));
+    }
+
+    [Fact]
     public async Task AHostTheWindowIsNotConnectedTo_IsNotConnectedForARead_AndAnotherHostsDaemonIsToldNothing()
     {
         var local = new FakeDaemon("gui-local");

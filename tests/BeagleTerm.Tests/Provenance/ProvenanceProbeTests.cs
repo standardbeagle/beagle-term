@@ -93,6 +93,16 @@ public class ProvenanceProbeTests
         Assert.Equal("origin=hub/p6", chains[1][0].Get("TMAN_LABELS"));
     }
 
+    [Fact]
+    public void Chain_ParseByStart_KeysEachChainByItsStartPid_AndAGoneProcessIsAnEmptyChain()
+    {
+        var byStart = ProcChain.ParseByStart("B 500\nP 500 499 tman run\nP 499 1 bash\nB 9999\nB 7\nP 7 1 sh\nB 500\nP 500 1 later\n");
+        Assert.Equal([500, 499], byStart[500].Select(s => s.Pid));   // the first chain printed for a start pid is kept
+        Assert.Empty(byStart[9999]);                                    // printed no process: gone
+        Assert.Equal([7], byStart[7].Select(s => s.Pid));
+        Assert.Equal(3, byStart.Count);
+    }
+
     [SkippableFact]
     public async Task Chain_Script_WalksAFixtureProcTree()
     {

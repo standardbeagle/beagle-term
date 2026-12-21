@@ -455,16 +455,40 @@ public sealed class FleetAllocationRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task HostRead_OfProcesses_NamesNumbersOnly_AtMostItsBound_AndSaysWhichItRead()
+    {
+        var (h, alloc) = await NewHandler(new FakeLauncher());
+        using var _ = alloc;
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.hostRead", new { what = "proc", pids = new[] { 1 } })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead", new { what = "proc" })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead", new { what = "proc", pids = new object[] { "1;id" } })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead", new { what = "proc", pids = new[] { -4 } })));
+        Assert.Equal("bad-request", Reason(await Call(h, NewWindow(), "fleet.hostRead",
+            new { what = "proc", pids = Enumerable.Range(1, FleetHostRead.MaxProcPids + 1).ToArray() })));
+        var pid = Environment.ProcessId;
+        var reply = await Call(h, NewWindow(), "fleet.hostRead", new { what = "proc", pids = new[] { pid } });
+        if (OperatingSystem.IsWindows())
+        {
+            // No /proc and no POSIX shell: a Windows host is never read, and says so.
+            Assert.Equal("not-here", Reason(reply));
+            return;
+        }
+        var output = FleetHostRead.ProcOutputOf(reply.GetProperty("result"), [pid]);
+        Assert.Equal(pid, BeagleTerm.SessionServer.Provenance.ProcChain.ParseByStart(output)[pid][0].Pid);
+        Assert.Null(FleetHostRead.ProcOutputOf(reply.GetProperty("result"), [pid, 1]));   // read for other pids: not an answer
+    }
+
+    [Fact]
     public async Task ThePollersQuestion_ReachesAWindow_AndALateAnswerIsNotTaken()
     {
         using var alloc = await NewAllocations(new FakeLauncher());
         var feed = new DesktopChangeFeed();
         var h = new FleetRpcHandler(new FleetLeaseTable(), null, feed, _live.Contains, pid => pid, allocations: alloc);
-        Assert.Null(await alloc.AskWindow!("workspace://me@buildhost3", "queue", CancellationToken.None).WaitAsync(Bound));
+        Assert.Null(await alloc.AskWindow!("workspace://me@buildhost3", "queue", null, CancellationToken.None).WaitAsync(Bound));
 
         var window = NewWindow();
         Assert.True(feed.Subscribe(window.Client.Id, window: true, line => window.Client.WriteLineAsync(line, CancellationToken.None)));
-        var asking = alloc.AskWindow("workspace://me@buildhost3", "queue", CancellationToken.None);
+        var asking = alloc.AskWindow("workspace://me@buildhost3", "queue", null, CancellationToken.None);
         JsonElement asked = default;
         var deadline = DateTime.UtcNow + Bound;
         while (asked.ValueKind == JsonValueKind.Undefined)

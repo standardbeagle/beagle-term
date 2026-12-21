@@ -1,0 +1,97 @@
+// UNPROTECTED VARIANT of ../fleet-proc-chains.kdl, for evidence only: a poll that no longer lists a run forgets nothing it read.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The process chains of one run on a machine reached over ssh (FleetMachinePoller.ChainsAsync, ReadNewChainsAsync). The poll that
+// first lists the run reads its process and runner with every other new run's, in one probe, and keeps what it read while the run
+// is listed; "started by" and the over-use check's process trees take it from there and start no ssh of their own.
+//
+// Safety: a pid is answered from memory only while the last poll still lists its run. Once a poll no longer lists it, what was read
+// is forgotten in that same poll, so a pid the machine has since given to another process is read, never answered with the old
+// run's chain. If the poll did not forget (unprotected/fleet-proc-chains.kdl), the old chain would be the answer for whatever holds
+// the pid now.
+//
+// Check and TLC only: driven by FleetHostReadTests (one read a poll, held or ssh, forgetting) and FleetProvenanceTests.
+model "unprotected-fleet-proc-chains"
+
+actor "daemon" role="daemon"
+actor "host" role="host"
+
+machine "Run" {
+    state "Listed" initial=#true terminal=#true observe="tman ls lists the run" description="The run is running on the machine."
+    state "Ended" terminal=#true observe="tman ls no longer lists it" description="The run has ended; its pid is free."
+    state "Reused" terminal=#true observe="(another process has the pid)" description="The machine gave the pid to another process."
+    instance "r"
+
+    action "ends" environment=#true description="the run exits" {
+        move from="Listed" to="Ended"
+        roles "host"
+    }
+    action "pidReused" environment=#true description="a new process gets the pid" {
+        move from="Ended" to="Reused"
+        roles "host"
+    }
+}
+
+machine "Listing" {
+    state "Lists" initial=#true terminal=#true observe="the last poll lists the run" description="The poller's last report names the run and its pids."
+    state "Unlisted" terminal=#true observe="the last poll does not list it" description="A poll since the run ended no longer names it."
+    instance "s"
+
+    action "pollUnlistsKept" environment=#true description="a poll after the run ended, with its chain kept" {
+        move from="Lists" to="Unlisted"
+        roles "daemon"
+        requires "not (r is Listed) and e is Kept" bound=#true
+    }
+    action "pollUnlists" environment=#true description="a poll after the run ended, with nothing kept" {
+        move from="Lists" to="Unlisted"
+        roles "daemon"
+        requires "not (r is Listed) and not (e is Kept)" bound=#true
+    }
+}
+
+machine "Entry" {
+    state "Unread" initial=#true terminal=#true observe="(no chain kept)" description="Nothing is kept for the run's pids yet."
+    state "Kept" terminal=#true observe="sh -s -- <every new run's pids>, once" description="The poll that listed the run read its chain, with the other new runs'."
+    state "Forgotten" terminal=#true observe="(dropped by the poll that unlisted it)" description="What was read is gone with the listing."
+    instance "e"
+
+    action "readWithThePoll" environment=#true description="the poll that lists the run reads every new run's processes in one probe" {
+        move from="Unread" to="Kept"
+        roles "daemon"
+        requires "r is Listed and s is Lists" bound=#true
+    }
+}
+
+machine "Ask" {
+    state "Idle" initial=#true terminal=#true observe="(nobody is asking)" description="No question about the run's pids is open."
+    state "FromMemory" terminal=#true observe="(no ssh)" description="Answered with the chain the poll read, while a poll lists the run."
+    state "Read" terminal=#true observe="sh -s -- <the pids asked for>" description="Read on the machine for this question."
+    state "Stale" terminal=#true observe="(an old run's chain for a pid nobody lists)" description="Answered from memory after a poll stopped listing the run."
+    instance "a"
+
+    action "answeredFromMemory" environment=#true description="'started by' or the over-use check asks, and the chain is kept" {
+        move from="Idle" to="FromMemory"
+        roles "daemon"
+        requires "e is Kept and s is Lists" bound=#true
+    }
+    action "answeredFromMemoryUnlisted" environment=#true description="asked about a pid no poll lists any more, and something is still kept" {
+        move from="Idle" to="Stale"
+        roles "daemon"
+        requires "e is Kept and s is Unlisted" bound=#true
+    }
+    action "answeredByARead" environment=#true description="asked, and nothing is kept: the pids are read" {
+        move from="Idle" to="Read"
+        roles "daemon"
+        requires "not (e is Kept)" bound=#true
+    }
+    action "doneFromMemory" environment=#true description="the next question" {
+        move from="FromMemory" to="Idle"
+        roles "daemon"
+    }
+    action "doneRead" environment=#true description="the next question" {
+        move from="Read" to="Idle"
+        roles "daemon"
+    }
+}
+
+invariant "an-unlisted-runs-chain-is-never-the-answer" "not (a is Stale)"
+invariant "an-unlisted-run-keeps-nothing" "s is Unlisted => not (e is Kept)"

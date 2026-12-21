@@ -77,7 +77,7 @@ internal sealed partial class FleetAllocations : IDisposable
         || Holds?.List().Any(h => h.State != "ended" && string.Equals(h.Spec.Machine, machine, StringComparison.OrdinalIgnoreCase)) == true;
 
     /// <summary>Asks a window for one read of a machine it holds a connection to (<see cref="FleetHostRead"/>); null where no window can be asked.</summary>
-    internal Func<string, string, CancellationToken, Task<WindowRequests.Answer?>>? AskWindow { get; set; }
+    internal Func<string, string, IReadOnlyList<int>?, CancellationToken, Task<WindowRequests.Answer?>>? AskWindow { get; set; }
     internal const string AgentsQueue = "agents";
 
     private readonly TimeProvider _time;
@@ -282,7 +282,7 @@ internal sealed partial class FleetAllocations : IDisposable
         FleetMachinePoller? poller = null;
         var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
         var held = HeldUriOf(spec) is { } uri
-            ? new FleetHostReader(uri, (u, what, ct) => AskWindow is { } ask ? ask(u, what, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
+            ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
         var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
@@ -290,6 +290,8 @@ internal sealed partial class FleetAllocations : IDisposable
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
             Held = held,
+            // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
+            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
             WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true, HasWork(spec.Name)),
             Polled = p =>
             {

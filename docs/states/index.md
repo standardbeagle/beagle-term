@@ -28,6 +28,8 @@ fails when a page and its model are out of step.
 
 - [fleet-poll-cadence](fleet-poll-cadence.md): How often another machine's tman is asked (FleetAllocations.RemoteWait, FleetMachinePoller's loop).
 
+- [fleet-proc-chains](fleet-proc-chains.md): The process chains of one run on a machine reached over ssh (FleetMachinePoller.ChainsAsync, ReadNewChainsAsync).
+
 - [fleet-snapshot-steps](fleet-snapshot-steps.md): The fleet snapshot on its way from the daemon to a page (FleetSnapshotLog; fleet-allocation.svelte.ts).
 
 - [follow-answer-race](follow-answer-race.md): The user answers a question whose agent has ended, while the daemon gives what waited for that agent to the one that resumed it (PostRpcHandler.AnswerAsync, AnswerDelivery.Deliver; ConversationFollow, SurfaceStore.Follow).

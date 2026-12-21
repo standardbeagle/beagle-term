@@ -4,13 +4,55 @@ using System.Text.Json;
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
-/// The reads a machine's poll is made of, by name: the fixed <c>tman</c> commands and the free disk. A window that already holds
-/// a connection to the machine reads them there, through the machine's own daemon (<c>fleet.hostRead {what}</c>), so a poll starts no
-/// ssh. Read-only, and only these: nothing a caller writes reaches a command line.
+/// The reads a machine's poll is made of, by name: the fixed <c>tman</c> commands, the free disk, and the process chains of its runs
+/// (<see cref="Proc"/>). A window that already holds a connection to the machine reads them there, through the machine's own daemon
+/// (<c>fleet.hostRead {what}</c>), so a poll starts no ssh. Read-only, and only these: nothing a caller writes reaches a command line
+/// (a proc read's pids are numbers, checked and bounded, and go to the probe as arguments).
 /// </summary>
 internal static class FleetHostRead
 {
     public const string Disk = "disk";
+
+    /// <summary>The process chains of some pids (<see cref="BeagleTerm.SessionServer.Provenance.ProcChain"/>), with <c>pids</c>.</summary>
+    public const string Proc = "proc";
+
+    /// <summary>The most pids one proc read names: two a run (its process and its runner), for the over-use check's 64.</summary>
+    public const int MaxProcPids = 128;
+
+    /// <summary>The pids a proc read may name, or null when <paramref name="pids"/> is not a list of at most <see cref="MaxProcPids"/> positive numbers.</summary>
+    public static IReadOnlyList<int>? ProcPidsOf(JsonElement? pids)
+    {
+        if (pids is not { ValueKind: JsonValueKind.Array } a || a.GetArrayLength() is 0 or > MaxProcPids) return null;
+        var list = new List<int>();
+        foreach (var e in a.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Number || !e.TryGetInt32(out var pid) || pid <= 0) return null;
+            if (!list.Contains(pid)) list.Add(pid);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Reads <paramref name="pids"/>' chains on THIS host: the probe's own output, and the pids it was given, which the asker checks (an older
+    /// window drops the pids, and an answer for none is not an answer). Null where there is no probe to run (Windows) or it failed.
+    /// </summary>
+    public static async Task<object?> ProcHereAsync(IReadOnlyList<int> pids, CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        var output = await BeagleTerm.SessionServer.Provenance.ProcChain.RunShAsync("sh",
+            ["-s", "--", .. pids.Select(p => p.ToString(System.Globalization.CultureInfo.InvariantCulture))],
+            BeagleTerm.SessionServer.Provenance.ProcChain.Script, BeagleTerm.SessionServer.Provenance.ProcChain.LocalTimeout, ct).ConfigureAwait(false);
+        return output is null ? null : new { pids, output };
+    }
+
+    /// <summary>The probe's output in a proc answer, when it read exactly <paramref name="pids"/>; null otherwise.</summary>
+    public static string? ProcOutputOf(JsonElement r, IReadOnlyList<int> pids) =>
+        r.ValueKind == JsonValueKind.Object
+        && r.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.String
+        && r.TryGetProperty("pids", out var read) && ProcPidsOf(read) is { } readPids
+        && readPids.Count == pids.Count && !pids.Except(readPids).Any()
+            ? output.GetString()
+            : null;
 
     private static readonly (string What, string[] Args)[] Commands =
         [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"])];
@@ -69,7 +111,7 @@ internal static class FleetHostRead
 /// that takes the question and does not answer is not asked again for <see cref="QuietFor"/>, so a hung connection costs one
 /// wait and not one a poll. Model: tests/Statewalk/models/fleet-host-read.kdl.
 /// </summary>
-internal sealed class FleetHostReader(string uri, Func<string, string, CancellationToken, Task<WindowRequests.Answer?>> ask, TimeProvider time)
+internal sealed class FleetHostReader(string uri, Func<string, string, IReadOnlyList<int>?, CancellationToken, Task<WindowRequests.Answer?>> ask, TimeProvider time)
 {
     internal static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan QuietFor = TimeSpan.FromMinutes(2);
@@ -85,14 +127,28 @@ internal sealed class FleetHostReader(string uri, Func<string, string, Cancellat
     public async Task<FleetDiskReading?> DiskAsync(CancellationToken ct) =>
         await ReadAsync(FleetHostRead.Disk, ct).ConfigureAwait(false) is { } r ? FleetHostRead.DiskOf(r) : null;
 
+    /// <summary>
+    /// The probe's output for <paramref name="pids"/>, read on the machine; null means "read it the other way". It says nothing about
+    /// <see cref="Held"/>, which is the poll's own reads' answer.
+    /// </summary>
+    public async Task<string?> ProcAsync(IReadOnlyList<int> pids, CancellationToken ct) =>
+        pids.Count is > 0 and <= FleetHostRead.MaxProcPids && await AskAsync(FleetHostRead.Proc, pids, ct).ConfigureAwait(false) is { } r
+            ? FleetHostRead.ProcOutputOf(r, pids)
+            : null;
+
     private async Task<JsonElement?> ReadAsync(string what, CancellationToken ct)
     {
         Held = false;
-        if (time.GetUtcNow().UtcTicks < Interlocked.Read(ref _quietUntil)) return null;
-        var answer = await ask(uri, what, ct).ConfigureAwait(false);
-        if (answer is { Ok: false, Reason: "timeout" }) Interlocked.Exchange(ref _quietUntil, (time.GetUtcNow() + QuietFor).UtcTicks);
-        if (answer is not { Ok: true, Result: { } result }) return null;
+        if (await AskAsync(what, null, ct).ConfigureAwait(false) is not { } result) return null;
         Held = true;
         return result;
+    }
+
+    private async Task<JsonElement?> AskAsync(string what, IReadOnlyList<int>? pids, CancellationToken ct)
+    {
+        if (time.GetUtcNow().UtcTicks < Interlocked.Read(ref _quietUntil)) return null;
+        var answer = await ask(uri, what, pids, ct).ConfigureAwait(false);
+        if (answer is { Ok: false, Reason: "timeout" }) Interlocked.Exchange(ref _quietUntil, (time.GetUtcNow() + QuietFor).UtcTicks);
+        return answer is { Ok: true, Result: { } result } ? result : null;
     }
 }

@@ -398,24 +398,35 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// Asks a window to read <paramref name="what"/> from the machine at <paramref name="uri"/>, over the connection it holds
     /// (<c>fleet.forwardRequested {plane: "host"}</c>). A window that holds none, or is too old to know the question, refuses at once.
     /// </summary>
-    private Task<WindowRequests.Answer?> AskWindowAsync(string uri, string what, CancellationToken ct) =>
+    private Task<WindowRequests.Answer?> AskWindowAsync(string uri, string what, IReadOnlyList<int>? pids, CancellationToken ct) =>
         !_feed.HasWindow ? Task.FromResult<WindowRequests.Answer?>(null)
             : _forwards.SendAsync("fleet.forwardRequested", id => new
             {
                 forwardId = id,
                 method = "fleet.hostRead",
                 plane = "host",
-                @params = new { uri, what },
+                @params = new { uri, what, pids },
                 timeoutMs = (long)FleetHostReader.AnswerTimeout.TotalMilliseconds,
             }, FleetHostReader.AnswerTimeout, preferWindow: null, ct);
 
-    /// <summary><c>fleet.hostRead {what}</c>: one read of THIS host's tman or disk, for the window that asked another daemon's question.</summary>
+    /// <summary>
+    /// <c>fleet.hostRead {what, pids?}</c>: one read of THIS host's tman, disk or processes (<c>proc</c>, the chains of at most
+    /// <see cref="FleetHostRead.MaxProcPids"/> pids), for the window that asked another daemon's question.
+    /// </summary>
     private async Task HandleHostRead(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         client.TryDeclareWindow(request);
         if (!client.IsLocalWindow) { await FailAsync(client, request, "no-identity", ct); return; }
         if (Allocations?.Poller(Allocations.LocalMachine)?.Transport is not { } local) { await FailAsync(client, request, "not-here", ct); return; }
-        if (await FleetHostRead.HereAsync(request.GetStringParam("what") ?? "", local).ConfigureAwait(false) is { } answer)
+        var what = request.GetStringParam("what") ?? "";
+        if (what == FleetHostRead.Proc)
+        {
+            if (FleetHostRead.ProcPidsOf(request.GetParam("pids")) is not { } pids) { await FailAsync(client, request, "bad-request", ct); return; }
+            if (await FleetHostRead.ProcHereAsync(pids, ct).ConfigureAwait(false) is { } read) await client.ReplyAsync(request, read, ct).ConfigureAwait(false);
+            else await FailAsync(client, request, "not-here", ct);
+            return;
+        }
+        if (await FleetHostRead.HereAsync(what, local).ConfigureAwait(false) is { } answer)
             await client.ReplyAsync(request, answer, ct).ConfigureAwait(false);
         else await FailAsync(client, request, "bad-request", ct);
     }
