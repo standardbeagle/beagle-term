@@ -45,6 +45,7 @@ internal sealed class ServiceContainer : IDisposable
         NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
+        TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
         // The control socket and its discovery file follow `paths` (the process's settings when null; a test's own).
         ControlSocket = controlSocket ? new ControlSocket(paths) : null;
         SessionStore = sessionStore ?? new SessionStore();

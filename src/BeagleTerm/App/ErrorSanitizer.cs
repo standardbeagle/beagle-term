@@ -64,6 +64,7 @@ internal static class ErrorSanitizer
         // Composed by the constructor from a pid and a Windows session number: which local session server holds the
         // socket and why this process will not use it (elevated / unidentifiable). No path, no command line.
         typeof(LocalDaemonHeldElsewhereException),
+        typeof(BeagleTerm.Utilities.UnsafeDaemonSocketException),
         // One fixed sentence: BeagleTerm is not running on this computer yet (the attach-only web host waits for it).
         typeof(LocalDaemonNotRunningException),
         // Fixed sentences chosen by LocalServerUnavailableException.From: which part of starting this computer's

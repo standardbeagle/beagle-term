@@ -11,12 +11,15 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class LocalServerStartTests
 {
-    /// <summary>A "server" that says where it serves once <paramref name="go"/> exists.</summary>
+    /// <summary>
+    /// A "server" that says where it serves once <paramref name="go"/> exists. It then <c>exec</c>s its wait, so the
+    /// server IS the process the test kills: a child <c>sleep 60</c> outlived <c>Kill()</c> of the shell and the test run.
+    /// </summary>
     private static DetachedProcess SlowServer(string go)
     {
         var psi = OperatingSystem.IsWindows()
             ? new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}; 'the-socket'; Start-Sleep 60" } }
-            : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; sleep 60" } };
+            : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; exec sleep 60" } };
         psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
