@@ -363,12 +363,13 @@ internal static class StagedDeploy
     }
 
     /// <summary>
-    /// Shell: move the daemon's logs (<c>*.log</c>, <c>*.log.1</c>) from one install directory into another,
+    /// Shell: move the daemon's logs (<c>*.log</c> and every numbered backup, <c>*.log.1</c> … — ServerLog keeps
+    /// several) from one install directory into another,
     /// never over a log already there — the target's own is the one a running daemon may hold open.
     /// Both arguments are shell words (<c>"$_BK"</c>).
     /// </summary>
     internal static string MoveLogsScript(string from, string to) =>
-        $"if [ -d \"{from}\" ]; then for _LG in \"{from}\"/*.log \"{from}\"/*.log.1; do " +
+        $"if [ -d \"{from}\" ]; then for _LG in \"{from}\"/*.log \"{from}\"/*.log.[0-9]*; do " +
         $"[ -f \"$_LG\" ] || continue; [ -e \"{to}/${{_LG##*/}}\" ] || mv \"$_LG\" \"{to}\"/ 2>/dev/null; done; fi; ";
 
     /// <summary>The line the new build's <c>--upgrade-daemon</c> prints when the terminals moved (LiveUpgradeClient.OkMarker).</summary>
