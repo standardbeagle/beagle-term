@@ -44,6 +44,9 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     /// </summary>
     public Func<HttpListenerContext, CancellationToken, Task<bool>>? HttpRequestHandler { get; set; }
 
+    /// <summary>The dev server's token (stub: not checked yet).</summary>
+    internal DevServerToken? RequiredToken { get; set; }
+
     public WebSocketTransport(int port = 5280)
     {
         _port = port;
