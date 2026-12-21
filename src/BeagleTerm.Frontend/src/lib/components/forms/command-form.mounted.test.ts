@@ -50,10 +50,13 @@ afterEach(async () => {
   tryRequest.mockReset();
 });
 
-function setup(values: Record<string, unknown> = {}) {
+function setup(values: Record<string, unknown> = {}, readDelayMs = 0) {
   const builds: Array<Record<string, unknown>> = [];
   tryRequest.mockImplementation(async (type: string, payload: Record<string, unknown>) => {
-    if (type === 'sm:form-read') return { ok: true, value: { form, values, fromSelection: false } };
+    if (type === 'sm:form-read') {
+      if (readDelayMs) await new Promise(r => setTimeout(r, readDelayMs));
+      return { ok: true, value: { form, values, fromSelection: false } };
+    }
     builds.push(payload);
     const v = payload.values as Record<string, unknown>;
     const ready = !!v.Name || !!v.InputObject;
@@ -69,8 +72,10 @@ function setup(values: Record<string, unknown> = {}) {
 }
 
 describe('command form', () => {
-  it('shows a tab per set and a field per parameter, and Run waits for the mandatory ones', async () => {
-    const { onRun } = setup();
+  // The line is built a debounce (120 ms) after the form first renders, and the first render waits for the daemon's
+  // read: a slow read (or a starved test worker) moves the first build past any fixed wait.
+  it.each([0, 150])('shows a tab per set and a field per parameter, and Run waits for the mandatory ones (read answered after %i ms)', async (readDelayMs) => {
+    const { onRun } = setup({}, readDelayMs);
     await settle(200);
 
     expect(host!.querySelectorAll('[role="tab"]')).toHaveLength(2);
