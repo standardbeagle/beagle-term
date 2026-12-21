@@ -125,6 +125,27 @@ public sealed class MessageRelayTests
 
     private static JsonElement ForwardResult(FakeDaemon d) => d.Calls.Single(c => c.Method == "msg.forwardResult").Args;
 
+    /// <summary>The window's courier: its desktop backend is disposed once no message is being carried.</summary>
+    [Fact]
+    public async Task TheWindowsBackendIsDisposed_OnceNothingIsBeingCarried()
+    {
+        using var go = new ManualResetEventSlim();
+        var local = new FakeDaemon("gui-local", (m, _) => { if (m == "delivery.courier") go.Wait(TestTimeouts.Hang); return null; });
+        var backend = new DaemonDesktopBackend((_, _) => Task.FromResult<ISessionBridge>(local), notify: (_, _) => { }) { MachineName = "basehub" };
+        try
+        {
+            await backend.GetLayoutAsync(null);
+            await Until(() => local.Calls.Any(c => c.Method == "delivery.courier"));
+
+            var closing = backend.DisposeAsync().AsTask();
+            await Task.WhenAny(closing, Task.Delay(200));
+            Assert.False(closing.IsCompleted, "the backend was disposed with a pass still running");
+            go.Set();
+            await closing.WaitAsync(TestTimeouts.Hang);
+        }
+        finally { go.Set(); }
+    }
+
     [Fact]
     public async Task ASend_IsRelayedToTheNamedHost_AsTheProvenSender_FromTheHostItArrivedOn()
     {

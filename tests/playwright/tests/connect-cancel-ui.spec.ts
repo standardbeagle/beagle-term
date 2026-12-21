@@ -196,7 +196,7 @@ test('a saved connection stuck connecting can be cancelled from the picker, whet
       const socket = w.__beagleBackendSocket;
       w.__beagleOrigSend ??= socket.send.bind(socket);
       const orig = w.__beagleOrigSend;
-      socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
+      socket.send = (data: Parameters<WebSocket['send']>[0]) => {
         if (typeof data === 'string' && data.includes('"type":"workspace:cancel"')) return;
         orig(data);
       };

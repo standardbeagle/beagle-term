@@ -1,4 +1,4 @@
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 
 const BUILD_ROOT_ENV = 'BEAGLE_PLAYWRIGHT_BUILD_ROOT';
@@ -30,7 +30,12 @@ export function getPlaywrightBuildLayout(): PlaywrightBuildLayout {
   const appOutput = resolve(root, 'bin', 'BeagleTerm', 'Debug', 'net10.0');
   return {
     root,
-    packages: resolve(root, 'packages'),
+    // The caller's NuGet folder, else NuGet's own default: never one inside the build root. A package
+    // folder per run made every CI run download every package again (3.6 min of a Windows smoke job's
+    // restore), and the workflows' cache of ~/.nuget/packages saved a folder this build never used.
+    // Sharing it is safe: NuGet locks while it extracts, and locked-mode restore checks each package's
+    // hash against packages.lock.json. backend-build.mjs holds the same rule.
+    packages: process.env.NUGET_PACKAGES?.trim() || resolve(homedir(), '.nuget', 'packages'),
     appOutput,
     appDll: resolve(appOutput, 'BeagleTerm.dll'),
     // LocalSessionBridge's dev probe walks four parents from the app output to

@@ -182,9 +182,14 @@ internal sealed class ProgramQuestionListener : IAsyncDisposable
                 var reply = await _service.HandleLineAsync(conn, line, gone.Token);
                 if (reply is not null) await WriteAsync(stream, write, reply, gone.Token);
             }
-            catch (Exception)
+            catch (OperationCanceledException) when (gone.IsCancellationRequested)
             {
-                // A write that fails means the peer is gone: end its waits too.
+                // The peer left first: nothing to say, nobody to say it to.
+            }
+            catch (Exception ex)
+            {
+                // A write that fails means the peer is gone: end its waits too, and say so.
+                ServerLog.Log($"program question: a reply was not written ({ex.GetType().Name}); the connection is closed");
                 try { gone.Cancel(); } catch (ObjectDisposedException) { }
             }
         }

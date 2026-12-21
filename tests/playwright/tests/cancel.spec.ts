@@ -57,7 +57,7 @@ async function swallowCancels(page: import('@playwright/test').Page, on: boolean
     if (enable) {
       w.__beagleOrigSend ??= socket.send.bind(socket);
       const orig = w.__beagleOrigSend;
-      socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
+      socket.send = (data: Parameters<WebSocket['send']>[0]) => {
         if (typeof data === 'string' && data.includes('"type":"sm:cancel"')) return;
         orig(data);
       };

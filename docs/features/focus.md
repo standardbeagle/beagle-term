@@ -68,9 +68,11 @@ clicked or typed, nothing automatic moves focus.
 **g. Window refocus.** When the OS window regains focus and focus was lost, it returns to the
 remembered element of the active desktop.
 
-**h. Typeahead.** While a request is pending and focus is lost, printable keys, Enter and
-Backspace are captured (up to 256) and replayed into the target when it lands: a field gets
-them as text, a terminal through its type sink. Keys typed into the input between submit and a
+**h. Typeahead.** What is typed first reaches the program first. While a request is pending and
+focus is lost, printable keys, Enter, Backspace and pasted text are captured (up to 256, and 64 KB
+of pastes) and put into the target the moment it has the keyboard, whoever gave it: the request
+itself, or the new terminal's own claim. A field gets them as text, a terminal through its type
+sink, a paste as a paste. The command input's text goes in before them. Keys typed into the input between submit and a
 PTY binding move into the PTY; keys typed into an xterm before its process binds are held and
 sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
 target. An Enter typed into the input before the terminal exists submits what was typed as a

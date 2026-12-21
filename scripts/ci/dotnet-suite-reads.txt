@@ -1,0 +1,32 @@
+# What the .NET suite reads under src/BeagleTerm.Frontend/ and tests/playwright/, which the suite otherwise
+# does not build or test. scripts/ci/dotnet-checks-needed.sh reads this file (from the BASE commit) to decide
+# whether a pull request that touches only those trees needs the Windows .NET job; DotnetSuiteReadsTests
+# (tests/BeagleTerm.Tests/Hygiene) fails when a test file mentions either tree and is not accounted for here.
+#
+# Three kinds of line, fields separated by whitespace:
+#   read <path-prefix> <test file> [<test file> ...]
+#       A test reads this file, or every file under this directory (a prefix ending in /). A change to it runs
+#       the Windows .NET job.
+#   scan <test file> <class>
+#       A test that scans a whole tree as text. A change under either tree runs these, by class name, in the
+#       Linux `test` job (dotnet-tests.yml `test-scanners`) when nothing else needs the Windows job.
+#   mention <test file>
+#       Names a path in text only (a skip reason, a sample string): reads nothing there.
+# Test files are relative to tests/BeagleTerm.Tests/.
+
+read src/BeagleTerm.Frontend/src/lib/utils/claude-pty.ts Chat/ClaudeTerminalToChatTests.cs
+read src/BeagleTerm.Frontend/terminal-identity.json SessionServer/TerminalIdentityTests.cs
+read src/BeagleTerm.Frontend/src/lib/utils/command-line-roundtrip.json PowerShell/BashAliasExpansionTests.cs
+read tests/playwright/fixtures/mock-claude.js Chat/ClaudeChatQueueIntegrationTests.cs Chat/ClaudeTerminalHandoverIntegrationTests.cs
+read tests/playwright/fixtures/ssh/ Integration/PsRemoteSshIntegrationTests.cs Integration/PsRemoteSetupContainerTests.cs
+
+scan Hygiene/CoreFleetBoundaryInvariantTests.cs CoreFleetBoundaryInvariantTests
+scan Hygiene/E2ePwshProfileInvariantTests.cs E2ePwshProfileInvariantTests
+
+mention Integration/SshFixture.cs
+mention Integration/SshBridgeDisconnectTests.cs
+mention Integration/SshCancelledDeployTests.cs
+mention Integration/SshEd25519AuthTests.cs
+mention Integration/SshFilesystemTests.cs
+mention Integration/SshMultiAuthTests.cs
+mention Integration/SshPasswordAuthTests.cs
