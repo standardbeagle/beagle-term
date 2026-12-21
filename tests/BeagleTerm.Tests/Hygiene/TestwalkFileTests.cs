@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer.Kdl;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Hygiene;
@@ -119,7 +120,7 @@ public partial class TestwalkFileTests
         using var git = Process.Start(psi)!;
         var stdout = git.StandardOutput.ReadToEndAsync();
         var stderr = git.StandardError.ReadToEndAsync();
-        Assert.True(git.WaitForExit(TimeSpan.FromSeconds(30)), "git merge-file did not finish");
+        Assert.True(git.WaitForExit(TestTimeouts.Hang), "git merge-file did not finish");
         Assert.True(git.ExitCode == 0, $"git merge-file --union exited {git.ExitCode}: {stderr.Result}");
         return stdout.Result.ReplaceLineEndings("\n");
     }
