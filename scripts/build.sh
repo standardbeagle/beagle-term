@@ -129,7 +129,8 @@ write_payload_hash() {
 VERSION_ARGS=()
 if [ -n "${BEAGLE_VERSION:-}" ]; then VERSION_ARGS=("-p:Version=$BEAGLE_VERSION"); fi
 # A fleet runner's booking (FLEET_RUN_CORES, exported by fleet-run): -m:N holds every build and publish
-# below to its MSBuild nodes (scripts/fleet-cores.ps1 does the same for the pwsh paths). Nothing when unset.
+# below to its MSBuild nodes (scripts/fleet-cores.ps1 does the same for the pwsh paths); each compiler's share
+# is scripts/fleet-cores.props, which every build imports through Directory.Build.props. Nothing when unset.
 FLEET_MSBUILD_ARGS=()
 if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]]; then
     FLEET_MSBUILD_ARGS=("-m:$FLEET_RUN_CORES")
