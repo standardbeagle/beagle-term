@@ -69,7 +69,7 @@ public sealed class PrivateDirectoryEnsureTests : IDisposable
         var link = Path.Combine(_temp, "ctl");
         File.CreateSymbolicLink(link, target);
 
-        await using var socket = new ControlSocket(Path.Combine(link, "control.sock"));
+        await using var socket = new ControlSocket(Path.Combine(link, "control.sock"), paths: BeagleTerm.Tests.Helpers.PrivatePaths.Scratch());
         await socket.StartAsync();
 
         Assert.False(socket.IsListening);
