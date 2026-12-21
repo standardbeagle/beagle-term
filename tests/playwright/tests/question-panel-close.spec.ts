@@ -16,11 +16,11 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -43,14 +43,19 @@ const SIZES = [
 
 test.describe('the question panel goes with one act', () => {
   test.setTimeout(240_000);
+  let tmp: TestTempDir | undefined;
   test.afterEach(async () => {
     await closeAllSessions().catch(() => {});
+    // After the sessions: the bctl the terminal ran lives in it.
+    try { tmp?.dispose(); } catch { /* a bctl still exiting holds it on Windows; the run's root goes with the run */ }
+    tmp = undefined;
   });
 
   for (const size of SIZES) {
     test(`at a ${size.name} size: answer moves on, × or Esc dismisses and closes, the last answer closes it`, async ({ page }, testInfo) => {
       const token = randomUUID().slice(0, 6);
-      const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-qclose-'));
+      tmp = testTempDir('qclose');
+      const dir = tmp.path;
       const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
       execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
       const go2 = join(dir, 'go2');

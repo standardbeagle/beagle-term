@@ -13,11 +13,11 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { hostname, tmpdir, userInfo } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { e2eTmpdir, testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar');
@@ -28,7 +28,8 @@ const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar
  */
 async function shoot(page: Page, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
-  const words: [string, string][] = [[e2eTmpdir(), '/tmp/e2e'], [tmpdir(), '/tmp']];
+  // Every file a case makes is under the run's temp root (testTempDir), so that one path is all there is to hide.
+  const words: [string, string][] = [[e2eTmpdir(), '<temp>']];
   const names: [string, string][] = [[hostname().split('.')[0], 'devbox'], [userInfo().username, 'user']];
   await page.evaluate(({ pairs, names }) => {
     const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -53,9 +54,14 @@ async function shoot(page: Page, name: string): Promise<void> {
   }
 }
 
+/** The directories the cases' programs live in, removed after each case once its sessions are closed. */
+const programDirs: TestTempDir[] = [];
+
 /** A program that prints a few lines and then stays running, ticking: an inline terminal that is live for the whole case. */
 function longProgram(): string {
-  const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-cmdbar-'));
+  const tmp = testTempDir('cmdbar');
+  programDirs.push(tmp);
+  const dir = tmp.path;
   const js = join(dir, 'longrun.js');
   // It keeps drawing (a tick a second), so a terminal attached late still gets output to show.
   writeFileSync(js, `for (let i = 1; i <= 5; i++) process.stdout.write('pty-row-' + i + '\\r\\n');
@@ -201,7 +207,12 @@ async function startLongPty(page: Page): Promise<void> {
 
 test.describe('the output meets the command bar', () => {
   test.setTimeout(150_000);
-  test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
+  test.afterEach(async () => {
+    await closeAllSessions().catch(() => {});
+    for (const d of programDirs.splice(0)) {
+      try { d.dispose(); } catch { /* a program still exiting holds it on Windows; the run's root goes with the run */ }
+    }
+  });
 
   test('idle, after a command finished', async ({ page }) => {
     await open(page);
