@@ -130,7 +130,7 @@ func TestEverySkillHasAValidFrontMatterNamedForItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bctl", "beagleterm-agent-teams", "beagleterm-backlog", "beagleterm-browser", "beagleterm-catch-up", "beagleterm-desktops", "beagleterm-fleet", "beagleterm-interview", "beagleterm-messaging",
+	want := []string{"bctl", "beagleterm-actions", "beagleterm-agent-teams", "beagleterm-backlog", "beagleterm-browser", "beagleterm-catch-up", "beagleterm-desktops", "beagleterm-fleet", "beagleterm-interview", "beagleterm-messaging",
 		"beagleterm-notices", "beagleterm-operations", "beagleterm-secrets", "beagleterm-surfaces", "beagleterm-terminals", "beagleterm-widgets", "beagleterm-window"}
 	var got []string
 	for _, s := range skills {
