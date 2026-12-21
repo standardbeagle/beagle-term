@@ -386,6 +386,97 @@ public class TestHygieneInvariantTests
             "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
     }
 
+    // ------------------------------------------------------------------ R9: private temp directories
+
+    // A test that needs disk takes its own random, 0700 directory and removes it however the test ends:
+    // TestTempDir (C#), createTestTempDir (vitest), testTempDir (Playwright), t.TempDir() (Go). A test
+    // never computes a path into the SHARED temp directory: no GetTempPath()/tmpdir()/os.TempDir(), no
+    // GetTempFileName, no "/tmp" literal, no fixed name there, and so no listing, glob or socket there.
+    // The CI runners' shared /tmp held ~4,500 test leftovers, and a test that listed it failed on them.
+    private static readonly Regex CsSharedTemp = new(
+        @"\b(?<what>GetTempPath|GetTempFileName|CreateTempSubdirectory)\s*\(|(?<what>""/tmp)(?=[/""])");
+
+    private static readonly Regex TsSharedTemp = new(
+        @"\b(?<what>tmpdir|mkdtempSync|mkdtemp)\s*\(|(?<what>['""`]/tmp)(?=[/'""`])");
+
+    private static readonly Regex GoSharedTemp = new(
+        @"\b(?<what>os\.TempDir|os\.MkdirTemp|os\.CreateTemp|ioutil\.TempDir|ioutil\.TempFile)\s*\(|(?<what>[""`]/tmp)(?=[/""`])");
+
+    /// <summary>The one place per tree that may touch the shared temp directory: the helper that makes private ones.</summary>
+    private static readonly string[] TempHelpers =
+    [
+        "tests/BeagleTerm.Tests/Helpers/TestTemp.cs",
+        "tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs",
+        "src/BeagleTerm.Frontend/src/test-setup/temp-dir.ts",
+        "tests/playwright/fixtures/temp.ts",
+    ];
+
+    private const string R9Remedy =
+        "Take the test's own directory and keep everything it writes inside it: `using var dir = TestTempDir.Create(\"x\")` " +
+        "(C#), `const dir = useTestTempDir()` (vitest, src/test-setup/temp-dir.ts), `testTempDir(testInfo)` (Playwright, " +
+        "fixtures/temp.ts), `t.TempDir()` (Go). A product location goes through BeagleTermPaths, which the test host already " +
+        "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp.";
+
+    [Fact]
+    public void R9_DotnetTests_NeverUseTheSharedTempDirectory()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (TempHelpers.Contains(file.RelPath)) continue;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in CsSharedTemp.Matches(file.Code))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R9", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    $"{m.Groups["what"].Value.TrimStart('"')} — a path into the shared temp directory");
+            }
+        }
+        AssertClean("R9", violations, R9Remedy);
+    }
+
+    [Fact]
+    public void R9_VitestTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-vitest", "src/BeagleTerm.Frontend/src", TsSharedTemp,
+            rel => rel.EndsWith(".test.ts", StringComparison.Ordinal) || rel.EndsWith(".test.js", StringComparison.Ordinal)
+                || rel.Contains("/test-setup/", StringComparison.Ordinal) || rel.Contains("/__tests__/", StringComparison.Ordinal));
+
+    [Fact]
+    public void R9_PlaywrightTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-playwright", "tests/playwright", TsSharedTemp,
+            rel => rel.EndsWith(".ts", StringComparison.Ordinal) || rel.EndsWith(".js", StringComparison.Ordinal)
+                || rel.EndsWith(".mjs", StringComparison.Ordinal));
+
+    [Fact]
+    public void R9_GoTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-go", "tools", GoSharedTemp, rel => rel.EndsWith("_test.go", StringComparison.Ordinal));
+
+    /// <summary>Scans one tree's test files (comments stripped, literals kept); the key is per file.</summary>
+    private static void AssertTreeClean(string rule, string treeRel, Regex pattern, Func<string, bool> isTestFile)
+    {
+        var root = Path.Combine(Corpus.RepoRoot, treeRel.Replace('/', Path.DirectorySeparatorChar));
+        var violations = new List<Violation>();
+        var scanned = 0;
+        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(Corpus.RepoRoot, path).Replace('\\', '/');
+            if (rel.Contains("/node_modules/", StringComparison.Ordinal) || rel.Contains("/dist/", StringComparison.Ordinal)
+                || rel.Contains("/test-results/", StringComparison.Ordinal) || rel.Contains("/playwright-report/", StringComparison.Ordinal))
+                continue;
+            if (!isTestFile(rel) || TempHelpers.Contains(rel)) continue;
+            scanned++;
+            var stripped = SourceStrippers.For(path, File.ReadAllText(path));
+            var file = new SourceFile { RelPath = rel, Code = stripped.Code, Skeleton = stripped.Skeleton };
+            var m = pattern.Match(stripped.Code);
+            if (m.Success)
+                violations.Add(new Violation(rule, file, m.Index, "file",
+                    $"{m.Groups["what"].Value.TrimStart('\'', '"', '`')} — a path into the shared temp directory"));
+        }
+        Assert.True(scanned > 0, $"{rule}: no test files found under {treeRel}; the scan no longer matches the tree");
+        AssertClean(rule, violations, R9Remedy);
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

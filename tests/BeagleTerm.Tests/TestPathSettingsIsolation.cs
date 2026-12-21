@@ -5,7 +5,8 @@ namespace BeagleTerm.Tests;
 
 /// <summary>
 /// Points <see cref="PathSettings"/> at a settings file that does not exist, for the whole run, and
-/// clears the location variables a developer's shell might carry. Without this a developer's own
+/// points every location variable a developer's shell might carry at the run's own private root
+/// (<see cref="TestTemp.Root"/>), runtime excepted. Without this a developer's own
 /// <c>~/.config/beagleterm/paths.conf</c> (a short <c>runtime</c> for a long TEMP, a moved
 /// <c>data</c>) would silently change where every socket, database and log in the suite goes —
 /// a test green on one machine and red on the next for a reason no test names.
@@ -13,17 +14,28 @@ namespace BeagleTerm.Tests;
 /// </summary>
 internal static class TestPathSettingsIsolation
 {
+    /// <summary>The settings a test host points at its own run root: everything but runtime (see below) and the two exact files.</summary>
+    internal static readonly PathSetting[] Redirected =
+        [PathSetting.Data, PathSetting.State, PathSetting.Logs, PathSetting.Crash, PathSetting.Plugins];
+
     [ModuleInitializer]
     internal static void Isolate()
     {
-        Environment.SetEnvironmentVariable(PathSettings.FileVariable,
-            Path.Combine(Path.GetTempPath(), $"beagle-test-no-paths-{Environment.ProcessId}.conf"));
+        // A file that does not exist, inside the run's own root: no paths.conf steers the run.
+        Environment.SetEnvironmentVariable(PathSettings.FileVariable, TestTemp.NewPath("no-paths-", ".conf"));
+        var app = Path.Combine(TestTemp.Root, "app");
         foreach (var info in PathSettings.All)
         {
             // The two exact variables predate paths.conf and the other isolations set them on
-            // purpose (history, transcripts); only the new roots are cleared.
+            // purpose (history, transcripts); only the new roots are touched.
             if (info.ExactVariable) continue;
-            Environment.SetEnvironmentVariable(info.Variable, null);
+            // Every location the product computes for itself goes under the run's private root, the way a
+            // user moves them (BEAGLE_*_DIR), so a test reaches its files through BeagleTermPaths and never
+            // the developer's real ~/.config or %APPDATA%. Runtime stays the default: it holds sockets, a
+            // configured runtime root is never fallen back from (sun_path), and a daemon a test starts must
+            // be discoverable where every other process looks.
+            Environment.SetEnvironmentVariable(info.Variable,
+                Redirected.Contains(info.Setting) ? Path.Combine(app, info.Key) : null);
         }
     }
 }

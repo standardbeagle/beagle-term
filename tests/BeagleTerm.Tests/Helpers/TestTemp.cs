@@ -42,8 +42,13 @@ internal static class TestTemp
     public static string NewPath(string prefix, string extension = "")
         => Path.Combine(Root, $"{prefix}{Guid.NewGuid():N}{extension}");
 
-    /// <summary>A new, empty directory under <see cref="Root"/>.</summary>
-    public static DirectoryInfo CreateSubdirectory(string prefix) => Directory.CreateDirectory(NewPath(prefix));
+    /// <summary>A new, empty directory under <see cref="Root"/>, readable by this user only.</summary>
+    public static DirectoryInfo CreateSubdirectory(string prefix) => CreatePrivateDirectory(NewPath(prefix));
+
+    /// <summary>Creates <paramref name="path"/> (and its parents) with mode 0700 on Unix.</summary>
+    internal static DirectoryInfo CreatePrivateDirectory(string path) => OperatingSystem.IsWindows()
+        ? Directory.CreateDirectory(path)
+        : Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
     private static string Resolve()
     {
@@ -54,7 +59,7 @@ internal static class TestTemp
         {
             SweepDeadTestHostRoots(Path.GetTempPath());
             var root = Path.Combine(Path.GetTempPath(), $"{TestHostPrefix}{Environment.ProcessId}");
-            Directory.CreateDirectory(root);
+            CreatePrivateDirectory(root);
             using var self = Process.GetCurrentProcess();
             File.WriteAllText(Path.Combine(root, "owner.json"), JsonSerializer.Serialize(new
             {
@@ -147,5 +152,76 @@ internal static class TestTemp
     {
         try { return DateTime.UtcNow - Directory.GetLastWriteTimeUtc(dir) > age; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+}
+
+/// <summary>
+/// A test's own directory: a random name under the run's temp root (<see cref="TestTemp.Root"/>), mode 0700
+/// on Unix, removed with everything in it on <see cref="Dispose"/>, which runs whether the test passed or
+/// failed. Every test that needs disk takes one, and keeps every file, directory and Unix socket it makes
+/// inside it: no fixed name, no listing, glob or socket in the shared temp directory (R9 in
+/// <c>.claude/rules/test-hygiene.md</c>).
+///
+/// <code>
+/// using var dir = TestTempDir.Create("ctl");          // one test
+/// private readonly TestTempDir _dir = TestTempDir.Create("store");   // a class: dispose it in Dispose()
+/// var db = dir.File("sessions.db");
+/// </code>
+///
+/// <para>A Unix socket path is bounded (sun_path, 108 bytes). The run root plus a 12-character name keeps
+/// a socket a few dozen bytes past the temp directory; a product socket under it goes through
+/// <c>SocketPathBuilder</c>, whose fallbacks shorten what does not fit.</para>
+/// </summary>
+public sealed class TestTempDir : IDisposable
+{
+    private int _disposed;
+
+    private TestTempDir(string path) => Path = path;
+
+    /// <summary>The directory's full path.</summary>
+    public string Path { get; }
+
+    /// <summary>A new, empty private directory. <paramref name="prefix"/> only helps a reader of a leftover.</summary>
+    public static TestTempDir Create(string prefix = "t")
+    {
+        var safe = new string(prefix.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_').Take(16).ToArray());
+        // 12 hex digits: random enough, short enough to leave room for a socket name under it.
+        string path;
+        do path = System.IO.Path.Combine(TestTemp.Root, $"{safe}-{Guid.NewGuid().ToString("N")[..12]}");
+        while (System.IO.Directory.Exists(path));
+        TestTemp.CreatePrivateDirectory(path);
+        return new TestTempDir(path);
+    }
+
+    /// <summary>A path inside the directory (not created).</summary>
+    public string File(params string[] parts) => System.IO.Path.Combine([Path, .. parts]);
+
+    /// <summary>A subdirectory, created.</summary>
+    public string Directory(params string[] parts) => System.IO.Directory.CreateDirectory(File(parts)).FullName;
+
+    public static implicit operator string(TestTempDir dir) => dir.Path;
+
+    public override string ToString() => Path;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (System.IO.Directory.Exists(Path)) System.IO.Directory.Delete(Path, recursive: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+            {
+                // Windows: a handle a child process or the indexer still holds is released moments later.
+                Thread.Sleep(100 * (attempt + 1));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return; // still held: the run root's removal (or the next host's sweep) takes it
+            }
+        }
     }
 }

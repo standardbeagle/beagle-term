@@ -1,7 +1,8 @@
 # Test hygiene — structural guard against flakes
 
 Enforced by `tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs` (fast gate), one `[Fact]`
-per rule. It scans `tests/BeagleTerm.Tests/**/*.cs` with comments and string literals stripped.
+per rule. It scans `tests/BeagleTerm.Tests/**/*.cs` with comments and string literals stripped
+(R9 keeps the literals, and also scans the vitest, Playwright and Go test trees).
 
 ## Why
 
@@ -51,6 +52,30 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
 
+- **R9** A test never computes a path into the shared temp directory: no `Path.GetTempPath()`,
+  `GetTempFileName`, `Directory.CreateTempSubdirectory` or `"/tmp…"` literal (C#); no `tmpdir()`,
+  `mkdtemp`/`mkdtempSync` or `'/tmp…'` (vitest under `src/BeagleTerm.Frontend/src`, the Playwright tree);
+  no `os.TempDir()`, `os.MkdirTemp`, `os.CreateTemp` or `"/tmp…"` (Go `*_test.go` under `tools/`). So
+  no fixed name there, and no listing, glob or socket there. A test that needs disk takes its OWN
+  directory — a random name, mode 0700, removed when the test ends, passed or failed — from the one
+  helper per language, which is the only file allowed to touch the shared directory:
+  `TestTempDir.Create("x")` (C#, `Helpers/TestTemp.cs`; `using`, or a field disposed in `Dispose`),
+  `useTestTempDir()` (vitest, `src/test-setup/temp-dir.ts`), the `tempDir` fixture or `testTempDir()`
+  (Playwright, `fixtures/temp.ts`), `t.TempDir()` (Go). Everything goes inside it, Unix sockets
+  included (`sun_path` is 108 bytes; product sockets go through `SocketPathBuilder`, whose fallbacks
+  shorten what does not fit). A product location is reached the way the product reaches it, through
+  `BeagleTermPaths`: the test host points every `BEAGLE_*_DIR` (runtime excepted) and
+  `BEAGLE_PATHS_FILE` at its private root (`TestPathSettingsIsolation`). A file or git capability is
+  reached through the capability, whose containment (`ResolveContainedChild`) is then under test too.
+  A path that is only a string and is never opened is a neutral one (`/work/x`), not `/tmp`. A path on
+  a REMOTE host (a WSL distro, an SSH container) is made there with `mktemp -d` and removed. The keys
+  are per class (C#, `class <Name>`) and per file (others, `file`), under rules `R9`, `R9-vitest`,
+  `R9-playwright` and `R9-go`.
+  Why: the self-hosted Linux runners' shared `/tmp` held ~4,500 test leftovers (test-host roots, a
+  history file per host, sockets of killed host processes, dotnet's own diagnostics files), and a test
+  that listed the temp directory failed on them five runs in a row. CI test jobs also run with
+  `TMPDIR` at the job's `RUNNER_TEMP` (`.github/actions/private-temp`), which the runner empties.
+
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
 ## Time limits: one hang bound, budgets that report, clocks the test controls
@@ -93,8 +118,8 @@ collection for any new elapsed-time check.
 ## Allowlist
 
 `tools/lint/test-hygiene-allowlist.txt`, one entry per line: `<rule>::<relpath>::<text>  # rationale`.
-`<text>` is `class <Name>` for R1/R2/R5/R6 and the normalized offending statement for R3/R4 — never a
-line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
+`<text>` is `class <Name>` for R1/R2/R5/R6/R9, `file` for R9-vitest/R9-playwright/R9-go, and the
+normalized offending statement for R3/R4 — never a line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
 why it is safe *today* (`debt: ...`). An entry that no longer matches fails its rule — delete it
 when you fix the code, so the list only shrinks. Fix R1/R2 for real; do not allowlist them.
 

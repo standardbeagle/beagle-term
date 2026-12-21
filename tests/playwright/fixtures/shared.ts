@@ -2,6 +2,7 @@ import { test as base, expect } from '@playwright/test';
 import { closeAllSessions, waitForSession } from './index';
 import { installBackendSocketSeam } from './layout-signals';
 import type { Page, BrowserContext } from '@playwright/test';
+import { testTempDir, type TestTempDir } from './temp';
 
 /**
  * Worker-scoped fixtures shared across all spec files in the same worker.
@@ -14,7 +15,20 @@ type WorkerFixtures = {
   localPage: Page;
 };
 
-export const test = base.extend<{}, WorkerFixtures>({
+/** Test-scoped: `tempDir` is the test's own private directory, removed when the test ends (fixtures/temp.ts). */
+type TestFixtures = {
+  tempDir: TestTempDir;
+};
+
+export const test = base.extend<TestFixtures, WorkerFixtures>({
+  tempDir: async ({}, use) => {
+    const dir = testTempDir('spec');
+    try {
+      await use(dir);
+    } finally {
+      dir.dispose();
+    }
+  },
   localPage: [async ({ browser }, use) => {
     await closeAllSessions();
     const context: BrowserContext = await browser.newContext();

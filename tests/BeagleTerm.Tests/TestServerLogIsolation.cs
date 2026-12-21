@@ -20,58 +20,15 @@ internal static class TestServerLogIsolation
 {
     internal const string PathOverrideEnvVar = "BEAGLE_SERVER_LOG";
 
-    /// <summary>A file this host will never be writing to any more is stale after this.</summary>
-    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(1);
-
-    private static string? _ownLogPath;
-
     [ModuleInitializer]
     internal static void Redirect()
     {
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PathOverrideEnvVar)))
             return;
 
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-test-server-log");
-        Directory.CreateDirectory(dir);
-        SweepStale(dir);
-        _ownLogPath = Path.Combine(dir, $"server-{Environment.ProcessId}.log");
-        Environment.SetEnvironmentVariable(PathOverrideEnvVar, _ownLogPath);
-
-        // Several hosts per gate, one file each, and nothing deleted them — green runs included.
-        // The file is only evidence while the host is alive (a failing run's evidence is the TRX
-        // under test-results/, not this), so it goes with the host.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteOwn();
-    }
-
-    private static void DeleteOwn()
-    {
-        if (_ownLogPath is null) return;
-        try { File.Delete(_ownLogPath); }
-        catch (IOException) { /* still held by the logger's stream on this platform; the sweep gets it */ }
-        catch (UnauthorizedAccessException) { }
-    }
-
-    /// <summary>
-    /// Removes files left by hosts that died without running ProcessExit (a crashed or killed
-    /// test host). Age-based rather than pid-based: a pid is recycled, a day-old log is not
-    /// being written by anything this run cares about.
-    /// </summary>
-    private static void SweepStale(string dir)
-    {
-        var cutoff = DateTime.UtcNow - StaleAfter;
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(dir, "server-*.log"))
-            {
-                try
-                {
-                    if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        // Inside the run's private root, which goes with the run (and a killed host's with the next
+        // host's sweep): it used to be a fixed directory in the shared temp directory, one file per host,
+        // with an age sweep of its own.
+        Environment.SetEnvironmentVariable(PathOverrideEnvVar, Path.Combine(TestTemp.Root, "server.log"));
     }
 }

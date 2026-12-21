@@ -20,7 +20,7 @@ internal static class TestDebugLogIsolation
 {
     internal const string DirectoryOverrideEnvVar = "BEAGLE_DEBUG_LOG_DIR";
 
-    /// <summary>Where this run's GUI debug logs go: one shared temp directory, pruned by the logger itself.</summary>
+    /// <summary>Where this run's GUI debug logs go: a directory in the run's private root.</summary>
     internal static string Directory { get; private set; } = string.Empty;
 
     [ModuleInitializer]
@@ -33,7 +33,8 @@ internal static class TestDebugLogIsolation
             return;
         }
 
-        Directory = Path.Combine(Path.GetTempPath(), "beagle-test-debug-log");
+        // Inside the run's private root, which goes with the run.
+        Directory = Path.Combine(TestTemp.Root, "debug-log");
         System.IO.Directory.CreateDirectory(Directory);
         Environment.SetEnvironmentVariable(DirectoryOverrideEnvVar, Directory);
     }

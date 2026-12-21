@@ -22,6 +22,7 @@ read tests/playwright/fixtures/ssh/ Integration/PsRemoteSshIntegrationTests.cs I
 
 scan Hygiene/CoreFleetBoundaryInvariantTests.cs CoreFleetBoundaryInvariantTests
 scan Hygiene/E2ePwshProfileInvariantTests.cs E2ePwshProfileInvariantTests
+scan Hygiene/TestHygieneInvariantTests.cs TestHygieneInvariantTests
 
 mention Integration/SshFixture.cs
 mention Integration/SshBridgeDisconnectTests.cs
