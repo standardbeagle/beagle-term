@@ -1,5 +1,6 @@
+import { mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { resolve, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 const BUILD_ROOT_ENV = 'BEAGLE_PLAYWRIGHT_BUILD_ROOT';
 const BUILD_RUN_ID_ENV = 'BEAGLE_PLAYWRIGHT_BUILD_RUN_ID';
@@ -55,7 +56,8 @@ export function getPlaywrightBuildLayout(): PlaywrightBuildLayout {
 
 export function seedPlaywrightBuildRoot(runId: number): void {
   if (!process.env[BUILD_ROOT_ENV]) {
-    process.env[BUILD_ROOT_ENV] = resolve(tmpdir(), `beagle-term-playwright-${runId}`);
+    // A fresh directory of this run's own (mkdtemp: random, owner-only on Unix), never a name another run can predict.
+    process.env[BUILD_ROOT_ENV] = mkdtempSync(join(tmpdir(), `beagle-term-playwright-${runId}-`));
     process.env[BUILD_RUN_ID_ENV] = String(runId);
     process.env[BUILD_ROOT_OWNED_ENV] = 'true';
   }

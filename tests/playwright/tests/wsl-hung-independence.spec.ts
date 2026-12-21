@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WebSocket as WsType } from 'ws';
 import {
@@ -19,23 +18,26 @@ import {
  * app has to load, run local commands, connect to SSH hosts, and say precisely what is wrong with WSL — within
  * seconds, not after a 60-180s stage budget — with a retry on the tab.
  *
- * The backend-e2e start script points `BEAGLE_TEST_WSL_EXE` at a control file (`@<TEMP>\beagleterm-<instance>-
- * fake-wsl.txt`, re-read on every invocation). With the file absent every wsl.exe call is the real one; this
- * spec writes a fake that never answers into it, and deletes it afterwards, so the box's own WSL is never
- * touched and every other spec sees the real thing. Windows only: there is no wsl.exe anywhere else.
+ * The backend-e2e start script points `BEAGLE_TEST_WSL_EXE` at a control file, `<dir>\<instance>.txt`, re-read on
+ * every invocation. `<dir>` is the run's own owner-only directory, which scripts/run-e2e.ps1 makes, names to the
+ * backend (-FakeWslDir) and to this spec (BEAGLE_E2E_FAKE_WSL_DIR), and removes after the run; both sides are told the
+ * path, neither derives it (a fixed name in %TEMP% used to be computed by each for itself). With the file absent every
+ * wsl.exe call is the real one; this spec writes a fake that never answers into it, and deletes it afterwards, so
+ * the box's own WSL is never touched and every other spec sees the real thing. Without the directory (a backend
+ * not started by the runner) there is no switch, and the spec skips saying so. Windows only: there is no wsl.exe
+ * anywhere else.
  */
 
 const INSTANCE = process.env.BEAGLE_E2E_INSTANCE || 'e2e';
-const CONTROL_FILE = join(tmpdir(), `beagleterm-${INSTANCE}-fake-wsl.txt`);
+const FAKE_WSL_DIR = process.env.BEAGLE_E2E_FAKE_WSL_DIR ?? '';
+const CONTROL_FILE = FAKE_WSL_DIR ? join(FAKE_WSL_DIR, `${INSTANCE}.txt`) : '';
 const BACKEND_WS = `ws://127.0.0.1:${process.env.BACKEND_PORT || '5280'}`;
 const SSH_URI = 'workspace://testuser@beagle-test-ssh-ed25519';
 /** The probe's budget is 5s; a connect that reaches wsl.exe is re-checked after 10s of silence. */
 const WSL_VERDICT_BUDGET_MS = 30_000;
 
-let fakeDir = '';
-
 function useFakeWsl(script: string): void {
-  const exe = join(fakeDir, `wsl-${Date.now()}.cmd`);
+  const exe = join(FAKE_WSL_DIR, `wsl-${Date.now()}.cmd`);
   writeFileSync(exe, script.replace(/\n/g, '\r\n'));
   writeFileSync(CONTROL_FILE, exe);
 }
@@ -77,10 +79,11 @@ async function request(ws: WsType, type: string, payload: Record<string, unknown
 
 test.describe('a hung WSL costs only WSL', () => {
   test.skip(process.platform !== 'win32', 'wsl.exe exists only on Windows');
+  test.skip(!FAKE_WSL_DIR || !existsSync(FAKE_WSL_DIR),
+    'no fake-WSL directory: run it through `tman e2e` / `tman e2e1`, which give the backend and this spec one (BEAGLE_E2E_FAKE_WSL_DIR)');
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(() => {
-    fakeDir = mkdtempSync(join(tmpdir(), 'beagle-fake-wsl-'));
     useFakeWsl(HANGING_WSL);
   });
 
@@ -92,7 +95,6 @@ test.describe('a hung WSL costs only WSL', () => {
       await request(ws, 'profile:detect-wsl', {}, 'profile:wsl:result', 30_000).catch(() => undefined);
       ws.close();
     }
-    if (fakeDir) rmSync(fakeDir, { recursive: true, force: true });
   });
 
   test('the connection list answers at once, SSH hosts included, and says WSL is pending', async () => {

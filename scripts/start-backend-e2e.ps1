@@ -18,7 +18,11 @@ param(
     [string]$Instance = 'e2e',
     [int]$FrontendPort = 0,
     [switch]$NoWatch,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+
+    # The E2E run's private directory for the fake wsl.exe control (scripts/run-e2e.ps1 makes it, owner-only, per
+    # run, and removes it after). Given, a spec can stand in a fake wsl.exe; not given, every wsl.exe call is the real one.
+    [string]$FakeWslDir = ''
 )
 
 if ($FrontendPort -gt 0) {
@@ -43,13 +47,19 @@ $env:BEAGLE_E2E_TELEMETRY_HOOK = '1'
 $env:BEAGLE_E2E_MINIMAL_SHELLS = '1'
 
 # A spec can stand in a fake wsl.exe (one that hangs, or fails with WSL's own error text) by writing its path into
-# this control file; the backend re-reads it on every wsl.exe call (WslCli.Executable). Absent — the normal case —
+# a control file; the backend re-reads it on every wsl.exe call (WslCli.Executable). Absent — the normal case —
 # every call is the real wsl.exe, so no other spec and nothing on the box is affected. wsl-hung-independence.spec.ts
 # writes it and deletes it. It cannot be a fake on PATH: Windows resolves wsl.exe from System32 first.
-# A run killed mid-spec leaves the file behind; a backend start clears it, so a fake never outlives its batch.
-$fakeWslControl = Join-Path ([IO.Path]::GetTempPath()) "beagleterm-$Instance-fake-wsl.txt"
-Remove-Item -LiteralPath $fakeWslControl -Force -ErrorAction SilentlyContinue
-$env:BEAGLE_TEST_WSL_EXE = '@' + $fakeWslControl
+#
+# The file is <FakeWslDir>/<instance>.txt, in the run's own owner-only directory, named to both sides explicitly
+# (this argument; BEAGLE_E2E_FAKE_WSL_DIR for playwright). It used to be a fixed name in %TEMP%, which each side
+# computed for itself: a backend and a playwright whose TEMP differed, two runs on one box, or a file a killed run
+# left behind each made the spec drive a different WSL than the backend's. Without a directory there is no switch.
+if ($FakeWslDir) {
+    $env:BEAGLE_TEST_WSL_EXE = '@' + (Join-Path $FakeWslDir "$Instance.txt")
+} else {
+    Remove-Item Env:BEAGLE_TEST_WSL_EXE -ErrorAction SilentlyContinue
+}
 
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
     -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -FakeTman

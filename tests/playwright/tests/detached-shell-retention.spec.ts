@@ -1,5 +1,4 @@
 import { readFileSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
@@ -28,6 +27,10 @@ import { e2eTmpdir } from '../fixtures/temp';
  * restart the backend (tman reaps a run it finds mid-way). So it is two phases, opt-in, and run
  * ALONE, like the chaos scenarios in connect-restore-robustness.spec.ts:
  *
+ * The two phases hand over through a file the operator names (BEAGLE_E2E_SHELL_RETENTION_STATE, any path in a
+ * directory of your own); it used to be a fixed name in the OS temp directory, which any other run could read or write.
+ *
+ *   $env:BEAGLE_E2E_SHELL_RETENTION_STATE = "$HOME\bt-retention.json"
  *   BEAGLE_E2E_SHELL_RETENTION=setup  tman e2e1 tests/detached-shell-retention.spec.ts
  *   Stop-Process -Id (Get-Process BeagleTerm).Id -Force   # the GUI process ONLY
  *   # wait at least 13 minutes, making NO tman call meanwhile
@@ -46,7 +49,7 @@ import { e2eTmpdir } from '../fixtures/temp';
  */
 
 const PHASE = process.env.BEAGLE_E2E_SHELL_RETENTION ?? '';
-const STATE_FILE = join(tmpdir(), 'beagle-e2e-shell-retention.json');
+const STATE_FILE = process.env.BEAGLE_E2E_SHELL_RETENTION_STATE ?? '';
 /** Ten minutes detached plus a full two-minute sweep interval, with margin. */
 const MIN_ABSENCE_MS = 12.5 * 60_000;
 
@@ -60,6 +63,7 @@ interface RetentionState {
 test.describe('a detached idle shell across the abandonment sweep', () => {
   test.skip(PHASE !== 'setup' && PHASE !== 'verify',
     'opt-in, two phases around a backend outage: set BEAGLE_E2E_SHELL_RETENTION=setup|verify (see the file header)');
+  test.skip(!STATE_FILE, 'set BEAGLE_E2E_SHELL_RETENTION_STATE to the file the two phases hand over through');
 
   test('setup: a shell with state, left by its GUI', async ({ browser }) => {
     test.skip(PHASE !== 'setup', 'setup phase only');

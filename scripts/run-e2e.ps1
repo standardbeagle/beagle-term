@@ -62,7 +62,40 @@ function Exit-RunTemp {
     if ($script:runTemp) { [void](Remove-RunTempRoot $script:runTemp) }
     $script:runTemp = $null
     Remove-Item Env:BEAGLE_E2E_TEMP_ROOT -ErrorAction SilentlyContinue
+    Remove-FakeWslDir
 }
+
+# The fake wsl.exe control's directory for this run (start-backend-e2e.ps1 -FakeWslDir; wsl-hung-independence.spec.ts):
+# a fresh random directory, owner-only, made before the run's first backend start and removed with the run. Its path
+# goes to every backend this run starts as an argument and to playwright as BEAGLE_E2E_FAKE_WSL_DIR, so the two
+# never compute it apart. It replaced a fixed %TEMP%\beagleterm-<instance>-fake-wsl.txt that each side derived for
+# itself: a backend whose TEMP differed from playwright's, a second run on the box, or a file a killed run left behind
+# made the spec drive one wsl.exe while the backend called another.
+function New-FakeWslDir {
+    if ($script:fakeWslDir) { return }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('bt-fakewsl-' + [Guid]::NewGuid().ToString('N'))
+    $created = [IO.Directory]::CreateDirectory($dir)
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetOwner($me)
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl',
+            'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        [IO.FileSystemAclExtensions]::SetAccessControl($created, $acl)
+    } else {
+        [IO.File]::SetUnixFileMode($dir, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+    }
+    $script:fakeWslDir = $dir
+    $env:BEAGLE_E2E_FAKE_WSL_DIR = $dir
+}
+function Remove-FakeWslDir {
+    if ($script:fakeWslDir) { Remove-Item -LiteralPath $script:fakeWslDir -Recurse -Force -ErrorAction SilentlyContinue }
+    $script:fakeWslDir = $null
+    Remove-Item Env:BEAGLE_E2E_FAKE_WSL_DIR -ErrorAction SilentlyContinue
+}
+# The backend alias's extra arguments that name it ( -FakeWslDir ), when the run has one.
+function Get-FakeWslArgs { if ($script:fakeWslDir) { @('-FakeWslDir', $script:fakeWslDir) } else { @() } }
 
 # Leading bare words are this script's own; the first argument that is not one starts what
 # playwright gets. They are words rather than switches for the reason given above.
@@ -222,7 +255,7 @@ function Restart-LaneBackends {
     $started = Get-Date
     $wasUp = @($extra | Where-Object { Test-Url "http://127.0.0.1:$($_.BackendPort)/health" })
     foreach ($l in $extra) {
-        Start-Process tman -ArgumentList @('run', '--name', $l.BackendName, '--replace', '--alias', $l.BackendAlias, '-NoBuild') `
+        Start-Process tman -ArgumentList (@('run', '--name', $l.BackendName, '--replace', '--alias', $l.BackendAlias, '-NoBuild') + (Get-FakeWslArgs)) `
             -WindowStyle Hidden -WorkingDirectory $repo
     }
     # Down first, then up, as Restart-Backend does: an old backend answers /health until --replace
@@ -399,6 +432,7 @@ function Restart-Backend {
     param([string]$Why)
     $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
     if ($script:backendBuilt) { $runArgs += '-NoBuild' }
+    $runArgs += Get-FakeWslArgs
     # The first restart builds; a lane backend still up from an earlier run holds the DLLs it would
     # write (MSB3021). The lanes restart below, on what this one built.
     elseif ($script:lanes -gt 1) { foreach ($l in Get-ExtraLanes) { Stop-OwnTmanRun $l.BackendName } }
@@ -692,29 +726,33 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     # headless. Both are named `backend` and the port's owner is System, so ask the processes.
     $e2eBackend = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*start-backend-e2e.ps1*' }).Count -gt 0
-    if (-not $e2eBackend -or -not (Test-Url $backendHealth)) {
-        $why = if (Test-Url $backendHealth) { 'the backend on :5280 is the dev one, not backend-e2e' } else { 'backend (:5280) is not answering' }
-        if (Restart-Backend $why) {
-            Clear-OrphanedDeployLocks
-        } else {
-            $down += "backend-e2e did not come up healthy ($(Get-BackendFailure $E2eInstance)). Start it with:`n    $backendCommand"
-        }
+    # Every targeted run gets its own fake-WSL directory, so the backend is always (re)started with it: one left up
+    # by an earlier run names that run's directory, which is gone. An E2E backend that is up is already built.
+    New-FakeWslDir
+    $healthy = Test-Url $backendHealth
+    if ($e2eBackend -and $healthy) { $script:backendBuilt = $true }
+    $why = if (-not $healthy) { 'backend (:5280) is not answering' }
+           elseif (-not $e2eBackend) { 'the backend on :5280 is the dev one, not backend-e2e' }
+           else { "this run's fake-WSL directory" }
+    if (Restart-Backend $why) {
+        Clear-OrphanedDeployLocks
+    } else {
+        $down += "backend-e2e did not come up healthy ($(Get-BackendFailure $E2eInstance)). Start it with:`n    $backendCommand"
     }
     # Started or restarted here when down or stale (Confirm-Frontend): a stale module graph fails
     # the same specs on every targeted rerun, which is exactly when nobody suspects the server.
     if ($lanes -gt 1) {
-        # Lanes for a targeted run: whatever is up is used; a lane that is down gets every extra
-        # lane restarted. Every spec forwarded here runs N-wide — Get-SerialReason is not consulted.
+        # Lanes for a targeted run: every extra lane is restarted, as lane 0 is, with this run's fake-WSL
+        # directory. Every spec forwarded here runs N-wide — Get-SerialReason is not consulted.
         Assert-LanePorts
         Write-Host "[e2e] BEAGLE_E2E_WORKERS=$($lanes): every forwarded spec runs $lanes-wide; the serial ones (Get-SerialReason) are not held back in a targeted run" -ForegroundColor Yellow
-        if (@(Get-ExtraLanes | Where-Object { -not (Test-Url "http://127.0.0.1:$($_.BackendPort)/health") }).Count -gt 0) {
-            if (-not (Restart-LaneBackends)) { $down += 'lane backend(s) did not come up healthy' }
-            else { Clear-OrphanedDeployLocks }
-        }
+        if (-not (Restart-LaneBackends)) { $down += 'lane backend(s) did not come up healthy' }
+        else { Clear-OrphanedDeployLocks }
     }
     if ($why = Confirm-Frontends)       { $down += $why }
     if ($down) {
         $down | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor Red }
+        Remove-FakeWslDir
         exit 2
     }
     Write-DistroNotice
@@ -1271,6 +1309,7 @@ if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
 try {
 # A resume is a new process with a new root: what the run it resumes left is swept as its own.
 Enter-RunTemp "e2e-$($run.runId)"
+New-FakeWslDir
 $fixtureStart = Get-Date
 [void](Initialize-Fixtures)
 $run | Add-Member -NotePropertyName fixtures -NotePropertyValue $script:fixtureState -Force
