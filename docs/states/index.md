@@ -106,6 +106,8 @@ fails when a page and its model are out of step.
 
 - [page-load](page-load.md): A page whose start-up files did not all arrive (public/load-guard.js in the frontend).
 
+- [pane-tabs](pane-tabs.md): A command that opens a panel, and the pane they share (pane-tabs.svelte.ts, PaneTabs.svelte).
+
 - [program-status](program-status.md): A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them: Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and often never closes one when the task ends.
 
 - [question-panel-close](question-panel-close.md): When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.

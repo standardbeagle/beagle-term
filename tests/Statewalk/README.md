@@ -55,6 +55,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `pane-tabs`, which is the window's own state: `pane-tabs.test.ts`, `PaneTabs.mounted.test.ts`, `pane-tabs.spec.ts`
+
 - `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
 
 - `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
