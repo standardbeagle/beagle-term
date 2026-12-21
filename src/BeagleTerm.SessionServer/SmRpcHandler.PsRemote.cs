@@ -167,7 +167,10 @@ internal sealed partial class SmRpcHandler
                 insecureCertificate = config.SkipsCertificateChecks,
                 instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
             },
-            daemonInstanceId = SessionServer.InstanceId
+            daemonInstanceId = SessionServer.InstanceId,
+            // As every other connect's answer: a window judges its other sessions on this computer by them.
+            stillRunning = StillRunningWire(),
+            predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
     }
 

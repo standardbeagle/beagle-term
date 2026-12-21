@@ -401,7 +401,10 @@ public static class BeagleTermPaths
     public static string SessionDatabasePath => Path.Combine(DataDirectory, "sessions.db");
 
     public static string SessionDatabasePathFor(string? instance)
-        => Path.Combine(DataDirectoryFor(instance), "sessions.db");
+        => SessionDatabasePathFor(instance, PathSettings.Current);
+
+    public static string SessionDatabasePathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), "sessions.db");
 
     /// <summary>
     /// The session server's own directory under the home of the account it runs as:

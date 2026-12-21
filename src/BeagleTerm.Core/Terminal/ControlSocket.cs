@@ -63,17 +63,22 @@ public sealed class ControlSocket : IAsyncDisposable
     public bool IsListening => Volatile.Read(ref _listening) == 1;
     private int _listening;
 
-    public ControlSocket()
-        : this(Utilities.SocketPathBuilder.Build("control"))
+    /// <summary>The control socket under <paramref name="paths"/> (the process's settings when null).</summary>
+    public ControlSocket(Utilities.PathSettings? paths = null)
+        : this(Utilities.SocketPathBuilder.Build("control", paths ?? Utilities.PathSettings.Current), paths)
     {
     }
 
-    /// <summary>Test seam: binds an explicit socket path instead of the per-user default.</summary>
-    internal ControlSocket(string socketPath)
+    /// <summary>Test seam: binds an explicit socket path; the discovery file goes under <paramref name="paths"/>.</summary>
+    internal ControlSocket(string socketPath, Utilities.PathSettings? paths = null)
     {
         AuthKey = TerminalSocketAuth.GenerateKey();
         SocketPath = socketPath;
+        _paths = paths;
     }
+
+    // Where the discovery file goes: the process's settings when null.
+    private readonly Utilities.PathSettings? _paths;
 
     /// <summary>
     /// Starts listening for connections on the Unix domain socket.
@@ -117,7 +122,7 @@ public sealed class ControlSocket : IAsyncDisposable
             step = "write-discovery-file";
             try
             {
-                ControlSocketInfo.Write(SocketPath, AuthKey, Environment.ProcessId);
+                ControlSocketInfo.Write(SocketPath, AuthKey, Environment.ProcessId, _paths);
             }
             catch (Exception ex)
             {
@@ -614,7 +619,7 @@ public sealed class ControlSocket : IAsyncDisposable
         catch { /* Best-effort cleanup */ }
 
         // Delete info file
-        ControlSocketInfo.Delete();
+        ControlSocketInfo.Delete(_paths);
     }
 }
 

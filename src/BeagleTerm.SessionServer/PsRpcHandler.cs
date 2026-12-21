@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
@@ -160,6 +161,17 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // cwd is applied inside the command's own turn on the runspace (ExecuteAsync syncCwd);
         // doing it here put a Set-Location on a runspace still running the previous command.
 
+        // What ps.cancel {executionId} stops: this command, queued or running, and never the one after it.
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var key = (sessionId, executionId);
+        if (!_executions.TryAdd(key, cancel))
+        {
+            cancel.Dispose();
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                "An execution with this 'executionId' is already queued or running", cancellationToken);
+            return;
+        }
+
         // As sm.exec: the queued work waits for the acknowledgement, so its first ps.output cannot
         // reach the client before the executionId it belongs to.
         var acked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -167,12 +179,22 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // The manager's ONE command queue, shared with sm.exec. This used to be a bare Task.Run
         // parked on the exec gate: unbounded, unordered, and free to run between another
         // command's pipeline and its completion report.
-        var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            client, sm, sessionId, executionId, command, cwd, acked.Task, cancellationToken),
+        var admitted = sm.ExecQueue.Enqueue(async () =>
+            {
+                try { await RunExecutionAsync(client, sm, sessionId, executionId, command, cwd, acked.Task, cancel.Token); }
+                finally { Forget(); }
+            },
             ExecQueue.BytesOf(command, cwd));
+
+        void Forget()
+        {
+            _executions.TryRemove(key, out _);
+            cancel.Dispose();
+        }
 
         if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
+            Forget();
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
                 ExecQueue.RefusalMessage(admitted),
                 new
@@ -272,6 +294,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                     sessionId,
                     executionId,
                     exitCode = -1,
+                    cancelled = true,
                     cwd = sm.Cwd
                 });
                 await client.WriteLineAsync(complete, CancellationToken.None);
@@ -390,6 +413,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// </summary>
     internal Action<string>? FaultHookForTest { get; set; }
 
+    /// <summary>The queued and running <c>ps.execute</c> commands, by session manager and execution id.</summary>
+    private readonly ConcurrentDictionary<(string SessionId, string ExecutionId), CancellationTokenSource> _executions = new();
+
     private async Task HandlePsCancel(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -398,6 +424,20 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         {
             // Cancelling ends someone's running command, so it is guarded as sm.cancel is.
             if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
+
+            // Named: that command or nothing. A cancel can arrive after the command it was meant for has
+            // ended, and stopping "whatever runs now" then ended the next one, reported as a plain -1.
+            if (request.GetStringParam("executionId") is { Length: > 0 } executionId)
+            {
+                var found = _executions.TryGetValue((sm.Id, executionId), out var cancel);
+                if (found)
+                {
+                    try { await cancel!.CancelAsync(); }
+                    catch (ObjectDisposedException) { found = false; /* it ended between the lookup and here */ }
+                }
+                await client.ReplyAsync(request, new { cancelled = found, executionId }, cancellationToken);
+                return;
+            }
             sm.Cancel();
         }
 

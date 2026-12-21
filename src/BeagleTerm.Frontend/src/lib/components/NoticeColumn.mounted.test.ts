@@ -283,6 +283,111 @@ describe('NoticeColumn', () => {
  * The rail is ~220px wide: a notice body there wraps into an unreadable strip. A queue row is a TL;DR
  * (kind, headline, the poster's summary, who and when) and a link; the notice is read in the column.
  */
+describe('one act puts the column away (model question-panel-close)', () => {
+  const question = { options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], recommended: ['a'], multiple: false, freeText: false };
+  const closeButton = () => host!.querySelector<HTMLButtonElement>('[data-testid="notice-column-close"]')!;
+
+  async function answerShown(id: string) {
+    mockTryRequest.mockResolvedValueOnce({
+      ok: true,
+      value: { post: wire(id, { kind: 'action', title: `Pick ${id}`, body: null, question, state: 'answered', answer: { choices: ['a'], text: null, via: 'event', at: 'x' } }) }
+    });
+    column()!.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+    await settle();
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it('a notice only to read has one control: its × dismisses it and closes the column, and the card draws no Dismiss', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    expect(button(column()!, 'Dismiss')).toBeUndefined();
+    expect(closeButton().getAttribute('aria-label')).toBe('Dismiss and close');
+
+    closeButton().click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(column()).toBeNull();
+    expect(mockSend).toHaveBeenLastCalledWith('desktop:forgetAttachment', { id: 'notice-column:dA' });
+  });
+
+  it('Esc on a notice only to read does the same', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    column()!.focus();
+    column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(column()).toBeNull();
+  });
+
+  it('with another notice waiting, × moves to it instead of closing', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    closeButton().click();
+    await settle();
+    expect(column()!.dataset.noticeId).toBe('n2');
+  });
+
+  it('a notice with an action of its own keeps × as close only, and its Dismiss', async () => {
+    await listed([wire('n1', { kind: 'action', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    expect(button(column()!, 'Dismiss')).toBeDefined();
+    closeButton().click();
+    await settle();
+    expect(column()).toBeNull();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+  });
+
+  it('answering the last question says All caught up, then the column closes by itself', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    vi.useFakeTimers();
+    await answerShown('q1');
+    expect(column()!.querySelector('[data-testid="notice-column-caught-up"]')?.textContent).toContain('All caught up');
+    vi.advanceTimersByTime(2600);
+    await settle();
+    expect(column()).toBeNull();
+    expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  it('a notice opened while All caught up is said keeps the column', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    vi.useFakeTimers();
+    await answerShown('q1');
+    emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n9', { key: 'late', title: 'Late news' }) });
+    await settle();
+    noticeColumn.open('dA', notices.find('local', 'n9')!);
+    await settle();
+    vi.advanceTimersByTime(5000);
+    await settle();
+    expect(column()!.dataset.noticeId).toBe('n9');
+  });
+
+  it('answering the last question while a notice waits opens the notice', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true }), wire('n2', { key: 'other', title: 'Report n2' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    await answerShown('q1');
+    expect(column()!.dataset.noticeId).toBe('n2');
+    expect(column()!.querySelector('[data-testid="notice-column-caught-up"]')).toBeNull();
+  });
+});
+
 describe("the rail's queue: a TL;DR and a link, never the body", () => {
   const rail = () => host!.querySelector<HTMLElement>('[data-testid="project-notices"]')!;
 

@@ -30,7 +30,7 @@ internal static class TestPathSettingsIsolation
     {
         // A file that does not exist, inside the run's own root: no paths.conf steers the run.
         Environment.SetEnvironmentVariable(PathSettings.FileVariable, TestTemp.NewPath("no-paths-", ".conf"));
-        var app = Path.Combine(TestTemp.Root, "app");
+        var app = TestTemp.NewPath("app-");
         foreach (var info in PathSettings.All)
         {
             // The two exact variables predate paths.conf and the other isolations set them on
