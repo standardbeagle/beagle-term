@@ -1,0 +1,87 @@
+// UNPROTECTED VARIANT of ../handover-requests-race.kdl, for evidence only: no gate: the first daemon serves every request until it ends.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A request that reaches the old daemon of a live upgrade (HandoverGate, SessionServer.LiveUpgrade). The connections a daemon
+// already has stay served while its successor starts. The old daemon describes what it holds, the successor starts from that
+// description and from the files, and only then do the old connections end. A request served by the old daemon after the
+// description changes what nobody reads again: an acknowledged message is offered again, an answered question is open and
+// can be answered twice, a message whose sender was told "queued" reaches nobody.
+//
+// The protection is one gate in front of every such request, whatever it changes. It closes before the description is made:
+// the requests being served are finished first, the ones that arrive wait. Once the successor serves, the old daemon passes
+// the waiting ones on and gives the client the successor's answer. When the hand-over fails it serves them itself.
+//
+// Safety: what a client was told is done is so in the daemon that serves (`answered-is-not-lost`); the description is made with
+// no such request under way (`described-when-settled`); none waits once it is decided who serves (`nobody-waits-for-ever`).
+// Without the gate, statewalk check finds: close, describe, adopt, sendAfter.
+//
+// Driven (tests/Statewalk/Driver/Durable/HandoverRequestsDriver.cs): both daemons over one file, the gate between the client
+// and the first one's handlers. The three requests are an acknowledgement, an answer and a message. `handover.admitted`
+// parks a request the gate has let in and whose handler has not started. Observed: the client's reply, and what the daemon
+// that serves then has.
+model "unprotected-handover-requests-race"
+fixture "two-daemons-one-file"
+
+actor "daemon" role="daemon"
+
+machine "Handover" {
+    state "Serving" initial=#true terminal=#true observe="the first daemon serves"
+    state "Closing" observe="the gate is closed; the requests being served are not all done"
+    state "Described" observe="what the first daemon holds is described, and the second starts from it"
+    state "Adopted" terminal=#true observe="the second daemon serves"
+    instance "h"
+
+    action "close" environment=#true description="the successor has connected: the gate closes" {
+        move from="Serving" to="Closing"
+        roles "daemon"
+    }
+    action "describe" environment=#true description="every request let in has been answered: the first daemon describes what it holds" {
+        move from="Closing" to="Described"
+        roles "daemon"
+        requires "count(Request, Running) == 0" bound=#true
+    }
+    action "adopt" environment=#true description="the second daemon takes the terminals over and serves; what waited is passed on to it" {
+        move from="Described" to="Adopted"
+        roles "daemon"
+        effect machine="Request" from="Late" to="Lost"
+    }
+    action "giveUp" environment=#true description="the hand-over fails: the gate opens and the first daemon serves what waited" {
+        move from="Closing" to="Serving"
+        move from="Described" to="Serving"
+        roles "daemon"
+        effect machine="Request" from="Late" to="Done"
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="not sent"
+    state "Running" observe="let in, and its handler has not started"
+    state "Late" terminal=#true observe="answered by the first daemon after it was described"
+    state "Done" terminal=#true observe="answered, and the daemon that serves has what it did"
+    state "Lost" terminal=#true observe="answered, and the daemon that serves does not have what it did"
+    instance "ack"
+    instance "answer"
+    instance "send"
+
+    action "send" environment=#true description="msg.ack, post.answer or msg.send on a connection to the first daemon" {
+        move from="Unsent" to="Running"
+        roles "daemon"
+        requires "h is Serving" bound=#true
+    }
+    action "finish" environment=#true description="its handler runs and answers" {
+        move from="Running" to="Done"
+        roles "daemon"
+    }
+    action "sendDuring" environment=#true description="the same while the daemon hands over" {
+        move from="Unsent" to="Late"
+        roles "daemon"
+        requires "h is Described" bound=#true
+    }
+    action "sendAfter" environment=#true description="the same once the successor serves, before the first daemon has stopped" {
+        move from="Unsent" to="Lost"
+        roles "daemon"
+        requires "h is Adopted" bound=#true
+    }
+}
+
+invariant "answered-is-not-lost" "count(Request, Lost) == 0"
+invariant "described-when-settled" "not (h in (Described, Adopted) and count(Request, Running) > 0)"

@@ -593,6 +593,8 @@ func terminalMCPTools() []mcpTool {
 				"report_to": str("Parent terminal (process id, %N pane, or \"self\") mailed when the command needs input (proven parent) or exits."),
 				"end_with_parent": flag("End the command when its parent terminal (report_to, else yours) exits, is killed or is swept. " +
 					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
+				"long_lived": flag("It never ends (a watcher, a feed, a local server): booked as a tman service at a floor of nearly " +
+					"nothing instead of holding a core of the queue. Leave it off for builds and tests."),
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -614,7 +616,7 @@ func terminalMCPTools() []mcpTool {
 				return s.withClient(a, func(c *Client) (string, error) {
 					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
 						task: strArg(a, "task"), title: strArg(a, "name"), env: reportEnv(strArg(a, "report_to")),
-						endWithParent: boolArg(a, "end_with_parent"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
+						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
 					if err != nil {
 						return "", templateErrorOrNil(err)
 					}

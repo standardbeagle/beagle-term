@@ -195,7 +195,8 @@ public static class LocalServerDiscovery
     /// </remarks>
     public static bool StopRunning(string reason = "stop requested", Action<string>? log = null)
     {
-        var endpoint = ReadLiveOrAsk();
+        var recorded = ReadLive();
+        var endpoint = recorded ?? AskSocket(SocketPath);
         if (endpoint is null)
         {
             Clear();
@@ -205,7 +206,7 @@ public static class LocalServerDiscovery
         // Clear only once the daemon is gone. Clearing first (as this did) left a daemon that
         // refused the stop — another user's pid, a kill denied — running with no discovery entry,
         // so the next launch started a second daemon beside it instead of finding this one.
-        var stopped = Stop(endpoint, reason, log).Stopped;
+        var stopped = Stop(endpoint, recorded is not null ? FilePath : null, reason, log).Stopped;
         if (stopped) Clear();
         return stopped;
     }
@@ -234,7 +235,8 @@ public static class LocalServerDiscovery
     /// enumerates every sibling namespace on the machine — see <see cref="StopAll"/> for why that
     /// is a deliberate act rather than the default.
     /// </param>
-    public static IReadOnlyList<Discovered> FindAll(bool allInstances = false)
+    /// <param name="log">Told about each directory that exists but is not provably this user's own, and so is not read.</param>
+    public static IReadOnlyList<Discovered> FindAll(bool allInstances = false, Action<string>? log = null)
     {
         var found = new List<Discovered>();
 
@@ -242,6 +244,14 @@ public static class LocalServerDiscovery
         {
             try
             {
+                if (!Directory.Exists(dir) && !File.Exists(dir)) continue;
+                // Nothing is read from a directory another user could have written in: its discovery file could name
+                // any process, and its socket could be anyone's (LocalDaemonProof).
+                if (LocalDaemonProof.WhyNotPrivateDirectory(dir) is { } why)
+                {
+                    log?.Invoke($"not looking in {dir}: {why}");
+                    continue;
+                }
                 Discovered? hit = null;
                 foreach (var name in DiscoveryFileNames())
                 {
@@ -332,14 +342,14 @@ public static class LocalServerDiscovery
     {
         var stopped = new List<Stopped>();
 
-        foreach (var (ns, endpoint, infoPath, unreachable) in FindAll(allInstances))
+        foreach (var (ns, endpoint, infoPath, unreachable) in FindAll(allInstances, log))
         {
             if (unreachable is not null && (onlyPids is null || onlyPids.Contains(unreachable.Pid)))
                 log?.Invoke($"pid {unreachable.Pid} is a session daemon of {ns} that no longer serves its socket " +
                     $"(pid {endpoint.Pid} does): nothing sent to the socket reaches it, so it is not stopped from here");
             if (onlyPids is not null && !onlyPids.Contains(endpoint.Pid)) continue;
 
-            var (didStop, graceful) = Stop(endpoint, reason, log, immediately, grace);
+            var (didStop, graceful) = Stop(endpoint, File.Exists(infoPath) ? infoPath : null, reason, log, immediately, grace);
             if (!didStop) continue;
 
             stopped.Add(new Stopped(ns, endpoint.Pid, graceful));
@@ -360,10 +370,15 @@ public static class LocalServerDiscovery
 
     /// <summary>
     /// Runtime directories that may hold a daemon. Scoped to this process's own directory unless
-    /// <paramref name="allInstances"/>, in which case every <c>beagle-term*</c> directory under
-    /// <c>$XDG_RUNTIME_DIR</c> (one per instance) and every <c>beagle-term-*</c> sibling under the
-    /// temp root is included.
+    /// <paramref name="allInstances"/>, in which case the directories of every instance this user has run are included.
     /// </summary>
+    /// <remarks>
+    /// Every directory here is COMPUTED by <see cref="SocketPathBuilder.CandidateDirectories(SocketPathBuilder.SocketInputs)"/>
+    /// for a known instance name; none is found by listing a shared place. This used to glob <c>beagle-term-*</c> and
+    /// <c>bt-*</c> in the temp directory, which on a shared <c>/tmp</c> is every other user's folder too, and whatever a
+    /// discovery file there named was stopped. The instances a user has run are the ones with a data directory
+    /// (<see cref="BeagleTermPaths.InstanceDirectory"/>): every daemon creates its own, under the user's private data root.
+    /// </remarks>
     private static IEnumerable<string> CandidateRuntimeDirs(bool allInstances)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -380,45 +395,36 @@ public static class LocalServerDiscovery
 
         if (!allInstances) yield break;
 
-        // A configured runtime root holds the default instance's files itself and each named
-        // instance's one level down.
-        if (BeagleTermPaths.RuntimeRoot(settings) is { } root && Directory.Exists(root))
-        {
-            if (seen.Add(root)) yield return root;
-            string[] named;
-            try { named = Directory.GetDirectories(root); }
-            catch { named = []; }
-            foreach (var dir in named)
+        var inputs = SocketPathBuilder.CurrentInputs(settings);
+        foreach (var instance in KnownInstances(settings))
+            foreach (var dir in SocketPathBuilder.CandidateDirectories(inputs with { Instance = instance }))
                 if (seen.Add(dir))
                     yield return dir;
-        }
+    }
 
-        var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        if (!string.IsNullOrEmpty(xdg) && Directory.Exists(xdg))
+    /// <summary>
+    /// The instances this user has run: the default one, this process's, and each named one with a data directory
+    /// (<c>&lt;data root&gt;/instances/&lt;name&gt;</c>, in the user's own data root, never a shared directory).
+    /// </summary>
+    internal static IEnumerable<string> KnownInstances(PathSettings settings)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal)
         {
-            string[] xdgDirs;
-            try { xdgDirs = [..Directory.GetDirectories(xdg, "beagle-term*"), ..Directory.GetDirectories(xdg, "bt-*")]; }
-            catch { xdgDirs = []; }
-
-            foreach (var dir in xdgDirs)
-                if (seen.Add(dir))
-                    yield return dir;
-        }
-
-        string[] siblings;
+            BeagleTermPaths.DefaultInstance,
+            BeagleTermPaths.InstanceName,
+        };
+        var instancesRoot = Path.Combine(BeagleTermPaths.DataDirectoryFor(BeagleTermPaths.DefaultInstance, settings), "instances");
         try
         {
-            siblings = [
-                ..Directory.GetDirectories(Path.GetTempPath(), "beagle-term-*"),
-                // The short-folder fallback (SocketPathBuilder.ShortFolderName).
-                ..Directory.GetDirectories(Path.GetTempPath(), "bt-*"),
-            ];
+            if (Directory.Exists(instancesRoot))
+                foreach (var dir in Directory.EnumerateDirectories(instancesRoot))
+                    names.Add(BeagleTermPaths.Normalize(Path.GetFileName(dir)));
         }
-        catch { yield break; }
-
-        foreach (var dir in siblings)
-            if (seen.Add(dir))
-                yield return dir;
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The user's own data root unreadable: only the instances named above.
+        }
+        return names;
     }
 
     /// <summary>How long a daemon is given to exit on its own after it acknowledges the stop.</summary>
@@ -452,9 +458,17 @@ public static class LocalServerDiscovery
     /// accident the start-time check exists to prevent, and it is checked here as well as in
     /// <see cref="ReadLiveFrom"/> because the two reads are seconds apart.
     /// </returns>
-    private static (bool Stopped, bool Graceful) Stop(Endpoint endpoint, string reason,
+    private static (bool Stopped, bool Graceful) Stop(Endpoint endpoint, string? infoPath, string reason,
         Action<string>? log, bool immediately = false, TimeSpan? grace = null)
     {
+        // Nothing is sent in a daemon's name, and nothing is killed, until it is proven to be this user's own: a record
+        // in a directory someone else could write names whatever they like (LocalDaemonProof).
+        if (LocalDaemonProof.WhyNotOurs(endpoint, infoPath) is { } why)
+        {
+            log?.Invoke($"not stopping pid {endpoint.Pid}: {why}");
+            return (false, false);
+        }
+
         Process p;
         try { p = Process.GetProcessById(endpoint.Pid); }
         catch { return (false, false); }
@@ -545,9 +559,10 @@ public static class LocalServerDiscovery
         public static readonly ShutdownAck None = new(false, false, TimeSpan.Zero, 0);
     }
 
-    internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace)
+    /// <param name="budget">Test seam: instead of <see cref="ShutdownRpcTimeout"/>, for a test that is not about the budget.</param>
+    internal static async Task<ShutdownAck> RequestShutdownAsync(string socketPath, string reason, bool immediately, TimeSpan? grace, TimeSpan? budget = null)
     {
-        using var cts = new CancellationTokenSource(ShutdownRpcTimeout);
+        using var cts = new CancellationTokenSource(budget ?? ShutdownRpcTimeout);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
 
@@ -648,6 +663,8 @@ public static class LocalServerDiscovery
     public static async Task<Endpoint?> AskSocketAsync(string socketPath, CancellationToken ct)
     {
         if (!File.Exists(socketPath)) return null;
+        // An answer from a socket in a directory others could have made names whatever they like.
+        if (LocalDaemonProof.WhyNotSafeToConnect(socketPath) is not null) return null;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(AskBudget);
         try

@@ -52,6 +52,8 @@ export interface PostAnswer {
   via: 'event' | 'mailbox';
   at: string;
   label: string | null;
+  /** The terminal that asked ended for good before it heard this answer: the daemon kept it here. */
+  neverHeard?: true;
 }
 
 /** The surface a post was opened for (it asked by being waited on): what it showed, and its actions. */
@@ -168,7 +170,8 @@ function parseAnswer(v: unknown): PostAnswer | null {
     values: objOf(a.values),
     via: a.via === 'mailbox' ? 'mailbox' : 'event',
     at: str(a.at) ?? '',
-    label: str(a.label)
+    label: str(a.label),
+    ...(a.neverHeard === true ? { neverHeard: true as const } : {})
   };
 }
 

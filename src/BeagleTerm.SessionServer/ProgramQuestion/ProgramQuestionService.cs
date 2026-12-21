@@ -64,6 +64,7 @@ internal sealed class ProgramQuestionService : IDisposable
         var previous = posts.RoundChanged;
         posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
         posts.AnswerRound = AnswerFromWindow;
+        posts.RoundWaited = IsWaitedOn;
         posts.RoundDiff = DiffForWindow;
         _settled = settled ?? (static () => true);
         CloseUnconnected();
@@ -146,7 +147,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 ServerLog.Log($"program question: {method} failed ({ex.GetType().Name})");
                 return id is null ? null : Raw(id, -32603, "Internal error", null);
             }
-            return id is null ? null : JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }, WireJson);
+            return id is null ? null : FitReply(id, JsonSerializer.Serialize(new Dictionary<string, object?> { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }, WireJson));
         }
     }
 
@@ -156,6 +157,26 @@ internal sealed class ProgramQuestionService : IDisposable
     private sealed class PqException(PqError? error) : Exception(error?.Message)
     {
         internal PqError? Error { get; } = error;
+    }
+
+    /// <summary>
+    /// The largest reply line sent, newline included: what bctl's reader takes (<c>pqMaxLine</c>). Nothing this
+    /// terminal answers comes near it today (an inline edit is at most <see cref="EditFiles.MaxInlineBytes"/>,
+    /// six times that if every character were escaped), so this is the line that says so if that changes.
+    /// </summary>
+    internal const int MaxReplyBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// The reply for <paramref name="id"/>, or a <c>too-large</c> error for the same id when the reply would not fit
+    /// <paramref name="maxBytes"/>: a client stops reading at its limit, and the connection would end with nothing
+    /// naming why.
+    /// </summary>
+    internal static string FitReply(JsonElement? id, string reply, int maxBytes = MaxReplyBytes)
+    {
+        var bytes = Encoding.UTF8.GetByteCount(reply) + 1;
+        if (bytes <= maxBytes) return reply;
+        ServerLog.Log($"program question: a {bytes}-byte reply is over the {maxBytes}-byte limit; answered too-large");
+        return Error(id, new PqError(PqError.TooLarge, $"The reply is {bytes} bytes, over the {maxBytes}-byte reply limit"));
     }
 
     private static string Error(JsonElement? id, PqError e)
@@ -321,6 +342,13 @@ internal sealed class ProgramQuestionService : IDisposable
     }
 
     /// <summary>The round's state when it closes, or when <paramref name="seconds"/> run out (null: until it closes).</summary>
+    /// <summary>Whether a <c>question.wait</c> (or an asking call that waits) is open on round post <paramref name="id"/>.</summary>
+    private bool IsWaitedOn(string id)
+    {
+        if (!_waiters.TryGetValue(id, out var list)) return false;
+        lock (list) return list.Count > 0;
+    }
+
     private async Task<object> WaitAsync(Post post, int? seconds, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<Post>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -518,7 +546,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 return delivered switch
                 {
                     AnswerDelivery.Result.Delivered when saved is not null => (saved, null, null),
-                    AnswerDelivery.Result.Delivered => (null, "This has already been answered", "answered"),
+                    AnswerDelivery.Result.Delivered or AnswerDelivery.Result.Answered => (null, "This has already been answered", "answered"),
                     AnswerDelivery.Result.OwnerGone => (null, "The terminal that asked has ended, so nobody can hear the answer", "poster-gone"),
                     AnswerDelivery.Result.QueueFull => (null, "The terminal that asked is not taking answers right now", "queue-full"),
                     _ => (null, Surfaces.SurfaceRpcHandler.NotSavedMessage, "not-saved"),

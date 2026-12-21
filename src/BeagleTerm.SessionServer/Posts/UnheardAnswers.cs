@@ -163,6 +163,27 @@ internal sealed class UnheardAnswers
         }
     }
 
+    /// <summary>Every process with an act it has not heard; null when that cannot be read now.</summary>
+    internal IReadOnlyList<string>? Owners()
+    {
+        if (_open is null) return [];
+        try
+        {
+            using var db = _open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT DISTINCT owner FROM unheard_answers";
+            var list = new List<string>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) list.Add(r.GetString(0));
+            return list;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"unheard answers: the owners could not be read ({ex.GetType().Name})");
+            return null;
+        }
+    }
+
     /// <summary>The acts <paramref name="owner"/> has not acknowledged, oldest first; null when they cannot be read now.</summary>
     internal IReadOnlyList<SurfaceEvent>? Read(string owner)
     {

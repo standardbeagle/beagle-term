@@ -25,9 +25,13 @@ public partial class MessageRpcTests
     private sealed class Host : IDisposable
     {
         private readonly MailDir _dir = new();
-        public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        public FakeTimeProvider Time { get; }
         public Rig Rig { get; private set; }
-        public Host() => Rig = Open();
+        public Host(FakeTimeProvider? time = null)
+        {
+            Time = time ?? new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+            Rig = Open();
+        }
         public DeliveryStore Store => Rig.Handler.Deliveries!;
         public string Id => Store.HostId()!;
         private Rig Open() => NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(_dir.Db), Time));
@@ -64,6 +68,23 @@ public partial class MessageRpcTests
                 while (_running > 0) Assert.True(Monitor.Wait(_calls, Bound), "a courier's call did not end");
             }
             _dir.Dispose();
+        }
+    }
+
+    /// <summary>A host's clock that holds whoever saves which hosts a window reaches: the file is open, in a transaction.</summary>
+    private sealed class HoldingClock() : FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero))
+    {
+        private readonly ManualResetEventSlim _go = new();
+        public TaskCompletionSource Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release() => _go.Set();
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (!_go.IsSet && new System.Diagnostics.StackTrace().GetFrames().Any(f => f.GetMethod() is { Name: var n } && n.Contains("<" + nameof(DeliveryStore.Seen) + ">")))
+            {
+                Held.TrySetResult();
+                _go.Wait(Bound);
+            }
+            return base.GetUtcNow();
         }
     }
 
@@ -228,7 +249,7 @@ public partial class MessageRpcTests
     public async Task ToAConnectedHost_IsDeliveredWhileTheSenderWaits_AndAReplyFindsItsWayBack()
     {
         using Host near = new(), far = new();
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.PeerOf(far.Id) is not null && far.Store.PeerOf(near.Id) is not null, "both hosts know each other");
@@ -273,7 +294,7 @@ public partial class MessageRpcTests
 
         near.Restart();
         far.Restart();
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         // The first answer is lost: the item is handed over again, and answered as before.
         var lost = 0;
@@ -283,6 +304,53 @@ public partial class MessageRpcTests
         await Eventually(() => near.Store.Pending(far.Id).Items.Count == 0, "everything delivered");
         Assert.Equal(["one", "two"], await MateReadsAsync(far));
         Assert.Equal("delivered", near.Store.Get(IdOf(one))!.State);
+    }
+
+    /// <summary>A pass is in a host's database as the window closes: nothing of the courier's runs once it is disposed.</summary>
+    [Fact]
+    public async Task ACourierIsDisposed_OnceItsPassHasEnded()
+    {
+        var clock = new HoldingClock();
+        using Host near = new(clock), far = new();
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        try
+        {
+            Join(courier, null, new Link(near));
+            Join(courier, Far, new Link(far));
+            await clock.Held.Task.WaitAsync(Bound);
+
+            var closing = courier.DisposeAsync().AsTask();
+            await Task.WhenAny(closing, Task.Delay(200));
+            Assert.False(closing.IsCompleted, "the courier was disposed with a pass still in a host's database");
+            clock.Release();
+            await closing.WaitAsync(Bound);
+        }
+        finally { clock.Release(); }
+    }
+
+    /// <summary>Ended without waiting: the pass that runs is cancelled, so it asks nothing more, and nothing starts again.</summary>
+    [Fact]
+    public async Task ACourierDisposedWithoutWaiting_CancelsItsPass_AndStartsNone()
+    {
+        using Host near = new(), far = new();
+        using var go = new ManualResetEventSlim();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        try
+        {
+            var atNear = Join(courier, null, new Link(near) { Before = _ => { held.TrySetResult(); go.Wait(Bound); } });
+            await held.Task.WaitAsync(Bound);
+
+            courier.Dispose();
+            courier.HostChanged(null);
+            var late = Join(courier, Far, new Link(far));
+            go.Set();
+            await courier.DisposeAsync().AsTask().WaitAsync(Bound);
+
+            Assert.Single(atNear.Calls);
+            Assert.Empty(late.Calls);
+        }
+        finally { go.Set(); }
     }
 
     [Fact]
@@ -484,7 +552,7 @@ public partial class MessageRpcTests
         near.Store.Settle(one, new("refused", "no-recipient"));
         Assert.Equal([null, two], near.Store.Pending(far.Id).Items.Select(o => o.After));
 
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         var toFar = new Link(far);
         // The far host takes "two" and then loses its file: no hand-over after the first gets through.
         var taken = 0;
@@ -511,7 +579,7 @@ public partial class MessageRpcTests
         var bad = IdOf(await SendFarAsync(near, "bad"));
         for (var n = 0; n < DeliveryStore.PageItems; n++) await SendFarAsync(near, "behind " + n);
         var other = IdOf(await SendFarAsync(near, "other", to: "p-mate"));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far) { Sending = (m, json) => { if (m == "delivery.accept" && json.Contains(bad)) throw new TimeoutException(); } });
 
@@ -537,7 +605,7 @@ public partial class MessageRpcTests
         using Host near = new(), far = new();
         Heard(near, far);
         var one = IdOf(await SendFarAsync(near, "one"));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
         Join(courier, null, new Link(near));
         var tries = 0;
         Join(courier, Far, new Link(far) { Before = m => { if (m == "delivery.accept") { Interlocked.Increment(ref tries); throw new TimeoutException(); } } });
@@ -558,7 +626,7 @@ public partial class MessageRpcTests
         Assert.Contains("not delivered yet", waiting.GetProperty("note").GetString());
         Assert.Contains("bctl secret", waiting.GetProperty("note").GetString());
 
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.Pending(far.Id).Items.Count == 0, "the first arrived");
@@ -602,7 +670,7 @@ public partial class MessageRpcTests
     public async Task ADaemonsNote_Arrives_WhenItsHostIsConnected()
     {
         using Host near = new(), far = new();
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.PeerOf(far.Id) is not null, "introduced");
@@ -732,7 +800,7 @@ public partial class MessageRpcTests
         using Host near = new(), far = new();
         Heard(near, far, old: old);
         var one = IdOf(await SendFarAsync(near, "one"));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near, near.Time);
         Join(courier, null, new Link(near));
         var toFar = new Link(far, old: old);
         Join(courier, Far, toFar);
@@ -749,7 +817,7 @@ public partial class MessageRpcTests
         using Host near = new(), far = new();
         Heard(near, far, old: true);
         var one = IdOf(await SendFarAsync(near, "one"));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         var toFar = new Link(far, old: true);
         toFar.After = m => { if (m == "msg.relay") { toFar.After = null; throw new IOException("cut"); } };
@@ -806,7 +874,7 @@ public partial class MessageRpcTests
         using Host near = new(), far = new();
         Heard(near, far, old: true);
         var id = IdOf(await SendFarAsync(near, "waited"));
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near));
         Join(courier, Far, new Link(far));
         await Eventually(() => near.Store.Get(id)!.State == "delivered", "handed over");

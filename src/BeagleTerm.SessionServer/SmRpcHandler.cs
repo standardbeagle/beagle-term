@@ -1536,22 +1536,20 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         // Running. Stop exactly this execution's pipeline (StopRunning).
-        await StopRunningAsync(target, record, sessionId, executionId);
+        await StopRunningAsync(record);
         _ = AbandonIfStillRunningAsync(target, record, executionId);
         await Reply(new { cancelled = true, executionId, state = "running" });
     }
 
     /// <summary>
-    /// Stops a running execution's pipeline: its token is what ExecuteAsync polls, and the host cancel is checked against
-    /// the running id so that a cancel never stops the DIFFERENT execution actually on the runspace.
+    /// Stops a running execution's pipeline through its own token, which the engine (or the runspace host, by
+    /// execution id) stops it on. Never <see cref="SessionManagerInstance.Cancel"/>, which stops whatever runs: this
+    /// used to call it too, after checking the running id, and the next command could start in between.
     /// </summary>
-    private async Task StopRunningAsync(SessionManagerInstance target, SmExecutionRecord record, string sessionId,
-        string executionId)
+    private static async Task StopRunningAsync(SmExecutionRecord record)
     {
         try { await record.Cts.CancelAsync(); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
-        if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
-            target.Cancel();
     }
 
     /// <summary>
@@ -2261,18 +2259,32 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
             : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
 
-        // Run completions on a thread pool thread to avoid blocking the RPC handler
-        var result = await Task.Run(() =>
+        // A bash-mode path is bash's to complete (BashModeCompletion): escaped names, ~, a trailing / on directories.
+        // Answered from the session's cwd on this host without the runspace, so it is offered while a command runs too.
+        // Any other word (a command name, a flag, a variable) goes to the runspace as in PowerShell mode.
+        object? result = null;
+        var bashPath = request.GetParam("bashMode")?.ValueKind == JsonValueKind.True && RunsOnThisHost(sm)
+            ? BashModeCompletion.TryComplete(input, cursorPosition, sm.Cwd, BashModeCompletion.HomeFor(sm.Env.Get("HOME")))
+            : (false, null);
+        if (bashPath.Handled)
         {
-            try
+            result = bashPath.Result;
+        }
+        else
+        {
+            // Run completions on a thread pool thread to avoid blocking the RPC handler
+            result = await Task.Run(() =>
             {
-                return sm.GetCompletions(input, cursorPosition, cancellationToken);
-            }
-            catch
-            {
-                return null;
-            }
-        }, cancellationToken);
+                try
+                {
+                    return sm.GetCompletions(input, cursorPosition, cancellationToken);
+                }
+                catch
+                {
+                    return null;
+                }
+            }, cancellationToken);
+        }
 
         if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
             result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),

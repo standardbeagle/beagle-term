@@ -54,8 +54,11 @@ internal sealed record PostSurface(string Id, string Kind, string Placement, Jso
 /// chosen, the text written, the values sent (a form's fields, an interview round), and how it reached the poster
 /// — <c>event</c> (queued as a surface event under <see cref="Post.Thread"/>, what <c>surface.waitEvent</c> and
 /// <c>notice.waitAction</c> return) or <c>mailbox</c> (a reply to a post that asked without options).
+/// <see cref="NeverHeard"/>: the terminal that asked ended for good before it heard it (<see cref="AnswerDelivery.OwnerGone"/>);
+/// the answer stays here, and the window says the asker never received it.
 /// </summary>
-internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choices, string? Text, JsonElement? Values, string Via, DateTime At, string? Label = null);
+internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choices, string? Text, JsonElement? Values, string Via, DateTime At,
+    string? Label = null, bool? NeverHeard = null);
 
 /// <summary>
 /// ONE thing posted to the user (<see cref="PostStore"/>): a notice in a project's queue and a question beside a

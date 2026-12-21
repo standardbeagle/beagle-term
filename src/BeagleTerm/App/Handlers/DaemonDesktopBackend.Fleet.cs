@@ -265,7 +265,15 @@ internal sealed partial class DaemonDesktopBackend
                     foreach (var prop in ps.EnumerateObject())
                         if (prop.Name is not ("onBehalfOf" or "window" or "remote" or "force" or "callerToken")) args[prop.Name] = prop.Value.Clone();
                 if (Str(p, "processId") is { } pid)
-                    args["onBehalfOf"] = new { host = hostKey, processId = pid, name = Str(p, "processName") };
+                    args["onBehalfOf"] = new
+                    {
+                        host = hostKey,
+                        processId = pid,
+                        name = Str(p, "processName"),
+                        // The same two names a run's origin has for its host (FirstFoundAsync), so the owner can compare them.
+                        address = MessageHosts.Label(host == LocalKey ? null : host, MachineName),
+                        hostId = HostIdOf(host),
+                    };
                 Window.Into(args);
 
                 TimeSpan budget = p.TryGetProperty("timeoutMs", out var t) && t.TryGetDouble(out var ms) && ms > 0

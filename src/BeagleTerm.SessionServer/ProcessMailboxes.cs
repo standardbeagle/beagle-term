@@ -78,7 +78,22 @@ internal sealed class ProcessMailboxes
     /// </param>
     internal sealed record Message(
         string Id, string Thread, string? ReplyTo, Sender From, string To, string? ToProcessId,
-        string Text, string Mode, DateTime SentAt, bool Ping = true);
+        string Text, string Mode, DateTime SentAt, bool Ping = true, AnswerRef? Answer = null);
+
+    /// <summary>
+    /// The message is the user's own act on something the recipient asked (<see cref="Posts.AnswerMail"/>): the act's id and
+    /// the post it was on. Only this daemon sets it; nothing a sender says can.
+    /// </summary>
+    internal sealed record AnswerRef(string EventId, string? PostId);
+
+    /// <summary>
+    /// The act a message tells of, if it is one: set when it was mailed, or read from what the store kept (its id, signed by
+    /// this daemon), so a message read back after a restart is still the act's.
+    /// </summary>
+    internal static AnswerRef? AnswerOf(Message m) =>
+        m.Answer ?? (m.From.ClientId == MessageRpcHandler.DaemonClientId && m.From.Name == Posts.AnswerMail.SenderName
+                     && m.Id.StartsWith(Posts.AnswerMail.IdPrefix, StringComparison.Ordinal)
+            ? new AnswerRef(m.Id[Posts.AnswerMail.IdPrefix.Length..], null) : null);
 
     /// <summary>
     /// <c>Duplicate</c>: this recipient was already sent this id; nothing is added. <c>NotSaved</c>: it could not be
@@ -101,6 +116,13 @@ internal sealed class ProcessMailboxes
         public bool WillAck;
         /// <summary>On its way to a reader that never acks: no longer unread for anyone else.</summary>
         public bool InReply => OfferedTo is not null && !WillAck;
+        /// <summary>
+        /// An answer its agent was shown in a turn that has not ended: it is read once that turn ends (<see cref="TurnEnded"/>),
+        /// and shown again when the turn did not (<see cref="ShowAgain"/>). Kept in memory only: the next daemon shows it again.
+        /// </summary>
+        public bool Shown;
+        /// <summary>Nobody has it: neither a reader nor the running turn.</summary>
+        public bool Free => OfferedTo is null && !Shown;
     }
 
     private sealed class Box
@@ -113,6 +135,8 @@ internal sealed class ProcessMailboxes
         /// pinged again until a new message comes, or it reads and leaves some unread.
         /// </summary>
         public bool PingArmed;
+        /// <summary>The agent here says when its turns end (the plugin's hooks), so an answer it was shown waits for that.</summary>
+        public bool SaysTurnEnds;
     }
 
     private readonly object _lock = new();
@@ -251,13 +275,13 @@ internal sealed class ProcessMailboxes
     /// <summary>Messages unread at <paramref name="address"/>: one offered to a reader counts until it acks.</summary>
     public int Count(string address)
     {
-        lock (_lock) return _boxes.TryGetValue(address, out var box) ? box.Items.Count(i => !i.InReply) : 0;
+        lock (_lock) return _boxes.TryGetValue(address, out var box) ? box.Items.Count(i => !i.InReply && !i.Shown) : 0;
     }
 
     /// <summary>Messages at <paramref name="address"/> that nobody has been offered: what is left after a read.</summary>
     public int Remaining(string address)
     {
-        lock (_lock) return _boxes.TryGetValue(address, out var box) ? box.Items.Count(i => i.OfferedTo is null) : 0;
+        lock (_lock) return _boxes.TryGetValue(address, out var box) ? box.Items.Count(i => i.Free) : 0;
     }
 
     /// <summary>
@@ -269,7 +293,7 @@ internal sealed class ProcessMailboxes
         lock (_lock)
         {
             var all = addresses.Distinct(StringComparer.Ordinal)
-                .SelectMany(a => _boxes.TryGetValue(a, out var box) ? box.Items.Where(i => !i.InReply).Select(i => i.Message) : []).ToList();
+                .SelectMany(a => _boxes.TryGetValue(a, out var box) ? box.Items.Where(i => !i.InReply && !i.Shown).Select(i => i.Message) : []).ToList();
             return (all.Count, all.Skip(Math.Max(0, all.Count - max)).ToList());
         }
     }
@@ -315,7 +339,7 @@ internal sealed class ProcessMailboxes
                 if (reader is not null && !reader.IsAlive()) return [];
                 _boxes.TryGetValue(address, out var box);
                 var found = box is null || (_frozen && reader is not null) ? []
-                    : box.Items.Where(i => i.OfferedTo is null || (reader is not null && i.WillAck && i.OfferedTo == reader.Id)).Take(max).ToList();
+                    : box.Items.Where(i => i.Free || (reader is not null && !i.Shown && i.WillAck && i.OfferedTo == reader.Id)).Take(max).ToList();
                 if (found.Count > 0)
                 {
                     if (reader is not null)
@@ -348,7 +372,7 @@ internal sealed class ProcessMailboxes
         lock (_lock)
         {
             bool Reached(Item i) => i.InReply && i.OfferedTo == readerId && messages.Contains(i.Message);
-            foreach (var box in _boxes.Values) RemoveLocked(box, Reached, Read, "recv");
+            foreach (var box in _boxes.Values) ReadLocked(box, Reached, "recv");
             foreach (var (process, items) in _held.ToArray())
             {
                 var gone = items.FindAll(Reached);
@@ -360,6 +384,7 @@ internal sealed class ProcessMailboxes
             }
         }
         Changed?.Invoke();
+        TellHeard();
     }
 
     /// <summary>
@@ -401,9 +426,120 @@ internal sealed class ProcessMailboxes
     {
         int removed;
         lock (_lock)
-            removed = _boxes.TryGetValue(address, out var box) ? RemoveLocked(box, i => ids is null || ids.Contains(i.Message.Id), Read, via) : 0;
+            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via) : 0;
         if (removed > 0) Changed?.Invoke();
+        TellHeard();
         return removed;
+    }
+
+    // ---- the user's answers (Posts.AnswerMail) ----------------------------------------------------------
+
+    /// <summary>Raised, outside the lock, with answers their recipient has read: (its process, the acts).</summary>
+    internal Action<string, IReadOnlyList<string>>? AnswersHeard { get; set; }
+    private readonly List<(string Process, string EventId)> _heard = [];
+
+    /// <summary>Tells what was settled under the lock, after it.</summary>
+    private void TellHeard()
+    {
+        List<(string Process, string EventId)> heard;
+        lock (_lock)
+        {
+            if (_heard.Count == 0) return;
+            heard = [.. _heard];
+            _heard.Clear();
+        }
+        foreach (var of in heard.GroupBy(h => h.Process)) AnswersHeard?.Invoke(of.Key, [.. of.Select(h => h.EventId)]);
+    }
+
+    /// <summary>
+    /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
+    /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
+    /// agent without such hooks has heard it when it reads it.
+    /// </summary>
+    private int ReadLocked(Box box, Predicate<Item> which, string via)
+    {
+        var shown = 0;
+        if (box.SaysTurnEnds)
+            foreach (var i in box.Items.Where(i => AnswerOf(i.Message) is not null && which(i)))
+            {
+                if (!i.Shown) shown++;
+                (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
+            }
+        return shown + RemoveLocked(box, i => which(i) && !i.Shown, Read, via);
+    }
+
+    /// <summary>This agent says when its turns end.</summary>
+    internal void SaysTurnEnds(string address)
+    {
+        lock (_lock)
+        {
+            if (!_boxes.TryGetValue(address, out var box))
+            {
+                if (_boxes.Count >= MaxMailboxes) return;
+                _boxes[address] = box = new Box();
+            }
+            box.SaysTurnEnds = true;
+        }
+    }
+
+    /// <summary>The agent's turn ended as turns do: the answers it was shown are heard.</summary>
+    internal void TurnEnded(string address)
+    {
+        lock (_lock)
+        {
+            if (_frozen || !_boxes.TryGetValue(address, out var box)) return;
+            if (RemoveLocked(box, i => i.Shown, Read, "hook") == 0) return;
+        }
+        Changed?.Invoke();
+        TellHeard();
+    }
+
+    /// <summary>The turn that was shown them did not end (interrupted, crashed), or its context was compacted: unread again.</summary>
+    internal void ShowAgain(string address)
+    {
+        lock (_lock)
+        {
+            if (!_boxes.TryGetValue(address, out var box) || !box.Items.Exists(i => i.Shown)) return;
+            foreach (var i in box.Items) i.Shown = false;
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>A wait took these answers: they are not mail any more.</summary>
+    internal void Withdraw(IReadOnlyCollection<string> eventIds)
+    {
+        if (eventIds.Count == 0) return;
+        var gone = 0;
+        bool Named(Item i) => AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId);
+        lock (_lock)
+        {
+            foreach (var box in _boxes.Values) gone += RemoveLocked(box, Named, Read, "wait");
+            foreach (var (process, items) in _held.ToArray())
+            {
+                var taken = items.FindAll(Named);
+                if (taken.Count == 0) continue;
+                items.RemoveAll(taken.Contains);
+                if (items.Count == 0) _held.Remove(process);
+                foreach (var i in taken) _totalChars += i.Message.Text.Length; // held text is not counted; settling takes it off
+                SettleLocked(taken, Read, "wait");
+                gone += taken.Count;
+            }
+            _heard.RemoveAll(h => eventIds.Contains(h.EventId));
+        }
+        if (gone > 0) Changed?.Invoke();
+    }
+
+    /// <summary>Whether a message about act <paramref name="eventId"/> waits in a mailbox, held for a resumed agent or not.</summary>
+    internal bool HoldsAnswer(string eventId)
+    {
+        bool Of(Item i) => AnswerOf(i.Message)?.EventId == eventId;
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(Of)) || _held.Values.Any(l => l.Exists(Of));
+    }
+
+    /// <summary>What became of a message for a process: <see cref="Queued"/>, <see cref="Read"/>, <see cref="Dropped"/>, or null when it is not known.</summary>
+    internal string? StateOf(string id, string process)
+    {
+        lock (_lock) return _receipts.TryGetValue(id, out var by) && by.TryGetValue(process, out var r) ? r.State : null;
     }
 
     private int RemoveLocked(Box box, Predicate<Item> which, string state, string? via)
@@ -422,6 +558,7 @@ internal sealed class ProcessMailboxes
         {
             _totalChars -= i.Message.Text.Length;
             NoteLocked(i.Message, state, via);
+            if (state == Read && via != "wait" && AnswerOf(i.Message) is { } answer) _heard.Add((MailboxStore.KeyOf(i.Message), answer.EventId));
         }
         _store?.Settle(gone.ConvertAll(i => i.Message), state, via, _time.GetUtcNow().UtcDateTime);
     }
@@ -476,6 +613,7 @@ internal sealed class ProcessMailboxes
                         if (!_boxes.TryGetValue(now, out var target)) _boxes[now] = target = new Box();
                         MergeLocked(target, box.Items);
                         target.PingArmed |= box.PingArmed;
+                        target.SaysTurnEnds |= box.SaysTurnEnds;
                         Wake(target);
                     }
                     moved++;
@@ -485,6 +623,7 @@ internal sealed class ProcessMailboxes
                 {
                     box.Items.Remove(i);
                     _totalChars -= i.Message.Text.Length;
+                    i.Shown = false;
                     HoldLocked(i);
                     kept++;
                 }
@@ -669,7 +808,7 @@ internal sealed class ProcessMailboxes
             {
                 if (_receipts.TryGetValue(message.Id, out var by)) by.Remove(from);
                 item.Message = message;
-                item.Pinged = false;
+                (item.Pinged, item.Shown) = (false, false);
             }
             var given = now.Where(n => !twice.Contains(n.Now.Id)).Select(n => n.Item).ToList();
             GiveLocked(address, given, currentAddress);
@@ -786,7 +925,7 @@ internal sealed class ProcessMailboxes
         {
             if (!_boxes.TryGetValue(address, out var box) || !DueLocked(box)) return null;
             box.PingArmed = false;
-            return box.Items.Where(i => i.OfferedTo is null).Select(i => i.Message).ToList();
+            return box.Items.Where(i => i.Free).Select(i => i.Message).ToList();
         }
     }
 
@@ -803,7 +942,7 @@ internal sealed class ProcessMailboxes
             if (_boxes.TryGetValue(address, out var box)) box.PingArmed = true;
     }
 
-    private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(i => i.Message.Ping && i.OfferedTo is null);
+    private static bool DueLocked(Box box) => box.PingArmed && box.Items.Exists(i => i.Message.Ping && i.Free);
 
     // ---- receipts (msg.status) --------------------------------------------------------------------
 

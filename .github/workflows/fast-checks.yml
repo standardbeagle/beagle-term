@@ -84,6 +84,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -92,13 +95,24 @@ jobs:
         with:
           node-version: "22"
           cache: pnpm
-          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            src/BeagleTerm.Frontend/pnpm-lock.yaml
+            tests/playwright/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: svelte-check
         run: pnpm --dir src/BeagleTerm.Frontend check
+
+      # Playwright strips the specs' types and runs them; it never checks them, and svelte-check
+      # covers the app only. So a wrong type, or a name that no longer exists, in a spec reached
+      # main unseen until that line ran. --ignore-scripts: the package's install script downloads
+      # Chromium, which a type check does not need.
+      - name: Playwright specs type-check
+        run: |
+          pnpm --dir tests/playwright install --frozen-lockfile --ignore-scripts
+          pnpm --dir tests/playwright typecheck
 
       - name: vitest
         run: pnpm --dir src/BeagleTerm.Frontend test
@@ -124,6 +138,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
       - name: POSIX sh syntax
         run: for s in scripts/install.sh scripts/install-bctl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
       - name: install.sh

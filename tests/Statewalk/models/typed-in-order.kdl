@@ -1,0 +1,93 @@
+// What the user types while the program they started is on its way reaches it in the order it was typed
+// (center-focus.svelte.ts, InlinePtyTerminal, pty-typeahead.ts).
+//
+// The keys go through up to three places before the program's terminal has the keyboard and the program exists: the
+// command input (the keyboard is still there), the focus owner (a tile took the command input away and the keyboard is
+// nowhere), and the terminal's own hold (it has the keyboard, its process does not exist yet). Each is emptied, in order,
+// at the moment the next one starts to be filled: the input and the owner when the terminal gets the keyboard, the
+// terminal's hold when the process is named. So a key is never ahead of one typed before it.
+//
+// Safety: while the terminal has the keyboard, nothing typed before is still held elsewhere (`nothing-left-behind`), and
+// a running program has no keys waiting (`hold-is-empty`). A paste is one piece of typing here and takes the same way.
+// The unprotected variant (unprotected/typed-in-order.kdl) leaves the owner's keys for its next try, as before: up to 120 ms
+// of typing went to the program ahead of them.
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host.
+// center-focus.contract.svelte.test.ts and typed-in-order.spec.ts, which compares what a program received with what was
+// typed, drive the cases.
+model "typed-in-order"
+fixture "a-program-was-just-started"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Keyboard" {
+    state "InInput" initial=#true observe="the command input has the keyboard"
+    state "Nowhere" observe="the command input is gone and the terminal is not up"
+    state "InTerminal" terminal=#true observe="the program's terminal has the keyboard"
+    instance "k"
+
+    action "inputGoes" description="the program is a tile: it is the front now, and the command input goes away" {
+        move from="InInput" to="Nowhere"
+        roles "window"
+    }
+    action "terminalTakesIt" description="the terminal is drawn and takes the keyboard by its own claim; what was typed before goes in at that moment" {
+        move from="InInput" to="InTerminal"
+        move from="Nowhere" to="InTerminal"
+        roles "window"
+        effect instance="i" from="Text" to="NoText"
+        effect instance="o" from="HoldsKeys" to="HoldsNothing"
+    }
+}
+
+machine "Input" {
+    state "NoText" initial=#true terminal=#true observe="the command input holds nothing typed since the submit"
+    state "Text" observe="the command input holds text typed since the submit"
+    instance "i"
+
+    action "typeInInput" environment=#true description="the user types on; the command input still has the keyboard" {
+        move from="NoText" to="Text"
+        roles "user"
+        requires "k is InInput" bound=#true
+    }
+}
+
+machine "Owner" {
+    state "HoldsNothing" initial=#true terminal=#true observe="the focus owner holds no keys"
+    state "HoldsKeys" observe="the focus owner holds keys typed while the keyboard was nowhere"
+    instance "o"
+
+    action "typeNowhere" environment=#true description="the user types on; the focus owner holds it" {
+        move from="HoldsNothing" to="HoldsKeys"
+        roles "user"
+        requires "k is Nowhere" bound=#true
+    }
+}
+
+machine "Hold" {
+    state "Empty" initial=#true terminal=#true observe="the terminal holds no keys"
+    state "Keys" observe="the terminal holds keys for a process that does not exist yet"
+    instance "h"
+
+    action "typeInTerminal" environment=#true description="the user types on; the terminal holds it for the process to come" {
+        move from="Empty" to="Keys"
+        roles "user"
+        requires "k is InTerminal and p is Starting" bound=#true
+    }
+}
+
+machine "Process" {
+    state "Starting" initial=#true observe="process:spawn is out"
+    state "Running" terminal=#true observe="it runs and gets every key as it is typed"
+    instance "p"
+
+    action "named" environment=#true description="process:spawned arrives; the terminal sends what it held before anything else" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        effect instance="h" from="Keys" to="Empty"
+    }
+}
+
+invariant "nothing-left-behind" "k is InTerminal => (i is NoText and o is HoldsNothing)"
+invariant "hold-is-empty" "p is Running => h is Empty"
