@@ -70,10 +70,20 @@ async function openWhatsNew(browser: Browser, baseURL: string | undefined, optio
   await expect(sheet.getByTestId('mobile-whats-new-release')).toContainText('3 changes since aaaaaaa');
   await expect(sheet.getByTestId('mobile-whats-new-feat')).toContainText('the inbox keeps a question');
   await expect(sheet.getByTestId('mobile-whats-new-fix')).toContainText('no longer drops the message');
-  // The folded group's items must fit too.
-  await sheet.locator('details[data-group="other"] summary').click();
+  // The folded group's items must fit too. Its marker says its state: right while folded, down once open.
+  const summary = sheet.locator('details[data-group="other"] summary');
+  await expect(sheet.getByTestId('mobile-whats-new-other')).not.toBeVisible();
+  await expect.poll(() => marker(page)).toBe('▸');
+  await summary.click();
   await expect(sheet.getByTestId('mobile-whats-new-other')).toBeVisible();
+  await expect.poll(() => marker(page)).toBe('▾');
   return { page, close: () => context.close() };
+}
+
+/** The glyph the "Other" fold's marker draws: ▸ while folded, ▾ while open. */
+function marker(page: Page): Promise<string> {
+  return page.locator('[data-testid="mobile-whats-new"] details[data-group="other"] summary').evaluate((el) =>
+    getComputedStyle(el, '::before').content.replace(/^["']|["']$/g, ''));
 }
 
 /** Elements in the sheet wider than their box, and text closer to a screen edge than {@link MIN_INSET}. */

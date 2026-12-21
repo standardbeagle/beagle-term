@@ -167,22 +167,16 @@
     padding-top: 4px;
   }
 
-  /* The fold's own marker (display: flex drops the browser's). */
+  /* The fold's own marker (display: flex drops the browser's): its glyph says its state, right while folded, down once
+     open. A rotated glyph pointed right while open, as a transform does nothing on an inline pseudo-element. */
   summary::before {
     content: '▸';
     font-size: 12px;
     color: var(--text-muted);
-    transition: transform 0.15s ease-out;
   }
 
   details[open] > summary::before {
-    transform: rotate(90deg);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    summary::before {
-      transition: none;
-    }
+    content: '▾';
   }
 
   .count {
