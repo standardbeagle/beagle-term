@@ -1,0 +1,71 @@
+// A page whose start-up files did not all arrive (public/load-guard.js in the frontend). The browser gives up every
+// request in flight when the computer's network changes, and one missing module stops the whole page.
+//
+// The guard asks again for what is missing, a few times; then it reloads the page once; then it says so, with a Reload
+// button, and reloads by itself once more when the browser is online again.
+//
+// Safety: the page is never left blank with nothing left to happen (no deadlock: `Blank` is not a resting state), and the
+// reloads nobody asked for are counted, so there is no reload loop (`told-only-after-trying`).
+// The unprotected variant (unprotected/page-load.kdl) has no guard: the page stays blank until the user reloads it.
+//
+// Check and TLC only: this is the page's own state, which the daemon's driver does not host. load-guard.test.ts and
+// page-load-retries.spec.ts drive the cases.
+model "page-load"
+fixture "a-page-being-opened"
+
+actor "user" role="user"
+actor "page" role="page"
+actor "network" role="network"
+
+machine "Page" {
+    state "Loading" initial=#true observe="the start-up files are on their way"
+    state "Blank" observe="a start-up file did not arrive; nothing is shown"
+    state "Told" terminal=#true observe="the page says it could not load, with a Reload button"
+    state "Started" terminal=#true observe="the app is up"
+    instance "page"
+
+    action "arrive" environment=#true description="every file is there; the app starts" {
+        move from="Loading" to="Started"
+        roles "network"
+    }
+    action "lose" environment=#true description="the network changes under the load" {
+        move from="Loading" to="Blank"
+        roles "network"
+    }
+    action "askAgain" description="the missing files arrive on one of the few retries" {
+        move from="Blank" to="Started"
+        roles "page"
+    }
+    action "reload" description="the retries are used up: the page reloads, once" {
+        move from="Blank" to="Loading"
+        roles "page"
+        requires "r is None" bound=#true
+        effect instance="r" from="None" to="Once"
+    }
+    action "tell" description="the retries are used up again: say so" {
+        move from="Blank" to="Told"
+        roles "page"
+        requires "not (r is None)" bound=#true
+    }
+    action "online" environment=#true description="the browser is online again: the page reloads, once" {
+        move from="Told" to="Loading"
+        roles "network"
+        requires "r is Once" bound=#true
+        effect instance="r" from="Once" to="Twice"
+    }
+    action "press" environment=#true description="the user presses Reload; the count starts over" {
+        move from="Told" to="Loading"
+        roles "user"
+        effect instance="r" from="Once" to="None"
+        effect instance="r" from="Twice" to="None"
+    }
+}
+
+machine "Reloads" {
+    state "None" initial=#true terminal=#true observe="the page has not reloaded by itself"
+    state "Once" terminal=#true observe="it reloaded after its retries"
+    state "Twice" terminal=#true observe="it reloaded again when the browser was online"
+    instance "r"
+}
+
+invariant "told-only-after-trying" "page is Told => not (r is None)"

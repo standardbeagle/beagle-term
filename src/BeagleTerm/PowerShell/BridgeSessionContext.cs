@@ -283,6 +283,9 @@ public sealed class BridgeSessionContext : ISessionContext
                     }
                     if (p.TryGetProperty("exitCode", out var exitEl) && exitEl.ValueKind == JsonValueKind.Number)
                         exitCode = exitEl.GetInt32();
+                    // Said as an error: a caller that reads only the output (bctl exec) took it for a success.
+                    if (p.TryGetProperty("cancelled", out var cancelledEl) && cancelledEl.ValueKind == JsonValueKind.True)
+                        onError(CancelledMessage);
                     completeTcs.TrySetResult();
                     break;
             }
@@ -304,6 +307,10 @@ public sealed class BridgeSessionContext : ISessionContext
         bridge.NotificationReceived += OnNotification;
         bridge.Disconnected += OnDisconnected;
 
+        var running = new RunningCommand(Guid.NewGuid().ToString("N"),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_running) _running.Add(running);
+
         try
         {
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command}");
@@ -314,7 +321,8 @@ public sealed class BridgeSessionContext : ISessionContext
                 // runspace it would relocate the user's real session to whatever this cache last
                 // saw — and the cache is only fed by ps.complete, which the terminal's sm:exec
                 // path never fires. The runspace already knows where it is.
-                new { sessionId = WireSessionId, command }, cancellationToken);
+                new { sessionId = WireSessionId, command, executionId = running.ExecutionId }, cancellationToken);
+            running.Answered.TrySetResult();
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: isError={response.IsError}");
 
             if (response.IsError)
@@ -346,6 +354,9 @@ public sealed class BridgeSessionContext : ISessionContext
         }
         finally
         {
+            lock (_running) _running.Remove(running);
+            // A request that never got its answer has no command to cancel: release a cancel waiting for it.
+            running.Answered.TrySetResult();
             bridge.NotificationReceived -= OnNotification;
             bridge.Disconnected -= OnDisconnected;
         }
@@ -353,18 +364,40 @@ public sealed class BridgeSessionContext : ISessionContext
         return exitCode;
     }
 
-    public void Cancel()
+    internal const string CancelledMessage = "The command was cancelled before it finished";
+
+    /// <summary>A <c>ps.execute</c> of this context that has not completed. <c>Answered</c> completes with the daemon's acknowledgement.</summary>
+    private sealed record RunningCommand(string ExecutionId, TaskCompletionSource Answered);
+
+    // In the order they were sent, which is the order the daemon runs them in: the first is the one running.
+    private readonly List<RunningCommand> _running = [];
+
+    public void Cancel(string? executionId = null)
     {
         if (_bridge is not { } bridge) return;
+        RunningCommand? running = null;
+        if (executionId is null)
+        {
+            lock (_running) running = _running.FirstOrDefault();
+            if (running is null) return;
+        }
         _ = Task.Run(async () =>
         {
             try
             {
-                await bridge.SendRequestAsync("ps.cancel", new { sessionId = WireSessionId });
+                if (running is null)
+                {
+                    await bridge.SendRequestAsync("sm.cancel", new { sessionId = WireSessionId, executionId });
+                    return;
+                }
+                // The daemon knows the id once it has answered; a cancel that overtook the command would find nothing.
+                await running.Answered.Task;
+                await bridge.SendRequestAsync("ps.cancel", new { sessionId = WireSessionId, executionId = running.ExecutionId });
             }
-            catch
+            catch (Exception ex)
             {
-                // Best-effort cancellation
+                // Best effort: the command's own completion says how it ended.
+                DiagnosticLog.Log($"RemoteSession [{_sessionId[..Math.Min(8, _sessionId.Length)]}] cancel not sent: {ex.GetType().Name}");
             }
         });
     }

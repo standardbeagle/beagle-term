@@ -663,6 +663,8 @@ public static class LocalServerDiscovery
     public static async Task<Endpoint?> AskSocketAsync(string socketPath, CancellationToken ct)
     {
         if (!File.Exists(socketPath)) return null;
+        // An answer from a socket in a directory others could have made names whatever they like.
+        if (LocalDaemonProof.WhyNotSafeToConnect(socketPath) is not null) return null;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(AskBudget);
         try

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Capabilities;
 using BeagleTerm.Pty.Transport;
@@ -13,7 +14,7 @@ namespace BeagleTerm.App.Handlers;
 /// when the bridge it was handed dies under the request. Split out of <see cref="SmHandler"/>,
 /// whose other routes are plain relays; this one owns the dead-bridge retry.
 /// </summary>
-internal sealed class SmConnectHandler : IMessageHandler
+internal sealed class SmConnectHandler : IMessageHandler, IDisposable
 {
     private readonly MessageSender _sender;
     private readonly ITransportResolver _transportResolver;
@@ -51,6 +52,14 @@ internal sealed class SmConnectHandler : IMessageHandler
     /// frontend's silence deadline alive throughout. Internal so tests can shorten it.
     /// </summary>
     internal TimeSpan DeadBridgeReconnectWait { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How often a daemon that still has terminals to take over is asked again about a manager (its own tries are 5 s apart).</summary>
+    internal TimeSpan AskAgainEvery { get; set; } = TimeSpan.FromSeconds(10);
+
+    private readonly ConcurrentDictionary<string, byte> _asking = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _stopped = new();
+
+    public void Dispose() => _stopped.Cancel();
 
     /// <summary>The window's Claude Code renderer setting (settings.svelte.ts KEY_CLAUDE_TUI).</summary>
     internal const string ClaudeTuiKey = "settings.claude.tui";
@@ -393,7 +402,7 @@ internal sealed class SmConnectHandler : IMessageHandler
                 // tell the host the old one is dead (EventBridge: client.supersede).
                 _registry.BridgeClients.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
                     bridge.ClientId);
-                RetireSuperseded(bridge, connectedSmId);
+                RetireSuperseded(bridge, connectedSmId, LeftRunning.Read(result));
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 _wire(bridge, connectedSmId);
             }
@@ -467,30 +476,55 @@ internal sealed class SmConnectHandler : IMessageHandler
     /// merely shares this manager's key on the same daemon is asked about first
     /// (<see cref="SessionManagerRetirement.RetireIfGoneAsync"/>), in the background so the probe
     /// never delays <c>sm:connected</c>.
+    /// <para>
+    /// A daemon that replaced a crashed one and has terminals of it still to take over (<paramref name="left"/>) proves
+    /// nothing about the crashed one's managers yet. They are asked about too, until it has them all: told at once, the
+    /// page marked running terminals as lost and offered to start them a second time.
+    /// </para>
     /// </summary>
-    private void RetireSuperseded(ISessionBridge bridge, string connectedSmId)
+    private void RetireSuperseded(ISessionBridge bridge, string connectedSmId, LeftRunning left)
     {
         var (retired, suspects) = _registry.Supersession(connectedSmId);
-        foreach (var id in retired)
+        if (!left.Any)
+            foreach (var id in retired) RetireReplaced(id);
+        var asked = suspects.Select(id => (Id: id, Retire: (Action<string>)_registry.Unregister))
+            .Concat(left.Any ? retired.Select(id => (Id: id, Retire: (Action<string>)RetireReplaced)) : [])
+            .Where(a => _asking.TryAdd(a.Id, 0)).ToList();
+        if (asked.Count > 0) _ = Task.Run(() => AskUntilSettledAsync(bridge, asked));
+    }
+
+    private async Task AskUntilSettledAsync(ISessionBridge bridge, List<(string Id, Action<string> Retire)> asked)
+    {
+        try
         {
-            DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
-            if (_registry.RetireWithDaemon(id) is not { } retirement) continue;
-            // The page's panes still name this id. Told once, here, that its processes died with the
-            // daemon, they become tombstones with Restart (and, after the user's own Replace, are
-            // restarted) — instead of live-looking terminals whose every key is refused.
-            _sender.Send("sm:retired", new
+            while (asked.Count > 0)
             {
-                sessionManagerId = id,
-                reason = BridgeRefusals.DaemonRestartedCode,
-                connectionKey = retirement.ConnectionKey,
-                previousDaemonInstanceId = retirement.DaemonInstanceId,
-            });
+                var again = new List<(string, Action<string>)>();
+                foreach (var a in asked)
+                    if (await SessionManagerRetirement.AskAsync(_registry, bridge, a.Id, a.Retire, _stopped.Token).ConfigureAwait(false)
+                        == SessionManagerRetirement.Answer.AskAgain) again.Add(a);
+                    else _asking.TryRemove(a.Id, out _);
+                asked = again;
+                if (asked.Count > 0) await Task.Delay(AskAgainEvery, _stopped.Token).ConfigureAwait(false);
+            }
         }
-        if (suspects.Count == 0) return;
-        _ = Task.Run(async () =>
+        catch (OperationCanceledException) { } // the window's handler is gone
+        finally { foreach (var a in asked) _asking.TryRemove(a.Id, out _); }
+    }
+
+    private void RetireReplaced(string id)
+    {
+        DiagnosticLog.Log($"[SmHandler] retiring {id[..Math.Min(8, id.Length)]}: its daemon was replaced");
+        if (_registry.RetireWithDaemon(id) is not { } retirement) return;
+        // The page's panes still name this id. Told once, here, that its processes died with the
+        // daemon, they become tombstones with Restart (and, after the user's own Replace, are
+        // restarted) — instead of live-looking terminals whose every key is refused.
+        _sender.Send("sm:retired", new
         {
-            foreach (var id in suspects)
-                await SessionManagerRetirement.RetireIfGoneAsync(_registry, bridge, id).ConfigureAwait(false);
+            sessionManagerId = id,
+            reason = BridgeRefusals.DaemonRestartedCode,
+            connectionKey = retirement.ConnectionKey,
+            previousDaemonInstanceId = retirement.DaemonInstanceId,
         });
     }
 
