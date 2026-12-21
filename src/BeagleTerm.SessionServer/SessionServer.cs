@@ -3108,6 +3108,19 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
+        // A frame larger than the whole budget could never be queued: that is this frame's fault, not a backlog's,
+        // so it alone is refused and said. It used to fault the client, cutting every terminal and chat on the
+        // connection for one oversized notification.
+        if (serialize is null && retainedBytes > PendingWriteByteBudget)
+        {
+            var method = FrameMethod(line, utf8);
+            Console.Error.WriteLine($"Client {Id}: a {method ?? "frame"} of {retainedBytes} bytes is over the " +
+                $"{PendingWriteByteBudget}-byte write budget; sent {FrameTooLargeMethod} in its place");
+            await WriteCoreAsync(null, JsonRpcProtocol.SerializeNotification(FrameTooLargeMethod,
+                new { method, bytes = retainedBytes, limit = PendingWriteByteBudget }), default, 0, cancellationToken);
+            return;
+        }
+
         var count = Interlocked.Increment(ref _pendingWrites);
         var bytes = Interlocked.Add(ref _pendingWriteBytes, retainedBytes);
         var lockTaken = false;
@@ -3176,6 +3189,19 @@ internal sealed class ServerClient : IAsyncDisposable
                 try { _writeLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    /// <summary>Sent in place of a frame too large to send: <c>{method, bytes, limit}</c>, bytes as held while queued.</summary>
+    internal const string FrameTooLargeMethod = "$/frameTooLarge";
+
+    /// <summary>The <c>method</c> a frame's head names, if it names one: for saying which frame was refused.</summary>
+    internal static string? FrameMethod(string? line, ReadOnlyMemory<byte> utf8)
+    {
+        var head = line is not null
+            ? line[..Math.Min(line.Length, 512)]
+            : System.Text.Encoding.UTF8.GetString(utf8.Span[..Math.Min(utf8.Length, 512)]);
+        var m = System.Text.RegularExpressions.Regex.Match(head, "\"method\"\\s*:\\s*\"([^\"\\\\]{1,128})\"");
+        return m.Success ? m.Groups[1].Value : null;
     }
 
     /// <summary>
