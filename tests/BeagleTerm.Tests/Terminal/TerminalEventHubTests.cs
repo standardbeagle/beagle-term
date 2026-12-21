@@ -10,7 +10,7 @@ public class TerminalEventHubTests : IDisposable
     private readonly ConcurrentDictionary<string, TerminalSocketClient> _clients = new();
     private readonly TerminalEventHub _hub;
     private readonly List<(Socket server, Socket client)> _socketPairs = new();
-    private readonly TestTempDir _sockets = TestTempDir.Create("hub");
+    private readonly ShortSocketDir _sockets = ShortSocketDir.Create("hub");
 
     public TerminalEventHubTests()
     {

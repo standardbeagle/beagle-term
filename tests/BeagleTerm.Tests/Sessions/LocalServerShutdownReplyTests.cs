@@ -40,7 +40,7 @@ public sealed class LocalServerShutdownReplyTests
     /// <summary>A one-shot daemon: reads the request, writes <paramref name="lines"/>, closes.</summary>
     private static async Task<LocalServerDiscovery.ShutdownAck> AskFakeDaemonAsync(params string[] lines)
     {
-        using var dir = TestTempDir.Create("sd");
+        using var dir = ShortSocketDir.Create("sd");
         var socketPath = dir.File("s.sock");
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(socketPath));

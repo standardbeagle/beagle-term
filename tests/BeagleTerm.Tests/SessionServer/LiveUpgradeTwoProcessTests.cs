@@ -30,7 +30,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
     private readonly DirectoryInfo _root = TestTemp.CreateSubdirectory("lu2p-");
     // Short: the socket path counts against sun_path's 108 bytes.
-    private readonly TestTempDir _temp = TestTempDir.Create("2p");
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("2p"); // BEAGLE_RUNTIME_DIR: a configured runtime root is never fallen back from, so it must be short
     private string _runtime => _temp.Path;
     private readonly StringBuilder _stderr = new();
 

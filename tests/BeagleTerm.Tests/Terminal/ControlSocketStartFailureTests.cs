@@ -42,7 +42,8 @@ public class ControlSocketStartFailureTests
     [Fact]
     public async Task StartAsync_OnSuccess_ReportsListening()
     {
-        using var dir = TestTempDir.Create("ctl");
+        // It binds: a socket path under the run's temp root can pass sun_path on a long TMPDIR.
+        using var dir = ShortSocketDir.Create("ctl");
         // ControlSocketInfo writes to a FIXED per-user discovery path. Redirect it, or starting a
         // socket here would overwrite the real running app's control.json with this fake path.
         var priorStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");

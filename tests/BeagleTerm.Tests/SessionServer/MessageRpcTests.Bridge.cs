@@ -342,7 +342,7 @@ public partial class MessageRpcTests
         var rig = NewRig();
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = Environment.ProcessId; // the listener (this test process) is the terminal's own process
-        using var temp = TestTempDir.Create("inbox");
+        using var temp = ShortSocketDir.Create("inbox");
         var path = temp.File("i.sock");
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
@@ -393,7 +393,7 @@ public partial class MessageRpcTests
         rig.Handler.Inbox.Enabled = true;
         rig.Mate.Model.Pid = int.MaxValue - 7; // no process: this test process is not in its tree
         rig.Handler.ProcessSnapshot = () => [];
-        using var temp = TestTempDir.Create("inbox");
+        using var temp = ShortSocketDir.Create("inbox");
         var path = temp.File("i.sock");
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));

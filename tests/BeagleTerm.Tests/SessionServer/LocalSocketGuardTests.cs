@@ -8,7 +8,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>Two servers on one socket: the second never takes it from a first that is alive, however the two interleave.</summary>
 public sealed class LocalSocketGuardTests : IDisposable
 {
-    private readonly TestTempDir _temp = TestTempDir.Create("guard");
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("guard");
     private string _dir => _temp.Path;
     private string SocketPath => Path.Combine(_dir, "s.sock");
 
