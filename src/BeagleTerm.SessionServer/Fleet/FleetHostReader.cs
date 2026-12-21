@@ -13,7 +13,7 @@ internal static class FleetHostRead
     public const string Disk = "disk";
 
     private static readonly (string What, string[] Args)[] Commands =
-        [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"])];
+        [("queue", ["queue", "--json"]), ("runs", ["ls", "--json"]), ("hold-help", ["help", "hold"]), ("run-help", ["help", "run"])];
 
     /// <summary>The name of the read that runs <paramref name="tmanArgs"/>; null for any other command.</summary>
     public static string? WhatOf(IReadOnlyList<string> tmanArgs) => Commands.FirstOrDefault(c => c.Args.SequenceEqual(tmanArgs)).What;

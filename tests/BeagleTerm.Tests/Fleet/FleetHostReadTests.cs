@@ -85,7 +85,7 @@ public sealed class FleetHostReadTests : IDisposable
         _window = Answers;
         Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
         Assert.Equal(0, _ssh);
-        Assert.Equal(["workspace://me@buildhost3 queue", "workspace://me@buildhost3 hold-help", "workspace://me@buildhost3 runs"], _asked);
+        Assert.Equal(["workspace://me@buildhost3 queue", "workspace://me@buildhost3 hold-help", "workspace://me@buildhost3 run-help", "workspace://me@buildhost3 runs"], _asked);
     }
 
     [Theory]
@@ -97,7 +97,7 @@ public sealed class FleetHostReadTests : IDisposable
     {
         _window = _ => reason is null ? null : new WindowRequests.Answer(false, null, reason);
         Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
-        Assert.Equal(3, _ssh);   // the queue, one `help hold` for every capability, the runs
+        Assert.Equal(4, _ssh);   // the queue, one `help hold` and one `help run` for every capability, the runs
         var asked = _asked.Count;
         await _poller.PollOnceAsync(CancellationToken.None);
         Assert.True(_asked.Count > asked, "a window connected since is found by the next poll");
@@ -108,7 +108,7 @@ public sealed class FleetHostReadTests : IDisposable
     {
         _window = _ => new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { ok = true }), null);
         Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
-        Assert.Equal(3, _ssh);
+        Assert.Equal(4, _ssh);
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class FleetHostReadTests : IDisposable
         _window = _ => new WindowRequests.Answer(false, null, "timeout");
         Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
         Assert.Single(_asked);
-        Assert.Equal(3, _ssh);
+        Assert.Equal(4, _ssh);
 
         _time.Advance(FleetHostReader.QuietFor - TimeSpan.FromSeconds(1));
         await _poller.PollOnceAsync(CancellationToken.None);
@@ -234,10 +234,10 @@ public sealed class FleetHostReadTests : IDisposable
     // ---- ssh starts per poll: what a poll costs over ssh, pinned so it cannot grow quietly --------------------------
 
     [Fact]
-    public async Task APollStartsTwoSsh_AndThreeWhenTheCapabilitiesAreDue()
+    public async Task APollStartsTwoSsh_AndFourWhenTheCapabilitiesAreDue()
     {
         await _poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal(3, _ssh);   // the queue, one `help hold` for every capability, the runs
+        Assert.Equal(4, _ssh);   // the queue, one `help hold` and one `help run` for every capability, the runs
 
         _ssh = 0;
         _time.Advance(TimeSpan.FromSeconds(15));
@@ -247,7 +247,7 @@ public sealed class FleetHostReadTests : IDisposable
         _ssh = 0;
         _time.Advance(FleetMachinePoller.CapsEvery);
         await _poller.PollOnceAsync(CancellationToken.None);
-        Assert.Equal(3, _ssh);
+        Assert.Equal(4, _ssh);
     }
 
     [Fact]
