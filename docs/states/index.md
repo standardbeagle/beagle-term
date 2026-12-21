@@ -80,6 +80,8 @@ fails when a page and its model are out of step.
 
 - [mailbox-reader-gone-race](mailbox-reader-gone-race.md): A reader whose connection ends while its read waits for mail (ProcessMailboxes.OfferAsync and Release).
 
+- [new-agent-worktree](new-agent-worktree.md): The bundled "New agent here" and "Remove this worktree" actions (docs/features/ui-actions.md "Bundled actions", `bctl agent-here new\|remove`).
+
 - [outbox-answer](outbox-answer.md): The user's answer to a question on a host that is away (docs/features/process-messaging.md, "Answers and settings"; MessageRpcHandler.Given, PostRpcHandler.Answer).
 
 - [outbox-courier](outbox-courier.md): Messages from a terminal on one host to a terminal on another (docs/features/process-messaging.md, "Across hosts"; DeliveryStore, MessageRpcHandler.Delivery, DeliveryCourier).
@@ -119,6 +121,8 @@ fails when a page and its model are out of step.
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
 
 - [typed-in-order](typed-in-order.md): What the user types while the program they started is on its way reaches it in the order it was typed (center-focus.svelte.ts, InlinePtyTerminal, pty-typeahead.ts).
+
+- [ui-action-lifecycle](ui-action-lifecycle.md): A UI action's life on its host's daemon (docs/features/ui-actions.md, UiActionRpcHandler, UiActionStore, UiActionRunner).
 
 - [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive, and HostLinks for what the page shows).
 

@@ -55,6 +55,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
 
+- `new-agent-worktree`: the Go tests of `bctl agent-here` (`tools/bctl/agent_here_test.go`)
+
 - `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
 
 - `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
@@ -68,6 +70,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 - `terminal-start-call`: `CallBeforeListedTests`
 
 - `typed-in-order`, which is the window's own state: `center-focus.contract.svelte.test.ts`, `typed-in-order.spec.ts`
+
+- `ui-action-lifecycle`: `UiActionRpcTests`
 
 - `windows-terminal-stop`: `WindowsTerminalStopTests`
 
