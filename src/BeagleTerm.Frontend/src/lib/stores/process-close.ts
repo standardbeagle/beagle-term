@@ -70,15 +70,17 @@ export interface CloseAct {
 }
 
 /**
- * Close for a running terminal block in a shell's transcript (a `claude` typed at a prompt): it is
- * not a desktop process, so its × ends its terminal and takes the block out of the transcript —
- * asking first, since a live terminal is running work.
+ * Close for a running terminal block in a shell's transcript (a `claude` typed at a prompt). Its ×
+ * closes the VIEW, never the work (panel-close.ts): the terminal is promoted to a tile and docked,
+ * still running, as a tile's × docks a running process. Only a block that cannot be docked falls
+ * back to ending it, behind the one question that names it.
  */
 export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm): CloseAct {
   return {
-    label: 'Close (ends the terminal)',
-    title: 'Close: end this terminal and remove its block',
+    label: 'Close (keeps running on the dock)',
+    title: 'Close this view: the terminal keeps running, as a card on the dock. Shut it down from the card.',
     run: () => {
+      if (desktopStore.dockTerminal(executionId).ok) return;
       if (!confirm(closeQuestion(title, 'pty'))) return;
       desktopStore.closeTerminalBlock(executionId);
     }
