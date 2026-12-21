@@ -22,16 +22,7 @@
     type EditorConflict, type EditorController, type EditorFileIdentity, type FileReadReply, type FileWriteReply
   } from '$lib/utils/editor-file';
 
-  // Language imports
-  import { javascript } from '@codemirror/lang-javascript';
-  import { python } from '@codemirror/lang-python';
-  import { json } from '@codemirror/lang-json';
-  import { markdown } from '@codemirror/lang-markdown';
-  import { html } from '@codemirror/lang-html';
-  import { css } from '@codemirror/lang-css';
-  import { rust } from '@codemirror/lang-rust';
-  import { go } from '@codemirror/lang-go';
-  import { cpp } from '@codemirror/lang-cpp';
+  import { getLanguageExtension } from '$lib/utils/language-detect';
 
   interface Props {
     filePath: string;
@@ -155,70 +146,6 @@
 
   // Get file name from path
   const fileName = $derived(baseName(targetPath));
-
-  // Detect language from file extension
-  function getLanguageExtension(path: string) {
-    const ext = path.split('.').pop()?.toLowerCase();
-
-    switch (ext) {
-      // JavaScript/TypeScript
-      case 'js':
-      case 'mjs':
-      case 'cjs':
-        return javascript();
-      case 'jsx':
-        return javascript({ jsx: true });
-      case 'ts':
-      case 'mts':
-      case 'cts':
-        return javascript({ typescript: true });
-      case 'tsx':
-        return javascript({ jsx: true, typescript: true });
-
-      // Python
-      case 'py':
-      case 'pyw':
-      case 'pyi':
-        return python();
-
-      // Web
-      case 'json':
-      case 'jsonc':
-        return json();
-      case 'md':
-      case 'markdown':
-        return markdown();
-      case 'html':
-      case 'htm':
-      case 'svelte':
-      case 'vue':
-        return html();
-      case 'css':
-      case 'scss':
-      case 'less':
-        return css();
-
-      // Systems
-      case 'rs':
-        return rust();
-      case 'go':
-        return go();
-      case 'c':
-      case 'h':
-        return cpp();
-      case 'cpp':
-      case 'cc':
-      case 'cxx':
-      case 'hpp':
-      case 'hxx':
-        return cpp();
-      case 'cs':
-        return cpp(); // C# uses similar syntax highlighting
-
-      default:
-        return []; // No language-specific highlighting
-    }
-  }
 
   function editableExtensions(editable: boolean) {
     return [EditorState.readOnly.of(!editable), EditorView.editable.of(editable)];
