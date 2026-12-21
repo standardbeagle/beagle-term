@@ -78,7 +78,6 @@ R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var
 R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::caller.CancelAfter(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/WslProcessCancellationTests.cs::using var stage = new CancellationTokenSource(100)  # debt: the timeout is the input under test (a caller token the test expects to cancel)
-R8::tests/BeagleTerm.Tests/Services/ProcessRunnerSecurityTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/SessionServer/AcpReconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/SessionServer/AcpRpcHandlerTests.cs::p.WaitForExit(5000)  # debt: tool-availability probe; an unfinished probe skips the test, never fails it
 R8::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing

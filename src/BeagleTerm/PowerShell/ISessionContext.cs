@@ -22,7 +22,7 @@ public interface ISessionContext : IDisposable
     /// <summary>
     /// Execute a command, streaming output/object/error callbacks. Returns the command's
     /// exit code: the real $LASTEXITCODE for a failed native command, 0 on success, -1 when
-    /// cancelled. Callers that don't need the code can simply await and ignore the result.
+    /// cancelled (which is also reported through <paramref name="onError"/>). Callers that don't need the code can simply await and ignore the result.
     /// </summary>
     Task<int> ExecuteAsync(
         string command,
@@ -32,9 +32,12 @@ public interface ISessionContext : IDisposable
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Cancel the currently running command.
+    /// Cancel the command this context is running (<see cref="ExecuteAsync"/>); with none running, does
+    /// nothing. With <paramref name="executionId"/>, cancels that terminal execution (<c>sm.exec</c>) of the
+    /// session instead. Either way the command is named to the daemon, so a cancel that arrives late stops
+    /// nothing rather than the command after it.
     /// </summary>
-    void Cancel();
+    void Cancel(string? executionId = null);
 
     // No GetCurrentDirectory(). A working directory is not something a client can hold: it lives
     // in the session's runspace on the session's host and moves whenever a command runs there.

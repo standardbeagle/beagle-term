@@ -76,6 +76,7 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.True(File.Exists(Path.Combine(Install, "workspace-server")));
         Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
         Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        Assert.Equal("older", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.2")));
         AssertNoLeftovers();
     }
 
@@ -411,6 +412,7 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Contains("new daemon started", log);
         Assert.Contains("new daemon later", log);
         Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        Assert.Equal("older", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.2")));
         AssertNoLeftovers();
         GC.KeepAlive(socket);
         GC.KeepAlive(daemon);
@@ -470,6 +472,7 @@ public sealed class StagedDeployShellTests : IDisposable
         // Its logs, moved across at the swap, came back with it.
         Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(Install, "server.log")));
         Assert.Equal("rotated", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.1")));
+        Assert.Equal("older", await File.ReadAllTextAsync(Path.Combine(Install, "server.log.2")));
         Assert.Equal("the session server could not be upgraded live, so it was kept running", report.UserPhrase());
         GC.KeepAlive(socket);
     }
@@ -547,6 +550,8 @@ public sealed class StagedDeployShellTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(Install, "Stale.Module.dll"), "old");
         await File.WriteAllTextAsync(Path.Combine(Install, "server.log"), "keep me");
         await File.WriteAllTextAsync(Path.Combine(Install, "server.log.1"), "rotated");
+        // ServerLog keeps several numbered backups; every one of them is history a redeploy must keep.
+        await File.WriteAllTextAsync(Path.Combine(Install, "server.log.2"), "older");
     }
 
     private async Task AssertOldFdInstallIntactAsync()
