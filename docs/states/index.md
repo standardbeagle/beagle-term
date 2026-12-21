@@ -14,6 +14,8 @@ fails when a page and its model are out of step.
 
 - [answer-ack-race](answer-ack-race.md): An acknowledgement against a wait that is reading the file (SurfaceStore.SyncLocked and Heard).
 
+- [answer-is-heard](answer-is-heard.md): The asker hears every answer (docs/features/process-messaging.md, "Answers reach the asker").
+
 - [answer-twice-race](answer-twice-race.md): Two answers to one question (AnswerDelivery.Deliver, SurfaceStore.Raise; SurfaceRpcHandler, PostRpcHandler.Answer).
 
 - [answers](answers.md): The life of the user's answer to a question a terminal asked (docs/features/surfaces.md; UnheardAnswers, AnswerDelivery, SurfaceStore).
