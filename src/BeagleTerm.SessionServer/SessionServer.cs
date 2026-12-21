@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler,
     ];
 
     /// <summary>
@@ -239,6 +239,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
+    /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
+    private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
     // Status-bar items (docs/features/status-items.md): pushed by terminals, and the window's configured commands.
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
@@ -2803,7 +2805,10 @@ internal sealed class ServerClient : IAsyncDisposable
 
     // One send-timeout source per client, re-armed per write under _writeLock, instead of a new
     // CancellationTokenSource and timer for every frame. Replaced only once it has fired.
-    private CancellationTokenSource _sendTimeout = new();
+    private CancellationTokenSource? _sendTimeout;
+
+    /// <summary>The clock the send timeout runs on. A test replaces it to stall a write past the timeout without waiting it out.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// Ceiling on a single newline-delimited frame. Sized to clear the largest legitimate inbound
@@ -3172,7 +3177,14 @@ internal sealed class ServerClient : IAsyncDisposable
             // that has started is written whole. A handler token can now be one request's
             // cancellation ($/cancelRequest), and cutting a write there would leave half a JSON
             // line on a connection that stays open — every later frame unparseable.
-            var timeout = ArmSendTimeout();
+            //
+            // Only a socket has a peer that can go half-open. A stream-backed client (the
+            // in-process transport tests speak, a relaunch's reply capture) writes to a pipe or a
+            // buffer in this process, and on Windows an anonymous pipe's WriteAsync is queued to
+            // the thread pool and checks its token when it starts: a pool stall past the timeout
+            // cancelled a frame to a healthy peer before it began, faulted the client, and every
+            // later frame was dropped (ServerClientStalledWriteTests).
+            var timeout = _socket is null ? CancellationToken.None : ArmSendTimeout();
             if (serialize is null && line is null)
             {
                 // Past the StreamWriter, so whatever it holds must reach the stream first. The
@@ -3239,7 +3251,7 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     private CancellationToken ArmSendTimeout()
     {
-        if (!_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource();
+        if (_sendTimeout is null || !_sendTimeout.TryReset()) _sendTimeout = new CancellationTokenSource(Timeout.InfiniteTimeSpan, Time);
         _sendTimeout.CancelAfter(SendTimeout);
         return _sendTimeout.Token;
     }
