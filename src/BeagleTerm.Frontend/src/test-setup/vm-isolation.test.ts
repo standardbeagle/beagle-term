@@ -23,7 +23,7 @@ const frontend = resolve(__dirname, '../..');
 describe('test file isolation', () => {
   it('a second file in the same worker gets its own svelte mock in the modules it imports', () => {
     const env: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('VITEST') && k !== 'FLEET_RUN_CORES') env[k] = v;
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('VITEST')) env[k] = v;
     env.NO_COLOR = '1';
     const run = spawnSync(
       process.execPath,

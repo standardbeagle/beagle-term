@@ -7,8 +7,8 @@
  *   the host's CPU count (measured: 4 for a 4.5-core quota on a 32-CPU runner).
  * - Never more than `cap` (4), because the hub runs builds beside it (see vite.config.ts).
  */
-export function vitestMaxWorkers(fleetCores: string | undefined, availableParallelism: number, cap = 4): number {
-  const booked = Number(fleetCores);
+export function vitestMaxWorkers(bookedCores: string | undefined, availableParallelism: number, cap = 4): number {
+  const booked = Number(bookedCores);
   const room = Number.isFinite(booked) && booked >= 1 ? Math.floor(booked) : availableParallelism;
   return Math.max(1, Math.min(cap, room));
 }
