@@ -51,7 +51,8 @@
     RAIL_MIN_WIDTH as MIN_WIDTH,
     RAIL_PREF_COLLAPSED as PREF_KEY_COLLAPSED,
     RAIL_PREF_WIDTH as PREF_KEY_WIDTH,
-    clampStoredRailWidth
+    clampStoredRailWidth,
+    railCrowdsWork
   } from '$lib/utils/rail-width';
 
   /** The first-run line (§2.2): shown once, gone for good on the first lens switch. */
@@ -121,7 +122,7 @@
     const seq = notices.panel?.seq;
     if (seq === undefined) return;
     untrack(() => {
-      if (collapsed) collapsed = false;
+      setCollapsed(false);
       selectLens('projects');
     });
   });
@@ -131,7 +132,7 @@
     const req = railStore.lensRequest;
     if (!req) return;
     untrack(() => {
-      if (collapsed) collapsed = false;
+      setCollapsed(false);
       selectLens(req.id);
     });
   });
@@ -144,6 +145,12 @@
   }
 
   function handleRailKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && overlaid && !e.defaultPrevented && !railStore.filterOpen) {
+      e.preventDefault();
+      openOver = false;
+      onLeaveRail?.();
+      return;
+    }
     if (!e.ctrlKey || e.altKey || e.shiftKey) return;
     if (e.key !== 'PageUp' && e.key !== 'PageDown') return;
     e.preventDefault();
@@ -165,7 +172,7 @@
       performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t) });
       return true;
     }
-    if (collapsed) collapsed = false;
+    setCollapsed(false);
     if (railStore.filterOpen) railStore.closeFilter();
     selectLens('inbox');
     await tick();
@@ -190,7 +197,7 @@
 
   /** `/` on a row, or the pinned button: the field opens (the rail first, if it was collapsed). */
   async function openFilter() {
-    if (collapsed) collapsed = false;
+    setCollapsed(false);
     railStore.openFilter();
     await tick();
     filterField?.focus(true);
@@ -208,11 +215,41 @@
     else if (!railStore.filtering) tree?.focusRail();
   }
 
-  let collapsed = $state(false);
   let sidebarWidth = $state(DEFAULT_WIDTH);
   let resizing = $state(false);
   let stopDrag: (() => void) | null = null;
   let prefsLoaded = $state(false);
+  /** The user's choice, stored (`sidebar.collapsed`). */
+  let collapsedPref = $state(false);
+  /** The window's width, for {@link railCrowdsWork}. */
+  let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
+  /** Opened over the work while the window is too narrow to give the rail its width. Never stored. */
+  let openOver = $state(false);
+  const crowded = $derived(railCrowdsWork(windowWidth, sidebarWidth));
+  /** What is shown: in a narrow window the rail is collapsed unless opened over the work (rail-width.ts). */
+  const collapsed = $derived(crowded ? !openOver : collapsedPref);
+  const overlaid = $derived(crowded && openOver);
+  function setCollapsed(value: boolean) {
+    if (crowded) openOver = !value;
+    else collapsedPref = value;
+  }
+  // A window that stops (or starts) being narrow drops an opening made for the other width.
+  $effect(() => {
+    void crowded;
+    untrack(() => { openOver = false; });
+  });
+  // Opened over the work, it goes when the user goes back to the work: another desktop chosen, a press outside it.
+  $effect(() => {
+    void desktopStore.activeDesktopId;
+    untrack(() => { openOver = false; });
+  });
+  let navEl: HTMLElement | undefined = $state();
+  function closeOverOnOutsidePress(e: PointerEvent) {
+    if (!overlaid || !navEl || !(e.target instanceof Node) || navEl.contains(e.target)) return;
+    // A menu or popover the rail opened is drawn outside it (ContextMenu, ConnectionsPopover): still the rail's.
+    if (contextMenu || connectionsOpen) return;
+    openOver = false;
+  }
 
   let contextMenu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   /** The row the open menu is for: the press or the key that opened it left the keyboard there. */
@@ -387,7 +424,7 @@
         const w = clampStoredRailWidth(value);
         if (w !== null) sidebarWidth = w;
       } else if (key === PREF_KEY_COLLAPSED) {
-        collapsed = value === 'true';
+        collapsedPref = value === 'true';
       }
     }, { signal: lifetime.signal, label: 'sidebar' }).then((complete) => {
       if (complete) prefsLoaded = true;
@@ -400,7 +437,7 @@
   // overwrite the stored value with the default before it arrives.
   $effect(() => {
     if (!prefsLoaded) return;
-    send('ui:pref:set', { key: PREF_KEY_COLLAPSED, value: String(collapsed) });
+    send('ui:pref:set', { key: PREF_KEY_COLLAPSED, value: String(collapsedPref) });
   });
 
   $effect(() => {
@@ -418,7 +455,7 @@
     function onMouseMove(ev: MouseEvent) {
       const rawWidth = startWidth + (ev.clientX - startX);
       if (rawWidth < MIN_WIDTH) {
-        collapsed = true;
+        setCollapsed(true);
         finish();
         return;
       }
@@ -445,7 +482,7 @@
   }
 
   export function toggleCollapse() {
-    collapsed = !collapsed;
+    setCollapsed(!collapsed);
   }
 
   /** Ctrl+Shift+B: focus the rail's last focused row (or the active desktop's). */
@@ -467,6 +504,13 @@
   }
 </script>
 
+<svelte:window bind:innerWidth={windowWidth} onpointerdown={closeOverOnOutsidePress} />
+
+{#if overlaid}
+  <!-- The collapsed rail's column stays: the open rail lies over the work, it does not push it. -->
+  <div class="rail-spacer" aria-hidden="true" style:width="{COLLAPSED_WIDTH}px"></div>
+{/if}
+
 <!--
   <nav> rather than <div>: the rail is the app's primary navigation, and without a landmark its
   contents sit outside any region (axe-core "region"). Named "Workspace": it holds the lens
@@ -475,8 +519,10 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Ctrl+PageUp/Down switch lenses
      from anywhere in the rail, §5.1; the keys are bubbled from its own controls) -->
 <nav
+  bind:this={navEl}
   class="sidebar"
   class:collapsed={collapsed}
+  class:overlaid={overlaid}
   class:resizing={resizing}
   aria-label="Workspace"
   onkeydown={handleRailKeydown}
@@ -739,6 +785,24 @@
     transition: width 0.15s ease;
     /* Rows and phrases switch their wrapping on the rail's own width (§7.7). */
     container: rail / inline-size;
+  }
+
+  /* A narrow window (rail-width.ts railCrowdsWork): opened, the rail lies over the work, at most the window less the
+     collapsed column, so the work beneath keeps its width and its terminals their size. */
+  .sidebar.overlaid {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    max-width: calc(100vw - 48px);
+    box-shadow: 4px 0 16px rgb(0 0 0 / 0.25);
+  }
+
+  .rail-spacer {
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background-color: var(--rail-bg);
   }
 
   .sidebar.resizing {
