@@ -346,7 +346,7 @@
           <div class="dag-detail-content">
             <div class="dag-detail-header">
               <span class="dag-detail-hash">{commitDetail.hash.slice(0, 12)}</span>
-              <button
+              <button data-panel-close
                 type="button"
                 class="dag-detail-close"
                 aria-label="Close commit details"

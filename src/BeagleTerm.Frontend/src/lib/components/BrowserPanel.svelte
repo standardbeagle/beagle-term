@@ -133,7 +133,7 @@
     {#if desktopId}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
     <!-- A press on ✕ does not focus the pane first (the slot's pointerdown): the focus stays where
          the user had it, so closing the page changes nothing else on screen. -->
-    <button type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
+    <button data-panel-close type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
       onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>
   </header>
   {#if panel.error}

@@ -46,7 +46,8 @@ Type `/` in the command bar to list every registered slash command. A Copilot ch
 Each agent chat runs inside the session server, not inside the desktop window:
 
 - **Reloading or closing the window, closing the desktop tab, or losing a VPN link** detaches the chat without stopping the agent. Output buffers on the server and replays when you reattach. A closed tab waits under **Closed here**, the left sidebar's list of desktops detached from this window.
-- **The chat's close button or shutting down its desktop** ends the agent.
+- **The chat's close button (×)** closes the view only: the agent keeps running as a card on the dock. A terminal or shell tile's × does the same for what it is running.
+- **Shut down on the dock card, `Ctrl+C` twice in an idle chat, or shutting down its desktop** ends the agent. Shut down asks once, naming what ends.
 - **A session-server restart** ends the process; see [Resume after a session-server restart](#resume-after-a-session-server-restart).
 
 When an agent needs you, a permission prompt in a docked chat or terminal raises `needs-input` on its dock card and appears in the [Inbox](../../inbox/). When you are on another tab or the window lacks focus, it also lights the desktop tab, so you can find the chat from anywhere and answer it.
