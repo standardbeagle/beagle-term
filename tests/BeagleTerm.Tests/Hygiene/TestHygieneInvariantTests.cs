@@ -264,6 +264,37 @@ public class TestHygieneInvariantTests
             "BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests() for an in-process remote-mode daemon.");
     }
 
+    // What reaches the developer's REAL control socket and its discovery file (control.json in the state directory):
+    // a ServiceContainer that makes a control socket, a ControlSocket, any ControlSocketInfo call. Each names the
+    // paths it uses (`paths:`, from Helpers/PrivatePaths) or says it makes no socket (`controlSocket: false`).
+    private static readonly Regex RealControlState = new(
+        @"\bnew\s+(?<type>ServiceContainer|ControlSocket)\s*\(|\bControlSocketInfo\s*\.\s*(?<type>\w+)\s*\(");
+
+    [Fact]
+    public void R7_TheRealControlSocketFile_IsNeverUsedByTests()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            foreach (var st in file.Statements)
+            {
+                var text = file.Skeleton.Substring(st.Start, st.End - st.Start);
+                var m = RealControlState.Match(text);
+                if (!m.Success) continue;
+                if (text.Contains("paths:", StringComparison.Ordinal)) continue;
+                if (m.Groups["type"].Value == "ServiceContainer" && text.Contains("controlSocket: false", StringComparison.Ordinal)) continue;
+                violations.Add(new Violation("R7", file, st.Start, file.KeyText(st),
+                    $"{m.Value.Trim()} without paths: reads or writes the developer's real control.json"));
+            }
+        }
+
+        AssertClean("R7", violations,
+            "A test never reaches the real control socket or its discovery file (control.json): two tests doing it race, " +
+            "and each overwrites the developer's. Pass `paths: PrivatePaths.Create(...)` to ServiceContainer, ControlSocket " +
+            "and ControlSocketInfo, or `controlSocket: false` to a ServiceContainer that needs none.");
+    }
+
     // A literal TimeSpan, or a bare millisecond count, shorter than the hang bound.
     private static readonly Regex LiteralSpan = new(
         @"^\s*TimeSpan\s*\.\s*From(?<unit>Milliseconds|Seconds|Minutes)\s*\(\s*(?<n>[0-9][0-9_]*(?:\.[0-9]+)?)\s*\)\s*$");
@@ -393,20 +424,38 @@ public class TestHygieneInvariantTests
     // never computes a path into the SHARED temp directory: no GetTempPath()/tmpdir()/os.TempDir(), no
     // GetTempFileName, no "/tmp" literal, no fixed name there, and so no listing, glob or socket there.
     // The CI runners' shared /tmp held ~4,500 test leftovers, and a test that listed it failed on them.
-    private static readonly Regex CsSharedTemp = new(
-        @"\b(?<what>GetTempPath|GetTempFileName|CreateTempSubdirectory)\s*\(|(?<what>""/tmp)(?=[/""])");
+    //
+    // Each language has two patterns, NAMES and LITERALS, both matched against the code with comments
+    // stripped and strings kept (an interpolation hole is part of its literal). A call that makes a temp directory INSIDE a directory the test already owns
+    // (`os.MkdirTemp(t.TempDir(), "x")`, `mkdtempSync(join(dir.path, "x-"))`) is not shared temp, so
+    // mkdtemp is only flagged where its parent is the shared one (Go's `""`; TS's tmpdir()/e2eTmpdir() are
+    // caught as names).
+    private sealed record TempPatterns(Regex Names, Regex Literals);
 
-    private static readonly Regex TsSharedTemp = new(
-        @"\b(?<what>tmpdir|mkdtempSync|mkdtemp)\s*\(|(?<what>['""`]/tmp)(?=[/'""`])");
+    private static readonly TempPatterns CsSharedTemp = new(
+        // A method group (`Func<string> f = Path.GetTempPath;`) counts as much as a call.
+        new Regex(@"\b(?<what>GetTempPath|GetTempFileName|CreateTempSubdirectory)\b"),
+        new Regex(@"(?<what>""/tmp)(?=[/""])|\bGetEnvironmentVariable\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"));
 
-    private static readonly Regex GoSharedTemp = new(
-        @"\b(?<what>os\.TempDir|os\.MkdirTemp|os\.CreateTemp|ioutil\.TempDir|ioutil\.TempFile)\s*\(|(?<what>[""`]/tmp)(?=[/""`])");
+    private static readonly TempPatterns TsSharedTemp = new(
+        // e2eTmpdir() is the Playwright run root, or the bare temp directory outside the runner.
+        new Regex(@"(?<![\w$])(?<what>tmpdir|e2eTmpdir)\s*\(|\bos\s*\.\s*(?<what>tmpdir)\b|\b(?<what>process\s*\.\s*env\s*\.\s*(?:TMPDIR|TEMP|TMP))\b"),
+        new Regex(@"(?<what>['""`]/tmp)(?=[/'""`])|(?<what>process\s*\.\s*env\s*\[\s*['""`](?:TMPDIR|TEMP|TMP)['""`]\s*\])"));
+
+    private static readonly TempPatterns GoSharedTemp = new(
+        new Regex(@"\b(?<what>os\.TempDir)\b"),
+        new Regex(@"\b(?<what>os\.MkdirTemp|os\.CreateTemp|ioutil\.TempDir|ioutil\.TempFile)\s*\(\s*""""\s*,|(?<what>[""`]/tmp)(?=[/""`])" +
+                  @"|\bos\.(?:Getenv|LookupEnv)\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"));
+
+    private static IEnumerable<Match> SharedTempMatches(TempPatterns patterns, SourceFile file) =>
+        patterns.Names.Matches(file.Code).Concat(patterns.Literals.Matches(file.Code)).OrderBy(m => m.Index);
 
     /// <summary>The one place per tree that may touch the shared temp directory: the helper that makes private ones.</summary>
     private static readonly string[] TempHelpers =
     [
         "tests/BeagleTerm.Tests/Helpers/TestTemp.cs",
         "tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs",
+        "tests/BeagleTerm.Tests/Utilities/ShortSocketDir.cs",
         "src/BeagleTerm.Frontend/src/test-setup/temp-dir.ts",
         "tests/playwright/fixtures/temp.ts",
     ];
@@ -426,7 +475,7 @@ public class TestHygieneInvariantTests
         {
             if (TempHelpers.Contains(file.RelPath)) continue;
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (Match m in CsSharedTemp.Matches(file.Code))
+            foreach (var m in SharedTempMatches(CsSharedTemp, file))
             {
                 var owner = corpus.OwnerOf(file, m.Index);
                 AddOnce(seen, violations, "R9", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
@@ -452,8 +501,45 @@ public class TestHygieneInvariantTests
     public void R9_GoTests_NeverUseTheSharedTempDirectory() =>
         AssertTreeClean("R9-go", "tools", GoSharedTemp, rel => rel.EndsWith("_test.go", StringComparison.Ordinal));
 
+    // `Path.Combine(TestTemp.Root, "name", ...)` / `Path.Join(...)` with every other component a literal.
+    // The run root is one per run, and under a wrapper (scripts/run-tests.ps1) every test host of that run
+    // shares it — a rerun beside the run it repeats, two halves of a split suite — as does every parallel
+    // class of one host. A path made only of literals is the same path in all of them: one deletes the
+    // directory another is writing. (From #604, which checked the same under the bare temp directory, now
+    // R9 itself.) A Guid, a pid or a TestTempDir in any component makes the path the test's own.
+    private static readonly Regex RunRootPathCall = new(
+        @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*TestTemp\s*\.\s*Root\s*,");
+    private static readonly Regex PlainLiteral = new(@"^\s*@?""[^""]*""\s*$");
+
+    [Fact]
+    public void R9_FixedNameUnderTheRunRoot()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            foreach (var st in file.Statements)
+            {
+                var code = file.Code.Substring(st.Start, st.End - st.Start);
+                foreach (Match m in RunRootPathCall.Matches(code))
+                {
+                    var args = CallArgs(code, code.IndexOf('(', m.Index + "Path".Length));
+                    if (args.Count < 2 || !args.Skip(1).All(a => PlainLiteral.IsMatch(a))) continue;
+                    violations.Add(new Violation("R9-fixed", file, st.Start, file.KeyText(st),
+                        $"a fixed path under the run's temp root ({string.Join(", ", args.Skip(1).Select(a => a.Trim()))}): " +
+                        "every test host and class beside this one uses the same path"));
+                    break;
+                }
+            }
+        }
+
+        AssertClean("R9-fixed", violations,
+            "Give each use its own path: TestTempDir.Create(\"prefix\"), or TestTemp.NewPath(\"prefix-\") (not created), " +
+            "removed when the test is done. A log a failure needs goes under the tree's test-results/, which the run keeps.");
+    }
+
     /// <summary>Scans one tree's test files (comments stripped, literals kept); the key is per file.</summary>
-    private static void AssertTreeClean(string rule, string treeRel, Regex pattern, Func<string, bool> isTestFile)
+    private static void AssertTreeClean(string rule, string treeRel, TempPatterns pattern, Func<string, bool> isTestFile)
     {
         var root = Path.Combine(Corpus.RepoRoot, treeRel.Replace('/', Path.DirectorySeparatorChar));
         var violations = new List<Violation>();
@@ -468,8 +554,8 @@ public class TestHygieneInvariantTests
             scanned++;
             var stripped = SourceStrippers.For(path, File.ReadAllText(path));
             var file = new SourceFile { RelPath = rel, Code = stripped.Code, Skeleton = stripped.Skeleton };
-            var m = pattern.Match(stripped.Code);
-            if (m.Success)
+            var m = SharedTempMatches(pattern, file).FirstOrDefault();
+            if (m is not null)
                 violations.Add(new Violation(rule, file, m.Index, "file",
                     $"{m.Groups["what"].Value.TrimStart('\'', '"', '`')} — a path into the shared temp directory"));
         }

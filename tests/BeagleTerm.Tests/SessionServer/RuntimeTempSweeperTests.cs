@@ -358,7 +358,10 @@ public class DaemonLaunchEnvironmentTests
 /// </summary>
 public class RuntimeTempSweeperLinuxTests : IDisposable
 {
-    private readonly TestTempDir _temp = TestTempDir.Create("sweep");
+    // A short private directory (ShortSocketDir: the user's runtime directory, else a 0700 one directly in
+    // temp), never under the deep run root: the sockets below must bind, and a test that skipped when they
+    // could not would be silently skipped on every runner with a deep TMPDIR.
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("sweep");
     private string _dir => _temp.Path;
     private int _bound;
 
@@ -394,8 +397,8 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
     private string Socket(string name)
     {
         var bound = Path.Combine(_dir, $"s{_bound++}");
-        Skip.If(System.Text.Encoding.UTF8.GetByteCount(bound) + 1 > SunPathBytes,
-            $"the test's directory is too long for even a short socket name: {bound}");
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(bound) + 1 <= SunPathBytes,
+            $"ShortSocketDir is too long for even a short socket name: {bound}");
         var s = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _sockets.Add(s);
         s.Bind(new UnixDomainSocketEndPoint(bound)); // the file stays, as a killed process's does

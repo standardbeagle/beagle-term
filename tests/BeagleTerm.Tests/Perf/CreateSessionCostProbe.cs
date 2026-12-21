@@ -7,6 +7,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Tests.App;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 using Xunit.Abstractions;
 
 namespace BeagleTerm.Tests.Perf;
@@ -35,7 +36,7 @@ public class CreateSessionCostProbe
     public async Task CreateSession_CostPerTab()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var bridge = new CreateSessionDispatchTests.ScriptedBridge();
         container.LocalBridgeManager.BridgeFactory = _ => Task.FromResult<ISessionBridge?>(bridge);
         Assert.True(await container.LocalBridgeManager.TryInitializeAsync());

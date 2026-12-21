@@ -112,7 +112,13 @@ public sealed class LiveUpgradeRequestTests
             string[] taken = fault is null ? [] : Texts(replies["msg.recv"]);
             var left = Texts(await after.RequestAsync("msg.recv", new { callerToken = token, peek = true }));
             Assert.DoesNotContain("before", left);
-            Assert.Equal(["during"], taken.Concat(left).Where(m => m != "before"));
+            // The user's two acts nobody waited on are mail too (AnswerMail), once each, whichever daemon took them.
+            static bool IsAct(string m) => m.StartsWith("[beagleterm] The user ", StringComparison.Ordinal);
+            var acts = taken.Concat(left).Where(IsAct).ToList();
+            Assert.Equal(2, acts.Count);
+            Assert.Single(acts, m => m.Contains("answered \"answered\"", StringComparison.Ordinal));
+            Assert.Single(acts, m => m.Contains("dismissed \"dismissed\"", StringComparison.Ordinal));
+            Assert.Equal(["during"], taken.Concat(left).Where(m => m != "before" && !IsAct(m)));
             foreach (var id in new[] { answered, dismissed })
                 Assert.NotEqual("open", Result(await after.RequestAsync("post.get", new { id }), "post.get").GetProperty("post").GetProperty("state").GetString());
             Assert.Contains("During", Result(await after.RequestAsync("desktop.list", new { }), "desktop.list").GetRawText());

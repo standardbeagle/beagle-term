@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { createTestTempDir, useTestTempDir } from './temp-dir';
+import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createTestTempDir, ensureOwnedPrivateDir, useTestTempDir } from './temp-dir';
 
 describe('test temp directories', () => {
   it('are private, distinct, and gone after dispose', () => {
@@ -33,6 +33,26 @@ describe('test temp directories', () => {
     it('removed the previous test’s and gives a new one', () => {
       expect(existsSync(first)).toBe(false);
       expect(dir.path).not.toBe(first);
+    });
+  });
+
+  describe.skipIf(process.platform === 'win32')('the parent directory', () => {
+    const dir = useTestTempDir('parent');
+
+    it('narrows an existing directory of ours that others could read', () => {
+      const p = dir.file('wide');
+      mkdirSync(p);
+      chmodSync(p, 0o755);
+      ensureOwnedPrivateDir(p);
+      expect(statSync(p).mode & 0o777).toBe(0o700);
+    });
+
+    it('refuses a link in the directory’s place', () => {
+      const target = dir.file('elsewhere');
+      mkdirSync(target);
+      const link = dir.file('link');
+      symlinkSync(target, link);
+      expect(() => ensureOwnedPrivateDir(link)).toThrow(/not a directory/);
     });
   });
 });
