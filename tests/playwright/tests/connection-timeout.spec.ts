@@ -23,6 +23,7 @@ import { test, expect } from '../fixtures/shared';
  */
 
 import type { WebSocket as WsType } from 'ws';
+import { backendWsOptions } from '../fixtures/dev-token';
 
 const BACKEND_WS = 'ws://127.0.0.1:5280';
 // 15s backend default + 10s slack for socket retries + GC jitter. Override via
@@ -40,7 +41,7 @@ async function openBackendWs(): Promise<WsType | null> {
   const wsModule = await import('ws');
   const WS = wsModule.WebSocket || wsModule.default;
   return new Promise<WsType | null>((resolve) => {
-    const ws = new WS(BACKEND_WS) as unknown as WsType;
+    const ws = new WS(BACKEND_WS, backendWsOptions('5280')) as unknown as WsType;
     const timer = setTimeout(() => {
       try { ws.close(); } catch { /* ignore */ }
       resolve(null);

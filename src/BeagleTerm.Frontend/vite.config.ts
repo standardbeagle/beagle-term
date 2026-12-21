@@ -1,13 +1,20 @@
 import { defineConfig } from 'vitest/config';
-import type { Plugin } from 'vite';
+import type { Plugin, ProxyOptions } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
 import { readChangelog } from './src/changelog-build/changelog-gen';
+import { createDevTokenReader, devTokenFile, withDevToken } from './src/dev-server/dev-token';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
 const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
+// The backend's per-launch token, added to what the proxy forwards (src/dev-server/dev-token.ts). Never logged.
+const addDevToken = withDevToken(createDevTokenReader(devTokenFile(backendPort, process.env, resolve(__dirname, '../..'))));
+const forwardWithToken: ProxyOptions['configure'] = (proxy) => {
+  proxy.on('proxyReq', addDevToken);
+  proxy.on('proxyReqWs', addDevToken);
+};
 
 /**
  * What the production bundle is minified for. The page only ever runs in WebView2 (evergreen
@@ -146,15 +153,18 @@ export default defineConfig({
         target: backendWsTarget,
         ws: true,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ws/, '')
+        rewrite: (path) => path.replace(/^\/ws/, ''),
+        configure: forwardWithToken
       },
       '/session-file': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       },
       '/plugins': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       }
     }
   },

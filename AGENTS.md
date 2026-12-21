@@ -461,6 +461,14 @@ expensive part of a slow test: put only what needs to run alone there (`PsRunspa
 plain collection, serial with itself only; the latency-bound runspace tests live in
 `TimingSensitive`).
 
+**The dev backend needs its per-launch token** (`DevServerToken`). Every WebSocket upgrade and every HTTP route
+but `/` and `/health*` on :5280 must carry `X-Beagle-Dev-Token`, or get 401: the Origin check holds off a browser
+page, but any local process of any user sends no Origin. `scripts/start-backend.*` name the file
+(`BEAGLE_DEV_TOKEN_FILE`, default `<repo>/.beagle-dev/devserver-<port>.token`, directory 0700, file 0600); the
+backend writes a fresh token there at each start. Vite's proxy adds the header to what it forwards
+(`src/dev-server/dev-token.ts`), so the page and the agnt proxy never see it; the E2E suite's direct clients use
+`fixtures/dev-token.ts`. A backend started without the scripts writes it to its state directory and logs the path.
+
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.

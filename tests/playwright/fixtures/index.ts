@@ -3,6 +3,7 @@ import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
 import { E2E_INSTANCE, FIXTURE_SERVER_DIR } from "./remote-layout";
+import { backendWsOptions } from './dev-token';
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -683,7 +684,7 @@ export async function closeAllSessions(): Promise<void> {
     // Use 127.0.0.1 explicitly — Node.js resolves "localhost" to ::1 (IPv6) on
     // this machine, but the .NET backend only binds to 127.0.0.1 (IPv4).
     const backendPort = process.env.BACKEND_PORT || "5280";
-    const ws = new WS(`ws://127.0.0.1:${backendPort}`);
+    const ws = new WS(`ws://127.0.0.1:${backendPort}`, backendWsOptions(backendPort));
     // Above the backend's own bound on the daemon-side stops (TerminalExecutionHandler
     // CloseAllDisconnectBudget, 10s): the layout is cleared only after them, so resolving
     // earlier let the next page restore the previous test's desktop — and the clear then land

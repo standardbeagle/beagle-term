@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { backendWsOptions } from './dev-token';
 
 /**
  * Perf-harness plumbing: pulls the frontend ring (window.__beaglePerf) and the backend ring
@@ -76,7 +77,7 @@ async function backendPerfRequest(
   const replyType = `${type}:result`;
 
   return new Promise((resolve, reject) => {
-    const ws = new WS(backendUrl);
+    const ws = new WS(backendUrl, backendWsOptions());
     const timer = setTimeout(() => {
       try { ws.close(); } catch { /* already closing */ }
       reject(new Error(`Timed out waiting for ${replyType}`));

@@ -14,12 +14,17 @@ public sealed class DevServer : IDisposable
     private readonly WebSocketTransport _transport;
     private readonly MessageRouter _router;
     private readonly SessionManager _sessionManager;
+    private readonly DevServerToken _token;
     private bool _disposed;
 
     public DevServer(int port = 5280)
     {
         _sessionManager = new SessionManager();
         _transport = new WebSocketTransport(port);
+        _token = DevServerToken.Create(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current));
+        _transport.RequiredToken = _token;
+        // The path, never the token.
+        Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
         _router = new MessageRouter(_transport, _sessionManager);
 
         _transport.HttpRequestHandler = HandleHttpRequestAsync;
@@ -187,6 +192,7 @@ public sealed class DevServer : IDisposable
 
         _router.Dispose();
         _transport.Dispose();
+        _token.Dispose();
         _sessionManager.Dispose();
     }
 }
