@@ -20,20 +20,28 @@ internal static class StdioBridge
     /// connections at any point before the auth reply, so every one of those is an ordinary failed
     /// attach. The window reads the closed channel, looks at the socket again and attaches afresh.
     /// </returns>
-    public static async Task<int> RunAsync(string socketPath, CancellationToken cancellationToken)
+    public static Task<int> RunAsync(string socketPath, CancellationToken cancellationToken) =>
+        RunAsync(socketPath, Console.OpenStandardInput, Console.OpenStandardOutput, Console.Error, cancellationToken);
+
+    internal static async Task<int> RunAsync(string socketPath, Func<Stream> openStdin, Func<Stream> openStdout,
+        TextWriter stderr, CancellationToken cancellationToken)
     {
+        // The relay's own stop (SIGTERM / SIGINT cancels the token) while it connects or authenticates is an
+        // ending, not a crash: an exception escaping here reaches Main unhandled and the runtime abort()s, which the
+        // host reads as a crashed program (SIGABRT, "potentially unexpected fatal signal 6").
         try
         {
-            return await RunAsync(socketPath, Console.OpenStandardInput, Console.OpenStandardOutput, Console.Error, cancellationToken);
+            return await RunCoreAsync(socketPath, openStdin, openStdout, stderr, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await Console.Error.WriteLineAsync("Stopped before it attached"); // SIGTERM or SIGINT
+            ServerLog.Log("Attach bridge stopped before it attached");
+            await stderr.WriteLineAsync("Stopped before it attached");
             return 1;
         }
     }
 
-    internal static async Task<int> RunAsync(string socketPath, Func<Stream> openStdin, Func<Stream> openStdout,
+    private static async Task<int> RunCoreAsync(string socketPath, Func<Stream> openStdin, Func<Stream> openStdout,
         TextWriter stderr, CancellationToken cancellationToken)
     {
         if (!File.Exists(socketPath))
@@ -46,7 +54,7 @@ internal static class StdioBridge
         // others could have made, or a listener the kernel says is another user's, is refused, and the reason given.
         if (BeagleTerm.Utilities.LocalDaemonProof.WhyNotSafeToConnect(socketPath) is { } unsafeWhy)
         {
-            await Console.Error.WriteLineAsync($"Refusing to attach to {socketPath}: {unsafeWhy}");
+            await stderr.WriteLineAsync($"Refusing to attach to {socketPath}: {unsafeWhy}");
             return 1;
         }
 
@@ -59,7 +67,7 @@ internal static class StdioBridge
         }
         if (!OperatingSystem.IsWindows() && BeagleTerm.Utilities.LocalDaemonProof.WhyNotOwnedEntry(authKeyPath, expectSocket: false) is { } keyWhy)
         {
-            await Console.Error.WriteLineAsync($"Refusing to read {authKeyPath}: {keyWhy}");
+            await stderr.WriteLineAsync($"Refusing to read {authKeyPath}: {keyWhy}");
             return 1;
         }
 
@@ -87,7 +95,7 @@ internal static class StdioBridge
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cancellationToken);
             if (BeagleTerm.Utilities.LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } peerWhy)
             {
-                await Console.Error.WriteLineAsync($"Refusing to attach to {socketPath}: {peerWhy}");
+                await stderr.WriteLineAsync($"Refusing to attach to {socketPath}: {peerWhy}");
                 return 1;
             }
             ServerLog.Log("Attach bridge connected to daemon");

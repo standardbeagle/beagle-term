@@ -598,6 +598,28 @@ public class RemoteConnectionGuardTests
     }
 
     [Fact]
+    public async Task VerifyWithRetry_ChannelClosed_GoneThenAFailedProbe_StillRestarts()
+    {
+        // The socket was seen gone; the re-probes while waiting for a successor then fail (null). A
+        // failed probe proves nothing, so the "gone" stands: the verdict used to be the LAST probe's
+        // answer, and a null there read as "unverified" and kept a dead daemon from its restart.
+        var confirmer = new RecordingConfirmer(answer: false);
+        using var connection = new FakeRemoteConnection(
+            socketAlive: false, reattach: _ => throw new InvalidOperationException("must not re-attach"))
+        {
+            ReplacementConfirmer = confirmer,
+            SocketAt = probe => probe == 1 ? false : null,
+        };
+
+        var restartReason = await connection.VerifyBridgeWithRetryAsync(CancellationToken.None);
+
+        Assert.NotNull(restartReason);
+        Assert.Equal(0, connection.ReattachCount);
+        Assert.Empty(confirmer.Calls);
+        Assert.Equal(2, connection.ProbeCount);
+    }
+
+    [Fact]
     public async Task VerifyWithRetry_ChannelClosed_UnreattachableLiveDaemon_AsksBeforeKilling()
     {
         // Re-attach exhausted with the daemon still answering its socket. Killing it is now a

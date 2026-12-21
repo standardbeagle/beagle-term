@@ -983,20 +983,27 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
     private static readonly TimeSpan SuccessorPollInterval = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Re-probes the socket until it is served again or <see cref="SuccessorGrace"/> is over; the last answer.</summary>
-    private async Task<bool?> AwaitSuccessorAsync(CancellationToken ct)
+    /// <summary>
+    /// Re-probes the socket, after a probe that found it gone, until it is served again or
+    /// <see cref="SuccessorGrace"/> is over. True when some probe found it served; otherwise false —
+    /// the gone that was already seen stands. A probe that failed (null) proves nothing either way, so
+    /// it never turns that "gone" into "unverified": that would keep a dead daemon from the restart
+    /// it needs only because the last re-probe happened to fail.
+    /// </summary>
+    private async Task<bool> AwaitSuccessorAsync(CancellationToken ct)
     {
-        bool? alive;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         do
         {
             await Task.Delay(SuccessorPollInterval, ct).ConfigureAwait(false);
-            alive = await ProbeSocketForRestartDecisionAsync(BridgeVerifyFailureKind.ChannelClosed, ct).ConfigureAwait(false);
+            if (await ProbeSocketForRestartDecisionAsync(BridgeVerifyFailureKind.ChannelClosed, ct).ConfigureAwait(false) == true)
+            {
+                LogBridge($"The session server on {Host} went away during the attach and is serving again (replaced or restarted)");
+                return true;
+            }
         }
-        while (alive != true && System.Diagnostics.Stopwatch.GetElapsedTime(started) < SuccessorGrace);
-        if (alive == true)
-            LogBridge($"The session server on {Host} went away during the attach and is serving again (replaced or restarted)");
-        return alive;
+        while (System.Diagnostics.Stopwatch.GetElapsedTime(started) < SuccessorGrace);
+        return false;
     }
 
     /// <summary>
