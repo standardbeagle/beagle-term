@@ -73,6 +73,10 @@ describe('ui actions store: the hosts\' lists', () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'no', payload: { code: 'unsupported' } } });
     await uiActionsStore.refresh('sm-local');
     expect(uiActionsStore.hosts).toEqual({});
+    // Nor is it asked about a folder.
+    tryRequest.mockClear();
+    await uiActionsStore.ensure({ sessionManagerId: 'sm-local', target: 'folder', path: '/src' });
+    expect(tryRequest).not.toHaveBeenCalled();
   });
 
   it('offers only the actions naming the place', () => {
@@ -116,8 +120,9 @@ describe('ui actions store: a folder\'s answer', () => {
     expect(tryRequest).toHaveBeenCalledTimes(3);
   });
 
-  it('does not ask a host known to have no action for the place', async () => {
+  it('does not ask a host known to have no action for the place, nor one not heard from', async () => {
     await uiActionsStore.ensure({ sessionManagerId: 'sm-local', target: 'worktree', path: '/src' });
+    await uiActionsStore.ensure({ sessionManagerId: 'sm-wsl', target: 'folder', path: '/src' });
     expect(tryRequest).not.toHaveBeenCalled();
   });
 });

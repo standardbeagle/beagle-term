@@ -6,6 +6,7 @@
  * and one it did not mark is offered and judged when it runs.
  */
 import type { NotificationSeverity } from '$lib/types/notification-types';
+import type { SearchHit } from './search-sources';
 
 export const UI_ACTION_TARGETS = ['palette', 'folder', 'project', 'worktree', 'host'] as const;
 export type UiActionTarget = (typeof UI_ACTION_TARGETS)[number];
@@ -247,4 +248,30 @@ export function actionMatches(a: UiAction, query: string): boolean {
   const words = `${a.title} ${a.description ?? ''} ${a.id}`.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   return terms.length > 0 && terms.every((t) => words.some((w) => w.startsWith(t)));
+}
+
+// ---- the project screen --------------------------------------------------------------------------------------------
+
+/**
+ * A project's root on one host, from that host's summary of it: the daemon's key names it (`repo:<main root>`,
+ * `folder:<path>` — the same reading `windowKeyOf` makes), else its main working tree among the trees its terminals
+ * stand in. Null when neither says.
+ */
+export function projectRootOf(summary: { key: string; features?: readonly { root: string; isLinkedWorktree: boolean }[] }): string | null {
+  if (summary.key.startsWith('repo:')) return summary.key.slice(5) || null;
+  if (summary.key.startsWith('folder:')) return summary.key.slice(7) || null;
+  return summary.features?.find((f) => !f.isLinkedWorktree)?.root ?? null;
+}
+
+/** The palette's rows for a query: each matching action, its tooltip as the detail, run by `run`. */
+export function actionSearchHits(query: string, actions: readonly UiAction[], run: (a: UiAction) => void): SearchHit[] {
+  const q = query.trim().toLowerCase();
+  return actions.filter((a) => actionMatches(a, q)).map((a) => ({
+    key: a.id,
+    title: a.title,
+    detail: actionTooltip(a) === a.title ? undefined : actionTooltip(a),
+    badge: 'action',
+    score: a.title.toLowerCase().startsWith(q) ? 0.85 : 0.65,
+    activate: { to: 'call' as const, run: () => run(a) }
+  }));
 }

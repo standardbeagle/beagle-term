@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  actionMatches, actionMenuItems, actionsFor, actionSourceHint, actionTooltip, askerProcessOf, parseRunState,
-  parseUiActions, questionFromRun, RUN_QUESTION_WINDOW_MS, toastsForRun, type UiAction
+  actionMatches, actionMenuItems, actionSearchHits, actionsFor, actionSourceHint, actionTooltip, askerProcessOf, parseRunState,
+  parseUiActions, projectRootOf, questionFromRun, RUN_QUESTION_WINDOW_MS, toastsForRun, type UiAction
 } from './ui-actions';
 
 const raw = (id: string, over: Record<string, unknown> = {}) => ({
@@ -118,3 +118,32 @@ describe('questions from a run', () => {
 // A type-level check that the record is what the contract names.
 const _shape: UiAction = { id: 'x', title: 'X', targets: ['host'], when: 'any', source: 'bundled' };
 void _shape;
+
+describe('projectRootOf', () => {
+  it('reads the root from the daemon\'s key, else the main working tree', () => {
+    expect(projectRootOf({ key: 'repo:/src/app' })).toBe('/src/app');
+    expect(projectRootOf({ key: 'folder:/tmp/x' })).toBe('/tmp/x');
+    expect(projectRootOf({ key: 'origin:github.com/a/b', features: [
+      { root: '/wt/feat', isLinkedWorktree: true }, { root: '/src/b', isLinkedWorktree: false }
+    ] })).toBe('/src/b');
+    expect(projectRootOf({ key: 'origin:x', features: [] })).toBeNull();
+  });
+});
+
+describe('actionSearchHits', () => {
+  it('lists the actions a query names, a title match first, and runs the one chosen', () => {
+    const run = vi.fn();
+    const list = parseUiActions([
+      raw('a', { title: 'New agent here', targets: ['palette'], description: 'In a new worktree' }),
+      raw('b', { title: 'Remove this worktree', targets: ['palette'] }),
+      raw('c', { title: 'Lint', targets: ['palette'] })
+    ]);
+    const hits = actionSearchHits('worktree', list, run);
+    expect(hits.map((h) => [h.title, h.score])).toEqual([['New agent here', 0.65], ['Remove this worktree', 0.65]]);
+    expect(actionSearchHits('new', list, run)[0]).toMatchObject({ title: 'New agent here', score: 0.85, detail: 'In a new worktree', badge: 'action' });
+    const hit = actionSearchHits('lint', list, run)[0];
+    expect(hit.detail).toBeUndefined();
+    (hit.activate as { run: () => void }).run();
+    expect(run).toHaveBeenCalledWith(list[2]);
+  });
+});

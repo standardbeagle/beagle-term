@@ -73,6 +73,8 @@ function createUiActionsStore() {
   let runs = $state<StartedRun[]>([]);
   const inFlight = new Map<string, Promise<void>>();
   const shown = new Set<string>();
+  /** Hosts whose daemon predates actions: never asked about a folder until a newer one links. */
+  const unsupported = new Set<string>();
   let unsubs: Array<() => void> = [];
   const liveDeps: UiActionsDeps = { hostOf: (sm) => hostKeyOfRoute(sm) ?? null, now: () => Date.now() };
   let deps: UiActionsDeps = liveDeps;
@@ -81,6 +83,7 @@ function createUiActionsStore() {
 
   function put(sessionManagerId: string, daemonInstanceId: string, raw: unknown): void {
     const hostKey = hostKeyOf(sessionManagerId);
+    unsupported.delete(hostKey);
     hosts = { ...hosts, [hostKey]: { hostKey, daemonInstanceId, sessionManagerId, actions: parseUiActions(raw) } };
     // The list changed: what applied to a folder may not any more.
     dropAnswers(hostKey);
@@ -111,7 +114,10 @@ function createUiActionsStore() {
     const outcome = await tryRequest<ListResult>('action:list', { sessionManagerId });
     // A daemon that predates actions refuses (`unsupported`): it has none.
     if (!outcome.ok) {
-      if (codeOf(outcome.error) === 'unsupported') drop(hostKeyOf(sessionManagerId));
+      if (codeOf(outcome.error) === 'unsupported') {
+        unsupported.add(hostKeyOf(sessionManagerId));
+        drop(hostKeyOf(sessionManagerId));
+      }
       return;
     }
     if (outcome.value.daemonInstanceId) put(sessionManagerId, outcome.value.daemonInstanceId, outcome.value.actions);
@@ -121,10 +127,13 @@ function createUiActionsStore() {
     return sessionManagerId ? hosts[hostKeyOf(sessionManagerId)] : undefined;
   }
 
-  /** Whether a place has anything worth asking about: the host is not known to have no action for its target. */
+  /**
+   * Whether a place has anything worth asking about: its host's list has an action for its target. A host not heard
+   * from yet (not linked, or a daemon that predates actions) is not asked; its list arrives when it links.
+   */
   function worthAsking(place: ActionPlace): boolean {
-    const host = hostFor(place.sessionManagerId);
-    return !host || host.actions.some((a) => a.targets.includes(place.target));
+    if (!place.sessionManagerId || unsupported.has(hostKeyOf(place.sessionManagerId))) return false;
+    return !!hostFor(place.sessionManagerId)?.actions.some((a) => a.targets.includes(place.target));
   }
 
   /**
@@ -241,6 +250,7 @@ function createUiActionsStore() {
       runs = [];
       inFlight.clear();
       shown.clear();
+      unsupported.clear();
       deps = liveDeps;
     }
   };
