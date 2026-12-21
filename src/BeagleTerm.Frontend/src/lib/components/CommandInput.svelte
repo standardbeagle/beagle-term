@@ -14,6 +14,7 @@
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { computePhantomSuffix } from '$lib/utils/phantom-text';
+  import { bashTabAction } from '$lib/utils/bash-tab';
   import { fetchCommandHelp } from '$lib/stores/command-help';
   import { dismissalAfterEdit, helpMode, helpShows, sameHelp } from '$lib/utils/command-help';
   import type { CommandHelpAtCursor } from '$lib/types/command-help';
@@ -785,7 +786,7 @@
     inFlightCompletion = null;
   }
 
-  async function requestCompletions() {
+  async function requestCompletions(fromTab = false) {
     const input = desktopStore.inputBuffer;
     const cursorPos = inputElement?.selectionStart ?? input.length;
 
@@ -838,7 +839,9 @@
         // sm:* calls route through the bridge registry keyed by sessionManagerId.
         // activeSessionId is the process .sessionId (a different id space on remote
         // channels) and would miss the registry → fall back to the local bridge.
-        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
+        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId,
+        // In bash mode the daemon completes a path the bash way (escaped names, ~, a / on directories).
+        bashMode: completeAsBash,
       },
       { resultTypes: ['completions:result'], signal: request.signal }
     );
@@ -853,6 +856,30 @@
       return;
     }
     applyCompletions(outcome.value.result);
+    // A Tab that had to ask acts on the answer when it lands, as readline's does.
+    // The list it opened is this Tab's own, so a first Tab never takes a row from it.
+    if (fromTab && completeAsBash && completions.length > 0) flushSync(() => bashTab(false));
+  }
+
+  // Bash mode's Tab (bash-tab.ts): one match goes in, several insert what they share and list.
+  function bashTab(listShown = showDropdown) {
+    const action = bashTabAction(desktopStore.inputBuffer, completionResult, selectedIndex, listShown);
+    switch (action.kind) {
+      case 'apply':
+        applyCompletion(action.index);
+        return;
+      case 'insert': {
+        desktopStore.setInput(action.line);
+        if (completionResult) completionResult = { ...completionResult, replacementLength: action.replacementLength };
+        showDropdown = true;
+        updatePhantomText();
+        tick().then(() => inputElement?.setSelectionRange(action.caret, action.caret));
+        return;
+      }
+      case 'list':
+        showDropdown = true;
+        return;
+    }
   }
 
   function applyCompletion(index: number = selectedIndex >= 0 ? selectedIndex : 0) {
@@ -921,11 +948,12 @@
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
 
       if (completions.length > 0) {
+        if (completeAsBash) bashTab();
         // Apply selected completion (works for single or multiple)
-        applyCompletion();
+        else applyCompletion();
       } else if (desktopStore.inputBuffer.trim()) {
         // Only request completions if there's input
-        requestCompletions();
+        requestCompletions(true);
       }
       return;
     }
@@ -1214,6 +1242,8 @@
 
   const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
   const bashWarning = $derived(bashMode && !psBashLoaded);
+  // The language the line is completed in: the console's shell on its CLI row (as runOnCliMachine runs it), else the toggle.
+  const completeAsBash = $derived(isCli && cli ? consoleStore.shellOf(cli, bashMode) === 'ps-bash' : bashMode);
   let targetRef = $state<{ openDialog: () => void; retargetNumber: (n: number) => Promise<boolean> } | undefined>(undefined);
   let announcement = $state('');
 
