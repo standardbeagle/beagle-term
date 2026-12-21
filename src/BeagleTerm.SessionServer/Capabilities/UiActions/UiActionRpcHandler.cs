@@ -43,6 +43,13 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
     /// <summary>Whether a terminal is still running; wired. An action registered as its owner ends goes at once.</summary>
     internal Func<string, bool> IsLive { get; init; } = _ => true;
 
+    /// <summary>
+    /// Asks the user, on the calling terminal (client id, process id, title, markdown), to allow something only the user
+    /// may do: install an action, replace or remove an installed one, hide a bundled one. True only on Allow; wired to
+    /// <see cref="UserConsent.AskOnceAsync"/>. Null: nobody can be asked, so it is refused.
+    /// </summary>
+    internal Func<string, string, string, string, CancellationToken, Task<bool>>? AskUser { get; init; }
+
     /// <summary>Whether there is a session manager to start a run's command in; wired.</summary>
     internal Func<bool> CanStart { get; init; } = () => true;
 
@@ -52,12 +59,12 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
         Runner = runner;
         Store.Changed = Broadcast;
         Runner.Notify = NotifyRun;
-        Register(UiActionMethods.Register, RpcWork.Plumbing, HandleRegister);
-        Register(UiActionMethods.Remove, RpcWork.Plumbing, HandleRemove);
-        Register(UiActionMethods.List, RpcWork.Plumbing, HandleList);
-        Register(UiActionMethods.Run, RpcWork.NewWork, HandleRun);
-        Register(UiActionMethods.Get, RpcWork.Plumbing, HandleGet);
-        Register(UiActionMethods.Result, RpcWork.NewWork, HandleResult);
+        Register("action.register", RpcWork.Plumbing, HandleRegister);
+        Register("action.remove", RpcWork.Plumbing, HandleRemove);
+        Register("action.list", RpcWork.Plumbing, HandleList);
+        Register("action.run", RpcWork.NewWork, HandleRun);
+        Register("action.get", RpcWork.Plumbing, HandleGet);
+        Register("action.result", RpcWork.NewWork, HandleResult);
     }
 
     internal int SubscriberCountForTest => _subscribers.Count;
@@ -95,6 +102,17 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
         _ = target.WriteLineAsync(line, CancellationToken.None);
     }
 
+    private async Task<bool> AskUserAsync(ServerClient client, string processId, string title, string markdown, CancellationToken ct)
+    {
+        if (AskUser is not { } ask) return false;
+        try { return await ask(client.Id, processId, title, markdown, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"actions: consent question failed ({ex.GetType().Name})");
+            return false;
+        }
+    }
+
     private static Task Refuse(ServerClient client, JsonRpcRequest request, string message, string reason, CancellationToken ct,
         string? field = null)
         => client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message,
@@ -127,6 +145,19 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
             return;
         }
         var install = request.GetParam("install") is { ValueKind: JsonValueKind.True };
+        // An installed action stays in the user's menus for good and runs as their own choice: it is theirs to add, so a
+        // terminal asks them, naming exactly what would run. Replacing one is the same question.
+        if (install || Store.Get(spec.Id) is { Source: UiActionRules.SourceInstalled })
+        {
+            var md = $"**{UserConsent.Clean(NameOf(owner) ?? "This terminal")}** wants to {(install ? "install" : "replace")} the action " +
+                     $"**{UserConsent.Clean(spec.Title)}** (`{UserConsent.Clean(spec.Id)}`) in your menus, kept after it ends. Choosing it runs:\n\n" +
+                     $"`{UserConsent.Clean(string.Join(' ', spec.Command))}`";
+            if (!await AskUserAsync(client, owner, "Add an action to your menus?", md, ct))
+            {
+                await Refuse(client, request, "The user did not allow installing this action", "user-declined", ct);
+                return;
+            }
+        }
         // A terminal's actions follow its process, not its connection: bctl's connection ends as soon as this answers.
         var refused = Store.Register(spec, owner, NameOf(owner), install, out var action);
         if (refused is not null)
@@ -149,7 +180,20 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
             await Refuse(client, request, "Name the action to remove", "bad-id", ct, "id");
             return;
         }
-        var refused = Store.Remove(id!, caller.ProcessId, client.IsLocalWindow, out var hidden);
+        var userApproved = client.IsLocalWindow;
+        if (!userApproved && caller.ProcessId is { } asker && Store.Get(id!) is { Source: not UiActionRules.SourceTerminal } shared)
+        {
+            var md = $"**{UserConsent.Clean(NameOf(asker) ?? "This terminal")}** wants to " +
+                     $"{(shared.Source == UiActionRules.SourceBundled ? "hide" : "remove")} the action **{UserConsent.Clean(shared.Title)}** " +
+                     "from your menus, for good.";
+            userApproved = await AskUserAsync(client, asker, "Remove an action from your menus?", md, ct);
+            if (!userApproved)
+            {
+                await Refuse(client, request, "The user did not allow removing this action", "user-declined", ct, "id");
+                return;
+            }
+        }
+        var refused = Store.Remove(id!, caller.ProcessId, userApproved, out var hidden);
         switch (refused)
         {
             case null:

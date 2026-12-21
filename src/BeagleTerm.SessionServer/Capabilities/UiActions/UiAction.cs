@@ -32,10 +32,15 @@ internal sealed record UiActionBad(string Message, string Reason, string Field);
 /// <summary>The rules for every field an action carries. One place, so a file read back is held to what a register is.</summary>
 internal static partial class UiActionText
 {
-    [GeneratedRegex("^[a-z0-9][a-z0-9._:-]{0,63}$")]
+    // No ':' — an installed action's id is its file name, and on NTFS "a:b.json" is a stream of the file "a".
+    [GeneratedRegex("^[a-z0-9][a-z0-9._-]{0,63}$")]
     private static partial Regex IdPattern();
 
-    internal static bool IsValidId(string? id) => id is not null && IdPattern().IsMatch(id);
+    /// <summary>Names Windows keeps for devices, with or without an extension: never a file name.</summary>
+    [GeneratedRegex(@"^(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])(\..*)?$")]
+    private static partial Regex DeviceName();
+
+    internal static bool IsValidId(string? id) => id is not null && IdPattern().IsMatch(id) && !DeviceName().IsMatch(id) && !id.EndsWith('.');
 
     /// <summary>One line with control characters removed and whitespace collapsed; null when nothing is left.</summary>
     internal static string? OneLine(string? raw, int max)

@@ -44,8 +44,8 @@ bctl action result --toast "$n Go files in $(basename "$BEAGLE_ACTION_PATH")"
 | Source | Made by | Lives | Removed by |
 |---|---|---|---|
 | `terminal` | `bctl action register` in a terminal (`action.register`) | until that terminal ends (or it removes it) | that terminal |
-| `installed` | `bctl action register --install` | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | any terminal, or the user's window |
-| `bundled` | shipped with BeagleTerm, registered by the daemon at start | always | hidden (not deleted) by `remove`; `--install` of the same id is refused |
+| `installed` | `bctl action register --install`, which asks the user first | across daemon restarts: one file each in `<plugins>/actions/<id>.json` on the host | the user: their window, or a terminal they allow |
+| `bundled` | shipped with BeagleTerm, registered by the daemon at start (only when `bctl` is beside it: they run it by its full path) | always | hidden (not deleted) by the user's `remove`; `--install` of the same id is refused |
 
 The owner of a `terminal` action is the terminal its `BEAGLE_PROCESS_TOKEN` proves (`callerToken`,
 AGENTS.md security item 6). Outside a BeagleTerm terminal, `register` is refused with `no-identity`.
@@ -53,8 +53,17 @@ AGENTS.md security item 6). Outside a BeagleTerm terminal, `register` is refused
 `~/.beagleterm/plugins`), so installed actions sit beside installed plugins and follow the same setting.
 Installed actions are not per instance: like plugins and templates, they are the user's configuration.
 
-Action ids are unique on a host across all three sources: 1-64 of `a-z 0-9 . _ : -`, starting with a
-letter or digit. Registering an id another terminal holds is refused with `taken`; registering one's
+**What stays in the user's menus is the user's to choose.** An installed action outlives the terminal that
+added it and runs, when chosen, as the user's own act; so a terminal's `--install`, its re-register of an
+id that is installed (a replacement), and its `remove` of an installed or bundled action each ask the user
+first, on that terminal (`UserConsent`: a card naming the terminal, the action and the exact argv; Allow
+or Deny, 60 s). Anything but Allow is refused with `user-declined`. The user's local window removes
+without asking; a remote window cannot remove them. The menus say where an action came from: a terminal's
+"from <name>", an installed one's "installed by <name>".
+
+Action ids are unique on a host across all three sources: 1-64 of `a-z 0-9 . _ -`, starting with a
+letter or digit (no `:`, and no Windows device name such as `con` or `nul`: an
+installed action's id is its file name). Registering an id another terminal holds is refused with `taken`; registering one's
 own id again replaces it in place.
 
 ## The record
@@ -79,8 +88,8 @@ either, `register` is refused with `too-many`. A refusal is `InvalidParams` with
 
 | Method | Who | Does |
 |---|---|---|
-| `action.register {id, title, description?, targets, when?, command, install?}` | a terminal (token) | adds or replaces; `install` persists it. Replies `{id, source}` |
-| `action.remove {id}` | the owner terminal; any terminal or the local window for `installed`/`bundled` | removes (a bundled one is hidden) |
+| `action.register {id, title, description?, targets, when?, command, install?}` | a terminal (token); `install`, or replacing an installed one, also the user's Allow | adds or replaces; `install` persists it. Replies `{id, source}` |
+| `action.remove {id}` | the owner terminal; for `installed`/`bundled`, the local window, or a terminal the user allows | removes (a bundled one is hidden) |
 | `action.list {subscribe?, window?, target?, path?}` | anyone | `{daemonInstanceId, actions}`; with `target` only that target's; with `path` each action carries `applicable` (its `when` for that folder) and the reply carries the resolved `context`. `subscribe` sends each change as `action.changed {daemonInstanceId, actions}` (the whole list) |
 | `action.run {id, context: {path?, desktopId?, paneId?, processId?}, window?}` | a window (the user), or a terminal (its token: the caller) | validates the context, runs the command; replies `{runId, processId, context}` |
 | `action.get {runId, waitMs?}` | anyone | the run; with `waitMs` (≤ 600000) it waits for the run to end |
@@ -135,7 +144,8 @@ the next thing they expect.
 
 - `toast` (one line, ≤ 200 characters) with `tone` `ok|info|warn|bad`;
 - `open {argv, cwd, title?, placement: "tile"|"desktop"}`: the daemon starts that terminal on this
-  host in `cwd` (absolute, an existing directory) and asks the window to show it focused, beside what
+  host in `cwd` (absolute, an existing directory) and asks the window to show it — focused when the user
+  ran the action, never when a terminal did (only the user moves the keyboard) — beside what
   the user was looking at (`tile`, on the run's desktop) or on a new desktop named `title` (`desktop`);
 
 To tell the terminal that ran the action (an agent), the command mails it itself:

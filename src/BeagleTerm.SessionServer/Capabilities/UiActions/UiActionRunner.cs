@@ -23,7 +23,7 @@ internal sealed class UiActionRunner
     internal required Func<IReadOnlyList<string>, string, IReadOnlyDictionary<string, string>, CancellationToken, Task<string>> SpawnHeadless { get; init; }
 
     /// <summary>Starts a terminal a result asked for and asks the window to show it; returns its process id and the desktop asked for.</summary>
-    internal required Func<UiActionOpen, string?, CancellationToken, Task<(string ProcessId, string? Desktop)>> SpawnPlaced { get; init; }
+    internal required Func<UiActionOpen, string?, bool, CancellationToken, Task<(string ProcessId, string? Desktop)>> SpawnPlaced { get; init; }
 
     /// <summary>Tells the window a run belongs to about it (<c>action.resulted</c>).</summary>
     internal Action<Run, UiActionRunWire>? Notify { get; set; }
@@ -60,6 +60,8 @@ internal sealed class UiActionRunner
         public DateTime? EndedAt { get; set; }
         public UiActionResultWire? Result { get; set; }
         public string? Error { get; set; }
+        /// <summary>A result's terminal is being started; guarded by the runner's lock.</summary>
+        public bool Opening { get; set; }
         public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public UiActionRunWire Wire() =>
@@ -288,7 +290,13 @@ internal sealed class UiActionRunner
         {
             open = CheckOpen(o, out var badOpen);
             if (open is null) return (null, badOpen);
-            if (run.Result?.Opened is not null) return (null, new("This run already opened a terminal", "already-opened", "open"));
+            // Claimed under the lock before the spawn: two results racing must not open two terminals.
+            lock (_gate)
+            {
+                if (run.Opening || run.Result?.Opened is not null)
+                    return (null, new("This run already opened a terminal", "already-opened", "open"));
+                run.Opening = true;
+            }
         }
 
         UiActionOpenedWire? opened = run.Result?.Opened;
@@ -296,11 +304,19 @@ internal sealed class UiActionRunner
         {
             try
             {
-                var (pid, desktop) = await SpawnPlaced(open, run.Context.DesktopId, ct).ConfigureAwait(false);
+                // Only the user's own choice moves the keyboard: a run a terminal started opens its terminal unfocused.
+                var focus = run.Context.By == "window";
+                var (pid, desktop) = await SpawnPlaced(open, run.Context.DesktopId, focus, ct).ConfigureAwait(false);
                 opened = new UiActionOpenedWire(pid, open.Cwd, open.Title, open.Placement, desktop);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException)
             {
+                lock (_gate) run.Opening = false;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lock (_gate) run.Opening = false;
                 return (null, ex is ExecutableNotFoundException
                     ? new($"{(open.Argv.Count > 0 ? Path.GetFileName(open.Argv[0]) : "The shell")} is not installed on this host", "not-installed", "open.argv")
                     : new("The terminal could not be started", "open-failed", "open"));

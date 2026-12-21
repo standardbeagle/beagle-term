@@ -104,9 +104,13 @@ export function actionsFor(actions: readonly UiAction[], target: UiActionTarget)
   return actions.filter((a) => a.targets.includes(target) && a.applicable !== false);
 }
 
-/** Where an action came from, when that is worth saying: a terminal's, by the terminal's name. */
+/**
+ * Where an action came from, when that is worth saying: a terminal's, by the terminal's name, and an installed one, by
+ * who installed it — what it runs was chosen by a script, and the user should see whose. A bundled one is BeagleTerm's.
+ */
 export function actionSourceHint(a: UiAction): string | null {
-  if (a.source !== 'terminal') return null;
+  if (a.source === 'bundled') return null;
+  if (a.source === 'installed') return a.installedBy ? `installed by ${a.installedBy}` : 'installed';
   return a.ownerName ? `from ${a.ownerName}` : 'from a terminal';
 }
 

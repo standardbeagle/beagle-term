@@ -30,10 +30,11 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>
-    /// Starts the terminal an action's result asked for and asks the windows to show it, focused: on
+    /// Starts the terminal an action's result asked for and asks the windows to show it (focused when the user ran it): on
     /// <paramref name="desktop"/> (the run's) for a tile, or on a desktop made for it. Returns its process id and the desktop asked for.
     /// </summary>
-    internal async Task<(string ProcessId, string? Desktop)> SpawnPlacedForActionAsync(UiActionOpen open, string? desktop, CancellationToken ct)
+    internal async Task<(string ProcessId, string? Desktop)> SpawnPlacedForActionAsync(UiActionOpen open, string? desktop, bool focus,
+        CancellationToken ct)
     {
         var managed = await SpawnUnheldAsync(open.Argv, open.Cwd, null, open.Title, ct).ConfigureAwait(false);
         var target = desktop;
@@ -56,7 +57,7 @@ internal sealed partial class ProcessRpcHandler
                     command = managed.Model.Command,
                     args = Array.Empty<string>(),
                     title = open.Title,
-                    focus = true,
+                    focus,
                 });
             }
             catch (Exception ex) { ServerLog.Log($"action: place request failed ({ex.GetType().Name})"); }

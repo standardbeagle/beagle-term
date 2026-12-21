@@ -1209,8 +1209,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         var dir = _isolatedStateRoot is { } root ? Path.Combine(root, "actions") : BeagleTermPaths.ActionsDirectory(PathSettings.Current);
         var files = new Capabilities.UiActions.UiActionFiles(dir,
             space: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "installed action writes"));
-        var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory) ?? CliTool.Name;
-        var store = new Capabilities.UiActions.UiActionStore(files, Capabilities.UiActions.UiActionBundled.For(bctl));
+        // The bundled actions run bctl by its full path, never a bare name: the run's cwd is the folder clicked, and a
+        // bare name there could be a program that folder carries. No bctl beside the daemon: no bundled actions.
+        var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory);
+        if (bctl is null) ServerLog.Log("actions: no bctl beside the daemon; the bundled actions are not offered");
+        var store = new Capabilities.UiActions.UiActionStore(files,
+            bctl is null ? [] : Capabilities.UiActions.UiActionBundled.For(bctl));
         var runner = new Capabilities.UiActions.UiActionRunner
         {
             SpawnHeadless = _processHandler.SpawnActionAsync,
@@ -1225,6 +1229,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
             CanStart = () => _processHandler.CanStartActions,
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
         };
         _processHandler.IsActionRunProcess = runner.IsRunProcess;
         var before = _processHandler.ExitObserved;

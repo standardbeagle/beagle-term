@@ -97,11 +97,12 @@ internal sealed class UiActionStore
     }
 
     /// <summary>
-    /// Removes <paramref name="id"/> for a caller: its owner terminal for a terminal's action; any terminal or the user's
-    /// local window for an installed one (deleted) or a bundled one (hidden). Null when done; else <c>not-found</c>,
-    /// <c>not-yours</c> or <c>store-failed</c>. <paramref name="hidden"/> says a bundled action was hidden.
+    /// Removes <paramref name="id"/> for a caller: its owner terminal for a terminal's action; the user (their local window,
+    /// or their Allow to a terminal that asked: <paramref name="userApproved"/>) for an installed one (deleted) or a bundled
+    /// one (hidden). Null when done; else <c>not-found</c>, <c>not-yours</c> or <c>store-failed</c>.
+    /// <paramref name="hidden"/> says a bundled action was hidden.
     /// </summary>
-    internal string? Remove(string id, string? callerProcessId, bool userWindow, out bool hidden)
+    internal string? Remove(string id, string? callerProcessId, bool userApproved, out bool hidden)
     {
         hidden = false;
         lock (_gate)
@@ -113,11 +114,11 @@ internal sealed class UiActionStore
                     if (callerProcessId is null || callerProcessId != a.OwnerProcessId) return "not-yours";
                     break;
                 case UiActionRules.SourceInstalled:
-                    if (callerProcessId is null && !userWindow) return "not-yours";
+                    if (!userApproved) return "not-yours";
                     if (_files is null || !_files.Delete(id)) return "store-failed";
                     break;
                 default:
-                    if (callerProcessId is null && !userWindow) return "not-yours";
+                    if (!userApproved) return "not-yours";
                     if (_files is null || !_files.SaveHidden(id)) return "store-failed";
                     _hidden.Add(id);
                     hidden = true;
