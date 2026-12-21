@@ -169,11 +169,23 @@ test('a pane dragged by its title onto another pane\'s bottom band goes below it
   const right = page.getByTestId('layout-pane').filter({ has: page.getByTestId('pane-split') });
   const leftId = await left.getAttribute('data-process-id');
   const rightId = await right.getAttribute('data-process-id');
-  const title = (await left.getByTestId('pane-title').boundingBox())!;
 
-  await page.mouse.move(title.x + 20, title.y + title.height / 2);
+  // The title's grip is any part of it that is not one of its buttons. An unfocused pane is drawn as a narrow glance,
+  // and its title's controls, shown on hover, covered the fixed spot this pressed (it went to "Split right").
+  await left.getByTestId('pane-title').hover();
+  const grip = await left.getByTestId('pane-title').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const y = r.top + r.height / 2;
+    for (let x = r.left + 4; x < r.right - 4; x += 4) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit && el.contains(hit) && !hit.closest('button, a, input, [role="button"]')) return { x, y };
+    }
+    return null;
+  });
+  expect(grip, 'the pane title has no spot to grab that is not a button').not.toBeNull();
+  await page.mouse.move(grip!.x, grip!.y);
   await page.mouse.down();
-  await page.mouse.move(title.x + 50, title.y + title.height / 2 + 10, { steps: 5 });
+  await page.mouse.move(grip!.x + 30, grip!.y + 10, { steps: 5 });
   await expect(page.getByTestId('process-drag-ghost')).toBeVisible();
   // Measured once the drag is under way: a put-away dock comes out as its strip while a process is in
   // hand (DockSidebar `dropOnly`), beside the panes, so the right pane is narrower than before the

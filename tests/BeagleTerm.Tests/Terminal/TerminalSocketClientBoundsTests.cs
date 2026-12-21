@@ -78,6 +78,69 @@ public class TerminalSocketClientBoundsTests
         Assert.Throws<ObjectDisposedException>(() => server.Send([1]));
     }
 
+    /// <summary>
+    /// An over-long line is answered with a specific too-large error before the connection ends: it used to end
+    /// with nothing said, which a client reads as the terminal going away.
+    /// </summary>
+    [Fact]
+    public async Task ReadRequest_OverLongLine_IsAnsweredTooLarge_ThenEnds()
+    {
+        var (server, peer) = await PairAsync();
+        using var _ = peer;
+        await using var client = new TerminalSocketClient(server);
+
+        await peer.SendAsync(Encoding.UTF8.GetBytes(new string('x', TerminalSocketClient.MaxUnauthenticatedLineChars + 100)));
+        Assert.Null(await client.ReadRequestAsync().WaitAsync(TestTimeouts.Hang));
+
+        var said = await ReadAvailableAsync(peer);
+        Assert.Contains("too-large", said);
+        Assert.Contains(TerminalSocketClient.MaxUnauthenticatedLineChars.ToString(), said);
+    }
+
+    /// <summary>
+    /// A client that stops reading is dropped when a write outlasts the deadline: an event fan-out waited on its
+    /// write for as long as it stalled, and every subscriber's delivery waited with it.
+    /// </summary>
+    [Fact]
+    public async Task Write_ToAClientThatStoppedReading_IsDroppedAtTheDeadline()
+    {
+        var (server, peer) = await PairAsync();
+        using var _ = peer;
+        peer.ReceiveBufferSize = 4096;
+        server.SendBufferSize = 4096;
+        await using var client = new TerminalSocketClient(server, writeTimeout: TimeSpan.FromMilliseconds(200));
+
+        var big = new string('y', 256 * 1024);
+        var writes = Task.Run(async () =>
+        {
+            for (var i = 0; i < 1000 && !client.IsFaulted; i++)
+                await client.WriteNotificationAsync("n", new { big });
+        });
+
+        await writes.WaitAsync(TestTimeouts.Hang);
+        Assert.True(client.IsFaulted, "a client that stopped reading is dropped");
+    }
+
+    private static async Task<string> ReadAvailableAsync(Socket peer)
+    {
+        var buffer = new byte[64 * 1024];
+        var sb = new StringBuilder();
+        using var cts = TestTimeouts.HangToken();
+        try
+        {
+            while (true)
+            {
+                var n = await peer.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
+                if (n == 0) break;
+                sb.Append(Encoding.UTF8.GetString(buffer, 0, n));
+                if (sb.ToString().Contains('\n')) break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (SocketException) { }
+        return sb.ToString();
+    }
+
     private static bool IsDisposedOrDead(Socket s)
     {
         try { return !s.Connected; } catch (ObjectDisposedException) { return true; }

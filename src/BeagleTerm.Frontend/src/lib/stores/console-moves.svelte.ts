@@ -1,6 +1,6 @@
 /**
  * The CLI's move trail (docs/features/cli.md, Decision 4): an item the CLI started that was moved out of its list (a
- * pane, the dock, another desktop) leaves a stub where it was, its chip stays in the live strip, and `Undo` is offered
+ * pane, the dock, another desktop) leaves a stub where it was, its row stays in the live list, and `Undo` is offered (in the pane's corner)
  * for 10 s (`Ctrl+Alt+Z`). The desktop owner's daemon holds the records (`desktop:recordConsoleMove`); this keeps
  * the window's copy and the undo offer.
  */

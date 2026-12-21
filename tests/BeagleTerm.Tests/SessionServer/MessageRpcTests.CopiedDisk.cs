@@ -20,7 +20,7 @@ public partial class MessageRpcTests
         var asked = new System.Collections.Concurrent.ConcurrentQueue<string?>();
         far.Rig.Handler.SameIdElsewhere = asked.Enqueue;
         var instance = 0;
-        using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         Join(courier, null, new Link(near) { Instance = "i" + ++instance });
         var link = new Link(far) { Instance = "i" + ++instance };
         link.NotificationReceived += (_, e) => { if (e.Method == "delivery.hostChanged") courier.HostChanged(Far); };

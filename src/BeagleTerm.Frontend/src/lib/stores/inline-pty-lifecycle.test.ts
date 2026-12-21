@@ -1655,6 +1655,37 @@ describe('a replace with a working claude terminal', () => {
 });
 
 /**
+ * After a crash the new daemon serves before it holds every terminal again. One drawn as lost meanwhile ran all the time:
+ * once the daemon has it, its terminal is back by itself, and nothing was started, ended or forgotten.
+ */
+describe('a terminal drawn as lost that the new daemon then takes over', () => {
+  it('is attached again under its tab, without its mark', () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:htop');
+    emit('sm:retired', { sessionManagerId: 'sm-1', reason: 'daemon-restarted' });
+    expect(interruptions.reasonFor('process:htop')).toBe('daemon-restarted');
+    expect(processStore.getProcess('process:htop')?.state).toBe('exited');
+    mockSend.mockClear();
+
+    emit('process:recovered', { processIds: ['process:htop'] });
+    emit('process:recovered', { processIds: ['process:htop'] });
+
+    expect(interruptions.entryFor('process:htop')).toBeUndefined();
+    const blocks = desktopStore.executionsForDesktop('d1').filter((e) => e.outputs.some((o) => o.type === 'pty'));
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].id).not.toBe(executionId);
+    expect(blocks[0].endTime).toBeUndefined();
+    expect(blocks[0].outputs[0]).toMatchObject({ type: 'pty', attachSessionId: 'process:htop', sessionManagerId: 'sm-1' });
+    expect(processStore.getProcess('process:htop')).toMatchObject({ state: 'running', sessionManagerId: 'sm-1' });
+    for (const type of ['process:kill', 'process:spawn', 'desktop:forgetAttachment']) expect(sent(type)).toEqual([]);
+
+    // Lost for real later, it is reported again.
+    emit('process:interrupted', { reason: 'daemon-restarted', sessionManagerId: 'sm-1', processIds: ['process:htop'] });
+    expect(interruptions.reasonFor('process:htop')).toBe('daemon-restarted');
+  });
+});
+
+/**
  * "This shut down process is just hanging out": an exited claude tile said how to resume it as it
  * quit, and nothing offered to. Its Resume runs exactly that line, in the tile, in its directory,
  * on its session manager; without one the tile offers none rather than guessing a conversation.
