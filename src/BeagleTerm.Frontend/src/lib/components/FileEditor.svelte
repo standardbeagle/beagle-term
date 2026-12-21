@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { closePanel } from '$lib/utils/panel-close';
   import { baseName } from '$lib/utils/path-display';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -611,13 +612,13 @@
     await writeBuffer(path, ABSENT_VERSION, 'save-as');
   }
 
+  /**
+   * Close, Esc, Ctrl+Q / Ctrl+W: one press, nothing asked (panel-close.ts). Unsaved changes are not
+   * lost: the shell keeps the draft (overlay-manager `closeEditor`) and hands it back when this file
+   * is opened again.
+   */
   function closeEditor() {
-    if (hasChanges) {
-      // Could show a confirmation dialog here
-      const confirmed = confirm('You have unsaved changes. Close anyway?');
-      if (!confirmed) return;
-    }
-    onClose?.();
+    closePanel({ close: () => onClose?.() });
   }
 
   /**
@@ -704,8 +705,9 @@
       <button
         type="button"
         class="editor-btn close-btn"
+        data-panel-close
         onclick={closeEditor}
-        title={hasChanges ? 'Close (Ctrl+Q — has unsaved changes)' : 'Close (Ctrl+Q)'}
+        title={hasChanges ? 'Close (Ctrl+Q): your unsaved changes are kept for when you open this file again' : 'Close (Ctrl+Q)'}
       >
         Close
       </button>
