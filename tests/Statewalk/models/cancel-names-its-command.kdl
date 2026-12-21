@@ -1,0 +1,73 @@
+// A cancel and the command it was meant for (the window's Stop and Ctrl+C,
+// BridgeSessionContext.Cancel, SmRpcHandler.HandleSmCancel, PsRpcHandler.HandlePsCancel). A session runs one
+// command at a time and the next one starts as soon as it ends, while a cancel travels to the daemon on its own: it can
+// arrive after its command has ended and the next one has started.
+//
+// Safety: a cancel stops the command it was sent for or nothing (`the-next-command-is-left-alone`). It carries the
+// command's execution id, and the daemon stops that execution only. The unprotected variant
+// (unprotected/cancel-names-its-command.kdl) is the old rule, a cancel stops whatever runs: statewalk check finds the next
+// command stopped, which its caller saw as a Set-Location that finished and moved nowhere.
+//
+// Check and TLC only: the commands are pipelines on a runspace. PsCancelNamesItsCommandTests drives the daemon's side and
+// BridgeSessionContextTests the window's.
+model "cancel-names-its-command"
+
+actor "caller" role="caller"
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Running" initial=#true observe="it holds the session's runspace" description="The command the user wants to stop."
+    state "Ended" terminal=#true observe="ps.complete with its exit code" description="It finished by itself."
+    state "Stopped" terminal=#true observe="the completion says cancelled, exit code -1" description="The cancel stopped it."
+    instance "c"
+
+    action "end" environment=#true description="the command finishes by itself" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "NextCommand" {
+    state "Waiting" initial=#true observe="(queued behind the first, or not typed yet)" description="The command after it."
+    state "Running" observe="it holds the session's runspace" description="The next command is running."
+    state "Ended" terminal=#true observe="ps.complete with its exit code" description="It finished by itself."
+    state "Stopped" terminal=#true observe="the completion says cancelled, exit code -1" description="A cancel meant for another command stopped it."
+    instance "n"
+
+    action "start" environment=#true description="the first command has left the runspace, and the next one takes it" {
+        move from="Waiting" to="Running"
+        roles "daemon"
+        requires "not (c is Running)" bound=#true
+    }
+    action "endNext" environment=#true description="the next command finishes by itself" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Cancel" {
+    state "None" initial=#true terminal=#true observe="(nobody asked)" description="No cancel was asked for."
+    state "Sent" observe="(on its way to the daemon)" description="The cancel is travelling."
+    state "Applied" terminal=#true observe="cancelled: true" description="It stopped its command."
+    state "Missed" terminal=#true observe="cancelled: false" description="Its command had already ended, so it did nothing."
+    instance "x"
+
+    action "send" environment=#true description="the user cancels the command they see running" {
+        move from="None" to="Sent"
+        roles "caller"
+        requires "c is Running" bound=#true
+    }
+    action "stopIt" environment=#true description="the daemon finds the named command running and stops it" {
+        move from="Sent" to="Applied"
+        roles "daemon"
+        requires "c is Running" bound=#true
+        effect instance="c" from="Running" to="Stopped"
+    }
+    action "tooLate" environment=#true description="the named command has ended: the daemon stops nothing" {
+        move from="Sent" to="Missed"
+        roles "daemon"
+        requires "not (c is Running)" bound=#true
+    }
+}
+
+invariant "the-next-command-is-left-alone" "not (n is Stopped)"

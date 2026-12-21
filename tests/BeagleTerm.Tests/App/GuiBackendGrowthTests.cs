@@ -109,6 +109,23 @@ public sealed class GuiBackendGrowthTests
         Assert.True(registry.TryGet("sm-orphan", out _));
     }
 
+    /// <summary>The daemon has yet to take over terminals a crashed one left: whose they are is not known, so nothing is gone.</summary>
+    [Theory]
+    [InlineData("""{"ids":["p-1"],"unnamed":false}""")]
+    [InlineData("""{"ids":[],"unnamed":true}""")]
+    public async Task RetireIfGone_TerminalsAreStillToBeTakenOver_KeepsTheManager(string stillRunning)
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-left", new LocalTransportConfig());
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(Ok($$"""{"known":false,"stillRunning":{{stillRunning}}}"""));
+        bridge.ResponseQueue.Enqueue(Ok("""{"processes":[]}"""));
+
+        Assert.False(await SessionManagerRetirement.RetireIfGoneAsync(registry, bridge, "sm-left")
+            .WaitAsync(TestTimeouts.Hang));
+        Assert.True(registry.TryGet("sm-left", out _));
+    }
+
     // ── Orphaned terminals at restore ───────────────────────────────────────────
 
     [Fact]
