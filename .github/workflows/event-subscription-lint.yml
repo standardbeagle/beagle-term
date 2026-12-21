@@ -13,6 +13,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same pull request or branch makes this run's result moot: cancel it rather than leave it
+  # queued for a runner. A manual dispatch is its own group and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
   # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
