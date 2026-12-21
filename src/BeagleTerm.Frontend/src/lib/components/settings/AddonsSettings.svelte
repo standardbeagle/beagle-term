@@ -155,7 +155,7 @@
   .addons h4 { margin: 6px 0 0; font-size: 0.86em; }
   .empty, .busy, small { color: var(--fg-secondary); margin: 0; }
   .error, .last-error { color: var(--intent-error); margin: 0; overflow-wrap: anywhere; }
-  .addon { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border-subtle, transparent); }
+  .addon { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
   .head { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
   .name { font-weight: 600; }
   .state { font-size: 0.86em; color: var(--fg-secondary); }

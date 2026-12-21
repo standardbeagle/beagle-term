@@ -79,6 +79,8 @@ internal static class HandoverPolicy
         "backlog.clear", "backlog.addSource", "backlog.removeSource",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         Leftovers.LeftoverRpcHandler.ModeMethod,
+        // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
+        "addon.add", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
@@ -143,7 +145,7 @@ internal static class HandoverPolicy
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
-        Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,
     };
